@@ -14,6 +14,10 @@
 
 #include "SessionThread.h"
 
+#ifdef __linux__
+#include <pthread.h>
+#endif
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
@@ -76,6 +80,9 @@ SessionThread::~SessionThread()
 
 void SessionThread::receiveThreadFunction()
 {
+#ifdef __linux__
+    pthread_setname_np(pthread_self(), "xmq-c-recv");
+#endif
     currentReceiveWorker = m_workerIndex;
     Buffer sendBuffer;
     while (!terminated())

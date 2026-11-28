@@ -75,10 +75,9 @@ void ClientSessionThread::threadFunction()
     batch.reserve(m_sessionBatch);
     const bool measure = m_sendQueue && m_sendQueue->measuring();
 #ifdef __linux__
-    if (measure)
-    {
-        pthread_setname_np(pthread_self(), "xmq-send");
-    }
+    // Names are set for every worker, not only for the measuring queue: they identify the role
+    // in /proc/<pid>/task/<tid>/comm when scheduling the broker under load.
+    pthread_setname_np(pthread_self(), m_sendQueue ? "xmq-send" : "xmq-recv");
 #endif
     auto nextReport = chrono::steady_clock::now() + 1s;
 
