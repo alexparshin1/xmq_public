@@ -1,0 +1,39 @@
+Server:   Mosquitto
+Version:  2.0.22
+Host:     thinker11:1883; Mosquitto 2.0.22
+Client:   thinker10, 51 bound source addresses, xmq_scn 2.0.22
+Date:     2026-11-28
+Started:  2026-11-28 17:03:14 AEDT
+Total execution time: 00:29:11
+Campaign status: passed
+
+Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
+
+NOT restarted between scenarios: each ran against the state the one before it left.
+
+Scenario: 500K-Connections-5000-rate
+Interval        Count    Latency       Rate/s
+─────────────────────────────────────────────
+0ms             49998      475us         4999
+10000ms         50000      353us         5000
+20000ms         50000      368us         5000
+30000ms         50000      377us         5000
+40000ms         49999      351us         4999
+50000ms         50001     1960us         5000
+60000ms         50000     2418us         5000
+70000ms         50000      351us         5000
+80000ms         50000      351us         5000
+90000ms         49998      352us         4999
+100000ms            4      491us            0
+─────────────────────────────────────────────
+Average        500000      736us         4545
+Median                     368us
+Percentiles
+p50    346us
+p90    466us
+p95    516us
+p99    19840us
+p99.9  20224us
+max    41472us
+  interval median 368us over 11 samples (as xmq_scn reports it), range 351-2418us
+  client NIC enp86s0: no dropped packets during the run

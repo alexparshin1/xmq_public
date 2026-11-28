@@ -1,0 +1,39 @@
+Server:   FlashMQ
+Version:  1.27.4
+Host:     thinker11:1883; FlashMQ 1.27.4
+Client:   thinker10, 51 bound source addresses, xmq_scn 1.27.4
+Date:     2026-11-28
+Started:  2026-11-28 16:22:06 AEDT
+Total execution time: 00:28:53
+Campaign status: passed
+
+Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
+
+NOT restarted between scenarios: each ran against the state the one before it left.
+
+Scenario: Fan-In-50K-500-50K-50K
+Interval        Count    Latency       Rate/s
+─────────────────────────────────────────────
+0ms           2999994      172us        49999
+60000ms       3000000      170us        50000
+120000ms      2999995      174us        49999
+180000ms      3000001      172us        50000
+240000ms      3000003      177us        50000
+300000ms      2999998      173us        49999
+360000ms      3000002      172us        50000
+420000ms      3000000      175us        50000
+480000ms      3000000      175us        50000
+540000ms      3000001      176us        50000
+600000ms            1      160us            0
+─────────────────────────────────────────────
+Average      29999995      174us        45454
+Median                     173us
+Percentiles
+p50    166us
+p90    212us
+p95    232us
+p99    284us
+p99.9  772us
+max    18560us
+  interval median 173us over 11 samples (as xmq_scn reports it), range 160-177us
+  client NIC enp86s0: no dropped packets during the run

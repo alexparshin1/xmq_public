@@ -1,0 +1,39 @@
+Server:   XMQ
+Version:  1.2.1
+Host:     thinker11:1883; XMQ 1.2.1
+Client:   thinker10, 51 bound source addresses, xmq_scn 1.2.1
+Date:     2026-11-29
+Started:  2026-11-29 07:56:51 AEDT
+Total execution time: 00:28:53
+Campaign status: passed
+
+Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
+
+NOT restarted between scenarios: each ran against the state the one before it left.
+
+Scenario: Point-To-Point-50K-50K-50K-100K
+Interval        Count    Latency       Rate/s
+─────────────────────────────────────────────
+0ms           5999982      241us        99999
+60000ms       6000004      226us       100000
+120000ms      6000000      239us       100000
+180000ms      5999998      228us        99999
+240000ms      5999998      227us        99999
+300000ms      6000001      222us       100000
+360000ms      5999997      236us        99999
+420000ms      6000001      272us       100000
+480000ms      6000004      233us       100000
+540000ms      6000001      237us       100000
+600000ms            1      210us            0
+─────────────────────────────────────────────
+Average      59999987      236us        90909
+Median                     233us
+Percentiles
+p50    202us
+p90    268us
+p95    328us
+p99    680us
+p99.9  8064us
+max    26752us
+  interval median 233us over 11 samples (as xmq_scn reports it), range 210-272us
+  client NIC enp86s0: no dropped packets during the run
