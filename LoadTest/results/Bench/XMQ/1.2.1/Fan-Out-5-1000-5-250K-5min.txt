@@ -3,8 +3,8 @@ Version:  1.2.1
 Host:     thinker11:1883; XMQ 1.2.1
 Client:   thinker10, 51 bound source addresses, xmq_scn 1.2.1
 Date:     2026-11-29
-Started:  2026-11-29 07:56:51 AEDT
-Total execution time: 00:28:53
+Started:  2026-11-29 12:40:50 AEDT
+Total execution time: 00:28:54
 Campaign status: passed
 
 Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
@@ -14,26 +14,26 @@ NOT restarted between scenarios: each ran against the state the one before it le
 Scenario: Fan-Out-5-1000-5-250K-5min
 Interval        Count    Latency       Rate/s
 ─────────────────────────────────────────────
-0ms           7499000     1758us       249966
-30000ms       7500000     1750us       250000
-60000ms       7500000     1733us       250000
-90000ms       7500000     1726us       250000
-120000ms      7500000     1720us       250000
-150000ms      7500000     1715us       250000
-180000ms      7500000     1718us       250000
-210000ms      7500000     1710us       250000
-240000ms      7500000     1716us       250000
-270000ms      7500000     1701us       250000
-300000ms            1      788us            0
+0ms           7499000     1722us       249966
+30000ms       7500000     1666us       250000
+60000ms       7500000     1677us       250000
+90000ms       7500000     1664us       250000
+120000ms      7500000     1660us       250000
+150000ms      7500000     1660us       250000
+180000ms      7500000     1662us       250000
+210000ms      7500000     1658us       250000
+240000ms      7500000     1663us       250000
+270000ms      7500000     1656us       250000
+300000ms            1      754us            0
 ─────────────────────────────────────────────
-Average      74999001     1725us       227269
-Median                    1718us
+Average      74999001     1669us       227269
+Median                    1662us
 Percentiles
-p50    1704us
-p90    2496us
-p95    2640us
-p99    3168us
-p99.9  4320us
-max    19584us
-  interval median 1718us over 11 samples (as xmq_scn reports it), range 788-1758us
-  client NIC enp86s0: no dropped packets during the run
+p50    1656us
+p90    2416us
+p95    2512us
+p99    2752us
+p99.9  4512us
+max    32256us
+  interval median 1662us over 11 samples (as xmq_scn reports it), range 754-1722us
+  WARNING: client NIC enp86s0 dropped 2 received and 0 sent packet(s) during this run - part of this latency is the client's own

@@ -3,8 +3,8 @@ Version:  1.2.1
 Host:     thinker11:1883; XMQ 1.2.1
 Client:   thinker10, 51 bound source addresses, xmq_scn 1.2.1
 Date:     2026-11-29
-Started:  2026-11-29 07:56:51 AEDT
-Total execution time: 00:28:53
+Started:  2026-11-29 12:40:50 AEDT
+Total execution time: 00:28:54
 Campaign status: passed
 
 Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
@@ -14,26 +14,26 @@ NOT restarted between scenarios: each ran against the state the one before it le
 Scenario: Fan-In-50K-500-50K-50K
 Interval        Count    Latency       Rate/s
 ─────────────────────────────────────────────
-0ms           2999993      185us        49999
-60000ms       3000000      175us        50000
-120000ms      2999999      180us        49999
-180000ms      3000000      181us        50000
-240000ms      3000000      183us        50000
-300000ms      3000001      178us        50000
-360000ms      2999997      175us        49999
-420000ms      3000003      184us        50000
-480000ms      3000000      184us        50000
-540000ms      2999999      185us        49999
-600000ms            1      180us            0
+0ms           2999991      180us        49999
+60000ms       3000001      177us        50000
+120000ms      2999999      175us        49999
+180000ms      3000001      177us        50000
+240000ms      3000000      178us        50000
+300000ms      2999999      173us        49999
+360000ms      2999998      176us        49999
+420000ms      3000004      173us        50000
+480000ms      2999999      176us        49999
+540000ms      3000002      180us        50000
+600000ms            1      153us            0
 ─────────────────────────────────────────────
-Average      29999993      181us        45454
-Median                     181us
+Average      29999995      177us        45454
+Median                     176us
 Percentiles
-p50    173us
-p90    213us
-p95    229us
-p99    270us
-p99.9  1824us
-max    16768us
-  interval median 181us over 11 samples (as xmq_scn reports it), range 175-185us
+p50    172us
+p90    211us
+p95    226us
+p99    264us
+p99.9  856us
+max    29312us
+  interval median 176us over 11 samples (as xmq_scn reports it), range 153-180us
   client NIC enp86s0: no dropped packets during the run
