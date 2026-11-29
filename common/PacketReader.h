@@ -56,7 +56,9 @@ public:
      * @param offset            Current buffer offset
      * @return Packet
      */
-    [[nodiscard]] virtual Packet readPacket(const sptk::Buffer& buffer, bool& empty, size_t& offset) const = 0;
+    /// With borrowPublish, decode the returned PUBLISH before touching the receive buffer.
+    [[nodiscard]] virtual Packet readPacket(const sptk::Buffer& buffer, bool& empty, size_t& offset,
+                                            bool borrowPublish = false) const = 0;
 
     /**
      * @brief Message reader factory

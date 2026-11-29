@@ -50,10 +50,19 @@ mqtt::PublishMessage::PublishMessage(const Topic* destination, const string_view
 
 mqtt::PublishMessage::PublishMessage(const STopicManager& topicManager, TopicCache& topicCache, const FixedHeader& fixedHeader,
                                      Packet&& messageData, const ProtocolVersion protocolVersion)
-    : m_messageData(std::move(messageData).takeData())
 {
-    const auto payloadSize = static_cast<uint32_t>(m_messageData.size());
-    auto*      readPosition = m_messageData.data();
+    const auto borrowed = messageData.view().body;
+    if (!borrowed.data())
+        m_messageData = std::move(messageData).takeData();
+    else if (!borrowed.empty())
+    {
+        if (borrowed.size() <= InlineBodyCapacity)
+            std::copy(borrowed.begin(), borrowed.end(), m_inlineBody.begin());
+        else
+            m_messageData.assign(borrowed.begin(), borrowed.end());
+    }
+    const auto payloadSize = static_cast<uint32_t>(borrowed.data() ? borrowed.size() : m_messageData.size());
+    auto*      readPosition = bodyData();
     auto       availableBytes = payloadSize;
 
     if (availableBytes < sizeof(uint16_t))
@@ -108,8 +117,11 @@ mqtt::PublishMessage::PublishMessage(const STopicManager& topicManager, TopicCac
 
     if (protocolVersion == ProtocolVersion::MqttV5)
     {
+        const auto* propertiesStart = readPosition;
         if (const auto propertiesLength = VariableLength::read(readPosition, static_cast<int>(availableBytes)))
         {
+            if (propertiesLength > availableBytes - static_cast<size_t>(readPosition - propertiesStart))
+                throw Exception("MQTT PUBLISH properties exceed the packet body");
             const auto properties = make_shared<MessageProperties>();
             setProperties(properties);
             properties->read(readPosition, propertiesLength);
@@ -118,7 +130,7 @@ mqtt::PublishMessage::PublishMessage(const STopicManager& topicManager, TopicCac
     }
 
     m_payload = readPosition;
-    m_payloadSize = payloadSize - static_cast<uint32_t>(readPosition - m_messageData.data());
+    m_payloadSize = payloadSize - static_cast<uint32_t>(readPosition - bodyData());
 
     setQos(fixedHeader.m_qos);
     setRetain(fixedHeader.m_retain);
@@ -128,11 +140,12 @@ mqtt::PublishMessage::PublishMessage(const STopicManager& topicManager, TopicCac
 mqtt::PublishMessage::PublishMessage(const PublishMessage& other)
     : xmq::PublishMessage(other)
     , m_messageData(other.m_messageData)
+    , m_inlineBody(other.m_inlineBody)
     , m_destination(other.m_destination)
     , m_payloadSize(other.m_payloadSize)
 {
-    const auto payloadOffset = other.m_payload - other.m_messageData.data();
-    m_payload = m_messageData.data() + payloadOffset;
+    const auto payloadOffset = other.m_payload - other.bodyData();
+    m_payload = bodyData() + payloadOffset;
 }
 
 
@@ -140,8 +153,8 @@ string mqtt::PublishMessage::toString() const
 {
     stringstream str;
 
-    const auto   destinationLength = ntohs(*bit_cast<const uint16_t*>(m_messageData.data()));
-    const auto*  destinationStart = bit_cast<const char*>(m_messageData.data()) + sizeof(uint16_t);
+    const auto   destinationLength = ntohs(*bit_cast<const uint16_t*>(bodyData()));
+    const auto*  destinationStart = bit_cast<const char*>(bodyData()) + sizeof(uint16_t);
     const auto*  destinationEnd = destinationStart + destinationLength;
     const string destination(destinationStart, destinationEnd);
 

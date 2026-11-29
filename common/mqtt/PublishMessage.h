@@ -144,7 +144,12 @@ public:
     }
 
 private:
+    static constexpr size_t InlineBodyCapacity = 128;
+    uint8_t* bodyData() { return m_messageData.empty() ? m_inlineBody.data() : m_messageData.data(); }
+    const uint8_t* bodyData() const { return m_messageData.empty() ? m_inlineBody.data() : m_messageData.data(); }
+
     std::vector<uint8_t> m_messageData;
+    std::array<uint8_t, InlineBodyCapacity> m_inlineBody {};
     const Topic*         m_destination;
     uint8_t*             m_payload {nullptr};
     uint32_t             m_payloadSize {0};

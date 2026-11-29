@@ -17,7 +17,8 @@ using namespace xmq;
 Packet Packet::clone() const
 {
     Packet packet;
-    packet.m_data = m_data;
+    if (bytes() != 0)
+        packet.m_data.assign(data(), data() + bytes());
     packet.m_headerSize = m_headerSize;
     packet.m_header = m_header;
     packet.m_offset = m_offset;

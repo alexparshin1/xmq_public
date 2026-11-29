@@ -47,7 +47,7 @@ uint32_t PacketReaderMqtt::readVariableLength(const Buffer& buffer, size_t offse
     return value;
 }
 
-Packet PacketReaderMqtt::readPacket(const Buffer& buffer, bool& empty, size_t& offset) const
+Packet PacketReaderMqtt::readPacket(const Buffer& buffer, bool& empty, size_t& offset, const bool borrowPublish) const
 {
     constexpr uint32_t valueContinuation = 128;
     constexpr uint32_t valueMaskInByte = 127;
@@ -98,8 +98,10 @@ Packet PacketReaderMqtt::readPacket(const Buffer& buffer, bool& empty, size_t& o
         return Packet {};
     }
 
-    Packet packet(buffer.data() + offset, sizeof(FixedHeader), buffer.data() + offset + headerSize,
-                  remainingLength);
+    const auto* body = buffer.data() + offset + headerSize;
+    auto packet = borrowPublish && (buffer[offset] & 0xf0U) == static_cast<uint8_t>(FrameTypeTests::Publish)
+                      ? Packet(buffer.data() + offset, sizeof(FixedHeader), PacketView {{body, static_cast<size_t>(remainingLength)}})
+                      : Packet(buffer.data() + offset, sizeof(FixedHeader), body, remainingLength);
     packet.setHeaderSize(headerSize);
 
     offset += headerSize + remainingLength;

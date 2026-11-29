@@ -32,7 +32,8 @@ public:
     ~PacketReaderMqtt() override = default;
 
     [[nodiscard]] ProtocolVersion protocolVersion() const override;
-    [[nodiscard]] Packet          readPacket(const sptk::Buffer& buffer, bool& empty, size_t& offset) const override;
+    [[nodiscard]] Packet          readPacket(const sptk::Buffer& buffer, bool& empty, size_t& offset,
+                                             bool borrowPublish = false) const override;
 
 private:
     /**

@@ -18,11 +18,18 @@
 #include <algorithm>
 #include <array>
 #include <sptk5/cnet>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
 namespace xmq {
+
+/// Borrowed packet body; valid only until the receive buffer is modified.
+struct PacketView
+{
+    std::span<const uint8_t> body;
+};
 
 /**
  * @brief Generic protocol packet.
@@ -57,6 +64,12 @@ public:
         setHeader(header, headerSize);
     }
 
+    Packet(const uint8_t* header, const uint16_t headerSize, PacketView view)
+        : m_view(view)
+    {
+        setHeader(header, headerSize);
+    }
+
     /**
      * @brief Copy constructor
      * @param other             The other packet
@@ -70,10 +83,11 @@ public:
 
     [[nodiscard]] Packet clone() const;
 
-    [[nodiscard]] uint8_t* data() { return m_data.data(); }
-    [[nodiscard]] const uint8_t* data() const { return m_data.data(); }
-    [[nodiscard]] size_t bytes() const { return m_data.size(); }
-    void bytes(const size_t size) { m_data.resize(size); }
+    [[nodiscard]] uint8_t* data() { materialize(); return m_data.data(); }
+    [[nodiscard]] const uint8_t* data() const { return m_view.body.data() ? m_view.body.data() : m_data.data(); }
+    [[nodiscard]] size_t bytes() const { return m_view.body.data() ? m_view.body.size() : m_data.size(); }
+    [[nodiscard]] PacketView view() const { return m_view; }
+    void bytes(const size_t size) { materialize(); m_data.resize(size); }
 
     /**
      * @brief Release the packet body, leaving the read state behind.
@@ -81,7 +95,7 @@ public:
      * PublishMessage keeps only the body once it has been parsed; taking the
      * vector moves it out without a copy.
      */
-    std::vector<uint8_t> takeData() && { return std::move(m_data); }
+    std::vector<uint8_t> takeData() && { materialize(); return std::move(m_data); }
 
     [[nodiscard]] size_t fullSize() const
     {
@@ -189,6 +203,15 @@ public:
     }
 
 private:
+    void materialize()
+    {
+        if (m_view.body.data())
+        {
+            m_data.assign(m_view.body.begin(), m_view.body.end());
+            m_view = {};
+        }
+    }
+
     void setHeader(const uint8_t* header, const uint16_t headerSize)
     {
         if (headerSize != m_header.size())
@@ -199,6 +222,7 @@ private:
     }
 
     std::vector<uint8_t> m_data; ///< Packet body
+    PacketView m_view {}; ///< Borrowed only for synchronous PUBLISH decoding
     size_t m_headerSize {0}; ///< Full wire header size, including variable-length bytes
     std::array<uint8_t, 2> m_header {}; ///< MQTT fixed header
     size_t m_offset {0};     ///< Packet read offset

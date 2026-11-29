@@ -13,11 +13,54 @@
 
 #include "base/Topic.h"
 #include "common/mqtt/PublishMessage.h"
+#include "common/mqtt/PacketReaderMqtt.h"
 
 #include <gtest/gtest.h>
 
 using namespace std;
 using namespace xmq;
+
+TEST(PublishMessageTests, borrowedBodySurvivesReceiveBufferReuse)
+{
+    const auto topicManager = make_shared<TopicManager>();
+    mqtt::PublishMessage::TopicCache topicCache;
+    mqtt::PacketReaderMqtt reader;
+
+    for (const size_t payloadSize : {4, 200})
+    {
+        const string expected(payloadSize, 'x');
+        vector<uint8_t> wire {0x30};
+        const auto bodySize = payloadSize + 3;
+        if (bodySize >= 128)
+        {
+            wire.push_back(static_cast<uint8_t>((bodySize & 127) | 128));
+            wire.push_back(static_cast<uint8_t>(bodySize >> 7));
+        }
+        else
+            wire.push_back(static_cast<uint8_t>(bodySize));
+        const auto headerSize = wire.size();
+        wire.insert(wire.end(), {0, 1, 'a'});
+        wire.insert(wire.end(), expected.begin(), expected.end());
+
+        sptk::Buffer buffer(wire.size());
+        memcpy(buffer.data(), wire.data(), wire.size());
+        buffer.bytes(wire.size());
+        bool empty = true;
+        size_t offset = 0;
+        auto packet = reader.readPacket(buffer, empty, offset, true);
+        ASSERT_FALSE(empty);
+        ASSERT_EQ(packet.view().body.data(), buffer.data() + headerSize);
+        EXPECT_EQ(offset, wire.size());
+
+        const auto header = packet.header<mqtt::FixedHeader>();
+        const mqtt::PublishMessage message(topicManager, topicCache, header, std::move(packet),
+                                           ProtocolVersion::MqttV311);
+        memset(buffer.data(), 0, buffer.bytes());
+        EXPECT_EQ(message.payload(), expected);
+        const mqtt::PublishMessage copy(message);
+        EXPECT_EQ(copy.payload(), expected);
+    }
+}
 
 TEST(PublishMessageTests, rejectsTopicLengthBeyondPacketInsteadOfReadingPastIt)
 {

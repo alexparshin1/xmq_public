@@ -1299,7 +1299,7 @@ SendReceiveResult ClientSession::receiveMessages()
         {
             auto       empty = true;
             const auto packetStart = offset;
-            auto       packet = m_packetReader->readPacket(m_readBuffer, empty, offset);
+            auto       packet = m_packetReader->readPacket(m_readBuffer, empty, offset, true);
             if (empty)
             {
                 // Only a partial packet remains; keep it for the next read.
