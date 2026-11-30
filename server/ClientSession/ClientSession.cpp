@@ -1708,9 +1708,9 @@ void ClientSession::handlePublishMessage(const SMessage& message)
 {
     const auto publishMessage = dynamic_pointer_cast<PublishMessage>(message);
 
-    if (const auto* sender = internedSender())
+    if (const auto identity = senderIdentity())
     {
-        publishMessage->setInternedSender(*sender);
+        publishMessage->setSharedSender(identity);
     }
     else
     {

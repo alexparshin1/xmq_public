@@ -16,6 +16,8 @@
 #include "base/Message.h"
 #include "common/mqtt/PublishMessage.h"
 
+#include <memory>
+
 namespace xmq {
 
 class MessageDispatch
@@ -59,7 +61,7 @@ public:
      */
     virtual ~MessageDispatch() = default;
 
-    [[nodiscard]] SMessage getMessage() const
+    [[nodiscard]] virtual SMessage getMessage() const
     {
         return m_message;
     }

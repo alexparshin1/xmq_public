@@ -55,7 +55,7 @@ public:
 
     virtual std::string prefix() const = 0;
 
-    virtual const std::string* internedSender() const { return nullptr; }
+    virtual std::shared_ptr<const std::string> senderIdentity() const { return {}; }
 
     virtual bool isCleanSession() const = 0;
 

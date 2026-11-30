@@ -94,9 +94,9 @@ public:
     [[nodiscard]] const std::string& getClientId() const override;
 
     [[nodiscard]] std::string_view getClientIdUnlocked() const override;
-    [[nodiscard]] const std::string* internedSender() const override
+    [[nodiscard]] std::shared_ptr<const std::string> senderIdentity() const override
     {
-        return m_internedSender.load(std::memory_order_acquire);
+        return m_clientId;
     }
 
     /**
@@ -116,7 +116,8 @@ public:
         // Built here rather than kept: it is the client id and a space, and keeping it cost 32 bytes
         // in every session to save an allocation that the caller makes anyway - prefix() has always
         // returned by value.
-        return m_clientId.empty() ? std::string() : m_clientId + " ";
+        const auto id = senderIdentity();
+        return id->empty() ? std::string() : *id + " ";
     }
 
     [[nodiscard]] bool isCleanSession() const override;
@@ -295,8 +296,7 @@ private:
     /// are read from, while a reconnect replaces the parameters object wholesale. Their values do
     /// not change across a reconnect; only the object carrying them does. Copies owned by the
     /// session outlive the swap, so the references stay good.
-    std::string m_clientId;
-    std::atomic<const std::string*> m_internedSender {nullptr};
+    AtomicSharedPtr<const std::string> m_clientId {std::make_shared<std::string>()};
     /// The account, in the shared table: one fleet of devices signs in as one user, and a session
     /// holding the name itself would hold a copy of it per connection.
     const std::string* m_username {nullptr};

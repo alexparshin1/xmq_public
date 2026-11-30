@@ -223,9 +223,9 @@ SMessage MessageReader::readPublish(Packet&& packet, const FixedHeader& messageH
 
     auto publishMessage = make_shared<PublishMessage>(m_topicManager, clientSession.publishTopicCache(), messageHeader,
                                                       std::move(packet), getProtocolVersion());
-    if (const auto* sender = clientSession.internedSender())
+    if (const auto identity = clientSession.senderIdentity())
     {
-        publishMessage->setInternedSender(*sender);
+        publishMessage->setSharedSender(identity);
     }
     else
     {

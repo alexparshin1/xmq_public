@@ -53,36 +53,27 @@ std::string ClientSessionData::toString() const
     return format("client_id: {}, node: {}", getClientId(), getNodeName());
 }
 
-namespace {
-const std::string* internPublisher(std::string_view clientId)
-{
-    // The registry admits a million distinct ids. Beyond that the caller falls back to an owned
-    // string instead of letting the permanent table grow without bound.
-    return SharedStringTable::senderIds().intern(clientId, 1'000'000);
-}
-} // namespace
-
 void ClientSessionData::setClientId(const std::string_view clientId)
 {
     const std::unique_lock lock(m_mutex);
     // Only when it actually changes. The value is the session's identity and is the same on every
     // reconnect, so skipping the assignment keeps the string that getClientId() hands out by
     // reference from being rewritten under a reader that has already been given it.
-    if (m_clientId != clientId)
+    if (const auto current = m_clientId.load(); *current != clientId)
     {
-        m_clientId = clientId;
-        m_internedSender.store(internPublisher(clientId), std::memory_order_release);
+        std::shared_ptr<const std::string> updated = std::make_shared<std::string>(clientId);
+        m_clientId.store(std::move(updated), std::memory_order_release);
     }
 }
 
 const string& ClientSessionData::getClientId() const
 {
-    return m_clientId;
+    return *m_clientId.load(std::memory_order_acquire);
 }
 
 string_view ClientSessionData::getClientIdUnlocked() const
 {
-    return m_clientId;
+    return *m_clientId.load(std::memory_order_acquire);
 }
 
 void ClientSessionData::applyConnectParametersUnlocked(const SConnectMessageParameters& connectMessageParameters)
@@ -95,11 +86,12 @@ void ClientSessionData::applyConnectParametersUnlocked(const SConnectMessagePara
     // The identity is copied, not referred to: callers hold a reference or a view into these while
     // a reconnect brings another CONNECT, and the values are the same across one anyway - it is
     // only the object carrying them that is replaced.
+    const auto currentId = m_clientId.load();
     if (const auto& clientId = connectMessageParameters->getClientId();
-        m_clientId != clientId)
+        *currentId != clientId)
     {
-        m_clientId = clientId;
-        m_internedSender.store(internPublisher(clientId), std::memory_order_release);
+        std::shared_ptr<const std::string> updated = std::make_shared<std::string>(clientId);
+        m_clientId.store(std::move(updated), std::memory_order_release);
     }
     if (const auto username = connectMessageParameters->getUsername();
         getUsername() != username)
