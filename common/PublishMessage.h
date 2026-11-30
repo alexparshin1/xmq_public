@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <variant>
 
 namespace xmq {
 
@@ -50,7 +51,9 @@ public:
      */
     [[nodiscard]] const std::string& getSender() const
     {
-        return m_sender;
+        if (const auto* identity = std::get_if<const std::string*>(&m_sender))
+            return **identity;
+        return std::get<std::string>(m_sender);
     }
 
     /**
@@ -59,8 +62,14 @@ public:
      */
     void setSender(const std::string_view sender)
     {
-        m_sender = sender;
+        if (auto* owned = std::get_if<std::string>(&m_sender))
+            owned->assign(sender);
+        else
+            m_sender = std::string(sender);
     }
+
+    // The intern table keeps the immutable string alive until process exit.
+    void setInternedSender(const std::string& sender) { m_sender = &sender; }
 
     /**
      * @brief Get message destination.
@@ -177,7 +186,7 @@ public:
     }
 
 private:
-    std::string              m_sender;              ///< Message sender.
+    std::variant<std::string, const std::string*> m_sender;              ///< Message sender.
     bool                     m_fromCluster {false}; ///< Forwarded by another cluster node.
     std::vector<std::string> m_clusterShares;       ///< Shared subscriptions assigned to this node, for a forwarded message.
     std::vector<std::string> m_clusterSessions;     ///< Sessions moved to this node, for a forwarded message.

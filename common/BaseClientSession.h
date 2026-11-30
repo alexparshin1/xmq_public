@@ -55,6 +55,8 @@ public:
 
     virtual std::string prefix() const = 0;
 
+    virtual const std::string* internedSender() const { return nullptr; }
+
     virtual bool isCleanSession() const = 0;
 
     virtual SendReceiveResult receiveMessages() = 0;

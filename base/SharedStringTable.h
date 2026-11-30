@@ -49,13 +49,20 @@ public:
         return table;
     }
 
+    // Separate bounded registry: unique client IDs must not grow the names table.
+    static SharedStringTable& senderIds()
+    {
+        static auto* const table = new SharedStringTable;
+        return *table;
+    }
+
     /**
      * @brief Find or make the table's copy of a string.
      * @param text              The string to look up.
      * @return A pointer to the table's copy, or nullptr for an empty string - which is not worth an
      *         entry, and which callers read as "not set" anyway.
      */
-    const std::string* intern(std::string_view text)
+    const std::string* intern(std::string_view text, size_t maxEntries = 0)
     {
         if (text.empty())
         {
@@ -72,6 +79,11 @@ public:
         }
 
         const std::unique_lock lock(m_mutex);
+        if (maxEntries != 0 && m_strings.size() >= maxEntries)
+        {
+            const auto existing = m_strings.find(text);
+            return existing == m_strings.end() ? nullptr : &*existing;
+        }
         return &*m_strings.emplace(text).first;
     }
 

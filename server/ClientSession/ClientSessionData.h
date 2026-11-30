@@ -94,6 +94,10 @@ public:
     [[nodiscard]] const std::string& getClientId() const override;
 
     [[nodiscard]] std::string_view getClientIdUnlocked() const override;
+    [[nodiscard]] const std::string* internedSender() const override
+    {
+        return m_internedSender.load(std::memory_order_acquire);
+    }
 
     /**
      * @return Username.
@@ -292,6 +296,7 @@ private:
     /// not change across a reconnect; only the object carrying them does. Copies owned by the
     /// session outlive the swap, so the references stay good.
     std::string m_clientId;
+    std::atomic<const std::string*> m_internedSender {nullptr};
     /// The account, in the shared table: one fleet of devices signs in as one user, and a session
     /// holding the name itself would hold a copy of it per connection.
     const std::string* m_username {nullptr};

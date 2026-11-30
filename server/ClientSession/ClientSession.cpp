@@ -1708,7 +1708,14 @@ void ClientSession::handlePublishMessage(const SMessage& message)
 {
     const auto publishMessage = dynamic_pointer_cast<PublishMessage>(message);
 
-    publishMessage->setSender(getClientId());
+    if (const auto* sender = internedSender())
+    {
+        publishMessage->setInternedSender(*sender);
+    }
+    else
+    {
+        publishMessage->setSender(getClientId());
+    }
 
     // A message published by a bridge's own connection is bridged traffic, and has to be marked
     // as such so Subscription::deliverTo() will not hand it to a bridge subscription and send it

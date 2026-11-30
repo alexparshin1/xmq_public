@@ -53,6 +53,15 @@ std::string ClientSessionData::toString() const
     return format("client_id: {}, node: {}", getClientId(), getNodeName());
 }
 
+namespace {
+const std::string* internPublisher(std::string_view clientId)
+{
+    // The registry admits a million distinct ids. Beyond that the caller falls back to an owned
+    // string instead of letting the permanent table grow without bound.
+    return SharedStringTable::senderIds().intern(clientId, 1'000'000);
+}
+} // namespace
+
 void ClientSessionData::setClientId(const std::string_view clientId)
 {
     const std::unique_lock lock(m_mutex);
@@ -62,6 +71,7 @@ void ClientSessionData::setClientId(const std::string_view clientId)
     if (m_clientId != clientId)
     {
         m_clientId = clientId;
+        m_internedSender.store(internPublisher(clientId), std::memory_order_release);
     }
 }
 
@@ -89,6 +99,7 @@ void ClientSessionData::applyConnectParametersUnlocked(const SConnectMessagePara
         m_clientId != clientId)
     {
         m_clientId = clientId;
+        m_internedSender.store(internPublisher(clientId), std::memory_order_release);
     }
     if (const auto username = connectMessageParameters->getUsername();
         getUsername() != username)
