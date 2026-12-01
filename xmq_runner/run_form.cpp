@@ -267,13 +267,13 @@ private:
                     return at;
                 }();
                 const auto visible = clip(value.substr(offset), valueWidth - 1);
-                put(row, valueLeft + 1, theme::selected,
+                put(row, valueLeft + 1, theme::fileListSelected,
                     " " + visible + blank(static_cast<size_t>(max(0, valueWidth - 1 - tui::Terminal::displayWidth(visible)))));
             }
             else if (selected)
             {
                 const auto text = clip(value, valueWidth - 1);
-                put(row, valueLeft + 1, theme::selected,
+                put(row, valueLeft + 1, theme::fileListSelected,
                     " " + text + blank(static_cast<size_t>(max(0, valueWidth - 1 - tui::Terminal::displayWidth(text)))));
             }
             else

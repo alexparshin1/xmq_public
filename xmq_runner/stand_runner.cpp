@@ -1244,7 +1244,7 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
     for (size_t i = 0; i < room && firstRow + i < rows.size(); ++i)
     {
         const auto& row = rows[firstRow + i];
-        const auto color = firstRow + i == chosen ? theme::selected : theme::fileList;
+        const auto color = firstRow + i == chosen ? theme::fileListSelected : theme::fileList;
         drawColumns(5 + static_cast<int>(i),
                     {row.name, resultCell(row.first), resultCell(row.second),
                      differenceCell(row, row.first.averageUs, row.second.averageUs),
@@ -2644,7 +2644,7 @@ void drawResultChooser(tui::Frame& frame, const vector<const stand::ResultInfo*>
     const auto listWidth = dialog.width() - 2 - static_cast<int>(scrollable);
     for (size_t i = 0; i < rows && firstRow + i < choices.size(); ++i)
     {
-        const auto color = !buttons && firstRow + i == choice ? theme::selected : theme::fileList;
+        const auto color = !buttons && firstRow + i == choice ? theme::fileListSelected : theme::fileList;
         frame.put(dialog.top() + 4 + static_cast<int>(i), dialog.left() + 1, color,
                   padded(choices[firstRow + i]->label(), listWidth));
     }

@@ -48,11 +48,22 @@ CPackSourceConfig.cmake
 # how it was found. Untracked, an object's timestamp says what it really is.
 CMakeCache.txt
 CMakeFiles/
+.cmake/
 Makefile
 cmake_install.cmake
-install_manifest.txt
+install_manifest*.txt
 *.o
 *.o.d
+
+# The build also writes binaries and stamps beside the sources: the broker at the root, the
+# utilities, the unit-test binary and the compiled test extensions. For the same reason as the
+# objects above - untracked, a binary's timestamp says which build it came from, while a tracked
+# one is restored by `git reset --hard` and looks newer than the sources.
+/xmq_server
+/utilities/xmq_*
+/test/xmq_unit_tests
+/test/extensions/
+xmq-service-sources.stamp
 
 # Test harnesses built in-source beside an extension's sources, like xmq_jwt_tests.
 extension/*/xmq_*_tests
