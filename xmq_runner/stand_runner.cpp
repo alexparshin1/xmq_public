@@ -2548,6 +2548,222 @@ int showResultComparison(const stand::ResultInfo& first, const stand::ResultInfo
     return showComparisonTable(rows, first.env + " " + first.label(), second.env + " " + second.label(), problem);
 }
 
+int showView(const stand::ResultInfo& info);
+
+/// Rows of text the view shows at a given terminal height: the title sits in the top border (row 2),
+/// the bottom border is at row height-1 and the status line at row height, so the content fills the
+/// interior rows 3..height-2 — height-4 rows. The screen and the key handling both measure with this,
+/// or the arrow keys and the drawing disagree at the end of a file.
+int viewRows(const int height)
+{
+    return max(1, height - 4);
+}
+
+void drawView(tui::Frame& frame, const stand::ResultInfo& info, const vector<string>& contents,
+              const string& fileName, const size_t fileIndex, const size_t fileCount, size_t lineStart,
+              const int width, const int height)
+{
+    frame.resize(width, height);
+    frame.clear(theme::desktop);
+    frame.put(1, 1, theme::status, string(static_cast<size_t>(width), ' '));
+    // The file belongs in the title: left and right change it, and nothing else on the screen says
+    // which table a reader is looking at.
+    const auto heading = " view " + info.label() + " · " + fileName + " (" + to_string(fileIndex + 1) + "/" +
+                         to_string(fileCount) + ")";
+    frame.put(1, 2, theme::statusKey, clipTo(heading, width - 3));
+    if (width < 8 || height < 8)
+    {
+        frame.flush();
+        return;
+    }
+    const auto left = 1;
+    const auto inner = width - 2;
+    const auto bottom = height - 1;
+    string border;
+    for (int i = 0; i < width - 2; ++i)
+    {
+        border += "═";
+    }
+    frame.put(2, left, theme::frame, "╔" + border + "╗");
+    for (int row = 3; row < bottom; ++row)
+    {
+        frame.put(row, left, theme::frame, "║");
+        frame.put(row, width, theme::frame, "║");
+    }
+    frame.put(bottom, left, theme::frame, "╚" + border + "╝");
+    frame.put(2, 3, theme::frameActive, clipTo(" View ", inner - 2));
+    const auto top = 3;
+    const auto rows = min(static_cast<size_t>(viewRows(height)), contents.size());
+    if (rows == 0)
+    {
+        frame.put(top, 2, theme::warningDesktop, clipTo("No content to view", inner - 3));
+        frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
+        tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
+                       "~↑/↓~ scroll   ~PgUp/PgDn~ page   ~←/→~ file   ~F9~ About   ~F10~ Back");
+        frame.flush();
+        return;
+    }
+    // A caller that asks for more than there is gets the last full page, never a blank one.
+    lineStart = min(lineStart, contents.size() - rows);
+    const auto textWidth = inner - 2 - (contents.size() > rows ? 1 : 0);
+    const auto drawLine = [&](const int row, const string& text)
+    {
+        if (row < 1 || row > height)
+        {
+            return;
+        }
+        frame.put(row, left + 1, theme::status, padded(clipTo(text, textWidth), textWidth));
+    };
+    for (size_t screen = 0; screen < rows; ++screen)
+    {
+        drawLine(top + static_cast<int>(screen), contents[lineStart + screen]);
+    }
+    if (contents.size() > rows)
+    {
+        // A scrollbar on the inner edge, as the comparison chooser draws one: the file is longer
+        // than the screen, and without it nothing says how much is left.
+        const auto thumbSize = max<size_t>(1, rows * rows / contents.size());
+        const auto lastStart = contents.size() - rows;
+        const auto thumbStart = lineStart * (rows - thumbSize) / lastStart;
+        const auto column = width - 2;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool inThumb = i >= thumbStart && i < thumbStart + thumbSize;
+            frame.put(top + static_cast<int>(i), column, theme::scroll, inThumb ? "█" : "░");
+        }
+    }
+    frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
+    tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
+                   "~↑/↓~ scroll   ~PgUp/PgDn~ page   ~←/→~ file   ~F9~ About   ~F10~ Back");
+    frame.flush();
+}
+
+vector<string> readFileLines(const filesystem::path& file)
+{
+    vector<string> lines;
+    ifstream       in(file, std::ios::binary);
+    if (!in.is_open())
+    {
+        return lines;
+    }
+    string line;
+    while (std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
+        lines.push_back(std::move(line));
+    }
+    return lines;
+}
+
+/// Pages through the test tables of one filed result set. Returns 1 when the set holds no tables,
+/// so the caller can say so on its own status line instead of closing a screen to nothing.
+int showView(const stand::ResultInfo& info)
+{
+    // Collect the test files to page through, in a stable order.
+    error_code     scanError;
+    vector<string> names;
+    for (filesystem::directory_iterator it(info.path, scanError), end; !scanError && it != end; it.increment(scanError))
+    {
+        error_code fe;
+        if (it->is_regular_file(fe) && it->path().extension() == ".txt")
+        {
+            names.push_back(it->path().filename().string());
+        }
+    }
+    sort(names.begin(), names.end());
+    if (names.empty())
+    {
+        return 1;
+    }
+
+    tui::Terminal terminal;
+    tui::Frame    frame;
+    size_t        fileIndex = 0;
+    size_t        lineStart = 0;
+    vector<string> contents;
+    while (tui::Terminal::terminateFlag() == 0)
+    {
+        contents = readFileLines(info.path / names[fileIndex]);
+        // Clamp before drawing, with the same measure the screen uses: the draw keeps its own copy,
+        // and a cursor left past the last page would make the arrow keys look dead for as many
+        // presses as it overshot.
+        const auto rows = static_cast<size_t>(viewRows(terminal.height()));
+        lineStart = contents.size() > rows ? min(lineStart, contents.size() - rows) : 0;
+        drawView(frame, info, contents, names[fileIndex], fileIndex, names.size(), lineStart,
+                 terminal.width(), terminal.height());
+        const auto press = terminal.readKey(200);
+        if (tui::Terminal::terminateFlag() != 0)
+        {
+            break;
+        }
+        if (terminal.takeResized())
+        {
+            lineStart = 0;
+            continue;
+        }
+        const auto key = press.key;
+        if (key == tui::Key::F9)
+        {
+            showAbout(frame, terminal);
+            continue;
+        }
+        if (key == tui::Key::F10 || key == tui::Key::Escape)
+        {
+            break;
+        }
+        if (key == tui::Key::Up)
+        {
+            if (lineStart > 0)
+            {
+                --lineStart;
+            }
+        }
+        else if (key == tui::Key::Down)
+        {
+            if (lineStart + 1 < contents.size())
+            {
+                ++lineStart;
+            }
+        }
+        else if (key == tui::Key::PageUp)
+        {
+            const auto page = static_cast<size_t>(viewRows(terminal.height()));
+            lineStart = lineStart > page ? lineStart - page : 0;
+        }
+        else if (key == tui::Key::PageDown)
+        {
+            // One page of text, not a fixed ten lines: the screen decides how many fit.
+            const auto page = static_cast<size_t>(viewRows(terminal.height()));
+            lineStart += page;
+            if (lineStart >= contents.size())
+            {
+                lineStart = contents.empty() ? 0 : static_cast<size_t>(contents.size() - 1);
+            }
+        }
+        else if (key == tui::Key::Left)
+        {
+            if (fileIndex > 0)
+            {
+                --fileIndex;
+                lineStart = 0;
+            }
+        }
+        else if (key == tui::Key::Right)
+        {
+            if (fileIndex + 1 < names.size())
+            {
+                ++fileIndex;
+                lineStart = 0;
+            }
+        }
+    }
+    printf("\033[2J\033[H");
+    return 0;
+}
+
 void drawResults(tui::Frame& frame, const vector<stand::ResultInfo>& results, const size_t chosen,
                  const int width, const int height, const string& message)
 {
@@ -2615,7 +2831,7 @@ void drawResults(tui::Frame& frame, const vector<stand::ResultInfo>& results, co
     {
         tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
                        results.empty() ? "~↑/↓~ move   ~F9~ About   ~F10~ Back"
-                                       : "~↑/↓~ move   ~PgUp/PgDn~ scroll   ~F6~ Compare   ~F9~ About   ~F10~ Back");
+                                       : "~↑/↓~ move   ~PgUp/PgDn~ scroll   ~F3~ View   ~F6~ Compare   ~F9~ About   ~F10~ Back");
     }
 }
 
@@ -2693,6 +2909,9 @@ int showResults(const bool once)
     }
 
     size_t chosen {0};
+    // Kept across passes: a screen that returns immediately (the view, when a set has no tables)
+    // has no chance to draw its own message, so the next draw of this one carries it.
+    string notice;
     while (tui::Terminal::terminateFlag() == 0)
     {
         // Read the filed results again on every pass: a comparison returns here, and a run may have
@@ -2704,9 +2923,11 @@ int showResults(const bool once)
         }
         bool  quit = false;
         bool  compare = false;
+        bool  view = false;
         size_t other = 0;
         vector<const stand::ResultInfo*> choices;
-        string message;
+        string message = notice;
+        notice.clear();
         {
             // The comparison screen owns a terminal of its own; let this one go before entering it.
             tui::Terminal terminal;
@@ -2777,6 +2998,16 @@ int showResults(const bool once)
                     quit = true;
                     break;
                 }
+                if (key == tui::Key::F3)
+                {
+                    if (results.empty())
+                    {
+                        message = "No filed results to view";
+                        continue;
+                    }
+                    view = true;
+                    break;
+                }
                 if (key == tui::Key::F6)
                 {
                     if (results.empty())
@@ -2826,6 +3057,14 @@ int showResults(const bool once)
         if (compare)
         {
             showResultComparison(results[chosen], *choices[other]);
+        }
+        if (view)
+        {
+            if (showView(results[chosen]) != 0)
+            {
+                // The view closes at once when the set holds no tables, so the reason lands here.
+                notice = "No test tables in " + results[chosen].label();
+            }
         }
     }
     printf("\033[2J\033[H");
