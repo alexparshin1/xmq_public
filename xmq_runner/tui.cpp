@@ -356,9 +356,17 @@ KeyPress Terminal::readKey(const int timeoutMs)
     {
         press.key = Key::F6;
     }
+    else if (number == "18")
+    {
+        press.key = Key::F7;
+    }
     else if (number == "19")
     {
         press.key = Key::F8;
+    }
+    else if (number == "20")
+    {
+        press.key = Key::F9;
     }
     else if (number == "21")
     {

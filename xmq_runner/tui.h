@@ -36,7 +36,9 @@ enum class Key
     F4,
     F5,
     F6,
+    F7,
     F8,
+    F9,
     F10,
     Character, ///< A printable character; see KeyPress::text.
 };

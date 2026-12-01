@@ -8,6 +8,7 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -47,8 +48,22 @@ std::filesystem::path resultsDirectory();
 /// Scenario set files that exist next to stand_run.sh, sorted, for the form's chooser.
 std::vector<std::string> availableScenarioSets();
 
-/// Published result directories in results/Bench, newest first, for the comparison chooser.
-std::vector<std::string> availableResultVersions();
+/// One filed result set: the directory file_results.py wrote for a broker and a version.
+struct ResultInfo
+{
+    std::string broker;                       ///< Directory name under the environment, e.g. XMQ.
+    std::string version;                      ///< Directory name under the broker, e.g. 1.2.1.
+    std::string env;                          ///< Bench (home stand) or AWS.
+    std::filesystem::path path;               ///< Directory holding the test tables.
+    std::size_t tests {0};                    ///< How many test tables are filed there.
+    std::filesystem::file_time_type modified; ///< Newest change among those files.
+
+    std::string label() const;               ///< <broker>-<version>, as shown on the Results screen.
+};
+
+/// All filed result sets under results/{Bench,AWS}, one per <broker>-<version> per environment,
+/// grouped by environment and sorted by broker and then newest version first.
+std::vector<ResultInfo> availableResults();
 
 /// Newest XMQ version that has published bench results, as the form's starting value.
 std::string suggestedVersion();

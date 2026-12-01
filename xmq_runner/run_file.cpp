@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <optional>
 #include <sstream>
+#include <tuple>
+#include <utility>
 
 using namespace std;
 namespace fs = std::filesystem;
@@ -173,31 +177,188 @@ vector<string> availableScenarioSets()
     return sets;
 }
 
-vector<string> availableResultVersions()
+namespace {
+
+/// A result set is a directory of test tables at <env>/<broker>/<version>. The names come from the
+/// directories, not from a Server: line that an old record can have left stale; a table's own
+/// header is still the right source when a whole record is examined, but not for naming a folder.
+optional<ResultInfo> readResultSet(const fs::path& directory, const string& env, const string& broker,
+                                   const string& version)
 {
-    // Each broker has its own directory under results/Bench; offer "Broker/version" pairs.
-    vector<string> versions;
-    error_code     error;
-    const auto     root = resultsDirectory() / "Bench";
-    for (const auto& broker: fs::directory_iterator(root, error))
+    ResultInfo info;
+    info.env = env;
+    info.broker = broker;
+    info.version = version;
+    info.path = directory;
+    info.modified = fs::file_time_type::min();
+    error_code error;
+    for (fs::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
     {
-        error_code brokerError;
-        if (!broker.is_directory(brokerError))
+        const auto extension = it->path().extension();
+        if (extension != ".txt" && extension != ".console")
         {
             continue;
         }
-        for (filesystem::directory_iterator it(broker.path(), brokerError), end;
-             !brokerError && it != end; it.increment(brokerError))
+        error_code fileError;
+        if (!it->is_regular_file(fileError))
         {
-            error_code versionError;
-            if (it->is_directory(versionError))
+            continue;
+        }
+        // Only a .txt table is a test: comparison reads those and nothing else, so counting a
+        // .console capture as one would promise a comparison the screen cannot make.
+        if (extension == ".txt")
+        {
+            ++info.tests;
+        }
+        const auto modified = it->last_write_time(fileError);
+        if (!fileError && modified > info.modified)
+        {
+            info.modified = modified;
+        }
+    }
+    if (info.tests == 0)
+    {
+        return nullopt;
+    }
+    return info;
+}
+
+/// Version components for ordering. Any run of digits is a component and anything else separates
+/// them, so "2.14.3-tcp" reads as 2.14.3 and "1.2.1-optimisation-1" as 1.2.1.1 — a digit that
+/// follows a dash starts a new component instead of merging with the one before it. A component
+/// too long for a long long (a date-shaped directory name, say) saturates instead of throwing:
+/// this runs inside a sort comparator, where an exception would take the whole screen down.
+vector<long long> versionParts(const string& version)
+{
+    vector<long long> parts;
+    string            number;
+    const auto        flush = [&parts, &number]
+    {
+        if (!number.empty())
+        {
+            parts.push_back(strtoll(number.c_str(), nullptr, 10));
+            number.clear();
+        }
+    };
+    for (const char character: version)
+    {
+        if (character >= '0' && character <= '9')
+        {
+            number += character;
+        }
+        else
+        {
+            flush();
+        }
+    }
+    flush();
+    return parts;
+}
+
+} // namespace
+
+string ResultInfo::label() const
+{
+    // Same form as resultLabel(): broker and version, separated by a space, so a result is named
+    // the same way on the Results screen and on the comparison headings.
+    return broker + " " + version;
+}
+
+vector<ResultInfo> availableResults()
+{
+    vector<ResultInfo> found;
+    for (const char* envName: {"Bench", "AWS"})
+    {
+        const auto root = resultsDirectory() / envName;
+        // Each environment gets its own error_code, so a missing results/Bench cannot read as a
+        // failure of the scan of results/AWS.
+        error_code rootError;
+        if (!fs::is_directory(root, rootError))
+        {
+            continue;
+        }
+        error_code scanError;
+        for (fs::directory_iterator broker(root, scanError), end;
+             !scanError && broker != end; broker.increment(scanError))
+        {
+            error_code error;
+            if (!broker->is_directory(error))
             {
-                versions.push_back(broker.path().filename().string() + "/" + it->path().filename().string());
+                continue;
+            }
+            const auto brokerName = broker->path().filename().string();
+            // An archive directory kept under an environment is not a broker: a cluster series is
+            // named after a version, and its subdirectories are named after scenarios. Hence the
+            // rule below, and the matching one for versions: a broker starts with a letter, a
+            // version with a digit. A broker named "3rdparty" would not be listed.
+            if (brokerName.empty() || !isalpha(static_cast<unsigned char>(brokerName.front())))
+            {
+                continue;
+            }
+            for (fs::directory_iterator it(broker->path(), error), versionEnd;
+                 !error && it != versionEnd; it.increment(error))
+            {
+                error_code versionError;
+                if (!it->is_directory(versionError))
+                {
+                    continue;
+                }
+                const auto version = it->path().filename().string();
+                if (version.empty() || !isdigit(static_cast<unsigned char>(version.front())))
+                {
+                    continue;
+                }
+                if (auto result = readResultSet(it->path(), envName, brokerName, version))
+                {
+                    found.push_back(*result);
+                }
             }
         }
     }
-    sort(versions.begin(), versions.end(), greater<string>{});
-    return versions;
+
+    // One line per broker and version in an environment. A re-test replaces the directory, but if
+    // two somehow remain, the newest set of tables is the one this screen shows.
+    sort(found.begin(), found.end(), [](const ResultInfo& a, const ResultInfo& b)
+    {
+        return tie(a.env, a.broker, a.version) < tie(b.env, b.broker, b.version);
+    });
+    vector<ResultInfo> results;
+    for (auto& entry: found)
+    {
+        if (!results.empty() && results.back().env == entry.env && results.back().broker == entry.broker &&
+            results.back().version == entry.version)
+        {
+            if (entry.modified > results.back().modified ||
+                (entry.modified == results.back().modified && entry.tests > results.back().tests))
+            {
+                results.back() = std::move(entry);
+            }
+            continue;
+        }
+        results.push_back(std::move(entry));
+    }
+    const auto envOrder = [](const string& env) { return env == "Bench" ? 0 : 1; };
+    sort(results.begin(), results.end(), [&](const ResultInfo& a, const ResultInfo& b)
+    {
+        if (a.env != b.env)
+        {
+            return envOrder(a.env) < envOrder(b.env);
+        }
+        if (a.broker != b.broker)
+        {
+            return a.broker < b.broker;
+        }
+        const auto parts = versionParts(a.version);
+        const auto other = versionParts(b.version);
+        if (parts != other)
+        {
+            return parts > other;
+        }
+        // "2.14.3-tcp" and "2.14.3-tls" read the same by number; the name breaks the tie, so the
+        // order of the list does not change from run to run.
+        return a.version > b.version;
+    });
+    return results;
 }
 
 string suggestedVersion()

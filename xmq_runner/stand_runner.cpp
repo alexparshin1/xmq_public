@@ -15,6 +15,7 @@
  *   xmq_runner --edit [run-file]                      fill in a run and write it
  *   xmq_runner --view <run-dir>                       live, full screen
  *   xmq_runner --run <run-file>                        watch, start, stop and file
+ *   xmq_runner --results [--once]                      all filed results, one line per broker-version
  *   xmq_runner --view <run-dir> --once                one plain-text status, for a script or a log
  */
 #include <algorithm>
@@ -936,7 +937,8 @@ struct TestResult
     bool   valid {false};
     long   averageUs {0};   ///< Whole-run mean latency from the Average row.
     long   medianUs {0};    ///< xmq_scn's median of interval latencies.
-    long   p99Us {0};
+    optional<long> p95Us;
+    optional<long> p99Us;
     size_t samples {0};
     long   minUs {0};
     long   maxUs {0};
@@ -992,12 +994,18 @@ TestResult readTestResult(const filesystem::path& path)
                 result.medianUs = stol(key.substr(0, key.size() - 2));
             }
         }
-        else if (key == "p99")
+        else if (key == "p95" || key == "p99")
         {
-            fields >> key;
-            if (key.size() > 2)
+            string latency;
+            fields >> latency;
+            // xmq_scn writes microseconds and nothing else. A value in another unit is left unread
+            // rather than rescaled, so a table that changes unit shows a dash instead of a number
+            // that is wrong by a factor of a thousand.
+            if (latency.size() > 2 && latency.ends_with("us") &&
+                latency.find_first_not_of("0123456789") == latency.size() - 2)
             {
-                result.p99Us = stol(key.substr(0, key.size() - 2));
+                auto& percentile = key == "p95" ? result.p95Us : result.p99Us;
+                percentile = stol(latency.substr(0, latency.size() - 2));
             }
         }
         else if (inValues && key.find_first_of("0123456789") == 0 && key.size() > 2 &&
@@ -1059,17 +1067,18 @@ string resultLabel(const string& version)
     return screenText(label);
 }
 
-vector<ComparisonRow> compareVersions(string first, string second, string& problem)
+/// Compares two filed result directories, whatever environment and broker they belong to. The
+/// labels are only for the message and the table headings, never for finding the files.
+vector<ComparisonRow> compareDirectories(const filesystem::path& first, const filesystem::path& second,
+                                         const string& firstLabel, const string& secondLabel,
+                                         string& problem)
 {
     vector<ComparisonRow> rows;
-    first = resultPath(first);
-    second = resultPath(second);
-    const auto root = stand::resultsDirectory() / "Bench";
     set<string> firstTests, secondTests;
-    const auto collect = [&root](const string& version, set<string>& tests)
+    const auto collect = [](const filesystem::path& directory, set<string>& tests)
     {
         error_code error;
-        for (filesystem::directory_iterator it(root / version, error), end; !error && it != end; it.increment(error))
+        for (filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error))
         {
             if (it->path().extension() == ".txt" && it->is_regular_file(error))
             {
@@ -1079,23 +1088,67 @@ vector<ComparisonRow> compareVersions(string first, string second, string& probl
     };
     collect(first, firstTests);
     collect(second, secondTests);
-    vector<string> common;
-    set_intersection(firstTests.begin(), firstTests.end(), secondTests.begin(), secondTests.end(),
-                     back_inserter(common));
-    for (const auto& name: common)
+    // Every test from either set gets a row. A campaign before a scenario was added (or after one
+    // was renamed) must still be visible, with a dash where there is no measurement to compare;
+    // dropping the row hides the difference between the two sets entirely.
+    vector<string> names;
+    set_union(firstTests.begin(), firstTests.end(), secondTests.begin(), secondTests.end(),
+              back_inserter(names));
+    for (const auto& name: names)
     {
-        auto row = ComparisonRow {name, readTestResult(root / first / (name + ".txt")),
-                                  readTestResult(root / second / (name + ".txt"))};
-        if (row.first.valid && row.second.valid)
+        auto row = ComparisonRow {name, readTestResult(first / (name + ".txt")),
+                                  readTestResult(second / (name + ".txt"))};
+        if (row.first.valid || row.second.valid)
         {
             rows.push_back(std::move(row));
         }
     }
     if (rows.empty())
     {
-        problem = "No completed tests in both " + resultLabel(first) + " and " + resultLabel(second);
+        problem = "No completed tests in either " + firstLabel + " or " + secondLabel;
     }
     return rows;
+}
+
+/// One side of --compare: "<env>:<broker>/<version>". The environment is Bench unless named, so
+/// "XMQ/1.2.1" and a bare "1.2.1" read exactly as they did before.
+bool comparisonSide(const string& text, string& env, string& path)
+{
+    const auto colon = text.find(':');
+    if (colon == string::npos)
+    {
+        env = "Bench";
+        path = text;
+    }
+    else
+    {
+        env = text.substr(0, colon);
+        path = text.substr(colon + 1);
+        if (env != "Bench" && env != "AWS")
+        {
+            return false;
+        }
+    }
+    path = resultPath(path);
+    return true;
+}
+
+vector<ComparisonRow> compareVersions(const string& first, const string& second, string& firstLabel,
+                                      string& secondLabel, string& problem)
+{
+    string firstEnv, secondEnv, firstPath, secondPath;
+    if (!comparisonSide(first, firstEnv, firstPath) || !comparisonSide(second, secondEnv, secondPath))
+    {
+        problem = "a comparison side is <env>:<broker>/<version>, with env Bench or AWS";
+        return {};
+    }
+    // The label names the environment too: home-stand and AWS numbers are different instruments,
+    // and the heading is where a reader learns which one a column came from.
+    firstLabel = firstEnv + " " + resultLabel(firstPath);
+    secondLabel = secondEnv + " " + resultLabel(secondPath);
+    const auto root = stand::resultsDirectory();
+    return compareDirectories(root / firstEnv / firstPath, root / secondEnv / secondPath, firstLabel,
+                              secondLabel, problem);
 }
 
 string percentDifference(long first, long second)
@@ -1109,14 +1162,27 @@ string percentDifference(long first, long second)
     return text.str();
 }
 
-void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const string& first,
-                    const string& second, size_t chosen, int width, int height)
+/// A missing side of a comparison is a dash, never a zero: no measurement is not a measurement of 0.
+string resultCell(const TestResult& result)
+{
+    return result.valid ? to_string(result.averageUs) + "us" : "-";
+}
+
+string differenceCell(const ComparisonRow& row, optional<long> first, optional<long> second)
+{
+    if (!row.first.valid || !row.second.valid || !first || !second)
+    {
+        return "-";
+    }
+    return percentDifference(*first, *second);
+}
+
+void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const string& firstLabel,
+                    const string& secondLabel, size_t chosen, int width, int height)
 {
     frame.resize(width, height);
     frame.clear(theme::desktop);
     frame.put(1, 1, theme::status, string(static_cast<size_t>(width), ' '));
-    const auto firstLabel = resultLabel(first);
-    const auto secondLabel = resultLabel(second);
     frame.put(1, 2, theme::statusKey, "compare " + firstLabel + " -> " + secondLabel);
     if (width < 8 || height < 8)
     {
@@ -1142,8 +1208,8 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
 
     const auto widths = [&]()
     {
-        array<int, 6> result {4, 7, 7, 7, 7, 7};
-        int spare = max(0, width - 47); // Three frame/margin cells and five column gaps.
+        array<int, 7> result {4, 7, 7, 7, 7, 7, 7};
+        int spare = max(0, width - 55); // Three frame/margin cells and six column gaps.
         const array desired {tui::columnsOf(firstLabel), tui::columnsOf(secondLabel)};
         while (spare && (result[1] < desired[0] || result[2] < desired[1]))
         {
@@ -1159,16 +1225,18 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
         result[0] += min(spare, 60);
         return result;
     }();
-    const auto drawColumns = [&](const int row, const array<string, 6>& cells, const char* color)
+    // The row is one surface, as in the run watcher's table: columns are separated by a space in
+    // the row's own colour, not by a gap of desktop blue showing through between cells.
+    const auto drawColumns = [&](const int row, const array<string, 7>& cells, const char* color)
     {
-        int column = 3;
-        for (int i = 0; i < 6 && column < width; ++i)
+        string text = " " + padded(cells[0], widths[0]);
+        for (size_t i = 1; i < cells.size(); ++i)
         {
-            frame.put(row, column, color, padded(cells[i], min(widths[i], width - column)));
-            column += widths[i] + 1;
+            text += " " + padded(cells[i], widths[i]);
         }
+        frame.put(row, 2, color, padded(text, width - 2));
     };
-    drawColumns(4, {"Test", firstLabel, secondLabel, "D avg", "D med", "D p99"}, theme::header);
+    drawColumns(4, {"Test", firstLabel, secondLabel, "D avg", "D med", "D p95", "D p99"}, theme::header);
     const auto room = static_cast<size_t>(max(0, bottom - 7));
     const auto rowsPerPage = room == 0 ? size_t {1} : room;
     const auto firstRow = min(chosen / rowsPerPage * rowsPerPage,
@@ -1178,17 +1246,18 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
         const auto& row = rows[firstRow + i];
         const auto color = firstRow + i == chosen ? theme::selected : theme::fileList;
         drawColumns(5 + static_cast<int>(i),
-                    {row.name, to_string(row.first.averageUs) + "us", to_string(row.second.averageUs) + "us",
-                     percentDifference(row.first.averageUs, row.second.averageUs),
-                     percentDifference(row.first.medianUs, row.second.medianUs),
-                     percentDifference(row.first.p99Us, row.second.p99Us)}, color);
+                    {row.name, resultCell(row.first), resultCell(row.second),
+                     differenceCell(row, row.first.averageUs, row.second.averageUs),
+                     differenceCell(row, row.first.medianUs, row.second.medianUs),
+                     differenceCell(row, row.first.p95Us, row.second.p95Us),
+                     differenceCell(row, row.first.p99Us, row.second.p99Us)}, color);
     }
     if (rows.empty())
     {
         frame.put(6, 3, theme::warningDesktop, clipTo("No comparable tests", inner - 4));
     }
     frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
-    tui::putMarked(frame, height, 2, theme::status, theme::statusKey, "~↑/↓~ move   ~F10~ Back");
+    tui::putMarked(frame, height, 2, theme::status, theme::statusKey, "~↑/↓~ move   ~F9~ About   ~F10~ Back");
     frame.flush();
 }
 
@@ -1232,6 +1301,63 @@ void drawAlert(tui::Frame& frame, const int width, const int height, const strin
         dialog.line(static_cast<int>(i), lines[i]);
     }
     dialog.drawButtons(yesSelected ? 0 : 1);
+}
+
+/// The About box: the runner's name and copyright, shown on every screen from F9.
+void showAbout(tui::Frame& frame, tui::Terminal& terminal)
+{
+    static const string text = "XMQ performance test runner. Copyright 2026 Alexey Parshin.";
+    const auto          width = terminal.width();
+    const auto          height = terminal.height();
+    // On a narrow terminal the sentence is wrapped rather than cut by the frame edge; the box is
+    // then sized to the longest wrapped line.
+    const auto columns = static_cast<size_t>(max(24, min(width - 12, 62)));
+    vector<string> lines;
+    string         line;
+    for (size_t at = 0; at < text.size();)
+    {
+        const auto space = text.find(' ', at);
+        const auto word = text.substr(at, space == string::npos ? string::npos : space - at);
+        if (!line.empty() && line.size() + 1 + word.size() > columns)
+        {
+            lines.push_back(line);
+            line.clear();
+        }
+        line += line.empty() ? word : " " + word;
+        at = space == string::npos ? text.size() : space + 1;
+    }
+    if (!line.empty())
+    {
+        lines.push_back(line);
+    }
+    size_t widest = 0;
+    for (const auto& wrapped: lines)
+    {
+        widest = max(widest, static_cast<size_t>(tui::columnsOf(wrapped)));
+    }
+    const auto boxWidth = min(static_cast<int>(widest) + 6, width - 3);
+    const auto boxHeight = static_cast<int>(lines.size()) + 6;
+    tui::Dialog dialog(frame, width, height, boxWidth, boxHeight, " About ", {"Close"});
+    for (size_t i = 0; i < lines.size(); ++i)
+    {
+        dialog.line(static_cast<int>(i), lines[i]);
+    }
+    dialog.drawButtons(0);
+    frame.flush();
+    // Any key closes it, and the caller's next draw replaces the box. A resize closes it too: the
+    // caller then redraws its own screen at the new size and the box, if wanted, is opened again.
+    while (tui::Terminal::terminateFlag() == 0)
+    {
+        const auto press = terminal.readKey(200);
+        if (terminal.takeResized())
+        {
+            return;
+        }
+        if (press.key != tui::Key::None)
+        {
+            return;
+        }
+    }
 }
 
 /// The client, broker and run lines, as the screen shows them. Separate from the drawing so that
@@ -1329,6 +1455,9 @@ void drawKeysLine(tui::Frame& frame, const int row, const stand::RunControl* con
     frame.put(row, column, theme::status, "   ");
     column += 3;
     action("F8", "Stop Test", control != nullptr && control->canStop());
+    frame.put(row, column, theme::status, "   ");
+    column += 3;
+    action("F9", "About", true);
     frame.put(row, column, theme::status, "   ");
     column += 3;
     action("F10", "Quit", true);
@@ -1757,7 +1886,7 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
 
     if (asking)
     {
-        put(height, 2, theme::status, "←/→ Select   Enter Choose   Esc No");
+        put(height, 2, theme::status, "←/→ Select   Enter Choose   Esc No   F9 About");
         drawAlert(frameStorage, width, height, promptFor(pending, *control), pending.yesSelected);
     }
     else
@@ -1775,6 +1904,7 @@ int monitorRun(filesystem::path dir, const string& runFile, bool once, bool runN
                const string* brokerVersion = nullptr);
 int browseRuns();
 int showComparison(const string& first, const string& second);
+int showResults(bool once);
 
 } // namespace
 
@@ -1792,6 +1922,7 @@ int main(int argc, char** argv)
     bool              runNow = false;
     bool              compare = false;
     string            compareFirst, compareSecond;
+    bool              results = false;
     bool              edit = false;
     string            editTarget;
     for (int i = 1; i < argc; ++i)
@@ -1835,6 +1966,10 @@ int main(int argc, char** argv)
             compareFirst = argv[++i];
             compareSecond = argv[++i];
         }
+        else if (arg == "--results")
+        {
+            results = true;
+        }
         else if (arg == "--once")
         {
             once = true;
@@ -1846,12 +1981,14 @@ int main(int argc, char** argv)
                    "  xmq_runner --edit [run-file]                        fill in a run and write it\n"
                    "  xmq_runner --run <run-file> [--once]               watch, start, stop and file\n"
                    "  xmq_runner --run-now <run-file> [--once]           start immediately, then watch\n"
-                   "  xmq_runner --compare <broker1/version1> <broker2/version2>  compare filed results\n"
+                   "  xmq_runner --compare [ENV:]<broker>/<version> [ENV:]<broker>/<version>\n"
+                   "                                                     compare two filed result sets\n"
                    "  xmq_runner --view <run-dir> [--once]               watch only\n"
+                   "  xmq_runner --results [--once]                      browse all filed results\n"
                    "\n"
                    "  No arguments:          Up/Down selects a file; F3 creates, F4 edits, F5 asks for\n"
-                   "                         the broker and version, then runs; F6 compares, F8 deletes,\n"
-                   "                         F10 exits.\n"
+                   "                         the broker and version, then runs; F7 opens Results,\n"
+                   "                         F8 deletes, F10 exits.\n"
                    "  --edit [run-file]      A form over the settings a bench run needs. F2 writes the\n"
                    "                         file; it is a shell script that execs stand_run.sh, so it\n"
                    "                         runs as it stands and can be edited by hand afterwards.\n"
@@ -1864,8 +2001,12 @@ int main(int argc, char** argv)
                    "                         Keys: s start, x stop, f file the result, q quit; each\n"
                    "                         action asks for a y first.\n"
                    "  --run-now <run-file>   Same, but starts the run on opening; no second F5.\n"
-                   "  --compare B1/V1 B2/V2  Compare completed tests in results/Bench (bare V means XMQ/V).\n"
-                    "  --once                 Print one plain-text status and exit, for a script or a log.\n"
+                   "  --compare B1/V1 B2/V2  Compare completed tests in results/Bench; a side may name its\n"
+                   "                         environment (AWS:XMQ/1.0.0) and a bare V means XMQ/V.\n"
+                   "  --results              One line per filed <broker> <version>, Bench first then AWS;\n"
+                   "                         F6 on a row compares it with another result of that same\n"
+                   "                         environment.\n"
+                   "  --once                 Print one plain-text status and exit, for a script or a log.\n"
                    );
             return 0;
         }
@@ -1885,9 +2026,11 @@ int main(int argc, char** argv)
         }
     }
 
-    if ((edit && (view || !runFile.empty() || once || runNow)) || (!dir.empty() && !runFile.empty()))
+    if ((edit && (view || !runFile.empty() || once || runNow)) || (!dir.empty() && !runFile.empty()) ||
+        (results && (edit || view || compare || !dir.empty() || !runFile.empty())))
     {
-        fprintf(stderr, "xmq_runner: choose one of --edit, --run[-now] <run-file>, or --view <run-dir>\n");
+        fprintf(stderr,
+                "xmq_runner: choose one of --results, --compare, --edit, --run[-now] <run-file>, or --view <run-dir>\n");
         return 2;
     }
 
@@ -1920,6 +2063,11 @@ int main(int argc, char** argv)
     if (compare)
     {
         return showComparison(compareFirst, compareSecond);
+    }
+
+    if (results)
+    {
+        return showResults(once);
     }
 
     if (dir.empty() && runFile.empty())
@@ -2105,6 +2253,11 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
             }
             if (terminal.takeResized() || press.key == tui::Key::None)
             {
+                continue;
+            }
+            if (press.key == tui::Key::F9)
+            {
+                showAbout(frame, terminal);
                 continue;
             }
             if (pending.kind != Pending::Kind::None)
@@ -2317,17 +2470,22 @@ string modifiedDate(const filesystem::file_time_type modified)
     return date;
 }
 
-int showComparison(const string& first, const string& second)
+int showComparisonTable(const vector<ComparisonRow>& rows, const string& firstLabel,
+                        const string& secondLabel, const string& problem)
 {
-    string problem;
-    const auto rows = compareVersions(first, second, problem);
     if (!tui::Terminal::available())
     {
-        printf("Comparison: %s -> %s\n", resultLabel(first).c_str(), resultLabel(second).c_str());
+        printf("Comparison: %s -> %s\n", firstLabel.c_str(), secondLabel.c_str());
         for (const auto& row: rows)
         {
-            printf("  %s  %ldus  %ldus  %s\n", row.name.c_str(), row.first.averageUs,
-                   row.second.averageUs, percentDifference(row.first.averageUs, row.second.averageUs).c_str());
+            // The same four differences the screen shows, so a log read later says what the row
+            // said on the day.
+            printf("  %-36s %8s %8s   D avg %6s   D med %6s   D p95 %6s   D p99 %6s\n", row.name.c_str(),
+                   resultCell(row.first).c_str(), resultCell(row.second).c_str(),
+                   differenceCell(row, row.first.averageUs, row.second.averageUs).c_str(),
+                   differenceCell(row, row.first.medianUs, row.second.medianUs).c_str(),
+                   differenceCell(row, row.first.p95Us, row.second.p95Us).c_str(),
+                   differenceCell(row, row.first.p99Us, row.second.p99Us).c_str());
         }
         if (!problem.empty())
         {
@@ -2341,11 +2499,20 @@ int showComparison(const string& first, const string& second)
     size_t chosen = 0;
     while (tui::Terminal::terminateFlag() == 0)
     {
-        drawComparison(frame, rows, first, second, chosen, terminal.width(), terminal.height());
+        drawComparison(frame, rows, firstLabel, secondLabel, chosen, terminal.width(), terminal.height());
         const auto key = terminal.readKey(200).key;
+        if (key == tui::Key::F9)
+        {
+            showAbout(frame, terminal);
+            continue;
+        }
         if (key == tui::Key::F10 || key == tui::Key::Escape)
         {
             break;
+        }
+        if (terminal.takeResized())
+        {
+            continue;
         }
         if (key == tui::Key::Up && chosen > 0)
         {
@@ -2354,6 +2521,311 @@ int showComparison(const string& first, const string& second)
         else if (key == tui::Key::Down && chosen + 1 < rows.size())
         {
             ++chosen;
+        }
+    }
+    printf("\033[2J\033[H");
+    return 0;
+}
+
+int showComparison(const string& first, const string& second)
+{
+    string     problem, firstLabel, secondLabel;
+    const auto rows = compareVersions(first, second, firstLabel, secondLabel, problem);
+    if (firstLabel.empty() || secondLabel.empty())
+    {
+        fprintf(stderr, "xmq_runner: %s\n", problem.c_str());
+        return 2;
+    }
+    return showComparisonTable(rows, firstLabel, secondLabel, problem);
+}
+
+int showResultComparison(const stand::ResultInfo& first, const stand::ResultInfo& second)
+{
+    // An AWS set and a home-stand set are different instruments; the chooser only offers results
+    // from the same environment, and the headings say which one each side came from.
+    string problem;
+    const auto rows = compareDirectories(first.path, second.path, first.label(), second.label(), problem);
+    return showComparisonTable(rows, first.env + " " + first.label(), second.env + " " + second.label(), problem);
+}
+
+void drawResults(tui::Frame& frame, const vector<stand::ResultInfo>& results, const size_t chosen,
+                 const int width, const int height, const string& message)
+{
+    frame.resize(width, height);
+    frame.clear(theme::desktop);
+    frame.put(1, 1, theme::status, string(static_cast<size_t>(width), ' '));
+    frame.put(1, 2, theme::statusKey, "xmq_runner  Results");
+    if (width < 8 || height < 8)
+    {
+        frame.flush();
+        return;
+    }
+    const auto bottom = height - 1;
+    string border;
+    for (int i = 0; i < width - 2; ++i)
+    {
+        border += "═";
+    }
+    frame.put(2, 1, theme::frame, "╔" + border + "╗");
+    for (int row = 3; row < bottom; ++row)
+    {
+        frame.put(row, 1, theme::frame, "║");
+        frame.put(row, width, theme::frame, "║");
+    }
+    frame.put(bottom, 1, theme::frame, "╚" + border + "╝");
+    frame.put(2, 3, theme::frameActive, clipTo(" Results ", width - 3));
+
+    const auto nameWidth = max(8, width - 3 - (6 + 1 + 6 + 1 + 17 + 1));
+    const array<int, 4> widths {nameWidth, 6, 6, 17};
+    // A row is one surface, as in the run watcher's table: the space between columns has the row's
+    // own colour, rather than a strip of the blue desktop left between separately drawn cells.
+    const auto drawRow = [&](const int row, const array<string, 4>& cells, const char* color)
+    {
+        string text = " " + padded(cells[0], widths[0]);
+        for (size_t i = 1; i < 4; ++i)
+        {
+            text += " " + padded(cells[i], widths[i]);
+        }
+        frame.put(row, 2, color, padded(text, width - 2));
+    };
+    drawRow(4, {"Result", "Env", "Tests", "Modified"}, theme::header);
+    const auto room = static_cast<size_t>(max(0, height - 6));
+    const auto rowsPerPage = room == 0 ? size_t {1} : room;
+    const auto firstRow = min(chosen / rowsPerPage * rowsPerPage,
+                              results.size() > room ? results.size() - room : size_t {0});
+    for (size_t i = 0; i < room && firstRow + i < results.size(); ++i)
+    {
+        const auto& result = results[firstRow + i];
+        drawRow(5 + static_cast<int>(i),
+                {screenText(result.label()), result.env, to_string(result.tests), modifiedDate(result.modified)},
+                firstRow + i == chosen ? theme::fileListSelected : theme::fileList);
+    }
+    if (results.empty())
+    {
+        frame.put(6, 3, theme::warningDesktop, clipTo("No filed results", width - 4));
+    }
+    frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
+    if (!message.empty())
+    {
+        // A notice takes the status row whole: drawn on top of the key hints it hid them, and the
+        // hints are how this screen is used.
+        frame.put(height, 2, theme::warning, clipTo(message, width - 3));
+    }
+    else
+    {
+        tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
+                       results.empty() ? "~↑/↓~ move   ~F9~ About   ~F10~ Back"
+                                       : "~↑/↓~ move   ~PgUp/PgDn~ scroll   ~F6~ Compare   ~F9~ About   ~F10~ Back");
+    }
+}
+
+/// The second half of F6: pick which result to compare the chosen row against. The same dialog the
+/// run-file screen uses, with the base row fixed and the list restricted to its environment.
+void drawResultChooser(tui::Frame& frame, const vector<const stand::ResultInfo*>& choices,
+                       const size_t choice, const bool buttons, const stand::ResultInfo& base,
+                       const string& message, const int width, const int height)
+{
+    int desiredWidth = max(64, 16 + tui::columnsOf(base.label()));
+    for (const auto* result: choices)
+    {
+        desiredWidth = max(desiredWidth, 6 + tui::columnsOf(result->label()));
+    }
+    const auto boxWidth = min(desiredWidth, width - 3);
+    const auto shown = min<size_t>(3, choices.size());
+    tui::Dialog dialog(frame, width, height, boxWidth, min(height - 2, 10 + static_cast<int>(shown)),
+                       " Compare to result ", {"Ok", "Cancel"});
+    dialog.line(0, "Compare from: " + base.label());
+    dialog.line(1, base.env + " results only");
+    const auto rows = static_cast<size_t>(max(0, dialog.height() - 9));
+    const auto rowsPerPage = max(size_t {1}, rows);
+    const auto maxFirst = choices.size() > rows ? choices.size() - rows : 0;
+    const auto firstRow = min(choice / rowsPerPage * rowsPerPage, maxFirst);
+    const bool scrollable = rows > 0 && maxFirst > 0;
+    const auto listWidth = dialog.width() - 2 - static_cast<int>(scrollable);
+    for (size_t i = 0; i < rows && firstRow + i < choices.size(); ++i)
+    {
+        const auto color = !buttons && firstRow + i == choice ? theme::selected : theme::fileList;
+        frame.put(dialog.top() + 4 + static_cast<int>(i), dialog.left() + 1, color,
+                  padded(choices[firstRow + i]->label(), listWidth));
+    }
+    if (scrollable)
+    {
+        const auto thumbSize = max(size_t {1}, rows * rows / choices.size());
+        const auto thumbStart = firstRow * (rows - thumbSize) / maxFirst;
+        const auto column = dialog.left() + dialog.width() - 2;
+        for (size_t i = 0; i < rows; ++i)
+        {
+            const bool inThumb = i >= thumbStart && i < thumbStart + thumbSize;
+            frame.put(dialog.top() + 4 + static_cast<int>(i), column, theme::scroll, inThumb ? "█" : "░");
+        }
+    }
+    dialog.drawButtons(buttons ? 1 : 0);
+    if (!message.empty())
+    {
+        dialog.line(dialog.height() - 7, message, theme::warning);
+    }
+}
+
+int showResults(const bool once)
+{
+    if (once || !tui::Terminal::available())
+    {
+        const auto results = stand::availableResults();
+        // The name column is as wide as the longest name, so a broker called Longbroker-2.14.3-tls
+        // cannot push the numbers out of line for the rows under it.
+        size_t labelWidth = 6; // "Result"
+        for (const auto& result: results)
+        {
+            labelWidth = max(labelWidth, result.label().size());
+        }
+        const auto name = static_cast<int>(labelWidth);
+        printf("%-*s %-6s %6s  %s\n", name, "Result", "Env", "Tests", "Modified");
+        for (const auto& result: results)
+        {
+            printf("%-*s %-6s %6zu  %s\n", name, result.label().c_str(), result.env.c_str(), result.tests,
+                   modifiedDate(result.modified).c_str());
+        }
+        if (results.empty())
+        {
+            printf("No filed results under %s\n", stand::resultsDirectory().string().c_str());
+        }
+        return 0;
+    }
+
+    size_t chosen {0};
+    while (tui::Terminal::terminateFlag() == 0)
+    {
+        // Read the filed results again on every pass: a comparison returns here, and a run may have
+        // filed a new result while the screen was open.
+        const auto results = stand::availableResults();
+        if (chosen >= results.size())
+        {
+            chosen = results.empty() ? 0 : results.size() - 1;
+        }
+        bool  quit = false;
+        bool  compare = false;
+        size_t other = 0;
+        vector<const stand::ResultInfo*> choices;
+        string message;
+        {
+            // The comparison screen owns a terminal of its own; let this one go before entering it.
+            tui::Terminal terminal;
+            tui::Frame    frame;
+            bool          choosing = false;
+            size_t        choice = 0;
+            bool          buttons = false;
+            while (tui::Terminal::terminateFlag() == 0)
+            {
+                drawResults(frame, results, chosen, terminal.width(), terminal.height(), message);
+                if (choosing && !choices.empty())
+                {
+                    drawResultChooser(frame, choices, choice, buttons, results[chosen], message,
+                                      terminal.width(), terminal.height());
+                }
+                frame.flush();
+                const auto press = terminal.readKey(200);
+                if (tui::Terminal::terminateFlag() != 0)
+                {
+                    break;
+                }
+                if (terminal.takeResized())
+                {
+                    continue;
+                }
+                const auto key = press.key;
+                if (key == tui::Key::F9)
+                {
+                    showAbout(frame, terminal);
+                    continue;
+                }
+                if (choosing)
+                {
+                    if (key == tui::Key::Escape || key == tui::Key::F10)
+                    {
+                        choosing = false;
+                        message.clear();
+                    }
+                    else if (key == tui::Key::Up && !buttons && choice > 0)
+                    {
+                        --choice;
+                    }
+                    else if (key == tui::Key::Down && !buttons && choice + 1 < choices.size())
+                    {
+                        ++choice;
+                    }
+                    else if (key == tui::Key::Tab || key == tui::Key::Left || key == tui::Key::Right)
+                    {
+                        buttons = !buttons;
+                    }
+                    else if (key == tui::Key::Enter)
+                    {
+                        if (buttons)
+                        {
+                            choosing = false;
+                        }
+                        else
+                        {
+                            compare = true;
+                            other = choice;
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                if (key == tui::Key::F10 || key == tui::Key::Escape)
+                {
+                    quit = true;
+                    break;
+                }
+                if (key == tui::Key::F6)
+                {
+                    if (results.empty())
+                    {
+                        message = "No filed results to compare";
+                        continue;
+                    }
+                    // Home-stand and AWS numbers are different instruments: never compare across them.
+                    choices.clear();
+                    for (const auto& result: results)
+                    {
+                        if (result.env == results[chosen].env && result.path != results[chosen].path)
+                        {
+                            choices.push_back(&result);
+                        }
+                    }
+                    if (choices.empty())
+                    {
+                        message = "No other " + results[chosen].env + " results to compare with " +
+                                  results[chosen].label();
+                        continue;
+                    }
+                    choosing = true;
+                    choice = 0;
+                    buttons = false;
+                    message.clear();
+                    continue;
+                }
+                const auto room = static_cast<size_t>(max(0, terminal.height() - 6));
+                message.clear();
+                switch (key)
+                {
+                    case tui::Key::Up: if (chosen > 0) --chosen; break;
+                    case tui::Key::Down: if (chosen + 1 < results.size()) ++chosen; break;
+                    case tui::Key::PageUp: chosen -= min(chosen, room); break;
+                    case tui::Key::PageDown: if (!results.empty()) chosen = min(chosen + room, results.size() - 1); break;
+                    case tui::Key::Home: chosen = 0; break;
+                    case tui::Key::End: if (!results.empty()) chosen = results.size() - 1; break;
+                    default: break;
+                }
+            }
+        }
+        if (tui::Terminal::terminateFlag() != 0 || quit)
+        {
+            break;
+        }
+        if (compare)
+        {
+            showResultComparison(results[chosen], *choices[other]);
         }
     }
     printf("\033[2J\033[H");
@@ -2399,10 +2871,6 @@ int browseRuns()
         bool yesSelected = false;
         string newName;
         filesystem::path newPath;
-        vector<string> compareList;
-        size_t compareChoice = 0;
-        bool compareButtons = false;
-        string compareFirst;
         string brokerName;
         string brokerVersion;
         int    brokerFocus {0}; // 0 name, 1 version, 2 buttons.
@@ -2485,8 +2953,9 @@ int browseRuns()
                 tui::putMarked(frame, height, 11,
                                entries.empty() ? theme::statusDim : theme::status,
                                entries.empty() ? theme::statusDim : theme::statusKey,
-                               "~F4~ Edit   ~F5~ Run   ~F6~ Compare   ~F8~ Delete");
-                tui::putMarked(frame, height, 54, theme::status, theme::statusKey, "~F10~ Quit");
+                               "~F4~ Edit   ~F5~ Run   ~F7~ Results   ~F8~ Delete");
+                tui::putMarked(frame, height, 55, theme::status, theme::statusKey, "~F9~ About");
+                tui::putMarked(frame, height, 66, theme::status, theme::statusKey, "~F10~ Quit");
                 if (prompt == tui::Key::F3)
                 {
                     const bool framed = width >= 30 && height >= 9;
@@ -2544,51 +3013,6 @@ int browseRuns()
                     }
                     dialog.drawButtons(brokerCancel ? 1 : 0);
                 }
-                else if (prompt == tui::Key::F6)
-                {
-                    int desiredWidth = max(64, 16 + tui::columnsOf(resultLabel(compareFirst)));
-                    for (const auto& version: compareList)
-                    {
-                        desiredWidth = max(desiredWidth, 6 + tui::columnsOf(resultLabel(version)));
-                    }
-                    const auto boxWidth = min(desiredWidth, width - 3);
-                    const auto shownVersions = min<size_t>(2, compareList.size());
-                    tui::Dialog dialog(frame, width, height, boxWidth,
-                                       min(height - 2, 10 + static_cast<int>(shownVersions)),
-                                       " Compare to version ", {"Ok", "Cancel"});
-                    dialog.line(0, "Compare to version:");
-                    dialog.line(1, "Run file: " + resultLabel(compareFirst));
-                    const auto rows = static_cast<size_t>(max(0, dialog.height() - 9));
-                    const auto rowsPerPage = max(size_t{1}, rows);
-                    const auto maxFirst = compareList.size() > rows ? compareList.size() - rows : 0;
-                    const auto firstRow = min(compareChoice / rowsPerPage * rowsPerPage, maxFirst);
-                    const bool scrollable = rows > 0 && maxFirst > 0;
-                    const auto listWidth = dialog.width() - 2 - static_cast<int>(scrollable);
-                    for (size_t i = 0; i < rows && firstRow + i < compareList.size(); ++i)
-                    {
-                        const auto color = !compareButtons && firstRow + i == compareChoice
-                                               ? theme::selected : theme::fileList;
-                        frame.put(dialog.top() + 4 + static_cast<int>(i), dialog.left() + 1, color,
-                                  padded(resultLabel(compareList[firstRow + i]), listWidth));
-                    }
-                    if (scrollable)
-                    {
-                        const auto thumbSize = max(size_t{1}, rows * rows / compareList.size());
-                        const auto thumbStart = firstRow * (rows - thumbSize) / maxFirst;
-                        const auto column = dialog.left() + dialog.width() - 2;
-                        for (size_t i = 0; i < rows; ++i)
-                        {
-                            const bool inThumb = i >= thumbStart && i < thumbStart + thumbSize;
-                            frame.put(dialog.top() + 4 + static_cast<int>(i), column,
-                                      theme::scroll, inThumb ? "█" : "░");
-                        }
-                    }
-                    dialog.drawButtons(compareButtons ? 1 : 0);
-                    if (!message.empty())
-                    {
-                        dialog.line(dialog.height() - 7, message, theme::warning);
-                    }
-                }
                 else if (prompt == tui::Key::F8)
                 {
                     drawAlert(frame, width, height,
@@ -2601,6 +3025,11 @@ int browseRuns()
                 if (tui::Terminal::terminateFlag() != 0)
                 {
                     break;
+                }
+                if (key == tui::Key::F9)
+                {
+                    showAbout(frame, terminal);
+                    continue;
                 }
                 if (prompt != tui::Key::None && (key == tui::Key::Escape || key == tui::Key::F10))
                 {
@@ -2676,28 +3105,6 @@ int browseRuns()
                     }
                     continue;
                 }
-                if (prompt == tui::Key::F6)
-                {
-                    if (key == tui::Key::Up && !compareButtons && compareChoice > 0)
-                    {
-                        --compareChoice;
-                    }
-                    else if (key == tui::Key::Down && !compareButtons && compareChoice + 1 < compareList.size())
-                    {
-                        ++compareChoice;
-                    }
-                    else if (key == tui::Key::Tab || key == tui::Key::Left || key == tui::Key::Right)
-                    {
-                        compareButtons = !compareButtons;
-                        yesSelected = !compareButtons;
-                    }
-                    else if (key == tui::Key::Enter)
-                    {
-                        action = tui::Key::F6;
-                        break;
-                    }
-                    continue;
-                }
                 if (prompt != tui::Key::None &&
                     (key == tui::Key::Left || key == tui::Key::Right || key == tui::Key::Tab))
                 {
@@ -2766,39 +3173,16 @@ int browseRuns()
                 {
                     return 0;
                 }
+                if (key == tui::Key::F7)
+                {
+                    action = key;
+                    break;
+                }
                 if (key == tui::Key::F3)
                 {
                     prompt = key;
                     yesSelected = true;
                     newName.clear();
-                    message.clear();
-                    continue;
-                }
-                if (key == tui::Key::F6)
-                {
-                    stand::RunSpec spec;
-                    if (!stand::fromScript(entries[index].path, spec) || spec.version.empty())
-                    {
-                        message = "Selected run file has no version to compare";
-                        continue;
-                    }
-                    compareFirst = (spec.broker.empty() ? "XMQ" : spec.broker) + "/" + spec.version;
-                    compareList.clear();
-                    for (const auto& version: stand::availableResultVersions())
-                    {
-                        if (version != compareFirst)
-                        {
-                            compareList.push_back(version);
-                        }
-                    }
-                    if (compareList.empty())
-                    {
-                        message = "No other result versions to compare with " + resultLabel(compareFirst);
-                        continue;
-                    }
-                    prompt = key;
-                    compareChoice = 0;
-                    compareButtons = false;
                     message.clear();
                     continue;
                 }
@@ -2831,7 +3215,6 @@ int browseRuns()
                         message.clear();
                         break;
                     }
-                    case tui::Key::F6: break;
                     case tui::Key::F8: prompt = key; yesSelected = false; break;
                     default: break;
                 }
@@ -2850,9 +3233,9 @@ int browseRuns()
             selectedPath = entries[index].path;
         }
         message.clear();
-        if (action == tui::Key::F6)
+        if (action == tui::Key::F7)
         {
-            showComparison(compareList[compareChoice], compareFirst);
+            showResults(false);
         }
         else if (action == tui::Key::F3)
         {

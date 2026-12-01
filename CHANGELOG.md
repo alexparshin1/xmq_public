@@ -12,6 +12,23 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.23.
 
+### Added
+
+- **`xmq_runner --results` lists every filed result set.** One line per broker and version under
+  `results/Bench` and `results/AWS`, newest version first within each broker, with F6 comparing
+  the chosen row against another result of the same environment. F7 opens the same screen from
+  the run-file browser, and F9 shows the About box on every screen.
+
+- **`xmq_runner --compare` accepts an environment prefix.** `AWS:XMQ/1.0.0` reaches the AWS sets,
+  which the command could not compare before; a side without a prefix is still a Bench result,
+  and a bare version is still `XMQ`/version.
+
+### Changed
+
+- **The comparison shows p95 next to the average, median and p99.** A scenario that only one of
+  the two campaigns ran keeps its row, with dashes where there is no measurement to compare,
+  instead of disappearing from the table; a missing measurement is a dash, never a zero.
+
 ## 1.2.0 — 2026-11-27
 
 Requires SPTK 5.6.22.
