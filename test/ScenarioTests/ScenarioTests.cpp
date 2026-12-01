@@ -13,6 +13,8 @@
 #include "ScenarioTests.h"
 #include "scenario/ConnectProgress.h"
 
+#include <regex>
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
@@ -71,6 +73,45 @@ TEST(RoundTripLatencyTests, percentilesOfNoSamplesAreZero)
     RoundTripLatency latency;
     latency.start(1s);
     EXPECT_EQ(latency.percentile(99).count(), 0);
+}
+
+TEST(RoundTripLatencyTests, reportDropsOnlyTheLastIntervalBelowTenSamples)
+{
+    for (const int lastCount: {9, 10})
+    {
+        RoundTripLatency latency;
+        latency.start(1s);
+        latency.add(100us);
+        latency.storeCurrentInterval();
+        for (int i = 0; i < 10; ++i)
+        {
+            latency.add(200us);
+        }
+        latency.storeCurrentInterval();
+        for (int i = 0; i < lastCount; ++i)
+        {
+            latency.add(1000us);
+        }
+        latency.stop();
+
+        testing::internal::CaptureStdout();
+        latency.print("report");
+        const auto output = testing::internal::GetCapturedStdout();
+        EXPECT_TRUE(regex_search(output, regex("Interval +Count +Latency +Rate/s +p50 +p90 +p95 +p99")));
+        EXPECT_TRUE(regex_search(output, regex("\n0ms +1 +100us +1 +100us +100us +100us +100us\n")));
+        if (lastCount == 9)
+        {
+            EXPECT_EQ(output.find("\n2000ms "), string::npos);
+            EXPECT_TRUE(regex_search(output, regex("\nAverage +11 +190us +5\n")));
+            EXPECT_TRUE(regex_search(output, regex("\nMedian +200us\n")));
+            EXPECT_TRUE(regex_search(output, regex("\nmax +201us\n")));
+        }
+        else
+        {
+            EXPECT_TRUE(regex_search(output, regex("\n2000ms +10 ")));
+            EXPECT_TRUE(regex_search(output, regex("\nAverage +21 +576us +7\n")));
+        }
+    }
 }
 
 TEST(RoundTripLatencyTests, directDeliveryKeepsTheLastWindowWithoutCountingTwice)
@@ -599,15 +640,15 @@ TEST_F(XMQ_ScenarioTests, PublishFailureKeepsPartialMeasuredIntervalsAndStillThr
         }
         return total;
     };
-    atomic_bool hadSample {false};
+    atomic_bool hadReportableInterval {false};
     // A plain thread, not a jthread: FreeBSD's libc++ has no jthread/stop_token. This one is
     // joined explicitly below, so there is no cleanup for jthread to add.
     thread disruptor([&]
     {
         const auto deadline = chrono::steady_clock::now() + 2s;
-        while (sampleCount() == 0 && chrono::steady_clock::now() < deadline)
+        while (sampleCount() < 10 && chrono::steady_clock::now() < deadline)
             this_thread::sleep_for(5ms);
-        hadSample = sampleCount() > 0;
+        hadReportableInterval = sampleCount() >= 10;
         publisher->closeSession();
     });
     testing::internal::CaptureStdout();
@@ -617,7 +658,7 @@ TEST_F(XMQ_ScenarioTests, PublishFailureKeepsPartialMeasuredIntervalsAndStillThr
     disruptor.join();
     const auto output = testing::internal::GetCapturedStdout();
     engine.disconnectClients();
-    EXPECT_TRUE(hadSample.load());
+    EXPECT_TRUE(hadReportableInterval.load());
     EXPECT_TRUE(failed);
     EXPECT_NE(string::npos, output.find("MEASUREMENT-PARTIAL elapsed_ms="));
     EXPECT_NE(string::npos, output.find("[PARTIAL]"));

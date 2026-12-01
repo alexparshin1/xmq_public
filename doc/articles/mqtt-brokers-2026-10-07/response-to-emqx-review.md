@@ -40,7 +40,7 @@ reported as unmatched instead of being paired with a stranger. Commit `7e090d0`.
   series. The scenarios under `test/ScenarioTests/` still use 3; they are the shipped examples,
   not the files the article links to.
 - **The missing Mosquitto and HiveMQ records.** They are in
-  `LoadTest/results/AWS/Mosquitto-2.1.2/` and `LoadTest/results/AWS/HiveMQ-CE-2026.5/`, five
+  `LoadTest/results/AWS/Mosquitto/2.1.2/` and `LoadTest/results/AWS/HiveMQ-CE/2026.5/`, five
   scenarios each.
 - **The scenario parameters.** The public files are the ones behind the published numbers:
   100,000/s point-to-point, 5,000 connections/s, five-minute fan-out.

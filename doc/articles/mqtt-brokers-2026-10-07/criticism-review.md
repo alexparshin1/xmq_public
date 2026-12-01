@@ -33,7 +33,7 @@ names that file in its header and shows every broker's run against it.
 
 The mismatched 30K/60K-slowconnect comparison belongs to the earlier 0.9.18/0.9.19 data. It is
 not used in the current article, and the old slowconnect files are kept only under
-`LoadTest/results/AWS/0.9.19/` and `LoadTest/results/raw/AWS-2026-09-29/`.
+`LoadTest/results/AWS/XMQ/0.9.19/` and `LoadTest/results/raw/AWS-2026-09-29/`.
 
 Action: none in the article; make sure any future comparison uses one scenario file for all
 brokers, as this one does.
@@ -77,8 +77,8 @@ support a percentile claim.
 
 ### 6. Mosquitto and HiveMQ records, and the scenario parameters, are missing - was true, fixed
 
-The records are now in `LoadTest/results/AWS/Mosquitto-2.1.2/` and
-`LoadTest/results/AWS/HiveMQ-CE-2026.5/`, five scenarios each. The public scenario files now match
+The records are now in `LoadTest/results/AWS/Mosquitto/2.1.2/` and
+`LoadTest/results/AWS/HiveMQ-CE/2026.5/`, five scenarios each. The public scenario files now match
 the published parameters: 100,000/s point-to-point, 5,000 connections/s, 5-minute fan-out, and
 `LoadTest/500K-Connections-5000-rate.json` is in the repository.
 
@@ -95,7 +95,7 @@ and repeats for the key scenarios.
 
 - `3d372d2` - all public scenarios on MQTT 5, ten minutes (five for fan-out).
 - `LoadTest/results/AWS/2026-10-07/` - one persistence scenario for every broker.
-- `LoadTest/results/AWS/Mosquitto-2.1.2/`, `HiveMQ-CE-2026.5/` - the missing records.
+- `LoadTest/results/AWS/Mosquitto/2.1.2/`, `HiveMQ-CE/2026.5/` - the missing records.
 - The article already discloses FIFO pairing, interval-median meaning, lack of percentiles, and
   the fact that a crash-loss window depends on Redis configuration.
 

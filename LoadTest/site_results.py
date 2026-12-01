@@ -146,7 +146,7 @@ def broker_block(header, lines):
 
 
 def with_rss_column(table, memory):
-    """The interval table with the broker's RSS as its fifth column, from a record's Memory block."""
+    """The interval table with the broker's RSS as its last column, from a record's Memory block."""
     rss = {}
     for line in memory:
         if m := re.match(r"^(\d+)ms\s+(\d+ (?:Mb|Gb))$", line.strip()):
@@ -154,7 +154,7 @@ def with_rss_column(table, memory):
     rows = [line.rstrip() for line in table]
     # Newer records carry the RSS in the table already; it is summarised all the same.
     in_table = {m.group(1): m.group(2) for line in rows
-                if (m := re.match(r"^(\d+)ms\s+\d+\s+\d+us\s+\d+\s+([\d.]+ (?:Mb|Gb))$", line))}
+                if (m := re.match(r"^(\d+)ms\s+\d+\s+\d+us\s+\d+(?:(?:\s+\d+us){4})?\s+([\d.]+ (?:Mb|Gb))$", line))}
     if not rss and not in_table:
         return table
     # Where the RSS column begins: the header's width without it.
@@ -171,7 +171,7 @@ def with_rss_column(table, memory):
     out = []
     for stripped in rows:
         if in_table and not rss:
-            if (label := stripped.split(" ", 1)[0]) in summary:
+            if (label := stripped.split(" ", 1)[0]) in summary and not stripped.endswith((" Mb", " Gb")):
                 stripped = f"{stripped.ljust(width)}{summary[label]:>11}"
             out.append(stripped)
         elif stripped.startswith("Interval"):

@@ -27,9 +27,8 @@ def parse_console(path):
     # "Average        500000      544us         4545"
     average = re.search(r"^Average\s+(\d+)\s+(\d+)us\s+(\d+)$", text, re.M)
     median = re.search(r"^Median\s+(\d+)us$", text, re.M)
-    # The Average line is over the whole run, ramp-up and last partial interval included, so it
-    # reads a few per cent under the pace. The steady-state rows are what the stand sustained.
-    rates = [int(r) for r in re.findall(r"^\d+ms\s+\d+\s+\d+us\s+(\d+)$", text, re.M)]
+    # The Average line includes ramp-up; the median interval rate better reflects sustained pace.
+    rates = [int(r) for r in re.findall(r"^\d+ms\s+\d+\s+\d+us\s+(\d+)(?:(?:[ \t]+\d+us){4})?$", text, re.M)]
     steady = sorted(rates)[len(rates) // 2] if rates else None
     shares = ASSIGNED.findall(text)
     connected = 0

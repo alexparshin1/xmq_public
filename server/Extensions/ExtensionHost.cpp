@@ -349,9 +349,9 @@ LogPriority toLogPriority(const xmq_log_priority priority)
 
 ExtensionHost::ExtensionHost(LogEngine& logEngine, string brokerVersion, LocalPublisher publisher)
     : m_logger(logEngine, "[extensions] ")
-      , m_logEngine(&logEngine)
       , m_localPublisher(std::move(publisher))
       , m_brokerVersion(std::move(brokerVersion))
+      , m_logEngine(&logEngine)
 {
 }
 

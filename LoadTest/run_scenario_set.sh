@@ -201,6 +201,9 @@ progress_shortfall() {
     awk -F'[(/)]' '$2 + 0 < $3 + 0 { printf "%s of %s", $2, $3 }'
 }
 
+# Match both the original four columns and the four interval percentiles that follow them.
+interval_row='^[0-9]+ms[ \t]+[0-9]+[ \t]+[0-9]+us[ \t]+[0-9]+([ \t]+[0-9]+us[ \t]+[0-9]+us[ \t]+[0-9]+us[ \t]+[0-9]+us)?[ \t]*$'
+
 # The interval median: the run average is dragged by the ramp-up and the tail-off, and scoring by
 # it once voided a day of measurements. xmq_scn prints it itself, as a Median line under the table,
 # and that is the number used - one definition, the client's. A client from before that line
@@ -209,14 +212,14 @@ progress_shortfall() {
 summarise() {
   local log="$1"
   tr '\r' '\n' < "$log" |
-  awk '
+  awk -v interval_row="$interval_row" '
     # The run prints a table per phase - connecting the publishers, connecting the subscribers,
     # then publishing - and only the last one is the measurement. Starting over at each heading
     # leaves exactly that one: publishing is always last, because it cannot begin until the
     # clients are connected. Before scenarios paced their connections there was only ever one
     # table, and reading them all together gave a median mixed from connect and publish latencies.
     /^Scenario:/ { n = 0; reported = ""; next }
-    /^[0-9]+ms[ \t]+[0-9]+[ \t]+[0-9]+us[ \t]+[0-9]+[ \t]*$/ {
+    $0 ~ interval_row {
       v = $3; sub("us", "", v); latency[n++] = v + 0
     }
     /^Median[ \t]+[0-9]+us[ \t]*$/ { reported = $2; sub("us", "", reported) }
@@ -249,13 +252,13 @@ extract_block() {
   local log="$1" name="$2"
   # Held and printed at the end, for the same reason the median is taken from the last table only:
   # the phases before publishing have tables of their own, and the measurement is the last one.
-  tr '\r' '\n' < "$log" | awk -v name="$name" '
+  tr '\r' '\n' < "$log" | awk -v name="$name" -v interval_row="$interval_row" '
     /^Scenario:/ { count = 0; block[count++] = "Scenario: " name; started = 1; percentiles = 0; next }
     !started { next }
     /^Interval[ \t]+Count/ { block[count++] = $0; percentiles = 0; next }
     /^Percentiles[ \t]*$/ { block[count++] = $0; percentiles = 1; next }
     percentiles && /^(p[0-9]+(\.[0-9]+)?|max)[ \t]+[0-9]+(us|ms)$/ { block[count++] = $0; next }
-    /^[0-9]+ms[ \t]+[0-9]+[ \t]+[0-9]+us[ \t]+[0-9]+[ \t]*$/ { block[count++] = $0; next }
+    $0 ~ interval_row { block[count++] = $0; next }
     /^Average[ \t]/ { block[count++] = $0; next }
     /^Median[ \t]/ { block[count++] = $0; next }
     length($0) > 0 && $0 !~ /[A-Za-z0-9]/ { block[count++] = $0 }

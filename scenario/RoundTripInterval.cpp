@@ -17,6 +17,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <ranges>
 
 #ifdef _WIN32
@@ -136,6 +137,32 @@ microseconds percentileOf(const RoundTripLatency::Histogram& histogram, const do
         }
     }
     return histogramCeiling(histogram.rbegin()->first);
+}
+
+using LatencyIntervals = map<microseconds, RoundTripLatency::Interval>;
+
+auto reportEnd(const LatencyIntervals& intervals)
+{
+    auto end = intervals.end();
+    if (!intervals.empty() && intervals.rbegin()->second.m_count < 10)
+    {
+        --end;
+    }
+    return end;
+}
+
+RoundTripLatency::Histogram reportHistogram(const LatencyIntervals& intervals,
+                                            LatencyIntervals::const_iterator end)
+{
+    RoundTripLatency::Histogram histogram;
+    for (auto it = intervals.begin(); it != end; ++it)
+    {
+        for (const auto& [bucket, count]: it->second.m_histogram)
+        {
+            histogram[bucket] += count;
+        }
+    }
+    return histogram;
 }
 
 } // namespace
@@ -438,12 +465,15 @@ void RoundTripLatency::print(const string& scenarioTitle) const
 
     const std::scoped_lock lock(m_mutex);
     COUT("Scenario: " << scenarioTitle);
-    COUT(std::format("{:<10} {:>10} {:>10} {:>12}", "Interval", "Count", "Latency", "Rate/s"));
+    constexpr auto columns = "{:<10} {:>10} {:>10} {:>12} {:>10} {:>10} {:>10} {:>10}";
+    const auto header = std::format(columns, "Interval", "Count", "Latency", "Rate/s", "p50", "p90", "p95", "p99");
 #ifdef _WIN32
-    COUT("---------------------------------------------");
+    const auto separator = repeated("-", header.size());
 #else
-    COUT("─────────────────────────────────────────────");
+    const auto separator = repeated("─", header.size());
 #endif
+    COUT(header);
+    COUT(separator);
     // Rate is count divided by wall-clock bucket width, not tied to any configured publish
     // rate - this is what shows the actual delivered throughput once backpressure (e.g.
     // max_inflight_messages) makes publishers self-throttle below the nominal target rate.
@@ -451,38 +481,38 @@ void RoundTripLatency::print(const string& scenarioTitle) const
     size_t               totalCount = 0;
     microseconds         totalLatency {0};
     vector<microseconds> intervalAverageLatencies;
-    for (const auto& [interval, intervalData]: m_intervals)
+    const auto end = reportEnd(m_intervals);
+    for (auto it = m_intervals.begin(); it != end; ++it)
     {
+        const auto& [interval, intervalData] = *it;
         totalCount += intervalData.m_count;
         totalLatency += intervalData.m_summaryLatency;
         if (intervalData.m_count == 0)
         {
-            COUT(format("{:<10} {:>10d} {:>10} {:>12}", duration_cast<milliseconds>(interval), intervalData.m_count, "?", "?"));
+            COUT(format(columns, duration_cast<milliseconds>(interval), intervalData.m_count,
+                        "?", "?", "?", "?", "?", "?"));
         }
         else
         {
             const auto rate = intervalSeconds > 0 ? static_cast<size_t>(intervalData.m_count / intervalSeconds) : 0;
             auto       intervalAverageLatency = intervalData.m_summaryLatency / intervalData.m_count;
-            COUT(format("{:<10} {:>10d} {:>10} {:>12}", duration_cast<milliseconds>(interval), intervalData.m_count, intervalAverageLatency, rate));
+            const auto p50 = percentileOf(intervalData.m_histogram, 50);
+            const auto p90 = percentileOf(intervalData.m_histogram, 90);
+            const auto p95 = percentileOf(intervalData.m_histogram, 95);
+            const auto p99 = percentileOf(intervalData.m_histogram, 99);
+            COUT(format(columns, duration_cast<milliseconds>(interval), intervalData.m_count,
+                        intervalAverageLatency, rate, p50, p90, p95, p99));
             intervalAverageLatencies.emplace_back(intervalAverageLatency);
             COUT(format("INTERVAL-PERCENTILES time_ms={} p50_us={} p95_us={} p99_us={}",
                         duration_cast<milliseconds>(interval).count(),
-                        percentileOf(intervalData.m_histogram, 50).count(),
-                        percentileOf(intervalData.m_histogram, 95).count(),
-                        percentileOf(intervalData.m_histogram, 99).count()));
+                        p50.count(), p95.count(), p99.count()));
         }
     }
-#ifdef _WIN32
-    COUT("---------------------------------------------");
-#else
-    COUT("─────────────────────────────────────────────");
-#endif
+    COUT(separator);
 
     if (totalCount)
     {
-        const auto totalSeconds = !m_intervals.empty()
-                                      ? duration<double>(m_intervals.rbegin()->first + m_groupIntervalDuration).count()
-                                      : 0.0;
+        const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
         const auto averageRate = totalSeconds > 0 ? static_cast<size_t>(totalCount / totalSeconds) : 0;
         ranges::sort(intervalAverageLatencies);
         auto medianLatency = intervalAverageLatencies[intervalAverageLatencies.size() / 2];
@@ -490,19 +520,20 @@ void RoundTripLatency::print(const string& scenarioTitle) const
         COUT(std::format("{:<21} {:>10}", "Median", medianLatency));
         COUT("");
         COUT("Percentiles");
-        COUT(std::format("{:<6} {}", "p50", percentileOf(m_totalHistogram, 50)));
-        COUT(std::format("{:<6} {}", "p90", percentileOf(m_totalHistogram, 90)));
-        COUT(std::format("{:<6} {}", "p95", percentileOf(m_totalHistogram, 95)));
-        COUT(std::format("{:<6} {}", "p99", percentileOf(m_totalHistogram, 99)));
+        const auto histogram = reportHistogram(m_intervals, end);
+        COUT(std::format("{:<6} {}", "p50", percentileOf(histogram, 50)));
+        COUT(std::format("{:<6} {}", "p90", percentileOf(histogram, 90)));
+        COUT(std::format("{:<6} {}", "p95", percentileOf(histogram, 95)));
+        COUT(std::format("{:<6} {}", "p99", percentileOf(histogram, 99)));
         // Below a thousand samples the 99.9th percentile is the maximum: one slow delivery is
         // enough to set it, and calling that a percentile says more about the sample count than
         // about the tail. Print it only when enough deliveries make it a percentile, and always
         // print the maximum so the worst delivery is not hidden.
         if (totalCount >= 1000)
         {
-            COUT(std::format("{:<6} {}", "p99.9", percentileOf(m_totalHistogram, 99.9)));
+            COUT(std::format("{:<6} {}", "p99.9", percentileOf(histogram, 99.9)));
         }
-        COUT(std::format("{:<6} {}", "max", percentileOf(m_totalHistogram, 100)));
+        COUT(std::format("{:<6} {}", "max", percentileOf(histogram, 100)));
         if (m_unmatchedReceived > 0)
         {
             COUT("Unmatched deliveries: " << m_unmatchedReceived
@@ -559,8 +590,10 @@ void RoundTripLatency::printBoxed(const string& scenarioTitle) const
     microseconds         totalLatency {0};
     vector<microseconds> intervalAverageLatencies;
 
-    for (const auto& [interval, intervalData]: m_intervals)
+    const auto end = reportEnd(m_intervals);
+    for (auto it = m_intervals.begin(); it != end; ++it)
     {
+        const auto& [interval, intervalData] = *it;
         totalCount += intervalData.m_count;
         totalLatency += intervalData.m_summaryLatency;
         const auto intervalText = std::format("{}", duration_cast<milliseconds>(interval));
@@ -580,9 +613,7 @@ void RoundTripLatency::printBoxed(const string& scenarioTitle) const
 
     if (totalCount)
     {
-        const auto totalSeconds = !m_intervals.empty()
-                                      ? duration<double>(m_intervals.rbegin()->first + m_groupIntervalDuration).count()
-                                      : 0.0;
+        const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
         const auto averageRate = totalSeconds > 0 ? static_cast<size_t>(totalCount / totalSeconds) : 0;
         ranges::sort(intervalAverageLatencies);
         const auto medianLatency = intervalAverageLatencies[intervalAverageLatencies.size() / 2];
@@ -602,15 +633,16 @@ void RoundTripLatency::printBoxed(const string& scenarioTitle) const
     line2(tl, tm, tr);
     row2("Metric", "Latency");
     line2(ml, mm, mr);
-    row2("p50", std::format("{}", percentileOf(m_totalHistogram, 50)));
-    row2("p90", std::format("{}", percentileOf(m_totalHistogram, 90)));
-    row2("p95", std::format("{}", percentileOf(m_totalHistogram, 95)));
-    row2("p99", std::format("{}", percentileOf(m_totalHistogram, 99)));
+    const auto histogram = reportHistogram(m_intervals, end);
+    row2("p50", std::format("{}", percentileOf(histogram, 50)));
+    row2("p90", std::format("{}", percentileOf(histogram, 90)));
+    row2("p95", std::format("{}", percentileOf(histogram, 95)));
+    row2("p99", std::format("{}", percentileOf(histogram, 99)));
     if (totalCount >= 1000)
     {
-        row2("p99.9", std::format("{}", percentileOf(m_totalHistogram, 99.9)));
+        row2("p99.9", std::format("{}", percentileOf(histogram, 99.9)));
     }
-    row2("max", std::format("{}", percentileOf(m_totalHistogram, 100)));
+    row2("max", std::format("{}", percentileOf(histogram, 100)));
     line2(bl, bm, br);
 
     if (m_unmatchedReceived > 0)

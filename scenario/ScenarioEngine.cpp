@@ -1566,7 +1566,7 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
 
             if (!m_warmingUp.load())
             {
-                if ((publishMessageCount && sendMessageCount == publishMessageCount) || m_scenarioCompleted.load())
+                if ((publishMessageCount && sendMessageCount == static_cast<size_t>(publishMessageCount)) || m_scenarioCompleted.load())
                 {
                     break;
                 }
