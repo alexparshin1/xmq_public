@@ -18,13 +18,17 @@ class PublishPairing
 public:
     using Clock = std::chrono::steady_clock;
 
-    void sent(uint32_t sequence, size_t deliveries, std::optional<size_t> destination = {})
+    void sent(uint32_t sequence, size_t deliveries, std::optional<size_t> destination = {},
+              std::optional<Clock::time_point> startedAt = {})
     {
         if (deliveries == 0)
         {
             return;
         }
-        Entry entry {Clock::now(), deliveries, deliveries, destination, {}};
+        // startedAt is when the message was due, not when it was sent: the schedule hands out a
+        // slot whether or not the generator was there to use it, and measuring from the send hides
+        // exactly the wait a client keeping the rate would have seen - coordinated omission.
+        Entry entry {startedAt.value_or(Clock::now()), deliveries, deliveries, destination, {}};
         if (deliveries > 1)
         {
             entry.seen.resize((deliveries + 63) / 64);

@@ -234,7 +234,7 @@ KeyPress Terminal::readKey(const int timeoutMs)
         const auto expected = byte >= 0xF0 ? 4 : byte >= 0xE0 ? 3 : byte >= 0xC0 ? 2 : 1;
         for (int index = 1; index < expected; ++index)
         {
-            const auto next = readByte(20);
+            const auto next = readByte(50);
             if (next < 0)
             {
                 break;
@@ -247,8 +247,11 @@ KeyPress Terminal::readKey(const int timeoutMs)
     }
 
     // ESC: on its own it is the Escape key, followed by '[' or 'O' it introduces a sequence. The
-    // short wait is what tells the two apart on a terminal that sends a bare ESC.
-    const auto second = readByte(30);
+    // wait is what tells the two apart on a terminal that sends a bare ESC. It is generous
+    // because the bytes of a sequence do not always arrive together: a terminal behind ssh, or
+    // one that paces its output, sent ESC and '[' further apart than the 30ms this used to allow,
+    // and the sequence was then read as three ordinary keys - a key press that did nothing.
+    const auto second = readByte(120);
     if (second < 0)
     {
         press.key = Key::Escape;
@@ -259,7 +262,7 @@ KeyPress Terminal::readKey(const int timeoutMs)
         return press;
     }
 
-    const auto third = readByte(30);
+    const auto third = readByte(120);
     if (third < 0)
     {
         return press;
@@ -316,7 +319,7 @@ KeyPress Terminal::readKey(const int timeoutMs)
     string number(1, static_cast<char>(third));
     while (true)
     {
-        const auto next = readByte(20);
+        const auto next = readByte(50);
         if (next < '0' || next > '9')
         {
             break;

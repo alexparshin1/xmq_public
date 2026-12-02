@@ -407,7 +407,63 @@ string suggestedVersion()
 
 string defaultOutDirectory(const RunSpec& spec)
 {
-    return (resultsDirectory() / "raw" / (stamp() + "-xmq" + (spec.version.empty() ? "unknown" : spec.version) + "-bench")).string();
+    return runOutputDirectory(spec);
+}
+
+string runOutputDirectory(const RunSpec& spec)
+{
+    const auto env = spec.env.empty() ? string("Bench") : spec.env;
+    const auto broker = spec.broker.empty() ? string("XMQ") : spec.broker;
+    const auto version = spec.version.empty() ? string("unknown") : spec.version;
+
+    // The run file's own name is what a person recognises the set by, so it names the directory;
+    // the invocation flags are what the file carries, not what identifies it.
+    auto name = spec.file.filename().string();
+    if (name.ends_with(".run.sh"))
+    {
+        name.resize(name.size() - 7);
+    }
+    if (name.empty())
+    {
+        name = "run";
+    }
+
+    const auto now = chrono::system_clock::now();
+    const auto time = chrono::system_clock::to_time_t(now);
+    tm         parts {};
+    localtime_r(&time, &parts);
+    char buffer[32] {};
+    strftime(buffer, sizeof(buffer), "%y-%m-%d-%H:%M", &parts);
+
+    return (resultsDirectory() / "raw" / env / broker / version / name / buffer).string();
+}
+
+fs::path newestRunDirectory(const RunSpec& spec)
+{
+    auto directory = fs::path(runOutputDirectory(spec)).parent_path();
+    error_code error;
+    if (!fs::is_directory(directory, error))
+    {
+        return {};
+    }
+
+    fs::path newest;
+    fs::file_time_type newestTime {};
+    for (const auto& entry: fs::directory_iterator(directory, error))
+    {
+        if (!entry.is_directory(error))
+        {
+            continue;
+        }
+        const auto written = entry.last_write_time(error);
+        if (error || (!newest.empty() && written <= newestTime))
+        {
+            continue;
+        }
+        newest = entry.path();
+        newestTime = written;
+    }
+    return newest;
 }
 
 string displayPath(const fs::path& path)
@@ -487,8 +543,9 @@ string toScript(const RunSpec& spec)
          << "# No `set -e`: stand_run.sh reports its own failures with a message worth reading, and the\n"
          << "# exit status of this file is its exit status.\n"
          << "exec " << quote(script.string()) << " \\\n"
-         << "    --existing-broker \\\n"
+         << (spec.restartBroker ? "    --managed-profile \\\n" : "    --existing-broker \\\n")
          << "    --results-dir " << quote(resultsDirectory().string()) << " \\\n"
+         << "    --env " << quote(spec.env.empty() ? "Bench" : spec.env) << " \\\n"
          << "    --broker " << quote(spec.broker.empty() ? "XMQ" : spec.broker) << " \\\n"
          << "    --version " << quote(spec.version) << " \\\n"
           << "    --set " << quote(setPath.string()) << " \\\n"
@@ -610,6 +667,10 @@ bool fromScript(const fs::path& file, RunSpec& spec)
         {
             spec.benchDir = valueAfter(at);
         }
+        else if (argument == "--env")
+        {
+            spec.env = valueAfter(at);
+        }
         else if (argument == "--out")
         {
             spec.out = valueAfter(at);
@@ -617,6 +678,10 @@ bool fromScript(const fs::path& file, RunSpec& spec)
         else if (argument == "--note")
         {
             spec.note = valueAfter(at);
+        }
+        else if (argument == "--managed-profile")
+        {
+            spec.restartBroker = true;
         }
         else if (argument == "--file")
         {
@@ -647,6 +712,11 @@ vector<string> validate(const RunSpec& spec)
     else if (spec.version.find_first_of(" \t/'\"") != string::npos)
     {
         problems.push_back("--version cannot contain spaces or quotes");
+    }
+
+    if (!spec.env.empty() && spec.env != "Bench" && spec.env != "AWS")
+    {
+        problems.push_back("--env is Bench or AWS: they are different instruments and a record cannot belong to both");
     }
 
     if (spec.setFile.empty())

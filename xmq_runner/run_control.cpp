@@ -130,16 +130,23 @@ string processStart(long pid)
 RunControl::RunControl(RunSpec spec)
     : m_spec(std::move(spec))
 {
-    m_state.record = (fs::path(m_spec.out) / "record.txt").string();
-    m_state.log = (fs::path(m_spec.out) / "run.log").string();
+    if (!m_spec.out.empty())
+    {
+        m_state.record = (fs::path(m_spec.out) / "record.txt").string();
+        m_state.log = (fs::path(m_spec.out) / "run.log").string();
+    }
 
-    if (m_spec.file.empty() || m_spec.out.empty())
+    if (m_spec.file.empty())
     {
         m_state.phase = RunPhase::NoRunFile;
         return;
     }
     m_state.phase = RunPhase::Idle;
-    attachToExisting();
+    if (!m_spec.out.empty())
+    {
+        // A file with no --out is stamped when it starts, so there is nothing to attach to yet.
+        attachToExisting();
+    }
 }
 
 void RunControl::attachToExisting()
@@ -253,22 +260,41 @@ void RunControl::start()
     }
 
     m_state.failure.clear();
+    // The directory names the run as it is started: results/raw/<broker>/<version>/<run file>/<time>.
+    // A run file that names one keeps it; one that does not gets a directory of its own now.
+    if (m_spec.out.empty())
+    {
+        m_spec.out = runOutputDirectory(m_spec);
+    }
+    m_state.record = (fs::path(m_spec.out) / "record.txt").string();
+    m_state.log = (fs::path(m_spec.out) / "run.log").string();
+
     string problem;
+    // Two starts in the same minute would share a directory and overwrite each other's record, so
+    // the second one is told apart by a suffix rather than by a hidden subdirectory.
+    error_code error;
+    if (filesystem::exists(m_spec.out, error) && !filesystem::is_empty(m_spec.out, error))
+    {
+        const auto base = m_spec.out;
+        for (int suffix = 2; suffix < 100; ++suffix)
+        {
+            const auto candidate = base + "-" + to_string(suffix);
+            if (!filesystem::exists(candidate, error))
+            {
+                m_spec.out = candidate;
+                break;
+            }
+        }
+    }
     if (!ensureDirectory(m_spec.out, problem))
     {
         m_state.lastAction = problem;
         return;
     }
 
-    const auto monitorTemplate = (fs::absolute(m_spec.out) / ".stand-run-XXXXXX").string();
-    vector<char> monitorPath(monitorTemplate.begin(), monitorTemplate.end());
-    monitorPath.push_back('\0');
-    if (mkdtemp(monitorPath.data()) == nullptr)
-    {
-        m_state.lastAction = string("cannot create temporary log directory: ") + strerror(errno);
-        return;
-    }
-    m_state.monitorDir = monitorPath.data();
+    // The run's own directory is the monitor directory: the path the screen shows is the path the
+    // logs are in, with no temporary subdirectory between them.
+    m_state.monitorDir = fs::absolute(m_spec.out).string();
     m_state.log = (fs::path(m_state.monitorDir) / "run.log").string();
     m_state.record = (fs::path(m_state.monitorDir) / "record.txt").string();
 
@@ -286,8 +312,15 @@ void RunControl::start()
     posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
 
     // The run file's own flags come first; these extras come last so stand_run.sh sees them last
-    // and they win without the file ever being changed.
-    vector<string> values {m_spec.file.string(), "--out", m_state.monitorDir, "--existing-broker",
+    // and they win without the file ever being changed. The interface and the restart policy are
+    // here rather than in the file because the screen asks for them at every start: the interface
+    // a cable is in changes when somebody moves a machine, and a file that says "existing broker"
+    // is not the instrument a set with restarts was taken with.
+    vector<string> values {m_spec.file.string(), "--out", m_state.monitorDir,
+                           m_spec.restartBroker ? "--managed-profile" : "--existing-broker",
+                           "--nic", m_spec.nic,
+                           "--first", m_spec.firstOctet,
+                           "--count", m_spec.count,
                            "--results-dir", resultsDirectory().string()};
     if (!m_overrideBroker.empty())
     {
@@ -391,7 +424,8 @@ void RunControl::file()
     }
 
     const auto script = loadTestDirectory() / "file_results.py";
-    const auto command = quote(script.string()) + " --env Bench --results-dir " +
+    const auto environment = m_spec.env.empty() ? string("Bench") : m_spec.env;
+    const auto command = quote(script.string()) + " --env " + quote(environment) + " --results-dir " +
                          quote(resultsDirectory().string()) + " " + quote(m_state.record) + " 2>&1";
 
     vector<string> output;

@@ -24,7 +24,7 @@ PaceMaker::PaceMaker(const size_t eventRate)
 {
 }
 
-bool PaceMaker::next()
+bool PaceMaker::next(std::chrono::microseconds* lateBy)
 {
     steady_clock::time_point deadline;
 
@@ -59,6 +59,12 @@ bool PaceMaker::next()
     // Sleep outside the lock so concurrent callers pipeline towards their own slots instead of
     // serialising on the sleep.
     this_thread::sleep_until(deadline);
+
+    if (lateBy != nullptr)
+    {
+        const auto wokeAt = steady_clock::now();
+        *lateBy = wokeAt > deadline ? duration_cast<microseconds>(wokeAt - deadline) : microseconds(0);
+    }
 
     return true;
 }

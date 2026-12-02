@@ -93,6 +93,7 @@ private:
         }
 
         m_fields.push_back({"Broker name", "Broker under test, e.g. XMQ or FlashMQ", Kind::Text, &m_spec.broker, nullptr, {}});
+        m_fields.push_back({"Environment", "Bench (home stand) or AWS: different instruments, never one series", Kind::Choice, &m_spec.env, nullptr, {"Bench", "AWS"}});
         m_fields.push_back({"Version", "Version of the running broker; used in the record", Kind::Text, &m_spec.version, nullptr, {}});
         m_fields.push_back({"Test set", "Scenario set to run, from the *.txt files next to stand_run.sh", Kind::Choice, &m_spec.setFile, nullptr, sets});
         m_fields.push_back({"Broker", "Broker host under test", Kind::Text, &m_spec.server, nullptr, {}});
@@ -102,7 +103,7 @@ private:
         m_fields.push_back({"Subnet", "Client source subnet", Kind::Text, &m_spec.subnet, nullptr, {}});
         m_fields.push_back({"First IP", "First host octet in that subnet", Kind::Text, &m_spec.firstOctet, nullptr, {}});
         m_fields.push_back({"IP Count", "Number of source addresses", Kind::Text, &m_spec.count, nullptr, {}});
-        m_fields.push_back({"Runner", "Per-scenario logs; empty means results/raw/<stamp>-xmq<version>-bench", Kind::Text, &m_spec.out, nullptr, {}, "(stand_run.sh default)"});
+        m_fields.push_back({"Runner", "Per-scenario logs; empty means results/raw/<broker>/<version>/<run file>/<YY-MM-DD-HH:MM>", Kind::Text, &m_spec.out, nullptr, {}, "(stamped at start)"});
         m_fields.push_back({"Run file", "Where to write this run file", Kind::Text, &m_runFilePath, nullptr, {}});
         m_fields.push_back({"File results", "File the record with file_results.py when the set succeeds", Kind::Toggle, nullptr, &m_spec.fileResults, yesNo});
         m_fields.push_back({"Skip preflight", "Do not run preflight.sh on either host", Kind::Toggle, nullptr, &m_spec.skipPreflight, yesNo});
@@ -498,10 +499,8 @@ private:
         // The path is taken from the field first: validation has to see the file that would be
         // written, not the one the form started with.
         m_spec.file = m_runFilePath.empty() ? defaultRunFile(m_spec) : resolveRunPath(m_runFilePath);
-        if (m_spec.out.empty())
-        {
-            m_spec.out = defaultOutDirectory(m_spec);
-        }
+        // The output directory is deliberately left empty: it is stamped at the start, so a file
+        // that is kept and reused names the run it produces, not the run that was saved into it.
         // Both are now part of what the file says, so show them as such if the person stays here.
         m_runFilePath = displayPath(m_spec.file);
 

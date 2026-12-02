@@ -34,10 +34,13 @@ nic="enp86s0"
 subnet="10.1.1"
 first_octet="150"
 count="29"
+systemd_unit=""
 user="user"
 password="Secret#123"
 out_dir=""
 results_dir="$SCRIPT_DIR/results"
+# Bench (home stand) or AWS: the two are different instruments, and a record must say which.
+environment="Bench"
 server_note=""
 client_note=""
 setup_cmd=""
@@ -57,6 +60,9 @@ Usage: $(basename "$0") --version V [options]
                          record header and names the results directory under results/<broker>/.
   --broker NAME          Broker under test, e.g. FlashMQ (default: XMQ).Together with --version it
                          decides where File Results files the record.
+  --systemd-unit NAME    Restart this systemd unit before each scenario instead of a bench
+                         profile. For a broker that runs under systemd, which is how the
+                         non-XMQ brokers are tested: no restart.sh and no profile directory.
   --bench-dir DIR        Bench profile directory on the server that holds restart.sh and
                          xmq_server.conf (default: bench-<version>, e.g. bench-1.1.2). It decides
                          what the server actually runs, and nothing on the client can see that, so
@@ -80,7 +86,8 @@ Options:
   --setup-cmd CMD        Passed to run_scenario_set.sh --setup-cmd, with \$XMQ_SCENARIO set.
   --note TEXT            Free-text line for the record; repeatable.
   --results-dir DIR      Results root for default raw logs and filed Bench results.
-  --file                 File the record with file_results.py --env Bench when the set succeeds.
+  --env NAME             Bench (default) or AWS: names the environment in the raw path and in filing.
+  --file                 File the record with file_results.py --env \${environment} when the set succeeds.
   --skip-preflight       Do not run preflight.sh on either host.
   --skip-readiness       Do not run stand_readiness.sh (persistence off, Release builds). Use only
                          for an intentionally different configuration, never for a published set.
@@ -106,6 +113,7 @@ while [[ $# -gt 0 ]]; do
         --version)     version="$2"; shift 2 ;;
         --broker)      broker="$2"; shift 2 ;;
         --bench-dir)   bench_dir="$2"; shift 2 ;;
+        --systemd-unit) systemd_unit="$2"; shift 2 ;;
         --set)         set_file="$2"; shift 2 ;;
         --server)      server="$2"; shift 2 ;;
         --nic)         nic="$2"; shift 2 ;;
@@ -116,6 +124,7 @@ while [[ $# -gt 0 ]]; do
         --password)    password="$2"; shift 2 ;;
         --out)         out_dir="$2"; shift 2 ;;
         --results-dir) results_dir="$2"; shift 2 ;;
+        --env)         environment="$2"; shift 2 ;;
         --server-note) server_note="$2"; shift 2 ;;
         --client-note) client_note="$2"; shift 2 ;;
         --setup-cmd)   setup_cmd="$2"; shift 2 ;;
@@ -133,6 +142,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+# Naming a unit is the whole statement that the broker is to be restarted before each scenario:
+# the endpoint is then managed, not an already-running one, and it must not fall back to the
+# existing-broker path just because that is the default.
+[[ -n "$systemd_unit" ]] && existing_broker=0
+
 [[ -n "$version" ]]   || { usage >&2; die "--version is required"; }
 [[ -n "$broker" ]] || broker="XMQ"
 [[ "$broker" != */* && "$broker" != *..* ]] || die "invalid broker name: $broker"
@@ -149,9 +163,63 @@ fi
 [[ "$(hostname -s)" == "thinker10" ]] ||
     echo "stand_run: WARNING: this is $(hostname -s), not thinker10; the client notes will say so" >&2
 
+# A broker under systemd is restarted through its unit: there is no bench profile to check, and
+# the XMQ-specific checks below (the configuration file, the extension config, the readiness pass)
+# would refuse a broker that is not XMQ at all. The unit names are the ones the stand carries.
+# The unit is a fact about the machine, not about the broker's name: HiveMQ's is called
+# hivemq-bench on this stand and could be called anything on another, and a table of guesses in
+# this script would be wrong the first time somebody renamed one. The server is asked.
+if [[ -z "$systemd_unit" ]] && (( ! existing_broker )) && [[ "${broker,,}" != "xmq" ]]; then
+    broker_key=$(printf '%s' "${broker,,}" | tr -cd 'a-z0-9-')
+    candidate=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" \
+        "systemctl list-unit-files --type=service --no-legend 2>/dev/null | awk '{print \$1}' | grep -i -- '$broker_key' | head -1") || true
+    systemd_unit="${candidate%.service}"
+    if [[ -z "$systemd_unit" ]]; then
+        echo "stand_run: no systemd unit on $server has '$broker_key' in its name" >&2
+        echo "stand_run: name the unit with --systemd-unit, or pass --existing-broker for one already running" >&2
+        exit 1
+    fi
+fi
+# A unit named explicitly is used as given, xmq_server included: every broker on this stand is now
+# restarted through systemd, so there is no exempt broker and no bench profile in the path.
+
+# A broker under test needs 1883 to itself. The others are stopped through systemd rather than by
+# signal: a unit with Restart=always comes back five seconds after its process is killed, and the
+# clients would then be answered by a broker the record does not name. A bench xmq_server started
+# by a profile's restart.sh is not under systemd, so it is stopped by name as well.
+if (( ! existing_broker )) && [[ -n "$systemd_unit" ]]; then
+    for unit in xmq_server mosquitto flashmq hivemq; do
+        [[ "$unit" == "$systemd_unit" ]] && continue
+        if ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" "systemctl is-active --quiet $unit" >/dev/null 2>&1; then
+            if (( dry_run )); then
+                echo "  dry run: would stop $unit"
+            else
+                ssh -o BatchMode=yes "$server" "sudo -n systemctl stop $unit 2>/dev/null || true" \
+                    || die "could not stop $unit on $server, and it holds 1883"
+                notes+=("the $unit broker on $server was stopped so the unit under test could use 1883")
+            fi
+        fi
+    done
+    # A process outside systemd can still hold 1883, but the unit's own process must not be killed
+    # by name: systemd would see it die and restart it five seconds later, in the middle of the
+    # scenario. If the unit is active, the systemctl stop above (or the restart before the first
+    # scenario) is what moves it, and nothing here touches it.
+    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" 'systemctl is-active --quiet xmq_server' >/dev/null 2>&1 &&
+       ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" 'pgrep -x xmq_server' >/dev/null 2>&1; then
+        if (( dry_run )); then
+            echo "  dry run: would stop the bench xmq_server"
+        else
+            ssh -o BatchMode=yes "$server" 'pkill -TERM -x xmq_server' >/dev/null 2>&1 || true
+            sleep 2
+            ssh -o BatchMode=yes "$server" 'pkill -KILL -x xmq_server' >/dev/null 2>&1 || true
+            notes+=("a bench xmq_server on $server was stopped so the unit under test could use 1883")
+        fi
+    fi
+fi
+
 # The bench profile is the only thing that decides what the server runs, so it is checked before
 # anything is started rather than discovered at the first restart, twenty minutes in.
-if (( ! existing_broker )); then
+if (( ! existing_broker )) && [[ -z "$systemd_unit" ]]; then
 remote_restart="~/$(basename "$bench_dir")/restart.sh"
 if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" "test -x $remote_restart"; then
     die "no executable $remote_restart on $server$bench_dir_note: build the profile there first (cmake . && make -j8 install, then the per-version bench directory)"
@@ -197,7 +265,7 @@ pgrep -x xmq_scn >/dev/null && die "xmq_scn is already running - another load te
 # whether that happens deliberately and is written into the record, or happens by accident on the
 # first restart. A broker that keeps 1883 - the systemd unit, or one left in ~/.local/bin - makes
 # the set measure it while the record names the version in the bench directory.
-if (( ! existing_broker )); then
+if (( ! existing_broker )) && [[ -z "$systemd_unit" ]]; then
 systemd_active=0
 ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" 'systemctl is-active --quiet xmq_server' >/dev/null 2>&1 \
     && systemd_active=1
@@ -250,7 +318,7 @@ if (( bound_addresses < count )); then
     echo "stand_run:          run ./make_ip_addresses.sh --iface $nic --subnet $subnet --first $first_octet --count $count" >&2
 fi
 
-if (( ! existing_broker && ! skip_readiness )); then
+if (( ! existing_broker && ! skip_readiness )) && [[ -z "$systemd_unit" ]]; then
     # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
     # numbers by tens of percent and looks exactly like a broker regression.
     "$SCRIPT_DIR/stand_readiness.sh" --server "$server" --set "$set_file" || exit 1
@@ -272,7 +340,9 @@ if (( ! skip_preflight )); then
 fi
 
 if [[ -z "$out_dir" ]]; then
-    out_dir="$results_dir/raw/$(date +%Y-%m-%d-%H%M)-${broker//[^[:alnum:].-]/-}$version-bench"
+    # The same shape the runner uses, with the script standing in for a run file: one directory
+    # per run, named by the environment, the broker, the version and the start time.
+    out_dir="$results_dir/raw/$environment/${broker//[^[:alnum:].-]/-}/$version/stand_run/$(date +%y-%m-%d-%H:%M)"
 fi
 mkdir -p "$out_dir" || die "cannot create $out_dir"
 
@@ -281,10 +351,18 @@ if (( existing_broker )); then
     [[ -n "$server_note" ]] || server_note="$server:1883; $broker $version"
     notes+=("Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.")
 else
-    [[ -n "$server_note" ]] || server_note="$server; $broker $version; bench profile $bench_dir; MQTT1883"
+    if [[ -n "$systemd_unit" ]]; then
+        [[ -n "$server_note" ]] || server_note="$server; $broker $version; systemd unit $systemd_unit; MQTT1883"
+    else
+        [[ -n "$server_note" ]] || server_note="$server; $broker $version; bench profile $bench_dir; MQTT1883"
+    fi
 fi
 if [[ -z "$client_note" ]]; then
-    client_note="$(hostname -s), $bound_addresses bound source addresses, xmq_scn $version"
+    # The client has its own version, and for a broker that is not XMQ it is the only version the
+    # client half of the record could honestly name: the run's --version is the broker's.
+    client_version=$(xmq_scn --version 2>/dev/null | head -1 | awk 'NF {print $NF}')
+    [[ -n "$client_version" ]] || client_version="$version"
+    client_note="$(hostname -s), $bound_addresses bound source addresses, xmq_scn $client_version"
 fi
 
 cmd=("$SCRIPT_DIR/run_scenario_set.sh" "$set_file"
@@ -299,7 +377,19 @@ cmd=("$SCRIPT_DIR/run_scenario_set.sh" "$set_file"
 if (( existing_broker )); then
     cmd+=(--allow-no-stats)
 else
-    restart_cmd="ssh -o BatchMode=yes $server $remote_restart"
+    if [[ -n "$systemd_unit" ]]; then
+        restart_cmd="ssh -o BatchMode=yes $server sudo -n systemctl restart $systemd_unit"
+        # The sampler reads /proc for the broker's CPU and RSS, and the default name is the XMQ
+        # binary: without this a Mosquitto run records "no process named xmq_server" instead of the
+        # figures the record exists to carry.
+        case "$systemd_unit" in
+            hivemq*) stats_process="java" ;;
+            *)       stats_process="$systemd_unit" ;;
+        esac
+        cmd+=(--stats-process "$stats_process")
+    else
+        restart_cmd="ssh -o BatchMode=yes $server $remote_restart"
+    fi
     cmd+=(--restart-cmd "$restart_cmd" --stats-host "$server")
 fi
 [[ -n "$setup_cmd" ]] && cmd+=(--setup-cmd "$setup_cmd")
@@ -313,7 +403,11 @@ echo "  broker     : $broker"
 if (( existing_broker )); then
     echo "  endpoint   : $server:1883 (already running)"
 else
-    echo "  profile    : $bench_dir on $server"
+    if [[ -n "$systemd_unit" ]]; then
+        echo "  unit       : $systemd_unit on $server"
+    else
+        echo "  profile    : $bench_dir on $server"
+    fi
     echo "  restart    : $restart_cmd"
 fi
 echo "  set        : $set_file"
@@ -344,5 +438,5 @@ sed -n '/^Summary/,$p' "$record" | head -20
 echo "  record: $record"
 
 if (( file_results )); then
-    "$SCRIPT_DIR/file_results.py" --env Bench --results-dir "$results_dir" "$record" || die "file_results.py refused the record"
+    "$SCRIPT_DIR/file_results.py" --env "$environment" --results-dir "$results_dir" "$record" || die "file_results.py refused the record"
 fi

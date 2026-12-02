@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a whole scenario set - one of the Scenario-Set-*.txt files - through run_load_test.sh,
-# one scenario at a time, and prints the interval median for each plus a summary at the end.
+# one scenario at a time, and prints the interval p50 for each plus a summary at the end.
 #
 # The set files say WHICH scenarios and in WHAT order; this says HOW a set is run. Two rules from
 # results/README.md are enforced here rather than left to whoever is running it:
@@ -82,7 +82,7 @@ Options:
 
 Writing the record:
   --record FILE             Also write the run up as a record: a header,
-                            a summary of interval medians, then every scenario's own table. The
+                            a summary of interval p50, then every scenario's own table. The
                             file is rewritten after each scenario, so a series that dies at hour
                             two still leaves the hours before it.
   --version V               Broker version for the record's header. Required with --record: a
@@ -222,6 +222,9 @@ summarise() {
     $0 ~ interval_row {
       v = $3; sub("us", "", v); latency[n++] = v + 0
     }
+    # p50 is the sample percentile a report is scored by; Median is the same line in records
+    # written before it was renamed, and is still read so an old record keeps its figure.
+    /^p50[ \t]+[0-9]+us[ \t]*$/ { reported = $2; sub("us", "", reported) }
     /^Median[ \t]+[0-9]+us[ \t]*$/ { reported = $2; sub("us", "", reported) }
     END {
       if (n == 0) { print "no-result"; exit }
@@ -260,7 +263,7 @@ extract_block() {
     percentiles && /^(p[0-9]+(\.[0-9]+)?|max)[ \t]+[0-9]+(us|ms)$/ { block[count++] = $0; next }
     $0 ~ interval_row { block[count++] = $0; next }
     /^Average[ \t]/ { block[count++] = $0; next }
-    /^Median[ \t]/ { block[count++] = $0; next }
+    /^(p50|Median)[ \t]/ { block[count++] = $0; next }
     length($0) > 0 && $0 !~ /[A-Za-z0-9]/ { block[count++] = $0 }
     END { for (i = 0; i < count; i++) print block[i] }'
 }
@@ -370,14 +373,14 @@ write_record() {
     fi
     echo
     if (( ${median_reckoned_here:-0} )); then
-      echo "Summary - interval medians, first and last row dropped:"
+      echo "Summary - interval p50, first and last row dropped:"
     else
-      echo "Summary - interval medians, as xmq_scn reports them:"
+      echo "Summary - interval p50, as xmq_scn reports them:"
     fi
     echo
     # The header is copied rather than computed: it has to match the files already in
     # the earlier hand-written records character for character, and those were laid out by hand.
-    echo "  Scenario                              Median   Samples"
+    echo "  Scenario                              p50      Samples"
     printf "  %s\n" "──────────────────────────────────────────────────────"
     local line name median samples
     for line in "${summary[@]}"; do
@@ -584,7 +587,7 @@ for scenario in "${scenarios[@]}"; do
   else
     median_reckoned_here=1
   fi
-  echo "=== $(date +%H:%M:%S) $name: median ${median}us over $samples samples $note, range ${low}-${high}us"
+  echo "=== $(date +%H:%M:%S) $name: p50 ${median}us over $samples samples $note, range ${low}-${high}us"
   summary+=("$name|${median}us|$samples")
 
   nic_line=""
@@ -602,7 +605,7 @@ for scenario in "${scenarios[@]}"; do
 
   {
     extract_block "$log" "$name"
-    echo "  interval median ${median}us over $samples samples $note, range ${low}-${high}us"
+    echo "  interval p50 ${median}us over $samples samples $note, range ${low}-${high}us"
     [[ -n "$broker_stats" ]] && echo "$broker_stats"
     [[ -n "$nic_line" ]] && echo "$nic_line"
   } > "$out_dir/$name.block"
@@ -617,7 +620,7 @@ set_finished=1
 write_record || exit 1
 
 echo
-echo "  Scenario                              Median   Samples"
+echo "  Scenario                              p50      Samples"
 echo "  ──────────────────────────────────────────────────────"
 for line in "${summary[@]}"; do
   IFS='|' read -r name median samples <<<"$line"

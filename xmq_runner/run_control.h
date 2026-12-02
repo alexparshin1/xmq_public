@@ -61,8 +61,9 @@ public:
     /// seconds, so a hung run cannot hold the stand.
     void stop();
 
-    /// Runs file_results.py --env Bench on the record. It replaces results/Bench/<broker>/<version>/ whole,
-    /// which is why the screen asks before calling this.
+    /// Runs file_results.py with the run's own environment - Bench for the home stand, AWS for a
+    /// cloud campaign - so a record always lands in the series it was measured in. It replaces
+    /// results/<env>/<broker>/<version>/ whole, which is why the screen asks before calling this.
     void file();
 
     [[nodiscard]] const RunState& state() const

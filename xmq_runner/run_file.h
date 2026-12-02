@@ -19,6 +19,7 @@ struct RunSpec
 {
     std::string version;              ///< Broker version under test, e.g. 1.1.2.
     std::string broker {"XMQ"};       ///< Broker product name, e.g. FlashMQ.
+    std::string env {"Bench"};        ///< Bench (home stand) or AWS: they are different instruments.
     std::string setFile {"Scenario-Set-Bench.txt"};
     std::string server {"thinker11"};
     std::string brokerUser {"user"};
@@ -30,6 +31,7 @@ struct RunSpec
     std::string benchDir;             ///< Optional; stand_run.sh derives bench-<version> when empty.
     std::string out;                  ///< Where the run writes its per-scenario logs.
     std::string note;                 ///< Free-text line for the record.
+    bool        restartBroker {false};  ///< Restart the broker before each scenario (--managed-profile).
     bool        fileResults {false};
     bool        keepOtherBrokers {false};
     bool        skipPreflight {false};
@@ -44,6 +46,15 @@ std::filesystem::path loadTestDirectory();
 /// Shared run library, falling back to the checkout until the shared directory is provisioned.
 std::filesystem::path runDirectory();
 std::filesystem::path resultsDirectory();
+
+/// The directory a start writes into: results/raw/<broker>/<version>/<run file>/<stamp>. It carries
+/// the time of the start rather than the time the form was saved, so a run file reused next week
+/// does not name last week's run.
+std::string runOutputDirectory(const RunSpec& spec);
+
+/// The most recent directory runOutputDirectory() produced for this run file, or empty when the
+/// file has never been run. Used to watch a run file that names no --out of its own.
+std::filesystem::path newestRunDirectory(const RunSpec& spec);
 
 /// Scenario set files that exist next to stand_run.sh, sorted, for the form's chooser.
 std::vector<std::string> availableScenarioSets();

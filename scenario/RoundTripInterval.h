@@ -230,6 +230,11 @@ private:
     std::chrono::microseconds                          m_groupIntervalDuration {0};
     bool                                               m_directIntervals {false}; ///< No observer: key samples by time, don't close windows in the receive path.
     bool                                               m_slowBucketsEnabled {false};
+
+    /// Whether the run ended inside its last interval, which the report then leaves out: that
+    /// interval reports a rate over a width it did not span, and percentiles over the part of it
+    /// the run covered.
+    bool                                               m_lastIntervalPartial {false};
     std::vector<uint64_t>                              m_slowBuckets;
     std::map<std::chrono::microseconds, Interval>      m_intervals;
     Clock::time_point                                  m_startTime;

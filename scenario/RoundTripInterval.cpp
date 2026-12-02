@@ -141,10 +141,10 @@ microseconds percentileOf(const RoundTripLatency::Histogram& histogram, const do
 
 using LatencyIntervals = map<microseconds, RoundTripLatency::Interval>;
 
-auto reportEnd(const LatencyIntervals& intervals)
+auto reportEnd(const LatencyIntervals& intervals, const bool lastIntervalPartial)
 {
     auto end = intervals.end();
-    if (!intervals.empty() && intervals.rbegin()->second.m_count < 10)
+    if (!intervals.empty() && (lastIntervalPartial || intervals.rbegin()->second.m_count < 10))
     {
         --end;
     }
@@ -157,6 +157,13 @@ RoundTripLatency::Histogram reportHistogram(const LatencyIntervals& intervals,
     RoundTripLatency::Histogram histogram;
     for (auto it = intervals.begin(); it != end; ++it)
     {
+        // An interval with a handful of deliveries - usually the last one, cut short by the end of
+        // the run - is not a second of measurement: its percentile is one slow message, and folded
+        // into the run's totals it moves the average for no reason.
+        if (it->second.m_count < 10)
+        {
+            continue;
+        }
         for (const auto& [bucket, count]: it->second.m_histogram)
         {
             histogram[bucket] += count;
@@ -214,6 +221,14 @@ void RoundTripLatency::stop()
     if (!m_directIntervals || !m_histogram.m_touched.empty())
     {
         storeCurrentInterval();
+        // The last interval is the one the run ended in, and it is almost never a full one: the
+        // rate it reports is its count divided by the nominal width, and its percentiles describe
+        // the part of a second that happened. Marked, so the report leaves it out.
+        if (!m_intervals.empty())
+        {
+            const auto lastStart = m_intervals.rbegin()->first;
+            m_lastIntervalPartial = Clock::now() - m_startTime < lastStart + m_groupIntervalDuration;
+        }
     }
     else if (!m_intervals.empty())
     {
@@ -481,10 +496,14 @@ void RoundTripLatency::print(const string& scenarioTitle) const
     size_t               totalCount = 0;
     microseconds         totalLatency {0};
     vector<microseconds> intervalAverageLatencies;
-    const auto end = reportEnd(m_intervals);
+    const auto end = reportEnd(m_intervals, m_lastIntervalPartial);
     for (auto it = m_intervals.begin(); it != end; ++it)
     {
         const auto& [interval, intervalData] = *it;
+        if (intervalData.m_count < 10)
+        {
+            continue;
+        }
         totalCount += intervalData.m_count;
         totalLatency += intervalData.m_summaryLatency;
         if (intervalData.m_count == 0)
@@ -503,9 +522,9 @@ void RoundTripLatency::print(const string& scenarioTitle) const
             COUT(format(columns, duration_cast<milliseconds>(interval), intervalData.m_count,
                         intervalAverageLatency, rate, p50, p90, p95, p99));
             intervalAverageLatencies.emplace_back(intervalAverageLatency);
-            COUT(format("INTERVAL-PERCENTILES time_ms={} p50_us={} p95_us={} p99_us={}",
+            COUT(format("INTERVAL-PERCENTILES time_ms={} p50_us={} p90_us={} p95_us={} p99_us={}",
                         duration_cast<milliseconds>(interval).count(),
-                        p50.count(), p95.count(), p99.count()));
+                        p50.count(), p90.count(), p95.count(), p99.count()));
         }
     }
     COUT(separator);
@@ -514,13 +533,14 @@ void RoundTripLatency::print(const string& scenarioTitle) const
     {
         const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
         const auto averageRate = totalSeconds > 0 ? static_cast<size_t>(totalCount / totalSeconds) : 0;
-        ranges::sort(intervalAverageLatencies);
-        auto medianLatency = intervalAverageLatencies[intervalAverageLatencies.size() / 2];
+        // p50, not the median of the interval averages: the figure a report is scored by is the
+        // 50th percentile of the deliveries themselves, and the median of the averages sits above
+        // it by however much each window's tail pulled its average up.
+        const auto histogram = reportHistogram(m_intervals, end);
         COUT(std::format("{:<10} {:>10} {:>10} {:>12}", "Average", totalCount, totalLatency / totalCount, averageRate));
-        COUT(std::format("{:<21} {:>10}", "Median", medianLatency));
+        COUT(std::format("{:<21} {:>10}", "p50", percentileOf(histogram, 50)));
         COUT("");
         COUT("Percentiles");
-        const auto histogram = reportHistogram(m_intervals, end);
         COUT(std::format("{:<6} {}", "p50", percentileOf(histogram, 50)));
         COUT(std::format("{:<6} {}", "p90", percentileOf(histogram, 90)));
         COUT(std::format("{:<6} {}", "p95", percentileOf(histogram, 95)));
@@ -590,7 +610,7 @@ void RoundTripLatency::printBoxed(const string& scenarioTitle) const
     microseconds         totalLatency {0};
     vector<microseconds> intervalAverageLatencies;
 
-    const auto end = reportEnd(m_intervals);
+    const auto end = reportEnd(m_intervals, m_lastIntervalPartial);
     for (auto it = m_intervals.begin(); it != end; ++it)
     {
         const auto& [interval, intervalData] = *it;
@@ -615,11 +635,9 @@ void RoundTripLatency::printBoxed(const string& scenarioTitle) const
     {
         const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
         const auto averageRate = totalSeconds > 0 ? static_cast<size_t>(totalCount / totalSeconds) : 0;
-        ranges::sort(intervalAverageLatencies);
-        const auto medianLatency = intervalAverageLatencies[intervalAverageLatencies.size() / 2];
         row4("Average", std::to_string(totalCount), std::format("{}", totalLatency / totalCount),
              std::to_string(averageRate));
-        row4("Median", "", std::format("{}", medianLatency), "");
+        row4("p50", "", std::format("{}", percentileOf(reportHistogram(m_intervals, end), 50)), "");
     }
     else
     {

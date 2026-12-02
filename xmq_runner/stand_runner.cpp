@@ -52,6 +52,7 @@
 #include "run_control.h"
 #include "theme.h"
 #include "run_file.h"
+#include "run_setup.h"
 #include "run_form.h"
 #include "tui.h"
 
@@ -68,6 +69,7 @@ struct Interval
     long   count {0};
     double avgUs {0};
     optional<double> p50Us;
+    double p90Us {0};
     double p95Us {0};
     double p99Us {0};
     long   rate {0};
@@ -194,6 +196,7 @@ void parseScenario(Scenario& scenario)
         interval.count = static_cast<long>(field(line, "count").value_or(0));
         interval.avgUs = field(line, "avg_us").value_or(0);
         interval.p50Us = field(line, "p50_us");
+        interval.p90Us = field(line, "p90_us").value_or(0);
         interval.p95Us = field(line, "p95_us").value_or(0);
         interval.p99Us = field(line, "p99_us").value_or(0);
         interval.rate = static_cast<long>(field(line, "rate").value_or(0));
@@ -986,7 +989,7 @@ TestResult readTestResult(const filesystem::path& path)
                 result.valid = true;
             }
         }
-        else if (key == "Median")
+        else if (key == "p50" || key == "Median")
         {
             fields >> key;
             if (key.size() > 2 && key.back() == 's')
@@ -1509,9 +1512,9 @@ size_t shownScenario(const Report& report, const size_t chosen)
 
 /// One reported interval, as a table row. The elapsed column is where the window ended, which is
 /// what "how far into the scenario" means to somebody watching it.
-string intervalColumns(const array<string, 9>& cells)
+string intervalColumns(const array<string, 10>& cells)
 {
-    constexpr array<size_t, 9> widths {11, 9, 7, 7, 7, 7, 7, 5, 6};
+    constexpr array<size_t, 10> widths {11, 9, 7, 7, 7, 7, 7, 7, 5, 6};
     auto text = " " + left2(cells.front(), widths.front());
     for (size_t i = 1; i < cells.size(); ++i)
     {
@@ -1526,7 +1529,7 @@ string intervalRow(const Scenario& scenario, const Interval& interval)
     return intervalColumns({
         to_string((interval.timeMs + scenario.windowMs) / 1000) + "s/" + to_string(scenario.durationSec) + "s",
         to_string(interval.count), to_string(interval.rate), latency(interval.avgUs),
-        interval.p50Us ? latency(*interval.p50Us) : "-", latency(interval.p95Us), latency(interval.p99Us),
+        interval.p50Us ? latency(*interval.p50Us) : "-", latency(interval.p90Us), latency(interval.p95Us), latency(interval.p99Us),
         to_string(interval.cpuPct) + "%", to_string(interval.rssMb) + "Mb"});
 }
 
@@ -1573,7 +1576,7 @@ string testSummary(const Scenario& scenario, const int width)
     const auto windows = static_cast<long>(scenario.intervals.size());
     const array fields {
         "Avg " + to_string(static_cast<long>(average(averages))) + "us",
-        p50s.empty() ? string("Median -") : "Median " + to_string(static_cast<long>(median(p50s))) + "us",
+        p50s.empty() ? string("p50 -") : "p50 " + to_string(static_cast<long>(median(p50s))) + "us",
         "p95 " + to_string(static_cast<long>(median(p95s))) + "us",
         "p99 " + to_string(static_cast<long>(median(p99s))) + "us",
         "count " + to_string(totalCount),
@@ -1788,7 +1791,7 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
     }
 
     {
-        const auto headings = intervalColumns({"elapsed", "count", "rate/s", "avg", "median", "p95", "p99", "cpu", "rss"});
+        const auto headings = intervalColumns({"elapsed", "count", "rate/s", "avg", "p50", "p90", "p95", "p99", "cpu", "rss"});
         putTable(headerRow, theme::header, headings);
     }
 
@@ -1901,7 +1904,7 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
 
 int monitorRun(filesystem::path dir, const string& runFile, bool once, bool runNow = false,
                string* browserError = nullptr, const string* brokerName = nullptr,
-               const string* brokerVersion = nullptr);
+               const string* brokerVersion = nullptr, bool askSetup = false);
 int browseRuns();
 int showComparison(const string& first, const string& second);
 int showResults(bool once);
@@ -2082,7 +2085,8 @@ int main(int argc, char** argv)
 namespace {
 
 int monitorRun(filesystem::path dir, const string& runFile, const bool once, const bool runNow,
-               string* browserError, const string* brokerName, const string* brokerVersion)
+               string* browserError, const string* brokerName, const string* brokerVersion,
+               const bool askSetup)
 {
     const auto fail = [browserError](const string& message)
     {
@@ -2109,14 +2113,19 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
         }
         if (spec.out.empty())
         {
-            return fail(runFile + " names no --out, so there is no run directory to watch");
+            // A run file no longer pins its output directory: the start stamps it. The screen takes
+            // the path from the run it started, so there is nothing to resolve here.
+            dir.clear();
         }
-        dir = spec.out;
+        else
+        {
+            dir = spec.out;
+        }
         runSpec = spec;
     }
 
     error_code dirError;
-    if (!filesystem::is_directory(dir, dirError))
+    if (!dir.empty() && !filesystem::is_directory(dir, dirError))
     {
         // Before a run there is nothing there yet, and that is exactly the moment one is started.
         if (runSpec)
@@ -2159,7 +2168,20 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                               brokerVersion ? *brokerVersion : string {});
         if (runNow && control->canStart())
         {
-            control->start();
+            // The screen asks for the interface and the restart policy before every run started
+            // from the file list, not only from the run screen: a run file says what to measure,
+            // and these two say what with. A cancel there means the person changed their mind
+            // about the run, so it returns to the list they started from rather than opening the
+            // screen that watches a run which is not going to happen.
+            if (!askSetup || confirmRunSetup(*runSpec))
+            {
+                control.emplace(*runSpec);
+                control->start();
+            }
+            else if (askSetup)
+            {
+                return 0;
+            }
         }
     }
 
@@ -2281,7 +2303,15 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                 {
                     if (pending.kind == Pending::Kind::Start && control && control->canStart())
                     {
-                        control->start();
+                        // The interface and the restart policy are asked for here, every time: a
+                        // run started against the wrong interface records zero bound addresses and
+                        // looks like a slow broker, and a run that does not restart the broker is
+                        // not the instrument the published files were taken with.
+                        if (runSpec && confirmRunSetup(*runSpec, &terminal))
+                        {
+                            control.emplace(*runSpec);
+                            control->start();
+                        }
                         if (control->state().phase == stand::RunPhase::Running)
                         {
                             managedRunStarted = true;
@@ -2550,91 +2580,331 @@ int showResultComparison(const stand::ResultInfo& first, const stand::ResultInfo
 
 int showView(const stand::ResultInfo& info);
 
-/// Rows of text the view shows at a given terminal height: the title sits in the top border (row 2),
-/// the bottom border is at row height-1 and the status line at row height, so the content fills the
-/// interior rows 3..height-2 — height-4 rows. The screen and the key handling both measure with this,
-/// or the arrow keys and the drawing disagree at the end of a file.
-int viewRows(const int height)
+/// One filed result table, parsed for the View screen: the header fields, the interval table
+/// (columns may vary between files - older ones carry RSS, newer ones carry per-interval
+/// percentiles), the Average/Median summary rows, and the whole-run Percentiles section.
+struct ViewData
 {
-    return max(1, height - 4);
+    string                 host;
+    string                 server;   ///< Older result files name the broker in "Server:", not "Host:".
+    string                 client;
+    string                 date;
+    string                 testName;
+    vector<string>         columns;
+    vector<vector<string>> rows;
+    vector<vector<string>> summaryRows;
+    vector<pair<string, string>> percentiles;
+};
+
+/// The table lines of a result file are separated by plain spaces; a row is an interval line,
+/// recognised by its first column ("Nms").
+vector<string> splitTokens(const string& line)
+{
+    vector<string> tokens;
+    size_t         at = 0;
+    while (at < line.size())
+    {
+        while (at < line.size() && line[at] == ' ')
+        {
+            ++at;
+        }
+        if (at >= line.size())
+        {
+            break;
+        }
+        const auto from = at;
+        while (at < line.size() && line[at] != ' ')
+        {
+            ++at;
+        }
+        tokens.push_back(line.substr(from, at - from));
+    }
+    return tokens;
 }
 
-void drawView(tui::Frame& frame, const stand::ResultInfo& info, const vector<string>& contents,
-              const string& fileName, const size_t fileIndex, const size_t fileCount, size_t lineStart,
+/// The table body rows that fit on a screen of `height`: everything below the header lines,
+/// leaving room for the Percentiles section and, when the table does not fit, its hint line.
+size_t viewTableRows(const int height, const ViewData& data)
+{
+    const auto pctlRows = data.percentiles.empty() ? 0 : 1 + static_cast<int>((data.percentiles.size() + 1) / 2);
+    auto       avail = height - 7 - pctlRows;
+    if (avail < 1)
+    {
+        avail = 1;
+    }
+    const auto totalRows = data.rows.size() + data.summaryRows.size();
+    if (totalRows > static_cast<size_t>(avail))
+    {
+        --avail;
+    }
+    if (avail < 1)
+    {
+        avail = 1;
+    }
+    return static_cast<size_t>(avail);
+}
+
+ViewData parseViewData(const string& fileName, const vector<string>& lines)
+{
+    ViewData data;
+    data.testName = fileName;
+    if (!data.testName.empty() && data.testName.size() > 4 && data.testName.ends_with(".txt"))
+    {
+        data.testName = data.testName.substr(0, data.testName.size() - 4);
+    }
+    bool serverHeaderSeen = false;
+    for (const auto& line: lines)
+    {
+        const auto tokens = splitTokens(line);
+        if (tokens.empty())
+        {
+            continue;
+        }
+        // The header lines carry their value as the whole rest of the line, not just the first
+        // word: the Host line names the host and the broker build that answered on it.
+        const auto headerValue = [&](const string& label)
+        {
+            const auto at = line.find(label);
+            if (at != string::npos)
+            {
+                string value = line.substr(at + label.size());
+                while (!value.empty() && (value.front() == ' ' || value.front() == '\t'))
+                {
+                    value.erase(0, 1);
+                }
+                return value;
+            }
+            return string();
+        };
+        if (tokens[0] == "Host:")
+        {
+            data.host = headerValue("Host:");
+        }
+        else if (tokens[0] == "Server:")
+        {
+            // The first Server: line in the file is the header's host description (or the broker
+            // name in the newer files, which carry a separate Host: line). Each later one opens a
+            // broker section: start a fresh table, or the rows of several brokers mix.
+            if (!serverHeaderSeen)
+            {
+                serverHeaderSeen = true;
+                data.server = headerValue("Server:");
+            }
+            else
+            {
+                data.columns.clear();
+                data.rows.clear();
+                data.summaryRows.clear();
+                data.percentiles.clear();
+            }
+        }
+        else if (tokens[0] == "Client:")
+        {
+            data.client = headerValue("Client:");
+        }
+        else if (tokens[0] == "Date:")
+        {
+            data.date = headerValue("Date:");
+        }
+        else if (tokens[0] == "Interval" && tokens.size() > 1 && tokens[1] == "Count")
+        {
+            data.columns = tokens;
+        }
+        else if (tokens[0].ends_with("ms"))
+        {
+            // An interval row. Older tables carry fewer columns than the header (an RSS column
+            // that was not sampled), so the row is taken as-is and the missing cells stay blank.
+            data.rows.push_back(tokens);
+        }
+        else if (tokens[0] == "Average")
+        {
+            data.summaryRows.push_back(tokens);
+        }
+        else if (tokens[0] == "p50" || tokens[0] == "Median")
+        {
+            // The p50 line leaves the Count column blank in the file, so the value sits under
+            // Latency; a whitespace split loses that, so the blank is restored here. A token after
+            // the value (an RSS reading in the older files) goes to the table's last column.
+            vector<string> row {tokens[0], ""};
+            if (tokens.size() > 1)
+            {
+                row.push_back(tokens[1]);
+            }
+            for (size_t i = 2; i < tokens.size(); ++i)
+            {
+                while (row.size() + 1 < data.columns.size())
+                {
+                    row.push_back("");
+                }
+                row.push_back(tokens[i]);
+            }
+            data.summaryRows.push_back(row);
+        }
+        else if (tokens[0].starts_with("p") && tokens[0].find_first_of("0123456789") != string::npos &&
+                 tokens.size() >= 2)
+        {
+            data.percentiles.emplace_back(tokens[0], tokens[1]);
+        }
+    }
+    return data;
+}
+
+void drawView(tui::Frame& frame, const stand::ResultInfo& info, const ViewData& data,
+              const string& fileName, const size_t fileIndex, const size_t fileCount, size_t cursor,
               const int width, const int height)
 {
     frame.resize(width, height);
     frame.clear(theme::desktop);
-    frame.put(1, 1, theme::status, string(static_cast<size_t>(width), ' '));
-    // The file belongs in the title: left and right change it, and nothing else on the screen says
-    // which table a reader is looking at.
-    const auto heading = " view " + info.label() + " · " + fileName + " (" + to_string(fileIndex + 1) + "/" +
-                         to_string(fileCount) + ")";
-    frame.put(1, 2, theme::statusKey, clipTo(heading, width - 3));
     if (width < 8 || height < 8)
     {
         frame.flush();
         return;
     }
-    const auto left = 1;
     const auto inner = width - 2;
-    const auto bottom = height - 1;
-    string border;
-    for (int i = 0; i < width - 2; ++i)
+    // Title: the test name in white on the blue desktop, with the file position.
+    const auto title = " view " + info.label() + " · " + data.testName + " (" + to_string(fileIndex + 1) +
+                       "/" + to_string(fileCount) + ")";
+    frame.put(1, 2, theme::desktopStrong, clipTo(title, width - 3));
+    // Host / Client / Date: grey text on the blue desktop, the three rows directly above the
+    // table's header. Older result files have no Host: line; their first Server: line is the host
+    // description, so it stands in.
+    const auto host = data.host.empty() ? data.server : data.host;
+    frame.put(3, 2, theme::desktop, "Host:   " + clipTo(host, inner - 8));
+    frame.put(4, 2, theme::desktop, "Client: " + clipTo(data.client, inner - 9));
+    frame.put(5, 2, theme::desktop, "Date:   " + clipTo(data.date, inner - 8));
+    if (data.columns.empty())
     {
-        border += "═";
-    }
-    frame.put(2, left, theme::frame, "╔" + border + "╗");
-    for (int row = 3; row < bottom; ++row)
-    {
-        frame.put(row, left, theme::frame, "║");
-        frame.put(row, width, theme::frame, "║");
-    }
-    frame.put(bottom, left, theme::frame, "╚" + border + "╝");
-    frame.put(2, 3, theme::frameActive, clipTo(" View ", inner - 2));
-    const auto top = 3;
-    const auto rows = min(static_cast<size_t>(viewRows(height)), contents.size());
-    if (rows == 0)
-    {
-        frame.put(top, 2, theme::warningDesktop, clipTo("No content to view", inner - 3));
+        frame.put(6, 2, theme::warningDesktop, clipTo("No interval table in this file", inner - 2));
         frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
         tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
-                       "~↑/↓~ scroll   ~PgUp/PgDn~ page   ~←/→~ file   ~F9~ About   ~F10~ Back");
+                       "~↑/↓~ move   ~PgUp/PgDn~ page   ~←/→~ file   ~F9~ About   ~F10~ Back");
         frame.flush();
         return;
     }
-    // A caller that asks for more than there is gets the last full page, never a blank one.
-    lineStart = min(lineStart, contents.size() - rows);
-    const auto textWidth = inner - 2 - (contents.size() > rows ? 1 : 0);
-    const auto drawLine = [&](const int row, const string& text)
+    // The interval table: its columns may vary between files (older tables carry RSS, newer ones
+    // carry per-interval percentiles), so the widths are measured from the content, not fixed.
+    // The header sits on row 6, the Host/Client/Date lines on the three rows directly above it.
+    const auto bodyTop = 7;
+    // The percentile block takes the label line, a blank line, and one line per pair of values.
+    const auto pctlRows = data.percentiles.empty() ? 0 : 2 + static_cast<int>((data.percentiles.size() + 1) / 2);
+    auto       avail = height - 7 - pctlRows;
+    if (avail < 1)
     {
-        if (row < 1 || row > height)
-        {
-            return;
-        }
-        frame.put(row, left + 1, theme::status, padded(clipTo(text, textWidth), textWidth));
-    };
-    for (size_t screen = 0; screen < rows; ++screen)
-    {
-        drawLine(top + static_cast<int>(screen), contents[lineStart + screen]);
+        avail = 1;
     }
-    if (contents.size() > rows)
+    const auto totalRows = static_cast<size_t>(data.rows.size() + data.summaryRows.size());
+    bool       needHint = totalRows > static_cast<size_t>(avail);
+    if (needHint)
     {
-        // A scrollbar on the inner edge, as the comparison chooser draws one: the file is longer
-        // than the screen, and without it nothing says how much is left.
-        const auto thumbSize = max<size_t>(1, rows * rows / contents.size());
-        const auto lastStart = contents.size() - rows;
-        const auto thumbStart = lineStart * (rows - thumbSize) / lastStart;
-        const auto column = width - 2;
-        for (size_t i = 0; i < rows; ++i)
+        --avail;
+    }
+    if (avail < 1)
+    {
+        avail = 1;
+    }
+    cursor = min(cursor, totalRows == 0 ? size_t(0) : totalRows - 1);
+    const auto rowStart = cursor + 1 > static_cast<size_t>(avail) ? cursor + 1 - avail : 0;
+    // Table column widths, measured from the content (the columns may vary between files: older
+    // tables carry RSS, newer ones carry per-interval percentiles), capped so the table fits.
+    vector<size_t> colWidths(data.columns.size());
+    for (size_t c = 0; c < data.columns.size(); ++c)
+    {
+        colWidths[c] = static_cast<size_t>(tui::Terminal::displayWidth(data.columns[c]));
+        for (const auto& row: data.rows)
+        {
+            if (c < row.size())
+            {
+                colWidths[c] = max(colWidths[c], static_cast<size_t>(tui::Terminal::displayWidth(row[c])));
+            }
+        }
+        for (const auto& row: data.summaryRows)
+        {
+            if (c < row.size())
+            {
+                colWidths[c] = max(colWidths[c], static_cast<size_t>(tui::Terminal::displayWidth(row[c])));
+            }
+        }
+        colWidths[c] = min(colWidths[c], static_cast<size_t>(12));
+    }
+    // The last column is the scrollbar's, as in the run watcher: the table body stops one column
+    // short of the right edge, so a row's numbers are never hidden under the thumb.
+    const auto tableWidth = width - 3;
+    // A row is one surface, as in the run files list: the spaces between columns carry the row's
+    // own colour, not a strip of the blue desktop. The first column (the interval) is left-aligned;
+    // the numbers are right-aligned, the way the run watcher's interval table reads.
+    const auto drawTableRow = [&](const int row, const vector<string>& cells, const char* color)
+    {
+        string text = " " + left2(cells.empty() ? string() : cells[0], colWidths[0]);
+        for (size_t c = 1; c < data.columns.size(); ++c)
+        {
+            text += " " + right2(c < cells.size() ? cells[c] : string(), colWidths[c]);
+        }
+        frame.put(row, 2, color, padded(text, tableWidth));
+    };
+    // Table header, row 6: black on cyan, as in the run files list.
+    drawTableRow(6, data.columns, theme::header);
+    // Table body, scrolling: black on light grey, as in the run files list; the row the cursor is
+    // on, white on dark grey. The Average/Median summary rows read as a footer, in the header
+    // colour, the way the run watcher's summary does.
+    auto allRows = data.rows;
+    for (const auto& row: data.summaryRows)
+    {
+        allRows.push_back(row);
+    }
+    for (int i = 0; i < avail; ++i)
+    {
+        const auto index = rowStart + static_cast<size_t>(i);
+        if (index >= allRows.size())
+        {
+            break;
+        }
+        const auto isSummary = index >= data.rows.size();
+        const auto color = index == cursor ? theme::fileListSelected : isSummary ? theme::header : theme::fileList;
+        drawTableRow(bodyTop + i, allRows[index], color);
+    }
+    if (needHint)
+    {
+        // The window follows the cursor: when the cursor has walked down, the hidden rows are
+        // above it; when it is at the top, they are below.
+        const auto hidden = rowStart > 0 ? rowStart : totalRows - rowStart - static_cast<size_t>(avail);
+        frame.put(bodyTop + avail, 2, theme::desktop,
+                  clipTo("  ... " + to_string(hidden) + (rowStart > 0 ? " earlier row(s), PgUp" : " more row(s), PgDn"),
+                         inner));
+    }
+    // Scrollbar on the right edge when the table does not fit.
+    if (totalRows > static_cast<size_t>(avail))
+    {
+        const auto thumbSize = max<size_t>(1, static_cast<size_t>(avail) * avail / totalRows);
+        const auto lastStart = totalRows - avail;
+        const auto thumbStart = rowStart * (avail - thumbSize) / lastStart;
+        for (size_t i = 0; i < static_cast<size_t>(avail); ++i)
         {
             const bool inThumb = i >= thumbStart && i < thumbStart + thumbSize;
-            frame.put(top + static_cast<int>(i), column, theme::scroll, inThumb ? "█" : "░");
+            frame.put(bodyTop + static_cast<int>(i), width - 1, theme::scroll, inThumb ? "█" : "░");
         }
     }
+    // The percentile values, directly under the last drawn table row: a blank row, then one row
+    // per pair of values, as the file lists them (p50, p90, ...). They follow the table, not the
+    // bottom of the window, so a short table leaves no blue gap between them.
+    if (!data.percentiles.empty())
+    {
+        const auto drawn = min<size_t>(static_cast<size_t>(avail), totalRows - rowStart);
+        const auto pctlTop = bodyTop + static_cast<int>(drawn) + 1;
+        frame.put(pctlTop, 2, theme::desktopStrong, clipTo("Latency percentiles:", inner));
+        for (size_t i = 0; i < data.percentiles.size(); i += 2)
+        {
+            string text = "  ";
+            for (size_t k = i; k < min(i + 2, data.percentiles.size()); ++k)
+            {
+                text += data.percentiles[k].first + " " + right2(data.percentiles[k].second, 10) + "   ";
+            }
+            frame.put(pctlTop + 1 + static_cast<int>(i / 2), 2, theme::desktop, clipTo(text, inner));
+        }
+    }
+    // Status bar.
     frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
     tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
-                   "~↑/↓~ scroll   ~PgUp/PgDn~ page   ~←/→~ file   ~F9~ About   ~F10~ Back");
+                   "~↑/↓~ move   ~PgUp/PgDn~ page   ~←/→~ file   ~F9~ About   ~F10~ Back");
     frame.flush();
 }
 
@@ -2682,17 +2952,18 @@ int showView(const stand::ResultInfo& info)
     tui::Terminal terminal;
     tui::Frame    frame;
     size_t        fileIndex = 0;
-    size_t        lineStart = 0;
-    vector<string> contents;
+    size_t        cursor = 0;
+    ViewData      data;
     while (tui::Terminal::terminateFlag() == 0)
     {
-        contents = readFileLines(info.path / names[fileIndex]);
-        // Clamp before drawing, with the same measure the screen uses: the draw keeps its own copy,
-        // and a cursor left past the last page would make the arrow keys look dead for as many
-        // presses as it overshot.
-        const auto rows = static_cast<size_t>(viewRows(terminal.height()));
-        lineStart = contents.size() > rows ? min(lineStart, contents.size() - rows) : 0;
-        drawView(frame, info, contents, names[fileIndex], fileIndex, names.size(), lineStart,
+        data = parseViewData(names[fileIndex], readFileLines(info.path / names[fileIndex]));
+        // The cursor is over the table's rows, not the file's lines. Clamp before drawing, as the
+        // lists do: a cursor left past the last row would make the arrow keys look dead for as
+        // many presses as it overshot.
+        const auto rows = viewTableRows(terminal.height(), data);
+        const auto totalRows = data.rows.size() + data.summaryRows.size();
+        cursor = totalRows == 0 ? 0 : min(cursor, totalRows - 1);
+        drawView(frame, info, data, names[fileIndex], fileIndex, names.size(), cursor,
                  terminal.width(), terminal.height());
         const auto press = terminal.readKey(200);
         if (tui::Terminal::terminateFlag() != 0)
@@ -2701,7 +2972,6 @@ int showView(const stand::ResultInfo& info)
         }
         if (terminal.takeResized())
         {
-            lineStart = 0;
             continue;
         }
         const auto key = press.key;
@@ -2716,31 +2986,29 @@ int showView(const stand::ResultInfo& info)
         }
         if (key == tui::Key::Up)
         {
-            if (lineStart > 0)
+            if (cursor > 0)
             {
-                --lineStart;
+                --cursor;
             }
         }
         else if (key == tui::Key::Down)
         {
-            if (lineStart + 1 < contents.size())
+            if (cursor + 1 < totalRows)
             {
-                ++lineStart;
+                ++cursor;
             }
         }
         else if (key == tui::Key::PageUp)
         {
-            const auto page = static_cast<size_t>(viewRows(terminal.height()));
-            lineStart = lineStart > page ? lineStart - page : 0;
+            cursor = cursor > rows ? cursor - rows : 0;
         }
         else if (key == tui::Key::PageDown)
         {
-            // One page of text, not a fixed ten lines: the screen decides how many fit.
-            const auto page = static_cast<size_t>(viewRows(terminal.height()));
-            lineStart += page;
-            if (lineStart >= contents.size())
+            // One page of table rows, not a fixed ten lines: the screen decides how many fit.
+            cursor += rows;
+            if (cursor >= totalRows)
             {
-                lineStart = contents.empty() ? 0 : static_cast<size_t>(contents.size() - 1);
+                cursor = totalRows == 0 ? 0 : totalRows - 1;
             }
         }
         else if (key == tui::Key::Left)
@@ -2748,7 +3016,7 @@ int showView(const stand::ResultInfo& info)
             if (fileIndex > 0)
             {
                 --fileIndex;
-                lineStart = 0;
+                cursor = 0;
             }
         }
         else if (key == tui::Key::Right)
@@ -2756,7 +3024,7 @@ int showView(const stand::ResultInfo& info)
             if (fileIndex + 1 < names.size())
             {
                 ++fileIndex;
-                lineStart = 0;
+                cursor = 0;
             }
         }
     }
@@ -3512,7 +3780,8 @@ int browseRuns()
         {
             monitorRun({}, selectedPath.string(), false, action == tui::Key::F5, &message,
                        action == tui::Key::F5 ? &brokerName : nullptr,
-                       action == tui::Key::F5 ? &brokerVersion : nullptr);
+                       action == tui::Key::F5 ? &brokerVersion : nullptr,
+                       action == tui::Key::F5);
         }
     }
     return 0;

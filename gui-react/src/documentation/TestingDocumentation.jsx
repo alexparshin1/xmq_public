@@ -17,6 +17,29 @@ export default function TestingDocumentation() {
             </p>
 
             <pre className="userManualCode">{`xmq_scn --list-scenarios`}</pre>
+            <p>
+                On Linux, <code>xmq_runner</code> provides a terminal interface for running and
+                watching scenario sets. A default home installation puts the executable in
+                <code> ~/.local/bin</code> and its scenario sets, JSON scenarios and helper scripts in
+                <code> ~/.local/share/xmq/xmq_runner</code>.
+            </p>
+            <p>
+                Run files and the <code>results/</code> directory live under
+                <code> ~/.local/var/lib/xmq/xmq_runner/</code> for the default home install, or under
+                <code> /var/lib/xmq/xmq_runner/</code> for a system install. The benchmark account
+                needs write access to that state directory, not to the configuration directory.
+            </p>
+            <p>
+                Every run writes into a directory of its own, named by the environment, the broker,
+                the version and the time it started: <code>results/raw/Bench/XMQ/1.2.1/&lt;run
+                file&gt;/26-12-03-09:04/</code>. The record, <code>run.log</code> and every
+                scenario's log are in that one directory, so the path the screen shows is the path
+                the logs are in. A run file does not name its output directory: it is stamped when
+                the run starts, and a file kept and reused next week does not point at last week's
+                run. The first component is <code>Bench</code> for the home stand and
+                <code>AWS</code> for a cloud run, because the two are different instruments and must
+                never be filed as one series.
+            </p>
 
             <p>
                 A scenario file names the client groups, their counts, the topics, and the pacing.

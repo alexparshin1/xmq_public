@@ -107,11 +107,22 @@ From `~/workspace/xmq_public/LoadTest` on thinker10:
 `--version` is the XMQ version the run measures, and it is the one input that changes between
 runs: the bench profile on thinker11 is taken to be `bench-<version>` (here `bench-1.1.2`), it
 goes into the record header, and it names both the log directory under `results/raw/` and the
-results directory `--file` files under. Pass `--bench-dir` only when the profile is not named
-after the version. The broker account defaults to `user` with password `Secret#123`; both are
-overridden with `--user` and `--password`. Everything else - restart command, wait for 1883,
-CPU/RSS sampling, client NIC, source subnet and address range, record path - is fixed in the
-script.
+results directory `--file` files under. Every run gets a directory of its own, named by the
+environment, the broker, the version and the start time:
+
+```
+results/raw/<Bench|AWS>/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
+```
+
+A run started from `xmq_runner` is named by its run file; one started by hand here answers
+`stand_run`. `record.txt`, `run.log` and the per-scenario logs all sit in that directory, so the
+path on the screen is the path the logs are in. `--env` says which environment the run belongs to:
+it names that first component and it is what `--file` files the record under, because home-stand
+and AWS numbers are different instruments and must never be filed as one series. Pass
+`--bench-dir` only when the profile is not named after the version. The broker account defaults
+to `user` with password `Secret#123`; both are overridden with `--user` and `--password`.
+Everything else - restart command, wait for 1883, CPU/RSS sampling, client NIC, source subnet and
+address range, record path - is fixed in the script.
 
 Add `--file` to file the record into `LoadTest/results/Bench/<version>/` after a successful run.
 Filing replaces a version's directory, so compare against the previous version's numbers first.
@@ -133,17 +144,17 @@ sampling and record writing all work against this profile. Its numbers are not a
 never file or publish them.
 
 The full set takes about 40 minutes. Scenario by scenario it prints `restarting the broker`,
-`running`, then `median Nus over M samples`. The end looks like:
+`running`, then `p50 Nus over M samples`. The end looks like:
 
 ```
 == result (40m10s) ==
-Summary - interval medians, as xmq_scn reports them:
+Summary - interval p50, as xmq_scn reports them:
 
-  Scenario                              Median   Samples
+  Scenario                              p50      Samples
   ──────────────────────────────────────────────────────
   Fan-Out-5-1000-5-250K-5min             2256us        11
   ...
-  record: .../results/raw/2026-11-16-1800-xmq1.1.2-bench/record.txt
+  record: .../results/raw/Bench/XMQ/1.1.2/stand_run/26-11-16-18:00/record.txt
 ```
 
 ## Running a set from an agent session
@@ -169,6 +180,11 @@ record should be read afterwards, not watched.
 restart a broker over ssh, and a second implementation of "what a run is" would be a second answer
 to the question the record depends on. A Windows port is not part of this version; a Windows
 machine reaches the stand through WSL or ssh.
+
+The load client itself is the same `xmq_scn` on every platform. What a WSL2 client cannot give is
+the network: it reaches the broker through a virtual adapter and NAT, so its figures belong to
+that path and not to the broker, and a measurement is taken from a host running Linux rather than
+from a virtual one.
 
 A bench run needs a version, a set, a host and a handful of switches, and getting one of them wrong
 is only visible after forty minutes. `xmq_runner --edit` is a form over exactly those settings: it
@@ -202,6 +218,42 @@ from a person, one flag per line. It runs as it stands, and it can be edited by 
 ../runs/2026-11-18-1729-xmq1.1.2.run.sh --dry-run # the same, for one that only prints
 ```
 
+### The screen a run passes through
+
+Starting from the run-file list, or from the run screen, opens a screen first:
+
+```
+  interface                  enp87s0  (link up)
+  first address              10.1.1.150
+  addresses                  29
+  range      10.1.1.150 .. 10.1.1.178      present 0 of 29, created on start
+  restart broker             no
+  ssh thinker11: passwordless
+
+ [Start]   <-/-> change  up/down field  F5 Start  F10 Cancel
+```
+
+`F5` starts, `F10` cancels, the arrows change the field under the cursor. The interface list holds
+only ports that have a cable: a port without one binds the source addresses to nothing, and the
+record then says `0 bound source addresses` while looking like a slow broker.
+
+Two of these settings belong to the stand rather than to the machine, which is why they are asked
+for at every start instead of being remembered in the run file:
+
+- **the source addresses** are created as the first thing `F5` does, from the values on the screen,
+  and only the ones this process created are removed when it exits. A machine that already carried
+  some of them keeps those: the tool takes back what it added, not what it found;
+- **the restart policy** decides whether the broker is restarted before each scenario. A set run
+  without restarts is a different instrument from one run with them, and the record says which it
+  was.
+
+The screen refuses to start with no interface carrying a link, or with `restart broker` on and the
+broker host not answering ssh without a password. A missing address is not a refusal: creating it
+is part of starting.
+
+The interface names change when a cable moves to the other port of the same machine, and that is
+not a fault to be repaired by hand - the list is what has a link at that moment.
+
 While it runs, a second window watches it - and, given the run file, also starts it, stops it and
 files the result, so a set can be run from one window and watched from another:
 
@@ -211,7 +263,7 @@ files the result, so a set can be run from one window and watched from another:
 
 The screen takes `<run-dir>` and the broker from the file's own `--out` and `--server`, so nothing
 has to be typed twice and nothing can disagree with the file the run is executed from. Watching a
-bare directory - `--view ../results/raw/<run>` - is read-only and contacts nothing outside this
+bare directory - `--view ../results/raw/Bench/XMQ/1.2.1/<run file>/<time>` - is read-only and contacts nothing outside this
 machine.
 
 Keys: `s` start, `x` stop, `f` file the result, `q` quit. Each of the three asks for a `y` first,
@@ -278,7 +330,7 @@ restarted under it, or the binary is missing - and the figures stop rather than 
 | `another broker is running ... would answer on 1883` | `--keep-other-brokers` in use, non-bench broker owns the port | drop the flag to have it stopped, or stop it yourself |
 | `did not carry a pub/sub round-trip` | broker came up but not serving | read `~/bench-*/xmq_server.log` on thinker11 |
 | `WARNING: N address(es) ... need 29` | source addresses not bound | `./make_ip_addresses.sh --iface enp86s0 --subnet 10.1.1 --first 150 --count 29` |
-| scenario prints no `median` line | run aborted mid-way | look at `<scenario>.log` in the run directory |
+| scenario prints no `p50` line | run aborted mid-way | look at `<scenario>.log` in the run directory |
 | `file_results.py refused the record` | XMQ record has a failed scenario; a campaign missing one is not filed | fix the failure and rerun the set; the record stays in `results/raw/` |
 
 Preflight is reported, not enforced, and its output is graded:

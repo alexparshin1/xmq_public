@@ -43,9 +43,14 @@ public:
 
     /**
      * @brief Block until the next scheduled tick, then return.
+     *
+     * @param lateBy How far past its slot this call woke up, when the caller asks for it. The
+     *               schedule does not wait for a late caller: the slots between its own and now
+     *               were handed out and never used, and a measurement that ignores them is
+     *               measured only over the work that did happen - coordinated omission.
      * @return Always true (kept for call-site compatibility).
      */
-    bool next();
+    bool next(std::chrono::microseconds* lateBy = nullptr);
 
     /**
      * @brief Get the interval between ticks.

@@ -730,6 +730,14 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
                 }
             }
 #endif
+            // A window with a handful of connections is the tail of the phase, not a second of it:
+            // its rate is zero and its percentiles are made of three samples, printed next to rows
+            // made of thousands.
+            if (count < 10)
+            {
+                return;
+            }
+
             COUT(format("INTERVAL time_ms={} count={} avg_us={} p90_us={} p50_us={} p95_us={} p99_us={} rate={} cpu_pct={} rss_mb={}",
                         duration_cast<milliseconds>(intervalStart).count(),
                         count,
@@ -1594,7 +1602,10 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
                     }
                 }
             }
-            if (!window.m_count)
+            // A window with a handful of deliveries is the ramp-up or the tail of the run, not a
+            // second of measurement: printing it puts a percentile made of three messages next to
+            // the ones made of a hundred thousand.
+            if (window.m_count < 10)
             {
                 continue;
             }
@@ -1704,12 +1715,19 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         beginMeasurement();
     }
 
+    // What the coordinated-omission correction added, so the report can say the figures include
+    // it rather than leaving a reader to guess.
+    size_t       behindSlots {0};
+    microseconds behindMax {0};
+    microseconds slotLate {0};
+
     exception_ptr publishFailure;
     try
     {
         while (true)
         {
             const auto now = steady_clock::now();
+            slotLate = microseconds(0);
 
             // Sampled from the timestamp the loop already took, so the measurement costs a branch
             // and a bucket increment and no clock of its own. beginMeasurement() clears it, so a
@@ -1760,7 +1778,18 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
 
             if (m_paceMaker)
             {
-                m_paceMaker->next();
+                m_paceMaker->next(&slotLate);
+
+                // Coordinated omission: the schedule hands out a slot whether or not the generator
+                // was there to use it. A message sent late is measured from its slot below, not
+                // from the moment it went out, so the wait a client keeping the rate would have
+                // seen is part of its latency instead of disappearing.
+                const auto slot = duration_cast<microseconds>(m_paceMaker->interval());
+                if (!m_warmingUp.load() && slot.count() > 0 && slotLate > slot)
+                {
+                    ++behindSlots;
+                    behindMax = max(behindMax, slotLate);
+                }
             }
 
             // A reconnecting client is not there to publish: its turn goes by at the pace the others
@@ -1785,13 +1814,13 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
                     case FanIn:
                         // Shared subscription: each message is delivered to exactly one subscriber,
                         // so record the send once in the shared latency object.
-                        m_publishPairing->sent(sequence, 1);
+                        m_publishPairing->sent(sequence, 1, {}, steady_clock::now() - slotLate);
                         break;
                     case FanOut:
-                        m_publishPairing->sent(sequence, m_subscribers.size());
+                        m_publishPairing->sent(sequence, m_subscribers.size(), {}, steady_clock::now() - slotLate);
                         break;
                     case PointToPoint:
-                        m_publishPairing->sent(sequence, 1, publisherIndex);
+                        m_publishPairing->sent(sequence, 1, publisherIndex, steady_clock::now() - slotLate);
                         break;
                     default:
                         throw Exception("Unknown test type");
@@ -1932,6 +1961,17 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
             COUT(format("SLOW-BUCKET time_ms={} count={}", index * 100,
                         index < totals.size() ? totals[index] : 0));
         }
+    }
+
+    if (behindSlots != 0)
+    {
+        const auto slotUs = m_paceMaker
+                                ? duration_cast<microseconds>(m_paceMaker->interval()).count()
+                                : static_cast<int64_t>(0);
+        COUT("Coordinated omission: " << behindSlots << " of " << sendMessageCount
+                                      << " send(s) left their slot unused (slot " << slotUs
+                                      << "us), longest " << behindMax.count()
+                                      << "us; their latencies are measured from the slot, not the send");
     }
 
     if (m_paceMaker)

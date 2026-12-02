@@ -145,9 +145,20 @@ def main():
         sys.exit(f"{args.record}: {detail}; an XMQ campaign missing a scenario is "
                  f"not filed - fix it and run the set again. The record and its logs stay in "
                  f"{args.record.parent}")
+    # A directory holding files this record does not cover is a single test filed from the runner,
+    # not a re-run of the set: those files are other scenarios' results, and deleting them loses
+    # measurements that were never superseded. A record that covers every file replaces the
+    # directory whole, which is what keeps one directory per version.
+    written = {f"{name}.txt" for name in tests}
+    superseded = True
     if directory.is_dir() and any(directory.iterdir()):
-        shutil.rmtree(directory)
-        print(f"replaced {directory.relative_to(args.results_dir.parent)}")
+        existing = {path.name for path in directory.iterdir() if path.is_file()}
+        superseded = not (existing - written)
+        if superseded:
+            shutil.rmtree(directory)
+            print(f"replaced {directory.relative_to(args.results_dir.parent)}")
+        else:
+            print(f"updated in {directory.relative_to(args.results_dir.parent)}")
     directory.mkdir(parents=True, exist_ok=True)
 
     targets = [(directory / f"{name}.txt", table) for name, table in tests.items()]
