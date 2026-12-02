@@ -43,6 +43,10 @@
 #include <sys/types.h>
 #endif
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
 #include <fstream>
 #include <optional>
 
@@ -152,6 +156,132 @@ void printSlowTraces()
         COUT("TAIL_TRACE_SAMPLE " << values);
     }
 }
+
+/**
+ * @brief Distribution of the gaps between consecutive sends of the publish loop.
+ *
+ * The loop paces itself on a shared schedule (see PaceMaker), one slot per message across every
+ * publisher. When something makes it miss a slot - the scheduler, a socket write, a page fault -
+ * the schedule does not wait for it: the next advances return at once and the loop fires a run of
+ * messages back-to-back until it has caught up. That run is what the broker sees as a rate spike
+ * above the configured one, and the queue it leaves behind is what a delivered message waits in.
+ *
+ * The gap measured is the whole loop iteration and not the wait alone: a slot the loop spends
+ * writing to a socket is a slot it is late for, and that lateness is the burst.
+ *
+ * Off unless XMQ_PACE_HISTOGRAM is set: it costs a clock read and a bucket increment per message,
+ * which runs that are not asking this question have no reason to pay.
+ */
+class SendCadence
+{
+public:
+    static bool enabled()
+    {
+        static const bool value = std::getenv("XMQ_PACE_HISTOGRAM") != nullptr;
+        return value;
+    }
+
+    /// A gap below this share of the pace is a catch-up slot: the loop did not wait for it.
+    static constexpr int64_t burstSharePercent = 25;
+
+    /// Bucket ceiling, microseconds. Anything longer counts as "at least this long".
+    static constexpr size_t bucketLimit = 1024;
+
+    /// @brief The pace being kept, in microseconds per loop iteration.
+    void paceInterval(const int64_t nominalUs) { m_nominalUs = nominalUs; }
+
+    /// @brief Forget every sample. The pace itself is kept: it is a property of the run, not a sample.
+    void clear()
+    {
+        m_counts = {};
+        m_samples = 0;
+        m_overflow = 0;
+        m_maxUs = 0;
+        m_bursts = 0;
+        m_burstRun = 0;
+        m_longestBurstRun = 0;
+        m_haveLast = false;
+    }
+
+    void record(const std::chrono::steady_clock::time_point now)
+    {
+        if (!m_haveLast)
+        {
+            // The first sample after clear() has nothing to be measured against.
+            m_last = now;
+            m_haveLast = true;
+            return;
+        }
+        const auto gapUs = std::chrono::duration_cast<std::chrono::microseconds>(now - m_last).count();
+        m_last = now;
+        ++m_samples;
+
+        if (gapUs >= static_cast<int64_t>(bucketLimit))
+        {
+            ++m_overflow;
+        }
+        else
+        {
+            ++m_counts[static_cast<size_t>(gapUs < 0 ? 0 : gapUs)];
+        }
+        m_maxUs = std::max(m_maxUs, gapUs);
+
+        if (m_nominalUs > 0 && gapUs * 100 < m_nominalUs * burstSharePercent)
+        {
+            ++m_bursts;
+            m_longestBurstRun = std::max(m_longestBurstRun, ++m_burstRun);
+        }
+        else
+        {
+            m_burstRun = 0;
+        }
+    }
+
+    void print() const
+    {
+        if (m_samples == 0)
+        {
+            return;
+        }
+        COUT("SEND_CADENCE nominal_us=" << m_nominalUs << " samples=" << m_samples
+                                        << " burst_limit_us=" << (m_nominalUs * burstSharePercent / 100)
+                                        << " bursts=" << m_bursts
+                                        << " bursts_pct=" << std::format("{:.2f}", 100.0 * static_cast<double>(m_bursts) / static_cast<double>(m_samples))
+                                        << " longest_burst=" << m_longestBurstRun
+                                        << " p50_us=" << percentile(50)
+                                        << " p90_us=" << percentile(90)
+                                        << " p99_us=" << percentile(99)
+                                        << " max_us=" << m_maxUs);
+    }
+
+private:
+    /// @brief The gap at @p percent of the samples, in whole microseconds.
+    uint64_t percentile(const double percent) const
+    {
+        const auto wanted = static_cast<uint64_t>(static_cast<double>(m_samples) * percent / 100.0);
+        uint64_t   seen = 0;
+        for (size_t bucket = 0; bucket < bucketLimit; ++bucket)
+        {
+            seen += m_counts[bucket];
+            if (seen >= wanted)
+            {
+                return bucket;
+            }
+        }
+        return bucketLimit;
+    }
+
+    std::array<uint64_t, bucketLimit>     m_counts {};
+    size_t                                m_samples {0};
+    uint64_t                              m_overflow {0};
+    int64_t                               m_maxUs {0};
+    size_t                                m_bursts {0};
+    size_t                                m_burstRun {0};
+    size_t                                m_longestBurstRun {0};
+    int64_t                               m_nominalUs {0};
+    std::chrono::steady_clock::time_point m_last {};
+    bool                                  m_haveLast {false};
+};
 
 // The payload's first four bytes, not a message property: the sequence has to survive MQTT 3,
 // which has no properties. LatencyTrace, the other per-message metadata, is an MQTT 5 user
@@ -600,10 +730,11 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
                 }
             }
 #endif
-            COUT(format("INTERVAL time_ms={} count={} avg_us={} p50_us={} p95_us={} p99_us={} rate={} cpu_pct={} rss_mb={}",
+            COUT(format("INTERVAL time_ms={} count={} avg_us={} p90_us={} p50_us={} p95_us={} p99_us={} rate={} cpu_pct={} rss_mb={}",
                         duration_cast<milliseconds>(intervalStart).count(),
                         count,
                         average.count(),
+                        RoundTripLatency::intervalPercentile(histogram, 90).count(),
                         RoundTripLatency::intervalPercentile(histogram, 50).count(),
                         RoundTripLatency::intervalPercentile(histogram, 95).count(),
                         RoundTripLatency::intervalPercentile(histogram, 99).count(),
@@ -1221,6 +1352,27 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     const auto publishRate = m_scenario.m_parameters.m_publish_rate.asInteger();
     m_paceMaker = publishRate > 0 ? make_shared<PaceMaker>(publishRate * publisherCount) : nullptr;
 
+    // The cadence of the shared send loop, kept only when somebody asked: it is what turns "the
+    // broker saw a rate spike" into a number, and it is the loop's own view of the pace it kept.
+    SendCadence sendCadence;
+    const bool  measureCadence = SendCadence::enabled() && m_paceMaker != nullptr;
+    if (measureCadence)
+    {
+        sendCadence.paceInterval(duration_cast<microseconds>(m_paceMaker->interval()).count());
+    }
+
+    if (m_paceMaker)
+    {
+        // The loop sleeps until its next slot, and the kernel rounds a timer wake-up up by the
+        // thread's timer slack: 50 us by default, five slots at 100K/s. A late wake leaves the
+        // schedule behind, next() then hands out the missed slots at once, and the loop fires a
+        // catch-up burst at a multiple of the rate this run is measuring. Ask for a nanosecond of
+        // slack instead; the price is a few more wake-ups on the machine generating the load.
+#ifdef __linux__
+        prctl(PR_SET_TIMERSLACK, 1UL);
+#endif
+    }
+
     size_t     topicCount{0};
     const auto testType = typeFromString(m_scenario.m_type);
     switch (testType)
@@ -1450,10 +1602,11 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
             const auto average = window.m_summaryLatency / static_cast<int64_t>(window.m_count);
             const auto rate = windowSeconds > 0 ? static_cast<size_t>(window.m_count / windowSeconds) : 0;
             const auto [cpuPercent, residentKb] = processUsage();
-            COUT(format("INTERVAL time_ms={} count={} avg_us={} p50_us={} p95_us={} p99_us={} rate={} cpu_pct={} rss_mb={}",
+            COUT(format("INTERVAL time_ms={} count={} avg_us={} p90_us={} p50_us={} p95_us={} p99_us={} rate={} cpu_pct={} rss_mb={}",
                         duration_cast<milliseconds>(nextWindow).count(),
                         window.m_count,
                         average.count(),
+                        RoundTripLatency::intervalPercentile(window.m_histogram, 90).count(),
                         RoundTripLatency::intervalPercentile(window.m_histogram, 50).count(),
                         RoundTripLatency::intervalPercentile(window.m_histogram, 95).count(),
                         RoundTripLatency::intervalPercentile(window.m_histogram, 99).count(),
@@ -1516,6 +1669,7 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         {
             m_paceMaker->resetReBases();
         }
+        sendCadence.clear();
         stopwatch.start();
         COUT("MEASUREMENT-START duration_seconds=" << durationSeconds);
         if (m_runnerOutput && liveLatencyCount && groupInterval > 0us)
@@ -1556,6 +1710,14 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         while (true)
         {
             const auto now = steady_clock::now();
+
+            // Sampled from the timestamp the loop already took, so the measurement costs a branch
+            // and a bucket increment and no clock of its own. beginMeasurement() clears it, so a
+            // warm-up's cadence does not mix into the measured run's.
+            if (measureCadence)
+            {
+                sendCadence.record(now);
+            }
 
             if (m_warmingUp.load() && warmupDeadline && now >= *warmupDeadline)
             {
@@ -1776,6 +1938,11 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     {
         COUT("PaceMaker re-bases: " << m_paceMaker->reBases()
             << " (the offered rate dropped whenever the generator fell more than 50 ms behind)");
+    }
+
+    if (measureCadence)
+    {
+        sendCadence.print();
     }
 
     if (latencyTraceEnabled)

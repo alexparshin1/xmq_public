@@ -16,30 +16,40 @@
 
 #include <sptk5/Printer.h>
 
+#include <algorithm>
 #include <array>
 #include <format>
 #include <utility>
-#include <vector>
 
 using namespace std;
 using namespace sptk;
 using namespace xmq;
 
+/// @brief Position of the stretch between two stamps in LatencySegments, or LatencySegmentCount.
+static size_t segmentIndex(const LatencyPhase from, const LatencyPhase to)
+{
+    for (size_t i = 0; i < LatencySegmentCount; i++)
+    {
+        if (LatencySegments[i].m_from == from && LatencySegments[i].m_to == to)
+        {
+            return i;
+        }
+    }
+    return LatencySegmentCount;
+}
+
 LatencyTraceTotal::LatencyTraceTotal(const LatencyTraceTotal& other)
-    : LatencyTrace(other)
-    , m_count(other.m_count)
+    : m_count(other.m_count)
     , m_rejectedCount(other.m_rejectedCount)
-    , m_unstampedCount(other.m_unstampedCount)
+    , m_segmentSum(other.m_segmentSum)
+    , m_segmentCount(other.m_segmentCount)
+    , m_phaseCount(other.m_phaseCount)
 {
 }
 
 LatencyTraceTotal::LatencyTraceTotal(LatencyTraceTotal&& other) noexcept
 {
-    const std::scoped_lock lock(m_mutex, other.m_mutex);
-    m_count = other.m_count;
-    m_rejectedCount = other.m_rejectedCount;
-    m_unstampedCount = other.m_unstampedCount;
-    *static_cast<LatencyTrace*>(this) = std::move(*static_cast<LatencyTrace*>(&other));
+    *this = std::move(other);
 }
 
 LatencyTraceTotal& LatencyTraceTotal::operator=(const LatencyTraceTotal& other)
@@ -49,8 +59,9 @@ LatencyTraceTotal& LatencyTraceTotal::operator=(const LatencyTraceTotal& other)
         const std::scoped_lock lock(m_mutex, other.m_mutex);
         m_count = other.m_count;
         m_rejectedCount = other.m_rejectedCount;
-        m_unstampedCount = other.m_unstampedCount;
-        *static_cast<LatencyTrace*>(this) = *static_cast<const LatencyTrace*>(&other);
+        m_segmentSum = other.m_segmentSum;
+        m_segmentCount = other.m_segmentCount;
+        m_phaseCount = other.m_phaseCount;
     }
     return *this;
 }
@@ -62,10 +73,21 @@ LatencyTraceTotal& LatencyTraceTotal::operator=(LatencyTraceTotal&& other) noexc
         const std::scoped_lock lock(m_mutex, other.m_mutex);
         m_count = other.m_count;
         m_rejectedCount = other.m_rejectedCount;
-        m_unstampedCount = other.m_unstampedCount;
-        *static_cast<LatencyTrace*>(this) = std::move(*static_cast<LatencyTrace*>(&other));
+        m_segmentSum = std::move(other.m_segmentSum);
+        m_segmentCount = std::move(other.m_segmentCount);
+        m_phaseCount = std::move(other.m_phaseCount);
     }
     return *this;
+}
+
+void LatencyTraceTotal::clear()
+{
+    const std::scoped_lock lock(m_mutex);
+    m_count = 0;
+    m_rejectedCount = 0;
+    m_segmentSum = {};
+    m_segmentCount = {};
+    m_phaseCount = {};
 }
 
 void LatencyTraceTotal::add(const LatencyTrace* latency)
@@ -100,129 +122,166 @@ void LatencyTraceTotal::add(const LatencyTrace* latency)
         }
     }
 
-    // The broker stamps ServerEventReady only when XMQ_LATENCY_TRACE is set in its own environment:
-    // the stamp is taken before the packet is read, when nothing yet says the message carries a trace,
-    // so the broker needs a switch of its own. Without it every other phase is still measured, and
-    // the sample must not be thrown away for the sake of the one that is not.
-    //
-    // The totals are sums of absolute timestamps, and a phase is the difference of two of them, so a
-    // sample that lacks one stamp cannot simply add zero: it would put some fifty years into that
-    // phase. It is counted as having had no wait for the reactor instead - its stamp is taken to be
-    // the time the packet was read - and counted in m_unstampedCount, so that print() can say which
-    // figures are not measured (all samples unstamped) or slightly optimistic (a few of them).
-    const auto readyIndex = static_cast<uint8_t>(LatencyPhase::ServerEventReady);
-    const auto wireInIndex = static_cast<uint8_t>(LatencyPhase::ServerWireIn);
-    const auto unstamped = latency->m_trace[readyIndex] == 0 && latency->m_trace[wireInIndex] != 0;
-
     ++m_count;
-    if (unstamped)
+    for (uint32_t i = 0; i < LatencyPhaseItemCount; i++)
     {
-        ++m_unstampedCount;
+        if (latency->m_trace[i] != 0)
+        {
+            ++m_phaseCount[i];
+        }
     }
-    for (int i = static_cast<uint8_t>(LatencyPhase::ClientSend); i <= static_cast<uint8_t>(LatencyPhase::ClientReceive); i++)
+
+    // Per stretch and not per phase: a stretch is accumulated only where both of its ends were
+    // stamped, so a trace that lost a stamp somewhere costs that one figure its sample instead of
+    // adding an epoch-sized error to it. A stretch that runs backwards was stamped across a clock
+    // domain that disagrees, or re-stamped by a resend; it is left out too, and its absence is
+    // visible in the sample count print() reports for that row.
+    for (size_t i = 0; i < LatencySegmentCount; i++)
     {
-        m_trace[i] += (unstamped && i == readyIndex) ? latency->m_trace[wireInIndex] : latency->m_trace[i];
+        const auto from = latency->get(LatencySegments[i].m_from);
+        const auto to = latency->get(LatencySegments[i].m_to);
+        if (from == 0 || to < from)
+        {
+            continue;
+        }
+        m_segmentSum[i] += to - from;
+        ++m_segmentCount[i];
     }
 }
 
 uint64_t LatencyTraceTotal::diff(const LatencyPhase from, const LatencyPhase to) const
 {
-    const std::scoped_lock lock(m_mutex);
-    if (m_count == 0)
+    const auto index = segmentIndex(from, to);
+    if (index >= LatencySegmentCount)
     {
         return 0;
     }
-    const auto totalDiffMcs = m_trace[static_cast<uint8_t>(to)] - m_trace[static_cast<uint8_t>(from)];
-    const auto averageDiffMcs = totalDiffMcs / m_count;
-    return averageDiffMcs;
+
+    const std::scoped_lock lock(m_mutex);
+    const auto count = m_segmentCount[index];
+    return count == 0 ? 0 : m_segmentSum[index] / count;
 }
 
-uint64_t LatencyTraceTotal::duration(LatencyPhase phase) const
+size_t LatencyTraceTotal::phaseCount(const LatencyPhase phase) const
 {
-    const auto phaseIndex = static_cast<uint8_t>(phase);
-    if (phaseIndex == 0)
-    {
-        return 0;
-    }
-
+    const auto index = static_cast<uint8_t>(phase);
     const std::scoped_lock lock(m_mutex);
-    if (m_count == 0)
-    {
-        return 0;
-    }
-    const auto totalDiffMcs = m_trace[phaseIndex] - m_trace[phaseIndex - 1];
-    const auto averageDiffMcs = totalDiffMcs / m_count;
-    return averageDiffMcs;
+    return index < LatencyPhaseItemCount ? m_phaseCount[index] : 0;
 }
 
 void LatencyTraceTotal::print(const string& scenarioTitle) const
 {
     using enum LatencyPhase;
-    // Publish-message phases only, in wire order; ClientConnect/ClientConnected belong to the
-    // CONNECT/CONNACK path and are never set on a publish trace, so they're skipped here.
-    static const vector<pair<string, pair<LatencyPhase, LatencyPhase>>> segments = {
-        {"Publish accepted -> client wire-out", {ClientSend, ClientWireOut}},
-        {"Client wire-out -> server wire-in", {ClientWireOut, ServerEventReady}},
-        {"Reactor ready -> packet read", {ServerEventReady, ServerWireIn}},
-        {"Packet read -> decode start", {ServerWireIn, ServerBeforeDecode}},
-        {"Server decode", {ServerBeforeDecode, ServerDecode}},
-        {"Server decode -> handler", {ServerDecode, ServerHandler}},
-        {"Server handler -> delivery", {ServerHandler, ServerDelivery}},
-        {"Server delivery -> wire-out", {ServerDelivery, ServerWireOut}},
-        {"Server wire-out -> client wire-in", {ServerWireOut, ClientWireIn}},
-        {"Client decode", {ClientBeforeDecode, ClientDecode}},
-        {"Client decode -> subscriber callback", {ClientDecode, ClientReceive}},
-        // The one figure that survives two hosts disagreeing about the time: every phase in it is
-        // stamped by the broker itself. Segments that cross a host boundary are only as good as
-        // the clock synchronisation, which is milliseconds against a measurement of microseconds.
-        {"Server total (reactor ready -> wire-out)", {ServerEventReady, ServerWireOut}},
-        {"Total (publish accepted -> subscriber callback)", {ClientSend, ClientReceive}},
-    };
 
-    size_t sampleCount;
-    size_t rejectedCount;
-    size_t unstampedCount;
+    size_t                                    sampleCount;
+    size_t                                    rejectedCount;
+    size_t                                    readyCount;
+    size_t                                    wireInCount;
+    std::array<uint64_t, LatencySegmentCount> averages;
+    std::array<uint64_t, LatencySegmentCount> counts;
     {
         const scoped_lock lock(m_mutex);
         sampleCount = m_count;
         rejectedCount = m_rejectedCount;
-        unstampedCount = m_unstampedCount;
+        readyCount = m_phaseCount[static_cast<uint8_t>(ServerEventReady)];
+        wireInCount = m_phaseCount[static_cast<uint8_t>(ServerWireIn)];
+        for (size_t i = 0; i < LatencySegmentCount; i++)
+        {
+            counts[i] = m_segmentCount[i];
+            averages[i] = counts[i] == 0 ? 0 : m_segmentSum[i] / counts[i];
+        }
     }
-    const auto reactorNotMeasured = sampleCount > 0 && unstampedCount == sampleCount;
 
-    COUT("Scenario: " << scenarioTitle << " - message path latency breakdown (" << sampleCount << " samples, "
-                       << rejectedCount << " rejected as non-monotonic)");
+    // Not "Scenario: ..." on purpose: the scenario-set reader starts a new measurements block at
+    // every line with that prefix, so a heading here would discard the interval table printed
+    // above it and the run would be recorded as having no result.
+    COUT("Message path latency breakdown: " << scenarioTitle << ", " << sampleCount << " samples, "
+                       << rejectedCount << " rejected as non-monotonic");
     if (sampleCount == 0)
     {
         COUT("");
         return;
     }
 
-    COUT(std::format("{:<45} {:>10}", "Phase", "Latency, us"));
+    COUT(std::format("{:<45} {:>10} {:>10} {:>10}", "Phase", "Latency, us", "Samples", "Clock"));
 #ifdef _WIN32
-    COUT("-----------------------------------------------------------");
+    COUT("------------------------------------------------------------------------------");
 #else
-    COUT("─────────────────────────────────────────────────────────────");
+    COUT("──────────────────────────────────────────────────────────────────────────────");
 #endif
-    // Each diff() call takes its own lock; not held across the loop since it also re-locks
-    // internally (std::mutex isn't recursive).
-    for (const auto& [label, fromTo]: segments)
+
+    // A stretch whose ends belong to two processes is only a measurement while the two clocks
+    // agree to better than the wait. When most samples ran backwards it is the clocks that ran
+    // backwards, and the few that survived are the tail of a distribution that the offset has
+    // eaten: printing their average as a wait would invent a figure, so the row says what it is.
+    const auto clockDisagrees = [sampleCount](const size_t index, const uint64_t count)
     {
-        if (reactorNotMeasured && (fromTo.first == ServerEventReady || fromTo.second == ServerEventReady))
+        return !LatencySegments[index].m_sameHost && count * 2 < sampleCount;
+    };
+
+    for (size_t i = 0; i < LatencySegmentCount; i++)
+    {
+        const auto& segment = LatencySegments[i];
+        const auto& clock = segment.m_sameHost ? "same host" : "two hosts";
+        if (counts[i] == 0)
         {
-            COUT(std::format("{:<45} {:>10}", label, "n/a"));
+            COUT(std::format("{:<45} {:>10}", segment.m_label, "n/a"));
             continue;
         }
-        COUT(std::format("{:<45} {:>10}", label, diff(fromTo.first, fromTo.second)));
+        if (clockDisagrees(i, counts[i]))
+        {
+            COUT(std::format("{:<45} {:>15}", segment.m_label, "clock skew"));
+            continue;
+        }
+        COUT(std::format("{:<45} {:>10} {:>10} {:>10}", segment.m_label, averages[i], counts[i], clock));
     }
-    if (reactorNotMeasured)
+
+    // The stretch no process can stamp: everything left of the round trip once the three parts
+    // measurable inside a single process are taken out - two wire crossings and the two wake-ups
+    // that follow them. It is derived from stretches that never compare two clocks, so a clock
+    // offset does not enter, and it is the one figure that says how much of the round trip the
+    // sender, the broker and the receiver are not sitting in.
+    const auto totalIndex = segmentIndex(ClientSend, ClientReceive);
+    const auto clientSendIndex = segmentIndex(ClientSend, ClientWireOut);
+    const auto serverIndex = segmentIndex(ServerEventReady, ServerWireOut);
+    // The receiving side is three stamps and two waits after the wake-up, not one stretch between
+    // its ends: ClientWireIn to ClientReceive has no row of its own.
+    const std::array<size_t, 3> clientReceiveIndexes {
+        segmentIndex(ClientWireIn, ClientBeforeDecode),
+        segmentIndex(ClientBeforeDecode, ClientDecode),
+        segmentIndex(ClientDecode, ClientReceive),
+    };
+    const auto allPresent = [&]
+    {
+        return totalIndex < LatencySegmentCount && clientSendIndex < LatencySegmentCount &&
+               serverIndex < LatencySegmentCount &&
+               std::all_of(clientReceiveIndexes.begin(), clientReceiveIndexes.end(),
+                           [](const size_t index) { return index < LatencySegmentCount; });
+    };
+    if (allPresent())
+    {
+        auto samples = std::min({counts[totalIndex], counts[clientSendIndex], counts[serverIndex]});
+        auto measured = averages[clientSendIndex] + averages[serverIndex];
+        for (const auto index: clientReceiveIndexes)
+        {
+            samples = std::min(samples, counts[index]);
+            measured += averages[index];
+        }
+        if (samples != 0 && averages[totalIndex] > measured)
+        {
+            COUT(std::format("{:<45} {:>10} {:>10} {:>10}", "Unattributed (wire and wake-ups)",
+                             averages[totalIndex] - measured, samples, "derived"));
+        }
+    }
+
+    if (wireInCount != 0 && readyCount == 0)
     {
         COUT("n/a: the broker stamps when the reactor woke a session only if it was started with XMQ_LATENCY_TRACE set.");
     }
-    else if (unstampedCount != 0)
-    {
-        COUT(std::format("{} of {} samples carried no reactor stamp and count as no wait for the reactor.", unstampedCount, sampleCount));
-    }
+    COUT("Samples: each row is averaged over the samples that carried both of its stamps.");
+    COUT("Clock: a 'two hosts' row carries the difference between those hosts' clocks as well as the wait;");
+    COUT("       'clock skew' means the difference is larger than the wait, so the row measures neither.");
+    COUT("Unattributed: the round trip less the three stretches measured inside one process each.");
     COUT("");
 }
 

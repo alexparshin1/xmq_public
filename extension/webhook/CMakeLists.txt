@@ -42,9 +42,16 @@ IF (XMQ_SPTK_JSON_SCHEMA)
 ENDIF ()
 
 FIND_PACKAGE(SQLite3 QUIET)
-IF (TARGET SQLite::SQLite3)
+# CMake 4 renamed the imported target and marks the name earlier versions only provide as
+# deprecated; both spell the same library, so take whichever this CMake defines.
+IF (TARGET SQLite3::SQLite3)
+    SET(XMQ_SQLITE3_TARGET SQLite3::SQLite3)
+ELSEIF (TARGET SQLite::SQLite3)
+    SET(XMQ_SQLITE3_TARGET SQLite::SQLite3)
+ENDIF ()
+IF (XMQ_SQLITE3_TARGET)
     FOREACH (target xmq_message_export xmq_log_export)
-        TARGET_LINK_LIBRARIES(${target} PRIVATE SQLite::SQLite3)
+        TARGET_LINK_LIBRARIES(${target} PRIVATE ${XMQ_SQLITE3_TARGET})
         TARGET_COMPILE_DEFINITIONS(${target} PRIVATE XMQ_PERSISTENT_DELIVERY)
     ENDFOREACH ()
 ENDIF ()

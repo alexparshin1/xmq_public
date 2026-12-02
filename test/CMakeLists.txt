@@ -65,8 +65,15 @@ ENDIF ()
 
 IF (UNIX)
     FIND_PACKAGE(SQLite3 QUIET)
-    IF (TARGET SQLite::SQLite3)
-        TARGET_LINK_LIBRARIES(xmq_unit_tests SQLite::SQLite3)
+    # CMake 4 renamed the imported target and marks the name earlier versions only provide as
+    # deprecated; both spell the same library, so take whichever this CMake defines.
+    IF (TARGET SQLite3::SQLite3)
+        SET(XMQ_SQLITE3_TARGET SQLite3::SQLite3)
+    ELSEIF (TARGET SQLite::SQLite3)
+        SET(XMQ_SQLITE3_TARGET SQLite::SQLite3)
+    ENDIF ()
+    IF (XMQ_SQLITE3_TARGET)
+        TARGET_LINK_LIBRARIES(xmq_unit_tests ${XMQ_SQLITE3_TARGET})
         TARGET_COMPILE_DEFINITIONS(xmq_unit_tests PRIVATE XMQ_TEST_PERSISTENT_DELIVERY_QUEUE)
     ENDIF ()
 ENDIF ()

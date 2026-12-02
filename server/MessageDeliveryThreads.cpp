@@ -82,12 +82,6 @@ void MessageDeliveryThread::threadFunction()
             continue;
         }
 
-        // If message is a trace, update trace.
-        if (const auto messageProperties = task.m_message->getProperties())
-        {
-            Latency::SNAP_LATENCY(messageProperties, LatencyPhase::ServerDelivery);
-        }
-
         m_pool.fanOutMessage(task.m_message, m_threadIndex);
     }
 }
@@ -150,6 +144,16 @@ void MessageDeliveryThreads::deliverNow(const SPublishMessage& message) const
 
 void MessageDeliveryThreads::fanOutMessage(const SPublishMessage& message, const size_t originThreadIndex) const
 {
+    // Stamped here and not in the worker loop: a standalone broker delivers on the receive thread
+    // (deliversOnReceiveThread() -> deliverNow()), which never enters that loop, and the phase went
+    // unmeasured for every message of a run without a store, a bridge or a cluster - the very runs
+    // this trace is used on. Delivery begins where the message is handed to the fan-out, whichever
+    // thread does it.
+    if (const auto messageProperties = message->getProperties())
+    {
+        Latency::SNAP_LATENCY(messageProperties, LatencyPhase::ServerDelivery);
+    }
+
     // The match result is reused by every message this thread fans out, so that once it has grown
     // to the thread's largest fan-out it stops allocating. It used to be a make_shared per message,
     // for the sake of the sharded case alone - which now copies it instead, and only then.
