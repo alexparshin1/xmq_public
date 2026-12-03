@@ -349,7 +349,13 @@ mkdir -p "$out_dir" || die "cannot create $out_dir"
 record="$out_dir/record.txt"
 if (( existing_broker )); then
     [[ -n "$server_note" ]] || server_note="$server:1883; $broker $version"
-    notes+=("Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.")
+    # The figures still come, but from the broker itself: XMQ publishes its CPU and RSS on $SYS,
+    # and run_scenario_set.sh reads those when it has no ssh to the broker's host.
+    if [[ "$broker" == "XMQ" ]]; then
+        notes+=("Existing broker; no restart between scenarios. CPU and RSS read from its \$SYS topics.")
+    else
+        notes+=("Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.")
+    fi
 else
     if [[ -n "$systemd_unit" ]]; then
         [[ -n "$server_note" ]] || server_note="$server; $broker $version; systemd unit $systemd_unit; MQTT1883"

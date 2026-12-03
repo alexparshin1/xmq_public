@@ -299,6 +299,12 @@ host named in the run file: it needs `xmq_sub` in `PATH` and a broker that publi
 (1.1.2 or later). A broker line that reads `xmq_sub exited` means the subscriber died - the broker
 restarted under it, or the binary is missing - and the figures stop rather than going stale.
 
+The record carries the same figures on its own, without the runner. `run_scenario_set.sh` samples
+the broker over ssh when it was given a host to log into; without one - an existing broker, which
+is not restarted and whose host is not ours to touch - it subscribes to `$SYS` itself (XMQ only),
+so a `--existing-broker` record still shows the broker's CPU and RSS, per interval and in the
+`Average` and `Total` rows.
+
 ## What it refuses to do
 
 - **It does not invent a profile.** The profile name is derived from the version, `bench-<version>`,

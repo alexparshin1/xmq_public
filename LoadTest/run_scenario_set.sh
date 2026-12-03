@@ -25,6 +25,9 @@ restart_cmd=""
 allow_no_stats=0
 stats_host=""
 stats_process="xmq_server"
+sys_host=""
+sys_user=""
+sys_pass=""
 output_mode="runner"
 setup_cmd=""
 wait_host=""
@@ -131,6 +134,22 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 passthrough=("$@")
+
+# Where the broker listens and with which account, as given to run_load_test.sh: a run that cannot
+# log into the broker's host still has these, and they are what the $SYS sampler below needs.
+sys_port="${wait_port:-1883}"
+sys_user=""
+sys_pass=""
+for ((i = 0; i < ${#passthrough[@]}; i++)); do
+  next="${passthrough[i+1]:-}"
+  case "${passthrough[i]}" in
+    -h|--host)     sys_host="$next" ;;
+    -p|--port)     sys_port="${next:-1883}" ;;
+    -u|--user)     sys_user="$next" ;;
+    -P|--password) sys_pass="$next" ;;
+  esac
+done
+[[ -z "$sys_host" ]] && sys_host="$wait_host"
 
 [[ -z "$set_file" ]] && { echo "No set file given." >&2; usage; exit 1; }
 [[ -n "$record" && -z "$version" ]] && {
@@ -414,16 +433,20 @@ write_record() {
   } > "$staged" && mv -f -- "$staged" "$record"
 }
 
-# The broker's own cost, sampled on the host it runs on. Two functions rather than one because
-# the samples have to be taken while the scenario runs and read after it ends.
+# The broker's own cost, sampled where it can be: from /proc on the host that runs it over ssh, or -
+# when there is no ssh to that host, because the broker was already running and its host is not ours
+# to log into - from the broker's own $SYS topics. Two functions rather than one because the samples
+# have to be taken while the scenario runs and read after it ends.
 #
-# It reads /proc directly rather than asking ps for %cpu: ps reports an average over the whole life
-# of the process, and a broker started before the run and left running after it is not the run.
+# The ssh sampler reads /proc directly rather than asking ps for %cpu: ps reports an average over the
+# whole life of the process, and a broker started before the run and left running after it is not
+# the run.
 stats_dir=/tmp/xmq_broker_stats
+sys_dir=/tmp/xmq_sys_stats
 
 start_broker_stats() {
-  [[ -z "$stats_host" ]] && return 0
-  ssh "$stats_host" "PROCESS='$stats_process' DIR='$stats_dir' bash -s" <<'SAMPLER' >/dev/null 2>&1
+  if [[ -n "$stats_host" ]]; then
+    ssh "$stats_host" "PROCESS='$stats_process' DIR='$stats_dir' bash -s" <<'SAMPLER' >/dev/null 2>&1
     # Whatever the last scenario left behind goes first, or two samplers write one file.
     [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
     rm -rf "$DIR"; mkdir -p "$DIR"
@@ -444,18 +467,57 @@ start_broker_stats() {
     ' _ "$pid" "$hz" "$DIR" >/dev/null 2>&1 &
     echo $! > "$DIR/pid"
 SAMPLER
+    return
+  fi
+
+  # XMQ publishes its CPU and RSS once a second, retained, under $SYS (SystemStatistics.cpp). Another
+  # broker's system topics are not these, and a subscriber that gets nothing leaves no samples and no
+  # column - so this is asked of XMQ only.
+  case "${broker:-XMQ}" in
+    [Xx][Mm][Qq]) ;;
+    *) return 0 ;;
+  esac
+  [[ -z "$sys_host" ]] && return 0
+  rm -rf "$sys_dir"; mkdir -p "$sys_dir" || return 0
+
+  # A child of its own, in its own session: the scenario runs on this terminal, and the sampler has
+  # to be stopped from outside when the run ends. The client id is unique per run for the same reason
+  # every xmq_sub needs one - two of them on one broker disconnect each other.
+  setsid bash -c '
+    dir=$1; host=$2; port=$3; user=$4; pass=$5; id=$6; topic=$7
+    set -- -h "$host" -p "$port" -t "$topic" -v -i "$id"
+    [ -n "$user" ] && set -- "$@" -u "$user" -P "$pass"
+    xmq_sub "$@" 2>/dev/null | while IFS= read -r line; do
+      case "$line" in
+        *"/memory/rss_bytes"*)
+          value=${line##*[}; rss=${value%]*} ;;
+        *"/cpu/percent"*)
+          value=${line##*[}
+          [ -n "${rss:-}" ] && printf "%s %s %s\n" "${value%]*}" "$((rss / 1024))" "$(date +%s)" >> "$dir/samples" ;;
+      esac
+    done
+  ' _ "$sys_dir" "$sys_host" "$sys_port" "$sys_user" "$sys_pass" "xmq-sys-$$" '$SYS/broker/system/#' >/dev/null 2>&1 &
+  echo $! > "$sys_dir/pid"
 }
 
 # Prints "server CPU" and "server RSS" lines for the scenario's block, or nothing when not sampling.
 # The samples themselves - CPU, RSS in kB, time - are kept in $1 for the memory block.
 read_broker_stats() {
   local samples_file="$1"
-  [[ -z "$stats_host" ]] && return 0
-  ssh "$stats_host" "DIR='$stats_dir' bash -s" <<'READER' 2>/dev/null > "$samples_file"
+  if [[ -n "$stats_host" ]]; then
+    ssh "$stats_host" "DIR='$stats_dir' bash -s" <<'READER' 2>/dev/null > "$samples_file"
     [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
     [ -f "$DIR/samples" ] && cat "$DIR/samples"
     rm -rf "$DIR"
 READER
+  elif [[ -f "$sys_dir/pid" ]]; then
+    # The whole session, not just the subshell: xmq_sub is inside it and would otherwise stay
+    # subscribed to the broker for the rest of the set.
+    kill -TERM -- -"$(cat "$sys_dir/pid")" 2>/dev/null
+    [ -f "$sys_dir/samples" ] && cp "$sys_dir/samples" "$samples_file"
+    rm -rf "$sys_dir"
+  fi
+  [[ -s "$samples_file" ]] || return 0
     awk '
       # The first sample spans the gap between the sampler starting and the scenario starting, so
       # it covers the connect ramp rather than the measurement. Dropped, like the first row of a
