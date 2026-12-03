@@ -75,43 +75,41 @@ TEST(RoundTripLatencyTests, percentilesOfNoSamplesAreZero)
     EXPECT_EQ(latency.percentile(99).count(), 0);
 }
 
-TEST(RoundTripLatencyTests, reportDropsOnlyTheLastIntervalBelowTenSamples)
+TEST(RoundTripLatencyTests, reportCountsOnlyWindowsOfTenAndDropsTheLastPartialOne)
 {
-    for (const int lastCount: {9, 10})
+    RoundTripLatency latency;
+    latency.start(1s);
+    // Five: a window cut short, so neither a row nor part of the totals.
+    for (int i = 0; i < 5; ++i)
     {
-        RoundTripLatency latency;
-        latency.start(1s);
         latency.add(100us);
-        latency.storeCurrentInterval();
-        for (int i = 0; i < 10; ++i)
-        {
-            latency.add(200us);
-        }
-        latency.storeCurrentInterval();
-        for (int i = 0; i < lastCount; ++i)
-        {
-            latency.add(1000us);
-        }
-        latency.stop();
-
-        testing::internal::CaptureStdout();
-        latency.print("report");
-        const auto output = testing::internal::GetCapturedStdout();
-        EXPECT_TRUE(regex_search(output, regex("Interval +Count +Latency +Rate/s +p50 +p90 +p95 +p99")));
-        EXPECT_TRUE(regex_search(output, regex("\n0ms +1 +100us +1 +100us +100us +100us +100us\n")));
-        if (lastCount == 9)
-        {
-            EXPECT_EQ(output.find("\n2000ms "), string::npos);
-            EXPECT_TRUE(regex_search(output, regex("\nAverage +11 +190us +5\n")));
-            EXPECT_TRUE(regex_search(output, regex("\nMedian +200us\n")));
-            EXPECT_TRUE(regex_search(output, regex("\nmax +201us\n")));
-        }
-        else
-        {
-            EXPECT_TRUE(regex_search(output, regex("\n2000ms +10 ")));
-            EXPECT_TRUE(regex_search(output, regex("\nAverage +21 +576us +7\n")));
-        }
     }
+    latency.storeCurrentInterval();
+    // Ten: a measured second, and the only one the totals are taken from.
+    for (int i = 0; i < 10; ++i)
+    {
+        latency.add(200us);
+    }
+    latency.storeCurrentInterval();
+    // Ten more in the window the run ends in: still partial, so still left out even though its
+    // count is enough - the report never shows the window the run stopped in.
+    for (int i = 0; i < 10; ++i)
+    {
+        latency.add(1000us);
+    }
+    latency.stop();
+
+    testing::internal::CaptureStdout();
+    latency.print("report");
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_TRUE(regex_search(output, regex("Interval +Count +Latency +Rate/s +p50 +p90 +p95 +p99")));
+    EXPECT_EQ(output.find("\n0ms "), string::npos);
+    EXPECT_EQ(output.find("\n2000ms "), string::npos);
+    EXPECT_TRUE(regex_search(output, regex("\n1000ms +10 +200us +10 ")));
+    EXPECT_TRUE(regex_search(output, regex("\nTotal +10[ \t]*\n")));
+    EXPECT_TRUE(regex_search(output, regex("\nAverage +200us +5 ")));
+    EXPECT_TRUE(regex_search(output, regex("\np50 +201us\n")));
+    EXPECT_TRUE(regex_search(output, regex("\nmax +201us\n")));
 }
 
 TEST(RoundTripLatencyTests, directDeliveryKeepsTheLastWindowWithoutCountingTwice)

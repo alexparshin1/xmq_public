@@ -20,6 +20,7 @@
  */
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -981,11 +982,20 @@ TestResult readTestResult(const filesystem::path& path)
         fields >> key;
         if (key == "Average")
         {
-            string count;
-            fields >> count >> key; // key now holds the latency, e.g. 185us.
-            if (key.size() > 2 && key.back() == 's' && key[key.size() - 2] == 'u')
+            // The latency comes first when the count has a Total row of its own; tables from
+            // before that carried the count in the first cell.
+            string first;
+            string second;
+            fields >> first >> second;
+            const auto microseconds = [](const string& text)
             {
-                result.averageUs = stol(key.substr(0, key.size() - 2));
+                return text.size() > 2 && text.ends_with("us") &&
+                       text.find_first_not_of("0123456789") == text.size() - 2;
+            };
+            const auto latency = microseconds(first) ? first : microseconds(second) ? second : string {};
+            if (!latency.empty())
+            {
+                result.averageUs = stol(latency.substr(0, latency.size() - 2));
                 result.valid = true;
             }
         }
@@ -2716,9 +2726,25 @@ ViewData parseViewData(const string& fileName, const vector<string>& lines)
             // that was not sampled), so the row is taken as-is and the missing cells stay blank.
             data.rows.push_back(tokens);
         }
+        else if (tokens[0] == "Total" && tokens.size() > 1 && isdigit(static_cast<unsigned char>(tokens[1][0])))
+        {
+            // The count on a row of its own, above Average.
+            data.summaryRows.push_back(tokens);
+        }
         else if (tokens[0] == "Average")
         {
-            data.summaryRows.push_back(tokens);
+            // Average leaves the Count column blank and fills Latency, Rate/s and the
+            // percentiles; a whitespace split loses the blank, so it is restored here to keep
+            // every value under its heading. Tables from before the Total row carried the count
+            // in that cell instead, and are still read as they are.
+            vector<string> row {tokens[0]};
+            const auto latencyFirst = tokens.size() > 1 && tokens[1].size() > 2 && tokens[1].ends_with("us");
+            if (latencyFirst)
+            {
+                row.push_back("");
+            }
+            row.insert(row.end(), tokens.begin() + 1, tokens.end());
+            data.summaryRows.push_back(row);
         }
         else if (tokens[0] == "p50" || tokens[0] == "Median")
         {

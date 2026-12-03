@@ -129,7 +129,7 @@ def broker_block(header, lines):
         elif in_memory:
             if re.match(r"^\d+ms\s", stripped) or stripped.startswith("Interval"):
                 memory.append(line)
-        elif re.match(r"^(Interval|\d+ms\s|─|Average|Median)", stripped):
+        elif re.match(r"^(Interval|Total\s|\d+ms\s|─|Average|Median)", stripped):
             table.append(line)
 
     out = [f"Server:   {name}", f"Version:  {header.get('Version', '')}"]
@@ -160,14 +160,16 @@ def with_rss_column(table, memory):
     # Where the RSS column begins: the header's width without it.
     width = max((len(line) - (11 if line.endswith("RSS") else 0) for line in rows if line.startswith("Interval")),
                 default=0)
-    # The Average and Median rows summarise the column like the others: over the intervals it has.
+    # The Total, Average and Median rows summarise the column like the others: over the intervals
+    # it has.
     mb = sorted(rss_mb(value) for interval, value in {**in_table, **rss}.items()
                 if any(re.match(rf"^{interval}ms\s", line) for line in rows))
     summary = {}
     if mb:
         middle = len(mb) // 2
         median = mb[middle] if len(mb) % 2 else (mb[middle - 1] + mb[middle]) / 2
-        summary = {"Average": f"{round(sum(mb) / len(mb))} Mb", "Median": f"{round(median)} Mb"}
+        mean = f"{round(sum(mb) / len(mb))} Mb"
+        summary = {"Total": mean, "Average": mean, "Median": f"{round(median)} Mb"}
     out = []
     for stripped in rows:
         if in_table and not rss:

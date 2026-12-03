@@ -24,8 +24,14 @@ ASSIGNED = re.compile(r"connected / (\d+) assigned")
 
 def parse_console(path):
     text = path.read_text()
-    # "Average        500000      544us         4545"
-    average = re.search(r"^Average\s+(\d+)\s+(\d+)us\s+(\d+)$", text, re.M)
+    # Current consoles carry two summary rows:
+    #   "Total        500000"
+    #   "Average      544us         4545      128us      512us      612us     1024us"
+    # Older ones had a single Average row holding the count as well; those are still read so an
+    # old console keeps its figure.
+    total = re.search(r"^Total\s+(\d+)\s*$", text, re.M)
+    average = re.search(r"^Average\s+(\d+)us\s+(\d+)", text, re.M)
+    legacy = re.search(r"^Average\s+(\d+)\s+(\d+)us\s+(\d+)$", text, re.M)
     median = re.search(r"^Median\s+(\d+)us$", text, re.M)
     # The Average line includes ramp-up; the median interval rate better reflects sustained pace.
     rates = [int(r) for r in re.findall(r"^\d+ms\s+\d+\s+\d+us\s+(\d+)(?:(?:[ \t]+\d+us){4})?$", text, re.M)]
@@ -33,8 +39,10 @@ def parse_console(path):
     shares = ASSIGNED.findall(text)
     connected = 0
     complete = False
-    if average:
-        connected = int(average.group(1))
+    if total:
+        connected = int(total.group(1))
+    elif legacy:
+        connected = int(legacy.group(1))
     # Four nodes, each with its own line, and no line showing fewer connected than assigned.
     if len(shares) == 4:
         complete = all(int(n) > 0 for n in shares) and connected > 0
@@ -42,7 +50,7 @@ def parse_console(path):
         "connected": connected,
         "steady_rate": steady,
         "median_us": int(median.group(1)) if median else None,
-        "average_us": int(average.group(2)) if average else None,
+        "average_us": int(average.group(1)) if average else int(legacy.group(2)) if legacy else None,
         "result": "pass" if complete else "incomplete",
     }
 

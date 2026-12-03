@@ -262,8 +262,12 @@ extract_block() {
     /^Percentiles[ \t]*$/ { block[count++] = $0; percentiles = 1; next }
     percentiles && /^(p[0-9]+(\.[0-9]+)?|max)[ \t]+[0-9]+(us|ms)$/ { block[count++] = $0; next }
     $0 ~ interval_row { block[count++] = $0; next }
-    /^Average[ \t]/ { block[count++] = $0; next }
-    /^(p50|Median)[ \t]/ { block[count++] = $0; next }
+    # The summary rows xmq_scn prints under the table: the count the set delivered, then the
+    # averages and the p50..p99 columns.
+    /^(Total|Average)[ \t]/ { block[count++] = $0; next }
+    # The p50 line that follows Average repeats the column above it and is left blank, since the
+    # figure is reported separately.
+    /^(p50|Median)[ \t]/ { block[count++] = ""; next }
     length($0) > 0 && $0 !~ /[A-Za-z0-9]/ { block[count++] = $0 }
     END { for (i = 0; i < count; i++) print block[i] }'
 }
@@ -312,9 +316,10 @@ add_memory_column() {
       next
     }
     /^─+$/ { print $0 "───────────"; next }
-    # The Average and Median rows summarise the RSS column too, over the intervals that have it.
-    /^(Average|Median)[ \t]/ && k {
-      if ($1 == "Average") value = sum / k
+    # The Total, Average and Median rows summarise the RSS column too, over the intervals that
+    # have it.
+    /^(Total|Average|Median)[ \t]/ && k {
+      if ($1 == "Total" || $1 == "Average") value = sum / k
       else {
         for (i = 2; i <= k; i++) for (j = i; j > 1 && mb[j - 1] > mb[j]; j--) { t = mb[j]; mb[j] = mb[j - 1]; mb[j - 1] = t }
         value = k % 2 ? mb[(k + 1) / 2] : (mb[k / 2] + mb[k / 2 + 1]) / 2

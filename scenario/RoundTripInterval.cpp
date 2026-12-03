@@ -537,7 +537,16 @@ void RoundTripLatency::print(const string& scenarioTitle) const
         // 50th percentile of the deliveries themselves, and the median of the averages sits above
         // it by however much each window's tail pulled its average up.
         const auto histogram = reportHistogram(m_intervals, end);
-        COUT(std::format("{:<10} {:>10} {:>10} {:>12}", "Average", totalCount, totalLatency / totalCount, averageRate));
+        // Two summary rows, in this order: the count the set delivered, then the averages and the
+        // percentiles of the same histogram the block below reports - so that a table copied into a
+        // result carries both its volume and its latency, and the p50..p99 here and there cannot
+        // disagree.
+        COUT(std::format(columns, "Total", totalCount, "", "", "", "", "", ""));
+        COUT(std::format(columns, "Average", "", totalLatency / totalCount, averageRate,
+                         percentileOf(histogram, 50), percentileOf(histogram, 90),
+                         percentileOf(histogram, 95), percentileOf(histogram, 99)));
+        // Kept for the set script, which takes the scoring figure from this line instead of
+        // re-deriving it from the intervals: it is the p50 column of the row above.
         COUT(std::format("{:<21} {:>10}", "p50", percentileOf(histogram, 50)));
         COUT("");
         COUT("Percentiles");
@@ -635,8 +644,8 @@ void RoundTripLatency::printBoxed(const string& scenarioTitle) const
     {
         const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
         const auto averageRate = totalSeconds > 0 ? static_cast<size_t>(totalCount / totalSeconds) : 0;
-        row4("Average", std::to_string(totalCount), std::format("{}", totalLatency / totalCount),
-             std::to_string(averageRate));
+        row4("Total", std::to_string(totalCount), "", "");
+        row4("Average", "", std::format("{}", totalLatency / totalCount), std::to_string(averageRate));
         row4("p50", "", std::format("{}", percentileOf(reportHistogram(m_intervals, end), 50)), "");
     }
     else

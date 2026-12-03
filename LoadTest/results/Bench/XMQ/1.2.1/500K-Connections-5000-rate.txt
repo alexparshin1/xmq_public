@@ -1,10 +1,10 @@
 Server:   XMQ
 Version:  1.2.1
 Host:     thinker11:1883; XMQ 1.2.1
-Client:   thinker10, 51 bound source addresses, xmq_scn 1.2.1
-Date:     2026-11-29
-Started:  2026-11-29 12:40:50 AEDT
-Total execution time: 00:28:54
+Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.1
+Date:     2026-12-03
+Started:  2026-12-03 09:36:45 AEDT
+Total execution time: 00:28:57
 Campaign status: passed
 
 Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
@@ -12,28 +12,27 @@ Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
 NOT restarted between scenarios: each ran against the state the one before it left.
 
 Scenario: 500K-Connections-5000-rate
-Interval        Count    Latency       Rate/s
-─────────────────────────────────────────────
-0ms             49997      456us         4999
-10000ms         50000      408us         5000
-20000ms         50001      396us         5000
-30000ms         50000      395us         5000
-40000ms         50000      395us         5000
-50000ms         49903      403us         4990
-60000ms         50096      423us         5009
-70000ms         50001      395us         5000
-80000ms         50000      396us         5000
-90000ms         49999      398us         4999
-100000ms            3      462us            0
-─────────────────────────────────────────────
-Average        500000      407us         4545
-Median                     398us
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99
+─────────────────────────────────────────────────────────────────────────────────────────
+0ms             49998      494us         4999      398us      502us      540us     2688us
+10000ms         49999      411us         4999      396us      496us      524us      628us
+20000ms         50001      399us         5000      396us      494us      524us      628us
+30000ms         50000      400us         5000      398us      498us      532us      640us
+40000ms         49999      401us         4999      396us      498us      528us      636us
+50000ms         49906      400us         4990      396us      498us      528us      636us
+60000ms         50094      427us         5009      398us      500us      532us      672us
+70000ms         50000      400us         5000      396us      498us      528us      632us
+80000ms         50001      397us         5000      396us      498us      528us      632us
+90000ms         50000      401us         5000      398us      498us      528us      640us
+─────────────────────────────────────────────────────────────────────────────────────────
+Average        499998      413us         4999
+p50                        396us
 Percentiles
-p50    398us
-p90    494us
-p95    520us
+p50    396us
+p90    498us
+p95    528us
 p99    640us
-p99.9  5920us
-max    21248us
-  interval median 398us over 11 samples (as xmq_scn reports it), range 395-462us
-  client NIC enp86s0: no dropped packets during the run
+p99.9  7360us
+max    27392us
+  interval p50 396us over 10 samples (as xmq_scn reports it), range 397-494us
+  client NIC enp87s0: no dropped packets during the run
