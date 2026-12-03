@@ -92,7 +92,6 @@ private:
             sets.push_back("Scenario-Set-Bench.txt");
         }
 
-        m_fields.push_back({"Broker name", "Broker under test, e.g. XMQ or FlashMQ", Kind::Text, &m_spec.broker, nullptr, {}});
         m_fields.push_back({"Environment", "Bench (home stand) or AWS: different instruments, never one series", Kind::Choice, &m_spec.env, nullptr, {"Bench", "AWS"}});
         m_fields.push_back({"Version", "Version of the running broker; used in the record", Kind::Text, &m_spec.version, nullptr, {}});
         m_fields.push_back({"Test set", "Scenario set to run, from the *.txt files next to stand_run.sh", Kind::Choice, &m_spec.setFile, nullptr, sets});
