@@ -1,0 +1,42 @@
+{
+  "name": "Diag-P2P-Few100K-180s",
+  "type": "Point-To-Point",
+  "comments": [
+    "10 publishers / 10 subscribers / 10 topics, one subscriber per topic",
+    "Publish rate: 10000 messages per second per publisher = 100k/s aggregate",
+    "The 100/1 counterpart of Diag-P2P-100K-180s: same aggregate rate, 5000x fewer sessions.",
+    "It exists to tell an aggregate-rate effect apart from a many-threads effect: if the p99 tail",
+    "shrinks here, the tail is thread and scheduling contention, not the rate itself.",
+    "QoS 1, payload 16B"
+  ],
+  "publishers": {
+    "id_prefix": "test-publisher-",
+    "protocol_version": 5,
+    "client_count": 10,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "subscribers": {
+    "id_prefix": "test-subscriber-",
+    "protocol_version": 5,
+    "client_count": 10,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "server": {
+    "hostname": "127.0.0.1",
+    "port": 1883,
+    "username": "",
+    "password": ""
+  },
+  "parameters": {
+    "connection_rate": 5000,
+    "duration_sec": 180,
+    "payload_size": 16,
+    "publish_rate": 10000,
+    "keep_alive_sec": 300,
+    "max_inflight_messages": 1024
+  }
+}

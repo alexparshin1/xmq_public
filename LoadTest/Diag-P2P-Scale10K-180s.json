@@ -1,0 +1,41 @@
+{
+  "name": "Diag-P2P-Scale10K-180s",
+  "type": "Point-To-Point",
+  "comments": [
+    "10000 publishers / 10000 subscribers / 10000 topics, one subscriber per topic",
+    "Publish rate: 10 messages per second per publisher = 100k/s aggregate",
+    "Part of the session-count sweep with Diag-P2P-Few100K (10 sessions) and Diag-P2P-100K",
+    "(100000 sessions): same aggregate rate, to place where the p99 tail starts to grow.",
+    "QoS 1, payload 16B"
+  ],
+  "publishers": {
+    "id_prefix": "test-publisher-",
+    "protocol_version": 5,
+    "client_count": 10000,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "subscribers": {
+    "id_prefix": "test-subscriber-",
+    "protocol_version": 5,
+    "client_count": 10000,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "server": {
+    "hostname": "127.0.0.1",
+    "port": 1883,
+    "username": "",
+    "password": ""
+  },
+  "parameters": {
+    "connection_rate": 5000,
+    "duration_sec": 180,
+    "payload_size": 16,
+    "publish_rate": 10,
+    "keep_alive_sec": 300,
+    "max_inflight_messages": 1024
+  }
+}
