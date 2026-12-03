@@ -1883,7 +1883,14 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
     }
     put(bottom + 1, left + 2, theme::desktopDim, string(static_cast<size_t>(inner + 1), ' '));
 
-    put(top, left + 1, theme::frameActive, "[■]");
+    // The corner square is the recording lamp: the brackets belong to the frame and never change,
+    // and only the block between them blinks - red while a run is in progress, the desktop's blue
+    // when it is not - so that a screen glanced at from across the room says whether anything is
+    // running.
+    const bool recording = control != nullptr && control->state().phase == stand::RunPhase::Running;
+    const auto second = chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now().time_since_epoch()).count();
+    put(top, left + 1, theme::frame, "[ ]");
+    put(top, left + 2, recording && second % 2 == 0 ? theme::lamp : theme::lampOff, "■");
     put(top, left + inner - 2, theme::frame, "[↕]");
     const auto titlePath = control != nullptr && !control->spec().file.empty()
                                ? stand::displayPath(control->spec().file)

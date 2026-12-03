@@ -67,4 +67,11 @@ inline constexpr const char* inputDim = "\033[37;107m";
 inline constexpr const char* warning = "\033[1;31;47m";          // on the dialog grey
 inline constexpr const char* warningDesktop = "\033[1;31;44m";   // on the blue desktop
 
+// The recording lamp: the square in the frame's top-left corner, lit red while a run is in
+// progress. Bright red on the desktop blue, the way a camera's tally light reads at a glance.
+inline constexpr const char* lamp = "\033[1;91;44m";
+// The block between the brackets when it is off: the desktop's own blue, so only the block blinks
+// and the brackets around it stay part of the frame.
+inline constexpr const char* lampOff = "\033[34;44m";
+
 } // namespace theme
