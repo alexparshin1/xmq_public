@@ -1655,7 +1655,7 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
     if (managingRun)
     {
         const auto& spec = control->spec();
-        put(1, 2, theme::statusKey, "run " + spec.version + "    " + spec.server);
+        put(1, 2, theme::status, "XMQ Runner " + spec.version + "    " + spec.server);
     }
     else
     {

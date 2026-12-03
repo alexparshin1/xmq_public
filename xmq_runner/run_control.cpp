@@ -471,7 +471,7 @@ void RunControl::poll()
         m_state.exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
         if (m_state.exitCode == 0)
         {
-            m_state.lastAction = "run finished; f files the result";
+            // A successful run reports nothing here; the line only explains a failure.
         }
         else if (m_stopping && WIFSIGNALED(status))
         {
