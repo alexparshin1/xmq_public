@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# Verify a load-test host is tuned before a run. Every check here corresponds to a limit
+# that has silently corrupted a run at least once - see setup/README.md for the symptoms.
+#
+#   ./preflight.py                 # check this host (client role)
+#   ./preflight.py -H <host>       # check a remote host over ssh
+#   ./preflight.py -H <host> -r server -p 1884
+#
+# Exits non-zero if any REQUIRED check fails, so it can gate a run.
+#
+# Output levels, in decreasing severity:
+#   FAIL  a required limit is wrong - fix it before trusting the numbers
+#   warn  suspicious but not decisive
+#   NOTE  this stand's known, tolerated state; the run is expected to proceed with it.
+#         A NOTE is never a reason to reconfigure the host mid-campaign.
+import os
+import re
+import socket
+import subprocess
+import sys
+
+_SC_RE = re.compile(r'^[0-9]+$')
+
+
+def usage(argv0):
+    sys.stdout.write("Usage: {0} [-H host] [-r client|server] [-p port]\n".format(
+        os.path.basename(argv0)))
+    sys.exit(0)
+
+
+def parse_args(argv):
+    remote = ""
+    role = "client"
+    port = ""
+    i = 0
+    prog = argv[0]
+    argv = argv[1:]
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-H", "--host"):
+            i += 1
+            if i >= len(argv):
+                sys.stderr.write("Unknown option: {0}\n".format(a))
+                sys.exit(1)
+            remote = argv[i]
+        elif a in ("-r", "--role"):
+            i += 1
+            if i >= len(argv):
+                sys.stderr.write("Unknown option: {0}\n".format(a))
+                sys.exit(1)
+            role = argv[i]
+        elif a in ("-p", "--port"):
+            i += 1
+            if i >= len(argv):
+                sys.stderr.write("Unknown option: {0}\n".format(a))
+                sys.exit(1)
+            port = argv[i]
+        elif a in ("-h", "--help"):
+            usage(prog)
+        else:
+            sys.stderr.write("Unknown option: {0}\n".format(a))
+            sys.exit(1)
+        i += 1
+    return remote, role, port
+
+
+def run(cmd):
+    if remote:
+        r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+                            remote, cmd],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    else:
+        r = subprocess.run(["bash", "-c", cmd],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return r.stdout.decode(errors="replace").rstrip("\n")
+
+
+SC = "/usr/sbin/sysctl"
+fails = 0
+warns = 0
+notes = 0
+
+remote, role, port = parse_args(sys.argv)
+
+label = "{0} [{1}]".format(remote if remote else socket.gethostname(), role)
+sys.stdout.write("=== preflight: {0} ===\n".format(label))
+
+
+def check(desc, got, want, mode="min"):
+    global fails, warns, notes
+    ok = 1
+    if mode == "min" or mode == "min-note":
+        if _SC_RE.match(got or ""):
+            ok = 1 if int(got) >= int(want) else 0
+        else:
+            ok = 0
+    elif mode == "exact":
+        ok = 1 if got == want else 0
+
+    if ok:
+        sys.stdout.write("  ok    %-34s %s\n" % (desc, got))
+    elif mode == "min-note":
+        sys.stdout.write("  NOTE  %-34s %s (want min %s) - known state, run proceeds\n" % (
+            desc, got if got else "<empty>", want))
+        notes += 1
+    else:
+        sys.stdout.write("  FAIL  %-34s %s (want %s %s)\n" % (
+            desc, got if got else "<empty>", mode, want))
+        fails += 1
+
+
+def info(desc, got):
+    sys.stdout.write("  --    %-34s %s\n" % (desc, got))
+
+
+def note(desc, got):
+    global warns
+    sys.stdout.write("  warn  %-34s %s\n" % (desc, got))
+    warns += 1
+
+
+check("fs.nr_open", run(SC + " -n fs.nr_open"), "2000000")
+check("fs.file-max", run(SC + " -n fs.file-max"), "2000000")
+check("net.core.somaxconn", run(SC + " -n net.core.somaxconn"), "32768")
+check("net.ipv4.tcp_max_syn_backlog", run(SC + " -n net.ipv4.tcp_max_syn_backlog"), "16384")
+check("tcp_tw_reuse (1, not 2)", run(SC + " -n net.ipv4.tcp_tw_reuse"), "1", "exact")
+
+if run("lsmod | grep -w nf_conntrack"):
+    info("nf_conntrack", "loaded - exemption required")
+    check("nf_conntrack_max", run(SC + " -n net.netfilter.nf_conntrack_max"), "1000000")
+    nt = run("sudo nft list table ip raw 2>/dev/null | grep -c notrack")
+    check("NOTRACK rules", nt or "0", "4", "min-note")
+else:
+    info("nf_conntrack", "not loaded - no exemption needed")
+
+hard = run("bash -lc 'ulimit -Hn'")
+if not remote and _SC_RE.match(hard or "") and int(hard) < 2000000:
+    note("login shell hard nofile",
+         "{0} inherited by this session; re-login (or use -H) to see the host's real "
+         "limit".format(hard))
+else:
+    check("login shell hard nofile", hard, "2000000")
+
+prof = run("grep -hoE 'ulimit -n [0-9]+' ~/.profile ~/.bashrc 2>/dev/null | grep -oE "
+           "'[0-9]+' | sort -n | head -1")
+if prof and int(prof) < 2000000:
+    sys.stdout.write("  FAIL  %-34s %s\n" % (
+        "profile ulimit -n",
+        "{0} (caps every run; see setup/README.md)".format(prof)))
+    fails += 1
+else:
+    sys.stdout.write("  ok    %-34s %s\n" % (
+        "profile ulimit -n", prof if prof else "not set"))
+
+if role == "server":
+    if port:
+        bl = run("ss -ltn | awk '$4 ~ /:" + port + "$/ {print $3; exit}'")
+        info("listen backlog on :" + port, bl if bl else "not listening")
+        if not bl:
+            sys.stdout.write("  FAIL  %-34s %s\n" % (
+                "broker listening on :" + port, "no"))
+            fails += 1
+    for svc in ["xmq_server", "emqx", "mosquitto"]:
+        p = run("systemctl show -p MainPID --value " + svc)
+        p = p or "0"
+        if p == "0":
+            p = run("pgrep -x " + svc + " | head -1")
+        if p:
+            info(svc + " nofile", run(
+                "grep 'open files' /proc/" + p + "/limits | awk '{print $4}'"))
+else:
+    sec = run("ip -4 -o addr show scope global | awk '{print $4}' | grep -c '/'")
+    info("local IPv4 addresses", (sec if sec else "?") +
+         " (need >1 for >64K connections to one broker)")
+
+    range_ = run(SC + " -n net.ipv4.ip_local_port_range")
+    parts = range_.split()
+    lo = parts[0] if len(parts) > 0 else ""
+    hi = parts[1] if len(parts) > 1 else ""
+    ports = 0
+    if _SC_RE.match(lo or "") and _SC_RE.match(hi or "") and int(hi) >= int(lo):
+        ports = int(hi) - int(lo) + 1
+    info("ip_local_port_range", range_ if range_ else "<empty>")
+    check("ports per source address", str(ports), "60000", "min-note")
+    if ports > 0 and _SC_RE.match(sec or "") and int(sec) > 0:
+        info("max connections to one broker", str(ports * int(sec)))
+        info("  if SPTK predates the fix", str(ports // 2 * int(sec)) +
+             " (connect() reaches one parity)")
+
+mem = run("awk '/MemAvailable/{printf \"%.1f\", $2/1048576}' /proc/meminfo")
+info("MemAvailable", "{0} GB".format(mem))
+info("cores", run("nproc"))
+
+sys.stdout.write("--- {0}: {1} failed, {2} warnings, {3} notes ---\n".format(
+    label, fails, warns, notes))
+sys.exit(1 if fails > 0 else 0)

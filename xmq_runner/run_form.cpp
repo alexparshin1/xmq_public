@@ -105,7 +105,7 @@ private:
         m_fields.push_back({"Runner", "Per-scenario logs; empty means results/raw/<broker>/<version>/<run file>/<YY-MM-DD-HH:MM>", Kind::Text, &m_spec.out, nullptr, {}, "(stamped at start)"});
         m_fields.push_back({"Run file", "Where to write this run file", Kind::Text, &m_runFilePath, nullptr, {}});
         m_fields.push_back({"File results", "File the record with file_results.py when the set succeeds", Kind::Toggle, nullptr, &m_spec.fileResults, yesNo});
-        m_fields.push_back({"Skip preflight", "Do not run preflight.sh on either host", Kind::Toggle, nullptr, &m_spec.skipPreflight, yesNo});
+        m_fields.push_back({"Skip preflight", "Do not run preflight.py on either host", Kind::Toggle, nullptr, &m_spec.skipPreflight, yesNo});
         m_fields.push_back({"Note", "Free-text line for the record", Kind::Text, &m_spec.note, nullptr, {}});
 
         m_runFilePath = displayPath(m_spec.file.empty() ? defaultRunFile(m_spec) : m_spec.file);

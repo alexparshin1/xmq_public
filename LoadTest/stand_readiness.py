@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# Checks that must hold before a bench set is started. Unlike preflight.py, which reports host
+# limits and lets a NOTE through, these refuse the run: both have silently produced numbers
+# labelled with the wrong version or the wrong configuration.
+#
+#   1) the broker's persistence is off, unless this is a persistence campaign;
+#   2) the client and the broker are Release builds - a Debug xmq_scn costs ~60us of measured
+#      latency per round trip and looks exactly like a broker regression.
+#
+# Exit status: 0 when every check passes, 1 otherwise.
+import os
+import subprocess
+import sys
+
+# The remote snippets are passed to ssh as a single argument, exactly as the bash original
+# single-quoted them: $HOME, $(...) and the embedded quotes are expanded on the remote side,
+# never by this process or a local shell.
+REMOTE_CLIENT = (
+    '\n'
+    '    path="$HOME/.local/bin/xmq_server"\n'
+    '    test -x "$path" || exit 1\n'
+    '    file -L "$path"\n'
+)
+REMOTE_TYPE = (
+    '\n'
+    '    flags="$HOME/workspace/xmq/server/CMakeFiles/xmq_server_core.dir/flags.make"\n'
+    '    if [[ -f "$flags" ]] && grep -q -- "-DNDEBUG" "$flags"; then\n'
+    '        opts=$(grep -oE -- "-O[0-9]" "$flags" | sort -u | tr "\\n" " ")\n'
+    '        echo "optimized:${opts:-none}"\n'
+    '        exit 0\n'
+    '    fi\n'
+    '    cache="$HOME/workspace/xmq/CMakeCache.txt"\n'
+    '    if [[ -f "$cache" ]]; then\n'
+    '        type=$(sed -n "s/^CMAKE_BUILD_TYPE:STRING=//p" "$cache" | head -1)\n'
+    '        echo "cache:${type:-unset}"\n'
+    '    fi\n'
+)
+REMOTE_PERSIST = (
+    '\n'
+    '        set -a; . "$HOME/xmq-stand.env"; set +a\n'
+    '        psql "$XMQ_DATABASE_URI" -Atc \\\n'
+    '            "select persist_enabled from xmq_node where name=\'$XMQ_NODE_NAME\'"\n'
+    '    '
+)
+
+fails = 0
+
+
+def usage():
+    lines = [
+        "Usage: {0} [--server HOST] [--set FILE]".format(os.path.basename(sys.argv[0])),
+        "",
+        "  --server HOST   broker host (default: thinker11)",
+        "  --set FILE      scenario set; a name containing 'persist' skips the persistence-off check",
+        "  -h, --help      this",
+        "",
+        "Called by stand_run.sh/agent_run.sh before a set starts; can also be run by hand.",
+    ]
+    sys.stdout.write("\n".join(lines) + "\n")
+    sys.exit(0)
+
+
+def parse_args(argv):
+    server = "thinker11"
+    set_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Scenario-Set-Bench.txt")
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--server":
+            i += 1
+            if i >= len(argv):
+                sys.stderr.write("stand_readiness: missing value for --server\n")
+                sys.exit(1)
+            server = argv[i]
+        elif a == "--set":
+            i += 1
+            if i >= len(argv):
+                sys.stderr.write("stand_readiness: missing value for --set\n")
+                sys.exit(1)
+            set_file = argv[i]
+        elif a in ("-h", "--help"):
+            usage()
+        else:
+            sys.stderr.write("stand_readiness: unknown option {0}\n".format(a))
+            sys.exit(1)
+        i += 1
+    return server, set_file
+
+
+def capture(argv):
+    try:
+        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        # The bash original let a missing tool complain on stderr and carried on with empty output;
+        # subprocess raises instead of returning, so the empty result is made explicit here.
+        return ""
+    return r.stdout.decode(errors="replace").rstrip("\n")
+
+
+def run_local(cmd):
+    return capture(["bash", "-c", cmd])
+
+
+def run_remote(server, cmd):
+    return capture(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", server, cmd])
+
+
+def file_output(path):
+    return capture(["file", "-L", path])
+
+
+def strip_space(s):
+    # tr -d '[:space:]'
+    return "".join(c for c in s if c not in " \t\n\r\v\f")
+
+
+def read_build_type(cache):
+    try:
+        with open(cache, "r", errors="replace") as f:
+            for line in f:
+                if line.startswith("CMAKE_BUILD_TYPE:STRING="):
+                    return line[len("CMAKE_BUILD_TYPE:STRING="):].rstrip("\n")
+    except OSError:
+        pass
+    return ""
+
+
+def fail(msg):
+    global fails
+    sys.stdout.write("  FAIL  {0}\n".format(msg))
+    fails += 1
+
+
+def ok(msg):
+    sys.stdout.write("  ok    {0}\n".format(msg))
+
+
+def release_binary(label, path):
+    if not os.access(path, os.X_OK):
+        fail("{0}: {1} is not executable".format(label, path))
+        return
+    if "debug_info" in file_output(path):
+        fail("{0}: {1} carries debug_info - this is a Debug/RelWithDebInfo build, not Release".format(label, path))
+        return
+    ok("{0}: Release build ({1})".format(label, path))
+
+
+server, set_file = parse_args(sys.argv[1:])
+
+sys.stdout.write("== readiness checks ==\n")
+
+# Client: xmq_scn is on the local PATH, and the in-source CMake cache says which build type
+# produced it when the cache is present.
+client_bin = run_local("command -v xmq_scn || true")
+release_binary("client xmq_scn", client_bin if client_bin else os.path.expanduser("~/.local/bin/xmq_scn"))
+for cache in (os.path.expanduser("~/workspace/xmq_public/CMakeCache.txt"),
+              os.path.expanduser("~/workspace/xmq/CMakeCache.txt")):
+    if os.path.isfile(cache):
+        build_type = read_build_type(cache)
+        if build_type == "Release":
+            ok("client build type: Release ({0})".format(cache))
+        else:
+            fail("client build type: {0} in {1} - rebuild with -DCMAKE_BUILD_TYPE=Release".format(build_type, cache))
+        break
+
+# Broker: same two checks over ssh. The binary is the installed one, not the build-tree copy.
+remote_client = run_remote(server, REMOTE_CLIENT)
+if not remote_client:
+    fail("server xmq_server: cannot inspect ~/.local/bin/xmq_server on {0}".format(server))
+elif "debug_info" in remote_client:
+    fail("server xmq_server: carries debug_info - rebuild with -DCMAKE_BUILD_TYPE=Release")
+else:
+    ok("server xmq_server: Release build")
+# The CMake cache on thinker11 has an empty CMAKE_BUILD_TYPE even though the broker was compiled
+# with -O3 -DNDEBUG: flags.make is what the compiler actually saw, so trust that first. A cache
+# that disagrees is a stale cache, not an unoptimized broker.
+remote_type = run_remote(server, REMOTE_TYPE)
+if remote_type.startswith("optimized:"):
+    ok("server build type: Release-equivalent ({0}-DNDEBUG)".format(remote_type[len("optimized:"):]))
+elif remote_type == "cache:Release":
+    ok("server build type: Release")
+elif remote_type.startswith("cache:"):
+    fail("server build type: {0} - rebuild with -DCMAKE_BUILD_TYPE=Release".format(remote_type[len("cache:"):]))
+
+# Persistence lives in the configuration database, so this answer does not depend on a broker
+# being up at check time. Dedicated persistence campaigns are the only exception.
+if "persist" in os.path.basename(set_file).lower():
+    sys.stdout.write("  NOTE  persistence-enabled set: persistence-off check skipped\n")
+else:
+    persisted = strip_space(run_remote(server, REMOTE_PERSIST))
+    if persisted in ("f", "0", "false"):
+        ok("broker persistence: off")
+    elif persisted in ("t", "1", "true"):
+        fail("broker persistence is on - numbered runs assume it is off")
+    else:
+        fail("broker persistence: cannot read it from {0} (got '{1}')".format(
+            server, persisted if persisted else "empty"))
+
+if fails:
+    # Bash's stdout is unbuffered, so every check line reaches the file before the final
+    # stderr summary; flush here to keep that ordering in a combined 2>&1 capture.
+    sys.stdout.flush()
+    sys.stderr.write("stand_readiness: {0} check(s) failed - the set was not started\n".format(fails))
+    sys.exit(1)
+sys.stdout.write("  (all readiness checks passed)\n")

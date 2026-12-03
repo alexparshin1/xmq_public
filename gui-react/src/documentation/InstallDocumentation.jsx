@@ -335,12 +335,12 @@ sudo sysctl --system`}</pre>
             <p>
                 Both ends need this. Every limit here is per host, and tuning only the server while
                 leaving the client machine at defaults is the most common mistake. The
-                <code>preflight.sh</code> script in <code>/usr/local/share/xmq</code> checks a host
+                <code>preflight.py</code> script in <code>/usr/local/share/xmq</code> checks a host
                 and exits non-zero if a required setting is missing:
             </p>
 
-            <pre className="userManualCode">{`./preflight.sh                          # check this host as a client
-./preflight.sh -H broker -r server -p 1883   # check a remote server host`}</pre>
+            <pre className="userManualCode">{`./preflight.py                          # check this host as a client
+./preflight.py -H broker -r server -p 1883   # check a remote server host`}</pre>
 
             <h5 id="receive-steering">Receive packet steering on a single-queue network card</h5>
 

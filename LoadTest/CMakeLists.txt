@@ -1,11 +1,22 @@
 # What the load generator needs beside it, and it is not the same everywhere.
 #
-# The shell scripts drive xmq_scn and tune a host for a load test; they are shell, so they go to
-# every Unix and to no Windows. The setup/ tree is Linux and only Linux - sysctl.d, limits.d,
+# The shell scripts drive xmq_scn and tune a host for a load test, and the two Python host checks -
+# preflight.py and stand_readiness.py - do the same work; they are Unix tools, so they go to every
+# Unix and to no Windows. The setup/ tree is Linux and only Linux - sysctl.d, limits.d,
 # modules-load.d, an nftables rule and a systemd unit have no meaning on FreeBSD, which had been
 # carrying all five, and less than none on Windows, whose package shipped them together with seven
 # .sh files.
 FILE(GLOB XMQ_SCN_FILES *.sh)
+# preflight.sh became preflight.py in 1.2.1 and is gone from the tree; the filter keeps a stale copy
+# in an old checkout from being installed. packages/baseline/expected-removals.txt declares its
+# removal, so the package check reports it as intended rather than as a file an upgrade silently
+# deletes.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/preflight\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/preflight.py")
+# stand_readiness.sh became stand_readiness.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/stand_readiness\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/stand_readiness.py")
 # Local to our own machines and ignored by git (see .gitignore): the glob would still find them on a
 # disk that has them, and the 0.9.18 package shipped both that way.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/(aws_campaign|init_environment_client-host)\\.sh$")

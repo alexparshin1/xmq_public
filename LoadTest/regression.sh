@@ -49,7 +49,7 @@ server_version=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$SERVER" \
 [[ "$server_version" == "$version" ]] || die "broker on $SERVER is '$server_version', need '$version'"
 
 # Persistence and both build types must be right before forty minutes are spent.
-"$SCRIPT_DIR/stand_readiness.sh" --server "$SERVER" --set "$SCRIPT_DIR/Scenario-Set-Bench.txt" || exit 1
+"$SCRIPT_DIR/stand_readiness.py" --server "$SERVER" --set "$SCRIPT_DIR/Scenario-Set-Bench.txt" || exit 1
 
 stamp=$(date +%Y-%m-%d-%H%M)
 log="$SCRIPT_DIR/results/raw/regression-$stamp-xmq$version.log"

@@ -88,8 +88,8 @@ Options:
   --results-dir DIR      Results root for default raw logs and filed Bench results.
   --env NAME             Bench (default) or AWS: names the environment in the raw path and in filing.
   --file                 File the record with file_results.py --env \${environment} when the set succeeds.
-  --skip-preflight       Do not run preflight.sh on either host.
-  --skip-readiness       Do not run stand_readiness.sh (persistence off, Release builds). Use only
+  --skip-preflight       Do not run preflight.py on either host.
+  --skip-readiness       Do not run stand_readiness.py (persistence off, Release builds). Use only
                          for an intentionally different configuration, never for a published set.
   --keep-other-brokers   Refuse to start if any broker on the server is not this bench profile.
                          By default such a broker - the systemd unit, or one left in
@@ -321,7 +321,7 @@ fi
 if (( ! existing_broker && ! skip_readiness )) && [[ -z "$systemd_unit" ]]; then
     # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
     # numbers by tens of percent and looks exactly like a broker regression.
-    "$SCRIPT_DIR/stand_readiness.sh" --server "$server" --set "$set_file" || exit 1
+    "$SCRIPT_DIR/stand_readiness.py" --server "$server" --set "$set_file" || exit 1
 fi
 
 if (( ! skip_preflight )); then
@@ -330,10 +330,10 @@ if (( ! skip_preflight )); then
     # on the client and cleared NOTRACK rules on the server - print as NOTE, and a NOTE is
     # never a reason to reconfigure a host or to refuse to start.
     echo "== preflight =="
-    output=$("$SCRIPT_DIR/preflight.sh" 2>&1)
+    output=$("$SCRIPT_DIR/preflight.py" 2>&1)
     echo "$output" | grep -E "FAIL|NOTE|warn|===" || true
     if (( ! existing_broker )); then
-        output=$("$SCRIPT_DIR/preflight.sh" -H "$server" -r server 2>&1)
+        output=$("$SCRIPT_DIR/preflight.py" -H "$server" -r server 2>&1)
         echo "$output" | grep -E "FAIL|NOTE|warn|===" || true
     fi
     echo "  (NOTE = known state on this stand, run proceeds; only FAIL needs attention)"

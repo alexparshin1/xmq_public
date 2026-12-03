@@ -28,7 +28,7 @@ Own options:
   --wait                 Run in the foreground instead of detaching. Only for a person watching;
                          an agent that does this holds a tool call open for the whole set.
   --log FILE             Log file for the run (default: results/raw/agent-<date-time>.log).
-  --skip-readiness       Skip stand_readiness.sh (persistence off, Release builds). Use only for
+  --skip-readiness       Skip stand_readiness.py (persistence off, Release builds). Use only for
                          an intentionally different configuration, never for a published set.
   -h, --help             This.
 

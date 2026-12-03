@@ -15,7 +15,7 @@ ENDIF ()
 SET(loadTest "${PROJECT_SOURCE_DIR}/LoadTest")
 FILE(GLOB runnerScenarios CONFIGURE_DEPENDS "${loadTest}/*.json" "${loadTest}/Scenario-Set*.txt")
 INSTALL(FILES ${runnerScenarios} DESTINATION "${XMQ_RUNNER_CONF_INSTALL_DESTINATION}" COMPONENT runner)
-SET(runnerScripts stand_run.sh run_scenario_set.sh run_load_test.sh stand_readiness.sh
-    preflight.sh make_ip_addresses.sh file_results.py)
+SET(runnerScripts stand_run.sh run_scenario_set.sh run_load_test.sh stand_readiness.py
+    preflight.py make_ip_addresses.sh file_results.py)
 LIST(TRANSFORM runnerScripts PREPEND "${loadTest}/")
 INSTALL(PROGRAMS ${runnerScripts} DESTINATION "${XMQ_RUNNER_CONF_INSTALL_DESTINATION}" COMPONENT runner)

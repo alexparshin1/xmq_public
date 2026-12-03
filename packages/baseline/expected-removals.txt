@@ -2,6 +2,9 @@
 # inspect_package.py prints them (no leading slash). A path missing from a new package is deleted on
 # upgrade, so each line here is a decision, not a convenience. Cleared at every release.
 
+# 1.2.1: preflight.sh was replaced by preflight.py, which the package installs in its place.
+usr/local/share/xmq/preflight.sh
+
 # RPM build-ID links are intentionally omitted since 0.9.20 to avoid conflicts
 # between bundled SPTK libraries and standalone SPTK packages. These are the
 # exact links present in the previous RPM releases on EL9 and EL10.
