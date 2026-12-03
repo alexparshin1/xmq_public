@@ -35,6 +35,9 @@ subnet="10.1.1"
 first_octet="150"
 count="29"
 systemd_unit=""
+# Process whose /proc CPU and RSS the sampler reads on the server; empty means "derive it from the
+# broker name or the systemd unit". Only --stats-process sets it directly.
+stats_process=""
 user="user"
 password="Secret#123"
 out_dir=""
@@ -79,6 +82,10 @@ Options:
   --count N              Number of source addresses (default: 29).
   --user NAME            Broker account (default: user).
   --password PASS        Broker password (default: Secret#123).
+  --stats-process NAME   Process whose CPU and RSS are sampled on the server. Default is derived:
+                         xmq_server for XMQ, flashmq, mosquitto, beam.smp for EMQX, java for HiveMQ,
+                         and the systemd unit name when one is restarted. Name it for a broker not
+                         in that list; without it such a run records no CPU or RSS.
   --out DIR              Per-scenario log directory (default: results/raw/<date-time>-xmq<V>-bench).
   --server-note TEXT     Record's Host: line. Default describes the version and profile; pass the
                          previous record's Host line to keep a series comparable.
@@ -122,6 +129,7 @@ while [[ $# -gt 0 ]]; do
         --count)       count="$2"; shift 2 ;;
         --user)        user="$2"; shift 2 ;;
         --password)    password="$2"; shift 2 ;;
+        --stats-process) stats_process="$2"; shift 2 ;;
         --out)         out_dir="$2"; shift 2 ;;
         --results-dir) results_dir="$2"; shift 2 ;;
         --env)         environment="$2"; shift 2 ;;
@@ -347,14 +355,30 @@ fi
 mkdir -p "$out_dir" || die "cannot create $out_dir"
 
 record="$out_dir/record.txt"
+ssh_stats=0
 if (( existing_broker )); then
     [[ -n "$server_note" ]] || server_note="$server:1883; $broker $version"
-    # The figures still come, but from the broker itself: XMQ publishes its CPU and RSS on $SYS,
-    # and run_scenario_set.sh reads those when it has no ssh to the broker's host.
-    if [[ "$broker" == "XMQ" ]]; then
+    # The broker is not ours to restart, but its host may still be ours to log into: /proc over ssh
+    # gives the same CPU and RSS a managed run reads, whatever the broker is. Without that, XMQ
+    # publishes its own figures on $SYS and run_scenario_set.sh subscribes there instead.
+    if [[ -z "$stats_process" ]]; then
+        case "${broker,,}" in
+            xmq)       stats_process="xmq_server" ;;
+            flashmq)   stats_process="flashmq" ;;
+            mosquitto) stats_process="mosquitto" ;;
+            emqx)      stats_process="beam.smp" ;;
+            hivemq*)   stats_process="java" ;;
+        esac
+    fi
+    if [[ -n "$stats_process" ]] && ssh -o BatchMode=yes -o ConnectTimeout=10 "$server" true 2>/dev/null; then
+        ssh_stats=1
+    fi
+    if (( ssh_stats )); then
+        notes+=("Existing broker; no restart between scenarios. CPU and RSS read from /proc of $stats_process on $server over ssh.")
+    elif [[ "${broker,,}" == "xmq" ]]; then
         notes+=("Existing broker; no restart between scenarios. CPU and RSS read from its \$SYS topics.")
     else
-        notes+=("Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.")
+        notes+=("Existing broker; no restart between scenarios and no CPU/RSS sampling.")
     fi
 else
     if [[ -n "$systemd_unit" ]]; then
@@ -382,21 +406,26 @@ cmd=("$SCRIPT_DIR/run_scenario_set.sh" "$set_file"
       --client-note "$client_note")
 if (( existing_broker )); then
     cmd+=(--allow-no-stats)
+    if (( ssh_stats )); then
+        cmd+=(--stats-host "$server" --stats-process "$stats_process")
+    fi
 else
     if [[ -n "$systemd_unit" ]]; then
         restart_cmd="ssh -o BatchMode=yes $server sudo -n systemctl restart $systemd_unit"
         # The sampler reads /proc for the broker's CPU and RSS, and the default name is the XMQ
         # binary: without this a Mosquitto run records "no process named xmq_server" instead of the
         # figures the record exists to carry.
-        case "$systemd_unit" in
-            hivemq*) stats_process="java" ;;
-            *)       stats_process="$systemd_unit" ;;
-        esac
-        cmd+=(--stats-process "$stats_process")
+        if [[ -z "$stats_process" ]]; then
+            case "$systemd_unit" in
+                hivemq*) stats_process="java" ;;
+                *)       stats_process="$systemd_unit" ;;
+            esac
+        fi
     else
         restart_cmd="ssh -o BatchMode=yes $server $remote_restart"
     fi
     cmd+=(--restart-cmd "$restart_cmd" --stats-host "$server")
+    [[ -n "$stats_process" ]] && cmd+=(--stats-process "$stats_process")
 fi
 [[ -n "$setup_cmd" ]] && cmd+=(--setup-cmd "$setup_cmd")
 for note in "${notes[@]+"${notes[@]}"}"; do cmd+=(--note "$note"); done

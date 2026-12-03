@@ -299,11 +299,18 @@ host named in the run file: it needs `xmq_sub` in `PATH` and a broker that publi
 (1.1.2 or later). A broker line that reads `xmq_sub exited` means the subscriber died - the broker
 restarted under it, or the binary is missing - and the figures stop rather than going stale.
 
-The record carries the same figures on its own, without the runner. `run_scenario_set.sh` samples
-the broker over ssh when it was given a host to log into; without one - an existing broker, which
-is not restarted and whose host is not ours to touch - it subscribes to `$SYS` itself (XMQ only),
-so a `--existing-broker` record still shows the broker's CPU and RSS, per interval and in the
-`Average` and `Total` rows.
+The record carries the same figures on its own, without the runner. `run_scenario_set.sh` reads the
+broker's `/proc` over ssh whenever it was given a host to log into: the managed profiles always do,
+and `--existing-broker` does when the broker's host answers ssh without a password, which is how a
+FlashMQ or Mosquitto already running on thinker11 is recorded. The process is derived from the
+broker name - `xmq_server`, `flashmq`, `mosquitto`, `beam.smp` for EMQX, `java` for HiveMQ - and
+named with `--stats-process` for any other. The figures are Linux-only, because they come from
+procfs.
+
+Without ssh, XMQ's own topics are the fallback: it subscribes to `$SYS` itself (XMQ only), so an
+`--existing-broker` record of XMQ still shows CPU and RSS with no login to its host. A broker with
+neither ssh nor those topics records no figures, and the note in the record says which of the three
+cases it was.
 
 ## What it refuses to do
 
