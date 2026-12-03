@@ -10,3 +10,7 @@ libspwsdl5.so.5.6.23
 # the config virtual provide in addition to the file path.
 /usr/bin/python3
 config
+
+# 1.2.1: preflight and stand_readiness were ported to Python, joining the runner's helpers. The
+# .deb and the FreeBSD package declare the interpreter explicitly; RPM finds it by itself, above.
+python3

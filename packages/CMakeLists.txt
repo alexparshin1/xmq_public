@@ -75,6 +75,10 @@ IF (OS_FLAVOUR STREQUAL "debian" OR OS_FLAVOUR STREQUAL "linuxmint" OR OS_FLAVOU
     SET(CPACK_DEBIAN_PACKAGE_GENERATE_SHLIBS ON)
     SET(CPACK_DEBIAN_PACKAGE_MAINTAINER "alexeyp@gmail.com")
     SET(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_BINARY_DIR}/postinst")
+    # The runner and the load-test helpers are Python 3 scripts. dpkg-shlibdeps reads ELF headers
+    # only, so unlike the RPM generator it cannot see a shebang and the interpreter is named here.
+    # CPack appends the automatic shlib dependencies to this list rather than replacing it.
+    SET(CPACK_DEBIAN_PACKAGE_DEPENDS "python3")
     # So the script arrives executable: dpkg refuses to run a maintainer script that is not.
     SET(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION TRUE)
 ENDIF ()
@@ -102,12 +106,17 @@ IF (BSD)
     # and the package has to say so: one that installs and then cannot find libstdc++.so.6 is worse
     # than one that refuses to install.
     #
-    # A Clang build needs nothing. libc++ and libcxxrt are part of the base system, so the package
-    # depends on no port at all - which is the difference between 401 MB and 16 MB on a machine that
-    # only wants to run a broker, and the reason the FreeBSD builds moved to Clang.
+    # A Clang build needs no C++ runtime port. libc++ and libcxxrt are part of the base system, so
+    # the package depends on no port for them - which is the difference between 401 MB and 16 MB on
+    # a machine that only wants to run a broker, and the reason the FreeBSD builds moved to Clang.
+    SET(CPACK_FREEBSD_PACKAGE_DEPS)
     IF (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        SET(CPACK_FREEBSD_PACKAGE_DEPS "lang/gcc15")
+        LIST(APPEND CPACK_FREEBSD_PACKAGE_DEPS "lang/gcc15")
     ENDIF ()
+    # The runner and the load-test helpers are Python 3 scripts. pkg reads ELF headers, not
+    # shebangs, so the interpreter is named here the same way as the compiler runtime above; the
+    # meta-port follows the default python3 version instead of pinning one.
+    LIST(APPEND CPACK_FREEBSD_PACKAGE_DEPS "lang/python3")
 
     # Ownership, which CPack has no setting for - see the script for what it does and why cpack has
     # to run as root for it to work.

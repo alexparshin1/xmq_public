@@ -75,7 +75,9 @@ export default function InstallDocumentation() {
             <p>
                 The dependencies for Linux include brotli and pcre2 packages that are included in all major
                 Linux distributions. On FreeBSD <code>pkg</code> resolves them from the official
-                repository. The dependencies for Windows are installed with XMQ.
+                repository. The runner and the load-test scripts are Python 3 programs, so
+                <code>python3</code> is a dependency too; the package manager pulls it in where it is
+                missing. The dependencies for Windows are installed with XMQ.
             </p>
 
             <p>
