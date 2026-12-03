@@ -34,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <random>
 #include <regex>
 #include <string>
 #include <thread>
@@ -417,9 +418,19 @@ public:
         posix_spawn_file_actions_addclose(&actions, fds[0]);
         posix_spawn_file_actions_addclose(&actions, fds[1]);
 
-        array<string, 12> storage {"xmq_sub", "-h", host, "-p", port, "-u", m_username,
-                                   "-P", m_password, "-t", "$SYS/broker/system/#", "-v"};
-        array<char*, 13>  arguments {};
+        // The utility's default client id, "test-client", is shared by every xmq_sub on the stand.
+        // Two runners watching the same broker then took turns disconnecting each other - the
+        // broker drops the older session of a client id - and each kept reconnecting: the broker
+        // line showed "xmq_sub exited" every few seconds until the second runner was closed.
+        // One id per process, with random bits for a second machine running a runner too.
+        char suffix[8] {};
+        snprintf(suffix, sizeof suffix, "%04x", static_cast<unsigned>(random_device {}()) & 0xFFFF);
+        const auto clientId = "xmqrun-" + to_string(getpid()) + "-" + suffix;
+
+        array<string, 14> storage {"xmq_sub", "-h", host, "-p", port, "-u", m_username,
+                                   "-P", m_password, "-t", "$SYS/broker/system/#", "-v",
+                                   "-i", clientId};
+        array<char*, 15>  arguments {};
         for (size_t i = 0; i < storage.size(); ++i)
         {
             arguments[i] = storage[i].data();
