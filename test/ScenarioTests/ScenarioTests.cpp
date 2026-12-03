@@ -105,11 +105,13 @@ TEST(RoundTripLatencyTests, reportCountsOnlyWindowsOfTenAndDropsTheLastPartialOn
     EXPECT_TRUE(regex_search(output, regex("Interval +Count +Latency +Rate/s +p50 +p90 +p95 +p99")));
     EXPECT_EQ(output.find("\n0ms "), string::npos);
     EXPECT_EQ(output.find("\n2000ms "), string::npos);
-    EXPECT_TRUE(regex_search(output, regex("\n1000ms +10 +200us +10 ")));
+    // The unit spelling is the standard library's: libstdc++ formats a chrono duration as "us",
+    // libc++ and MSVC as "µs" (U+00B5). Either is correct output; the figures are what matter.
+    EXPECT_TRUE(regex_search(output, regex("\n1000ms +10 +200(?:us|\xC2\xB5s) +10 ")));
     EXPECT_TRUE(regex_search(output, regex("\nTotal +10[ \t]*\n")));
-    EXPECT_TRUE(regex_search(output, regex("\nAverage +200us +5 ")));
-    EXPECT_TRUE(regex_search(output, regex("\np50 +201us\n")));
-    EXPECT_TRUE(regex_search(output, regex("\nmax +201us\n")));
+    EXPECT_TRUE(regex_search(output, regex("\nAverage +200(?:us|\xC2\xB5s) +5 ")));
+    EXPECT_TRUE(regex_search(output, regex("\np50 +201(?:us|\xC2\xB5s)\n")));
+    EXPECT_TRUE(regex_search(output, regex("\nmax +201(?:us|\xC2\xB5s)\n")));
 }
 
 TEST(RoundTripLatencyTests, directDeliveryKeepsTheLastWindowWithoutCountingTwice)
