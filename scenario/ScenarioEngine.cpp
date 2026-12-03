@@ -224,7 +224,10 @@ public:
         {
             ++m_counts[static_cast<size_t>(gapUs < 0 ? 0 : gapUs)];
         }
-        m_maxUs = std::max(m_maxUs, gapUs);
+        // count() is chrono::microseconds::rep, which is long long under libc++ and long under
+        // libstdc++; int64_t is long on both FreeBSD and Linux, so the cast keeps std::max
+        // deducing one type.
+        m_maxUs = std::max(m_maxUs, static_cast<int64_t>(gapUs));
 
         if (m_nominalUs > 0 && gapUs * 100 < m_nominalUs * burstSharePercent)
         {
