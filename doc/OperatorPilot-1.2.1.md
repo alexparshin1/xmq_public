@@ -219,7 +219,22 @@ curl -s -o /dev/null -w 'readyz=%{http_code}\n'  http://127.0.0.1:19184/readyz
 curl -s http://127.0.0.1:19184/metrics | head -5
 ```
 
-Both probes must answer `200`.
+Both probes must answer `200`. The operator also creates a PodDisruptionBudget and a headless
+Service that resolves unready pods for cluster links:
+
+```bash
+kubectl -n "$XMQ_NAMESPACE" get pdb xmq
+kubectl -n "$XMQ_NAMESPACE" get service xmq -o jsonpath='{.spec.publishNotReadyAddresses}'
+```
+
+With three replicas the budget shows `MIN AVAILABLE 2` and `ALLOWED DISRUPTIONS 1`; with one
+replica it falls back to `MAX UNAVAILABLE 1` so a node can still be drained. The Service prints
+`true`; the NodePort service stays `false` because it serves clients.
+
+On rollout and node drain, `preStop` pauses 10 seconds for endpoints to withdraw before SIGTERM,
+and a 45-second grace period leaves 35 seconds for the broker to close connections. Readiness is
+the only probe that sees the cluster lease, so it goes to 503 before the shutdown starts; liveness
+stays on process liveliness to avoid restarting peers during a failover.
 
 Inter-node delivery (subscriber on `xmq-0`, publisher on `xmq-2`):
 
@@ -245,7 +260,8 @@ shows the rejoin.
 
 ## Scope
 
-This operator automates CRD, workloads, static certificates and initial setup for XMQ 1.2.1.
+This operator automates CRD, workloads, a PodDisruptionBudget, graceful drain, static certificates
+and initial setup for XMQ 1.2.1.
 It does not manage Redis/PostgreSQL HA, integrate with cert-manager, rotate certificates
 automatically, or perform mixed-version upgrades. The manual guide
 `doc/KubernetesPilot-1.2.1.md` remains the description of what happens underneath.

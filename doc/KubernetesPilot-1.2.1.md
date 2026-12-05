@@ -12,6 +12,7 @@ What this cluster gives you:
 - cluster links over MQTT+SSL, verified against one CA;
 - PostgreSQL for configuration/accounts and Redis for runtime state;
 - Prometheus metrics and `/healthz` / `/readyz` probes;
+- a PodDisruptionBudget, so draining a node cannot take all three brokers down at once;
 - a repeatable way to verify that a message crosses from one broker to another.
 
 What it deliberately does not cover:
@@ -155,7 +156,9 @@ openssl x509 -in ~/k8s-certs/xmq-0.crt -noout -text | grep -A1 'Subject Alternat
   `this_node.host_port = xmq-N.<namespace>.svc.cluster.local:8883`, `cafile` pointing at the
   mounted CA, the PostgreSQL and Redis URIs, and Prometheus enabled.
 - `xmq-ext` — the shipped `user-database` authenticator, enabled and required.
-- a headless service `xmq` and a NodePort service `xmq-nodeport`;
+- a headless service `xmq` (with `publishNotReadyAddresses` for cluster links) and a NodePort
+  service `xmq-nodeport`;
+- a PodDisruptionBudget `xmq` with `minAvailable: 2`;
 - Redis and PostgreSQL deployments;
 - the XMQ StatefulSet with a PVC template for `/etc/xmq` and per-pod certificate mounts.
 
@@ -212,7 +215,21 @@ curl -s -o /dev/null -w 'readyz=%{http_code}\n'  http://127.0.0.1:19184/readyz
 curl -s http://127.0.0.1:19184/metrics | head -5
 ```
 
-Both probes must answer `200`; the metrics must name version 1.2.1.
+Both probes must answer `200`; the metrics must name version 1.2.1. The pod protection is checked
+the same way:
+
+```bash
+kubectl -n "$XMQ_NAMESPACE" get pdb xmq
+kubectl -n "$XMQ_NAMESPACE" get endpoints xmq
+```
+
+`xmq` must show `MIN AVAILABLE 2` and `ALLOWED DISRUPTIONS 1`; the headless service endpoint must
+list all three pod addresses, including those not yet ready.
+
+When a pod is stopped, `preStop` pauses 10 seconds so kube-proxy can withdraw it from Service
+endpoints before SIGTERM; the 45-second grace period leaves 35 seconds for the broker to close
+connections. Readiness goes to 503 before the shutdown begins, and a rollout replaces pods one at
+a time because of the PodDisruptionBudget.
 
 TLS with the shared CA, using the broker utilities (an explicit client id is required):
 

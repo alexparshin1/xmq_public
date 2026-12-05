@@ -156,6 +156,9 @@ kind: Service
 metadata: {name: xmq, namespace: xmq}
 spec:
   clusterIP: None
+  # publishNotReadyAddresses allows headless service DNS resolution for cluster links
+  # during bootstrap; clients should only use ready addresses.
+  publishNotReadyAddresses: true
   selector: {app: xmq}
   ports:
   - {name: mqtt, port: 1883, targetPort: 1883}
@@ -176,6 +179,14 @@ spec:
   - {name: web, port: 18883, targetPort: 18883, nodePort: 30185}
 """)
 
+apply("""apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: xmq, namespace: xmq}
+spec:
+  minAvailable: 2
+  selector: {matchLabels: {app: xmq}}
+""")
+
 sts = """apiVersion: apps/v1
 kind: StatefulSet
 metadata: {name: xmq, namespace: xmq}
@@ -187,6 +198,9 @@ spec:
   template:
     metadata: {labels: {app: xmq}}
     spec:
+      # Ten of these 45 seconds are preStop's wait for kube-proxy to withdraw the pod; the
+      # remaining 35 are what the broker gets to close its own connections on SIGTERM.
+      terminationGracePeriodSeconds: 45
       initContainers:
       - name: init
         image: alpine:3.20
@@ -226,15 +240,34 @@ spec:
         - {name: XMQ_REDIS_URI, value: "redis://redis:6379/0"}
         - {name: XMQ_PROMETHEUS, value: "true"}
         - {name: XMQ_LOG_FORMAT, value: "json"}
-        volumeMounts:
-        - {name: config, mountPath: /etc/xmq}
-        - {name: ext, mountPath: /etc/xmq/xmq_extensions.d}
+        # startupProbe holds liveness off until first success: 60×2s = 2min for cold start.
+        # timeoutSeconds=2 needed because exporter shares process with broker; under load
+        # one second may not suffice and the probe would cut short before response.
+        startupProbe:
+          httpGet: {path: /healthz, port: 9184}
+          periodSeconds: 2
+          timeoutSeconds: 2
+          failureThreshold: 60
+        # Liveness checks only process liveliness and should not depend on lease;
+        # otherwise failover of one node would restart the others.
         livenessProbe:
           httpGet: {path: /healthz, port: 9184}
           periodSeconds: 10
+          timeoutSeconds: 2
+          failureThreshold: 3
+        # readiness is the only probe that sees the lease; used for draining before stop.
         readinessProbe:
           httpGet: {path: /readyz, port: 9184}
           periodSeconds: 5
+          timeoutSeconds: 2
+          failureThreshold: 2
+        # preStop gives kube-proxy time to remove the pod from rules while it still accepts connections.
+        lifecycle:
+          preStop:
+            exec: {command: ["sleep", "10"]}
+        volumeMounts:
+        - {name: config, mountPath: /etc/xmq}
+        - {name: ext, mountPath: /etc/xmq/xmq_extensions.d}
       volumes:
       - name: configs
         configMap: {name: xmq-configs}

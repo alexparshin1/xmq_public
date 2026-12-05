@@ -12,13 +12,14 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/apimachinery/pkg/api/resource"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -71,6 +72,9 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, err
 	}
 	if err := r.ensureServices(ctx, &cluster); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensurePodDisruptionBudget(ctx, &cluster, replicas); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensureStatefulSet(ctx, &cluster, replicas); err != nil {
@@ -247,7 +251,10 @@ func (r *XMQClusterReconciler) ensureServices(ctx context.Context, cluster *xmqv
 			ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
 			Spec: corev1.ServiceSpec{
 				ClusterIP: corev1.ClusterIPNone, Selector: selector,
-				Ports: servicePorts(),
+				// Cluster links resolve xmq-N by DNS before readiness succeeds; the NodePort
+				// service must keep publishing only ready pods to clients.
+				PublishNotReadyAddresses: true,
+				Ports:                    servicePorts(),
 			},
 		},
 		{
@@ -261,6 +268,9 @@ func (r *XMQClusterReconciler) ensureServices(ctx context.Context, cluster *xmqv
 		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
 			svc.Spec.Selector = selector
 			svc.Spec.Ports = servicePorts()
+			if svc.Spec.ClusterIP == corev1.ClusterIPNone {
+				svc.Spec.PublishNotReadyAddresses = true
+			}
 			return ctrl.SetControllerReference(cluster, svc, r.Scheme)
 		})
 		if err != nil {
@@ -268,6 +278,31 @@ func (r *XMQClusterReconciler) ensureServices(ctx context.Context, cluster *xmqv
 		}
 	}
 	return nil
+}
+
+// A node drain may take one broker down but never all of them: with a single lease, losing the
+// whole StatefulSet at once is an outage rather than a degradation. With one replica the only
+// budget that permits a drain at all is maxUnavailable=1.
+func (r *XMQClusterReconciler) ensurePodDisruptionBudget(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32) error {
+	pdb := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace},
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, pdb, func() error {
+		pdb.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": cluster.Name}}
+		// Clear both before choosing one, or a cluster scaled down to one replica keeps a
+		// stale minAvailable that blocks every voluntary disruption forever.
+		pdb.Spec.MinAvailable = nil
+		pdb.Spec.MaxUnavailable = nil
+		if replicas > 1 {
+			minAvailable := intstr.FromInt32(replicas - 1)
+			pdb.Spec.MinAvailable = &minAvailable
+		} else {
+			maxUnavailable := intstr.FromInt32(1)
+			pdb.Spec.MaxUnavailable = &maxUnavailable
+		}
+		return ctrl.SetControllerReference(cluster, pdb, r.Scheme)
+	})
+	return err
 }
 
 func servicePorts() []corev1.ServicePort {
@@ -332,16 +367,27 @@ cp /tls/$ordinal/node.key /etc/xmq/certs/node.key
 				{Name: "XMQ_PROMETHEUS", Value: "true"},
 				{Name: "XMQ_LOG_FORMAT", Value: "json"},
 			},
+			// startupProbe holds liveness off until first success: 60×2s = 2min for cold start.
+			// timeoutSeconds=2 needed because exporter shares process with broker; under load
+			// one second may not suffice and the probe would cut short before response.
+			StartupProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstrFromInt(9184)}},
+				PeriodSeconds: 2, TimeoutSeconds: 2, FailureThreshold: 60},
+			// Liveness checks only process liveliness and should not depend on lease;
+			// otherwise failover of one node would restart the others.
 			LivenessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 				HTTPGet: &corev1.HTTPGetAction{Path: "/healthz", Port: intstrFromInt(9184)}},
-				PeriodSeconds: 10},
+				PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3},
+			// readiness is the only probe that sees the lease; used for draining before stop.
 			ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{
 				HTTPGet: &corev1.HTTPGetAction{Path: "/readyz", Port: intstrFromInt(9184)}},
-				PeriodSeconds: 5},
+				PeriodSeconds: 5, TimeoutSeconds: 2, FailureThreshold: 2},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "config", MountPath: "/etc/xmq"},
 				{Name: "extensions", MountPath: "/etc/xmq/xmq_extensions.d"},
 			},
+			// preStop gives kube-proxy time to remove the pod from rules while it still accepts connections.
+			Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"sleep", "10"}}}},
 		}
 		pod.Spec = corev1.PodSpec{
 			InitContainers: []corev1.Container{init},
@@ -355,6 +401,10 @@ cp /tls/$ordinal/node.key /etc/xmq/certs/node.key
 					SecretName: cluster.Spec.CASecret}}},
 			},
 		}
+		// Ten of these 45 seconds are preStop's wait for kube-proxy to withdraw the pod; the
+		// remaining 35 are what the broker gets to close its own connections on SIGTERM.
+		grace := int64(45)
+		pod.Spec.TerminationGracePeriodSeconds = &grace
 		for i := int32(0); i < replicas; i++ {
 			pod.Spec.Volumes = append(pod.Spec.Volumes, corev1.Volume{
 				Name: fmt.Sprintf("tls-%d", i),

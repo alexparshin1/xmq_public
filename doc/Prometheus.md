@@ -149,13 +149,29 @@ node refuses clients. Neither probe reveals configuration or counters, which is 
 behind the Basic authentication that protects `/metrics`.
 
 ```yaml
+startupProbe:
+  httpGet: {path: /healthz, port: 9184}
+  periodSeconds: 2
+  timeoutSeconds: 2
+  failureThreshold: 60
 livenessProbe:
   httpGet: {path: /healthz, port: 9184}
   periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
 readinessProbe:
   httpGet: {path: /readyz, port: 9184}
   periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 2
 ```
+
+`startupProbe` suppresses liveness until the first success, so a cold start that needs to load
+configuration, connect to PostgreSQL and Redis, and acquire a cluster lease is not killed after
+the default 30 seconds. Liveness checks only process liveliness and must not depend on the lease:
+if a node fails over, restarting its peers would turn a failover into an outage. `/readyz` is the
+one probe that sees the lease, and it is also what takes a pod out of Service endpoints before
+`preStop` and SIGTERM during a rollout.
 
 The endpoint is per node. A cluster of three nodes answers three series sets, each labelled by
 `node` in `xmq_build_info`; aggregate in the query, not in the broker.

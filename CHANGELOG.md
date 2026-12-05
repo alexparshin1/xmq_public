@@ -29,6 +29,12 @@ Requires SPTK 5.6.23.
   the two campaigns ran keeps its row, with dashes where there is no measurement to compare,
   instead of disappearing from the table; a missing measurement is a dash, never a zero.
 
+- **The Kubernetes pilot and the operator drain a broker before stopping it, start it without a
+  liveness race, and cannot lose all three pods to a node drain.** The manifests gained a
+  `startupProbe`, a `preStop` pause, a 45-second `terminationGracePeriodSeconds`, a
+  `PodDisruptionBudget` and `publishNotReadyAddresses` on the headless service; the probe timeouts
+  and thresholds are stated instead of inherited.
+
 ### Removed
 
 - **Acknowledgement batching (`parameters.ack_batch_size`).** A client now acknowledges every
