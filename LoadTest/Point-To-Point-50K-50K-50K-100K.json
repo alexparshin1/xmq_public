@@ -14,6 +14,7 @@
   ],
   "publishers": {
     "id_prefix": "test-publisher-",
+    "auto_reconnect": true,
     "protocol_version": 5,
     "client_count": 50000,
     "qos": 1,
@@ -22,6 +23,7 @@
   },
   "subscribers": {
     "id_prefix": "test-subscriber-",
+    "auto_reconnect": true,
     "protocol_version": 5,
     "client_count": 50000,
     "qos": 1,

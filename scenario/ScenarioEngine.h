@@ -217,6 +217,10 @@ private:
     std::string                      m_topicNamespace;
     std::vector<client::SMqttClient> m_publishers;
     std::vector<client::SMqttClient> m_subscribers;
+    /// Publishers and subscribers the broker dropped and that came back on their own. Counted so
+    /// that a run which needed auto-reconnect to finish says so instead of looking clean.
+    std::atomic_size_t m_publisherReconnects {0};
+    std::atomic_size_t m_subscriberReconnects {0};
     /// The clients the broker never answered CONNECT for: the run goes on without them (see
     /// connectClientGroup()), so nothing is published from them, or, Point-To-Point, to them.
     mutable std::set<const client::MqttClient*> m_unanswered;

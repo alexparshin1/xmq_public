@@ -992,8 +992,9 @@ void ScenarioEngine::subscribeClients(size_t subscriberCount, const size_t total
         const Topic*                       subscriptionTopic = topic;
         const weak_ptr<client::MqttClient> weakSubscriber = subscriber;
         subscriber->onReconnect(
-            [weakSubscriber, subscriptionTopic]
+            [this, weakSubscriber, subscriptionTopic]
             {
+                m_subscriberReconnects.fetch_add(1, memory_order_relaxed);
                 if (const auto client = weakSubscriber.lock())
                 {
                     client->subscribe(Destination(subscriptionTopic, SubscriptionOptions(Qos::Qos1)));
@@ -1267,6 +1268,8 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
 
     // Create publishers:
     stopwatch.start();
+    m_publisherReconnects = 0;
+    m_subscriberReconnects = 0;
     size_t     publisherCount = m_scenario.m_publishers.m_client_count.asInteger();
     const auto publisherClientIdPrefix = m_scenario.m_publishers.m_id_prefix.asString();
     m_publishers = connectClientGroup(serverHost, connectCredentials, groupConnectParameters(m_scenario.m_publishers),
@@ -1275,6 +1278,10 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
                                       groupProperties(m_scenario.m_publishers.m_connect_properties,
                                                       m_connectProperties, publisherProtocolVersion, "connect"),
                                       m_sslKeys);
+    for (const auto& publisher: m_publishers)
+    {
+        publisher->onReconnect([this] { m_publisherReconnects.fetch_add(1, memory_order_relaxed); });
+    }
     stopwatch.stop();
 
     if (typeFromString(m_scenario.m_type) == Type::Connections)
@@ -1940,6 +1947,15 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     auto summaryPublishLatency = RoundTripLatency::combine(clientPublishLatencies);
 
     summaryPublishLatency.print(scenarioTitle + (publishFailure ? " [PARTIAL]" : ""));
+
+    if (publishersReconnect || !m_scenario.m_subscribers.m_auto_reconnect.isNull() ||
+        m_publisherReconnects.load() != 0 || m_subscriberReconnects.load() != 0)
+    {
+        // A run that needed reconnects still finished, but it did not run undisturbed: say so in
+        // the log and in the record, where 0/0 is as meaningful as a large number.
+        COUT("Reconnects: publishers=" << m_publisherReconnects.load()
+                                       << " subscribers=" << m_subscriberReconnects.load());
+    }
 
     if (slowBucketsEnabled && measurementStarted)
     {
