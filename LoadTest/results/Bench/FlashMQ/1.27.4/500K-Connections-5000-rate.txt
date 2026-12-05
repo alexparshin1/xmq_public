@@ -1,39 +1,40 @@
 Server:   FlashMQ
 Version:  1.27.4
-Host:     thinker11:1883; FlashMQ 1.27.4
-Client:   thinker10, 51 bound source addresses, xmq_scn 1.27.4
-Date:     2026-11-28
-Started:  2026-11-28 16:22:06 AEDT
-Total execution time: 00:28:53
+Host:     thinker11:1883
+Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.1
+Started:  2026-12-03 20:11:42 AEDT
+Total execution time: 00:28:56
 Campaign status: passed
 
-Existing broker; no restart between scenarios and no SSH CPU/RSS sampling.
+Existing broker; no restart between scenarios. CPU and RSS read from /proc of flashmq on thinker11 over ssh.
 
 NOT restarted between scenarios: each ran against the state the one before it left.
 
 Scenario: 500K-Connections-5000-rate
-Interval        Count    Latency       Rate/s
-─────────────────────────────────────────────
-0ms             49998      416us         4999
-10000ms         50000      375us         5000
-20000ms         50001      405us         5000
-30000ms         49999      388us         4999
-40000ms         50000      379us         5000
-50000ms         50000      409us         5000
-60000ms         50000      377us         5000
-70000ms         50000      468us         5000
-80000ms         50000      375us         5000
-90000ms         50001      378us         5000
-100000ms            1      472us            0
-─────────────────────────────────────────────
-Average        500000      397us         4545
-Median                     388us
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms             49998      492us         4999      370us      480us      516us     3408us    2316 Mb     38%
+10000ms         50000      390us         5000      368us      476us      508us      624us    2316 Mb     37%
+20000ms         50000      372us         5000      368us      474us      504us      588us    2316 Mb     38%
+30000ms         50000      371us         5000      368us      474us      504us      596us    2316 Mb     38%
+40000ms         50001      375us         5000      370us      478us      508us      612us    2316 Mb     38%
+50000ms         49999      384us         4999      370us      478us      510us      628us    2316 Mb     38%
+60000ms         49999      386us         4999      370us      476us      510us      656us    2316 Mb     37%
+70000ms         50002      372us         5000      368us      474us      506us      600us    2316 Mb     37%
+80000ms         49999      374us         4999      370us      478us      510us      616us    2328 Mb     38%
+90000ms         50000      375us         5000      372us      478us      510us      608us    2350 Mb    275%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total          499998                                                                        2321 Mb     61%
+Average                    389us         4999      370us      476us      508us      620us    2321 Mb     61%
+
 Percentiles
-p50    374us
-p90    478us
+p50    370us
+p90    476us
 p95    508us
-p99    624us
-p99.9  8448us
-max    42496us
-  interval median 388us over 11 samples (as xmq_scn reports it), range 375-472us
-  client NIC enp86s0: no dropped packets during the run
+p99    620us
+p99.9  5216us
+max    37376us
+  interval p50 370us over 10 samples (as xmq_scn reports it), range 371-492us
+  server CPU   mean 60%, peak 337%
+  server RSS   2350 Mb peak
+  client NIC enp87s0: no dropped packets during the run
