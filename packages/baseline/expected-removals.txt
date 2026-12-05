@@ -23,6 +23,9 @@ usr/local/share/xmq/agent_run.sh
 # 1.2.1: regression.sh was replaced by regression.py, which the package installs in its place.
 usr/local/share/xmq/regression.sh
 
+# 1.2.1: remove_ip_addresses.sh was replaced by remove_ip_addresses.py, which the package installs in its place.
+usr/local/share/xmq/remove_ip_addresses.sh
+
 # RPM build-ID links are intentionally omitted since 0.9.20 to avoid conflicts
 # between bundled SPTK libraries and standalone SPTK packages. These are the
 # exact links present in the previous RPM releases on EL9 and EL10.
