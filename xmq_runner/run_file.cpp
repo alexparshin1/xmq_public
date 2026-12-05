@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <sstream>
 #include <tuple>
@@ -18,27 +19,24 @@ namespace stand {
 
 namespace {
 
-/// Quoting for a shell: single quotes around anything that is not trivially safe, with the one
-/// character single quotes cannot contain handled the way sh itself spells it.
-string quote(const string& value)
+/// Quoting for a Python string literal: the value is one list element, never shell text, so only
+/// the characters that would end or escape the literal itself need handling.
+string pyQuote(const string& value)
 {
-    if (!value.empty() && value.find_first_of(" \t'\"\\$`;&|<>()*?[]#~=%") == string::npos)
-    {
-        return value;
-    }
-    string quoted {"'"};
+    string quoted {"\""};
     for (const auto character: value)
     {
-        if (character == '\'')
+        switch (character)
         {
-            quoted += "'\\''";
-        }
-        else
-        {
-            quoted += character;
+        case '\\': quoted += "\\\\"; break;
+        case '"':  quoted += "\\\""; break;
+        case '\n': quoted += "\\n"; break;
+        case '\t': quoted += "\\t"; break;
+        case '\r': quoted += "\\r"; break;
+        default:   quoted += character; break;
         }
     }
-    quoted += '\'';
+    quoted += '"';
     return quoted;
 }
 
@@ -141,13 +139,15 @@ fs::path loadTestDirectory()
     {
         const auto directory = self.parent_path();
         const auto installed = directory.parent_path() / XMQ_RUNNER_CONF_INSTALL_DESTINATION;
-        if (fs::is_regular_file(installed / "stand_run.sh", error))
+        if (fs::is_regular_file(installed / "stand_run.py", error) ||
+            fs::is_regular_file(installed / "stand_run.sh", error))
         {
             return installed;
         }
         for (auto candidate = directory; !candidate.empty(); candidate = candidate.parent_path())
         {
-            if (fs::is_regular_file(candidate / "LoadTest" / "stand_run.sh", error))
+            if (fs::is_regular_file(candidate / "LoadTest" / "stand_run.py", error) ||
+                fs::is_regular_file(candidate / "LoadTest" / "stand_run.sh", error))
             {
                 return candidate / "LoadTest";
             }
@@ -419,7 +419,7 @@ string runOutputDirectory(const RunSpec& spec)
     // The run file's own name is what a person recognises the set by, so it names the directory;
     // the invocation flags are what the file carries, not what identifies it.
     auto name = spec.file.filename().string();
-    if (name.ends_with(".run.sh"))
+    if (name.ends_with(".run.sh") || name.ends_with(".run.py"))
     {
         name.resize(name.size() - 7);
     }
@@ -515,72 +515,77 @@ fs::path resultsDirectory()
 
 fs::path defaultRunFile(const RunSpec& spec)
 {
-    const auto broker = spec.broker.empty() ? string("XMQ") : spec.broker;
-    return runDirectory() /
-           (stamp() + "-" + broker + (spec.version.empty() ? "unknown" : spec.version) + ".run.sh");
+    (void)spec;
+    return runDirectory() / (stamp() + ".run.py");
 }
 
 string toScript(const RunSpec& spec)
 {
-    const auto script = loadTestDirectory() / "stand_run.sh";
-    // stand_run.sh resolves --set against the current directory, not its own, so the file names it
+    const auto script = loadTestDirectory() / "stand_run.py";
+    // stand_run.py resolves --set against the current directory, not its own, so the file names it
     // in full: this script has to work when run from anywhere, including from screen's home.
     const auto setPath = fs::path(spec.setFile).is_absolute() ? fs::path(spec.setFile)
                                                               : loadTestDirectory() / spec.setFile;
 
     ostringstream text;
-    text << "#!/bin/bash\n"
+    text << "#!/usr/bin/env python3\n"
          << "# XMQ stand run file, written by `xmq_runner --edit`. It is a script, not a config\n"
-         << "# format: everything below is the invocation stand_run.sh would get from a person, one\n"
+         << "# format: everything below is the invocation stand_run.py would get from a person, one\n"
          << "# flag per line, so editing a line is the whole edit and running this file is the whole\n"
-         << "# run. stand_run.sh still decides what a set is, where the record goes and what its\n"
+         << "# run. stand_run.py still decides what a set is, where the record goes and what its\n"
          << "# version line says.\n"
          << "#\n"
          << "#   ./" << spec.file.filename().string() << "                 run it in a window (or under screen)\n"
+         << "#   ./" << spec.file.filename().string() << " --broker X --version Y   the same, naming the broker\n"
          << "#   xmq_runner --run <this file>   watch it, and start or stop it\n"
          << "#   from another window; the broker " << spec.server << " comes from the file.\n"
          << "#\n"
-         << "# No `set -e`: stand_run.sh reports its own failures with a message worth reading, and the\n"
-         << "# exit status of this file is its exit status.\n"
-         << "exec " << quote(script.string()) << " \\\n"
-         << (spec.restartBroker ? "    --managed-profile \\\n" : "    --existing-broker \\\n")
-         << "    --results-dir " << quote(resultsDirectory().string()) << " \\\n"
-         << "    --env " << quote(spec.env.empty() ? "Bench" : spec.env) << " \\\n"
-         << "    --broker " << quote(spec.broker.empty() ? "XMQ" : spec.broker) << " \\\n"
-         << "    --version " << quote(spec.version) << " \\\n"
-          << "    --set " << quote(setPath.string()) << " \\\n"
-          << "    --server " << quote(spec.server) << " \\\n"
-          << "    --user " << quote(spec.brokerUser) << " \\\n"
-          << "    --password " << quote(spec.brokerPassword) << " \\\n"
-         << "    --nic " << quote(spec.nic) << " \\\n"
-         << "    --subnet " << quote(spec.subnet) << " \\\n"
-         << "    --first " << quote(spec.firstOctet) << " \\\n"
-         << "    --count " << quote(spec.count);
+         << "# The broker and its version are not in this file: xmq_runner asks for them when the run\n"
+         << "# starts, and a hand run passes them as the two arguments above.\n"
+         << "#\n"
+         << "# Everything is one list element, so a value like the password needs no shell quoting.\n"
+         << "# The exit status of this file is the exit status of the run.\n"
+         << "import os\n"
+         << "import sys\n"
+         << "\n"
+         << "os.execv(" << pyQuote(script.string()) << ", [\n"
+         << "    \"stand_run.py\",\n"
+         << "    " << (spec.restartBroker ? "\"--managed-profile\"" : "\"--existing-broker\"") << ",\n"
+         << "    \"--results-dir\", " << pyQuote(resultsDirectory().string()) << ",\n"
+         << "    \"--env\", " << pyQuote(spec.env.empty() ? "Bench" : spec.env) << ",\n"
+         << "    \"--set\", " << pyQuote(setPath.string()) << ",\n"
+         << "    \"--server\", " << pyQuote(spec.server) << ",\n"
+         << "    \"--user\", " << pyQuote(spec.brokerUser) << ",\n"
+         << "    \"--password\", " << pyQuote(spec.brokerPassword) << ",\n"
+         << "    \"--nic\", " << pyQuote(spec.nic) << ",\n"
+         << "    \"--subnet\", " << pyQuote(spec.subnet) << ",\n"
+         << "    \"--first\", " << pyQuote(spec.firstOctet) << ",\n"
+         << "    \"--count\", " << pyQuote(spec.count);
     if (!spec.benchDir.empty())
     {
-        text << " \\\n    --bench-dir " << quote(spec.benchDir);
+        text << ",\n    \"--bench-dir\", " << pyQuote(spec.benchDir);
     }
     if (!spec.out.empty())
     {
-        text << " \\\n    --out " << quote(spec.out);
+        text << ",\n    \"--out\", " << pyQuote(spec.out);
     }
     if (!spec.note.empty())
     {
-        text << " \\\n    --note " << quote(spec.note);
+        text << ",\n    \"--note\", " << pyQuote(spec.note);
     }
     if (spec.fileResults)
     {
-        text << " \\\n    --file";
+        text << ",\n    \"--file\"";
     }
     if (spec.keepOtherBrokers)
     {
-        text << " \\\n    --keep-other-brokers";
+        text << ",\n    \"--keep-other-brokers\"";
     }
     if (spec.skipPreflight)
     {
-        text << " \\\n    --skip-preflight";
+        text << ",\n    \"--skip-preflight\"";
     }
-    text << " \\\n    \"$@\"\n";
+    text << ",\n] + sys.argv[1:])\n";
     return text.str();
 }
 
@@ -600,18 +605,54 @@ bool fromScript(const fs::path& file, RunSpec& spec)
     }
 
     vector<string> arguments;
-    string         line;
-    while (getline(input, line))
+    if (file.filename().string().ends_with(".run.py"))
     {
-        const auto first = line.find_first_not_of(" \t");
-        if (first == string::npos || line[first] == '#')
+        // The Python run file spells every element of the exec list as its own double-quoted
+        // literal, in order; the header comments avoid the character so nothing else matches.
+        const string text((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
+        for (size_t at = 0; at < text.size(); ++at)
         {
-            continue;
+            if (text[at] != '"')
+            {
+                continue;
+            }
+            string value;
+            for (++at; at < text.size() && text[at] != '"'; ++at)
+            {
+                if (text[at] == '\\' && at + 1 < text.size())
+                {
+                    const char escaped = text[++at];
+                    switch (escaped)
+                    {
+                    case 'n':  value += '\n'; break;
+                    case 't':  value += '\t'; break;
+                    case 'r':  value += '\r'; break;
+                    default:   value += escaped; break;
+                    }
+                }
+                else
+                {
+                    value += text[at];
+                }
+            }
+            arguments.push_back(value);
         }
-        // A trailing backslash continues the command; the split only needs the words either way.
-        for (const auto& word: splitWords(line))
+    }
+    else
+    {
+        string line;
+        while (getline(input, line))
         {
-            arguments.push_back(unquote(word));
+            const auto first = line.find_first_not_of(" \t");
+            if (first == string::npos || line[first] == '#')
+            {
+                continue;
+            }
+            // A trailing backslash continues the command; the split only needs the words either way.
+            for (const auto& word: splitWords(line))
+            {
+                arguments.push_back(unquote(word));
+            }
         }
     }
 
@@ -749,7 +790,7 @@ vector<string> validate(const RunSpec& spec)
 
     if (spec.file.empty())
     {
-        problems.push_back("run file is empty: give it a path, e.g. runs/1.1.2-bench.run.sh");
+        problems.push_back("run file is empty: give it a path, e.g. runs/1.1.2-bench.run.py");
     }
     else if (error_code error; fs::is_directory(spec.file, error))
     {

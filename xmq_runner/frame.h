@@ -138,6 +138,11 @@ private:
             const auto& cell = m_cells[static_cast<size_t>((row - 1) * m_width + column)];
             if (cell.color != currentColor || cell.foreground != currentForeground)
             {
+                // SGR attributes are stateful: a plain "\033[37;44m" after a bold cell leaves the
+                // bold on, and the terminal then draws ordinary grey as bright white - the whole
+                // run after a red lamp looked as if it were blinking with it. Reset before every
+                // run so a colour string means exactly what it says.
+                text += "\033[0m";
                 text += m_palette[static_cast<size_t>(cell.color)];
                 if (cell.foreground >= 0)
                 {

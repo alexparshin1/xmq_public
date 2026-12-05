@@ -1,10 +1,11 @@
 /**
  * The settings of one bench run, and the file that carries them.
  *
- * A run file is a small shell script: it execs stand_run.sh with one flag per line. That choice is
+ * A run file is a small Python script: it execs stand_run.py with one flag per line. That choice is
  * what makes the form worth having - the thing it writes is not a private format that only the
  * runner understands, it is the same invocation a person would type, so it can be read, edited,
- * diffed and run directly, and stand_run.sh stays the only thing that decides what a run is.
+ * diffed and run directly, and stand_run.py stays the only thing that decides what a run is.
+ * Older run files are shell scripts that exec stand_run.sh; the loader accepts both.
  */
 #pragma once
 
@@ -28,7 +29,7 @@ struct RunSpec
     std::string subnet {"10.1.1"};
     std::string firstOctet {"150"};
     std::string count {"29"};
-    std::string benchDir;             ///< Optional; stand_run.sh derives bench-<version> when empty.
+    std::string benchDir;             ///< Optional; stand_run.py derives bench-<version> when empty.
     std::string out;                  ///< Where the run writes its per-scenario logs.
     std::string note;                 ///< Free-text line for the record.
     bool        restartBroker {false};  ///< Restart the broker before each scenario (--managed-profile).
@@ -40,7 +41,7 @@ struct RunSpec
     std::filesystem::path file;
 };
 
-/// The directory holding stand_run.sh and the scenario sets: constructed once by the caller.
+/// The directory holding stand_run.py and the scenario sets: constructed once by the caller.
 std::filesystem::path loadTestDirectory();
 
 /// Shared run library, falling back to the checkout until the shared directory is provisioned.
@@ -56,7 +57,7 @@ std::string runOutputDirectory(const RunSpec& spec);
 /// file has never been run. Used to watch a run file that names no --out of its own.
 std::filesystem::path newestRunDirectory(const RunSpec& spec);
 
-/// Scenario set files that exist next to stand_run.sh, sorted, for the form's chooser.
+/// Scenario set files that exist next to stand_run.py, sorted, for the form's chooser.
 std::vector<std::string> availableScenarioSets();
 
 /// One filed result set: the directory file_results.py wrote for a broker and a version.
@@ -79,7 +80,7 @@ std::vector<ResultInfo> availableResults();
 /// Newest XMQ version that has published bench results, as the form's starting value.
 std::string suggestedVersion();
 
-/// results/raw/<stamp>-xmq<version>-bench, the same name stand_run.sh would derive on its own.
+/// results/raw/<stamp>-xmq<version>-bench, the same name stand_run.py would derive on its own.
 std::string defaultOutDirectory(const RunSpec& spec);
 
 /// A path as the screen should show it: relative to the LoadTest directory when it is under it,
@@ -90,7 +91,7 @@ std::string displayPath(const std::filesystem::path& path);
 /// directory, which is where run files live, not to whatever directory the program was started in.
 std::filesystem::path resolveRunPath(const std::filesystem::path& path);
 
-/// <stamp>-xmq<version>.run.sh under runDirectory().
+/// <stamp>-xmq<version>.run.py under runDirectory().
 std::filesystem::path defaultRunFile(const RunSpec& spec);
 
 /// The whole script, ready to write and to run.

@@ -76,7 +76,7 @@ string quote(const string& value)
     return quoted + '\'';
 }
 
-/// The run directory is created here rather than by stand_run.sh so that the log and the pid file
+/// The run directory is created here rather than by stand_run.py so that the log and the pid file
 /// have somewhere to live from the first moment: a start that fails immediately still says why.
 bool ensureDirectory(const fs::path& directory, string& problem)
 {
@@ -306,12 +306,12 @@ void RunControl::start()
 
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    // Its own session: a stop then reaches the shell, stand_run.sh, run_scenario_set.sh and xmq_scn
+    // Its own session: a stop then reaches the shell, stand_run.py, run_scenario_set.py and xmq_scn
     // together, and the run outlives this screen, which is what lets a set be watched by one
     // terminal and started from another.
     posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
 
-    // The run file's own flags come first; these extras come last so stand_run.sh sees them last
+    // The run file's own flags come first; these extras come last so stand_run.py sees them last
     // and they win without the file ever being changed. The interface and the restart policy are
     // here rather than in the file because the screen asks for them at every start: the interface
     // a cable is in changes when somebody moves a machine, and a file that says "existing broker"

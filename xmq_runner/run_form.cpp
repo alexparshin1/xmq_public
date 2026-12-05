@@ -75,13 +75,6 @@ private:
     {
         static const vector<string> yesNo {"no", "yes"};
 
-        // A starting value rather than an empty line: the newest version with published results is
-        // what the next set is usually about, and the version also names the default run file.
-        if (m_spec.version.empty())
-        {
-            m_spec.version = suggestedVersion();
-        }
-
         vector<string> sets = availableScenarioSets();
         if (find(sets.begin(), sets.end(), m_spec.setFile) == sets.end() && !m_spec.setFile.empty())
         {
@@ -93,8 +86,7 @@ private:
         }
 
         m_fields.push_back({"Environment", "Bench (home stand) or AWS: different instruments, never one series", Kind::Choice, &m_spec.env, nullptr, {"Bench", "AWS"}});
-        m_fields.push_back({"Version", "Version of the running broker; used in the record", Kind::Text, &m_spec.version, nullptr, {}});
-        m_fields.push_back({"Test set", "Scenario set to run, from the *.txt files next to stand_run.sh", Kind::Choice, &m_spec.setFile, nullptr, sets});
+        m_fields.push_back({"Test set", "Scenario set to run, from the *.txt files next to stand_run.py", Kind::Choice, &m_spec.setFile, nullptr, sets});
         m_fields.push_back({"Broker", "Broker host under test", Kind::Text, &m_spec.server, nullptr, {}});
         m_fields.push_back({"Broker username", "Account used by the broker subscriber and load test", Kind::Text, &m_spec.brokerUser, nullptr, {}});
         m_fields.push_back({"Broker password", "Password used by the broker subscriber and load test", Kind::Text, &m_spec.brokerPassword, nullptr, {}});

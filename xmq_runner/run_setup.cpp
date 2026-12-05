@@ -1,5 +1,6 @@
 #include "run_setup.h"
 
+#include "dialog.h"
 #include "frame.h"
 #include "theme.h"
 #include "tui.h"
@@ -62,26 +63,6 @@ bool isEthernet(const string& nic)
         }
     }
     return readSmallFile("/sys/class/net/" + nic + "/type") == "1";
-}
-
-string clip(const string& text, const int columns)
-{
-    if (columns <= 0)
-    {
-        return {};
-    }
-    int    used = 0;
-    size_t at = 0;
-    while (at < text.size() && used < columns)
-    {
-        at += 1;
-        while (at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80)
-        {
-            ++at;
-        }
-        ++used;
-    }
-    return text.substr(0, at);
 }
 
 } // namespace
@@ -219,7 +200,7 @@ void removeCreatedAddresses()
     createdAddresses.clear();
 }
 
-bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
+bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
 {
     if (!tui::Terminal::available())
     {
@@ -236,7 +217,8 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
         shared = &*own;
     }
     tui::Terminal& terminal = *shared;
-    tui::Frame    frame;
+    tui::Frame     localFrame;
+    tui::Frame&    frame = canvas != nullptr ? *canvas : localFrame;
 
     auto interfaces = clientInterfaces();
     if (interfaces.empty())
@@ -255,6 +237,13 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
     auto       row = 0;
     auto       done = false;
     auto       start = false;
+    auto       okSelected = true;
+
+    // The run file says what to measure, not whose numbers these are, and it no longer carries a
+    // broker or a version at all. Both fields start empty on purpose: a form that arrived
+    // prefilled invites an Ok that files fresh numbers under the last run's name.
+    auto broker = string {};
+    auto version = string {};
 
     string password;
     bool   needingPassword = false;
@@ -283,7 +272,19 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
         }
 
         string problem;
-        if (nic.empty())
+        if (broker.empty())
+        {
+            problem = "name the broker the run measures";
+        }
+        else if (version.empty())
+        {
+            problem = "name the broker's version";
+        }
+        else if (broker.find('/') != string::npos || broker.find("..") != string::npos)
+        {
+            problem = "the broker name cannot contain / or ..";
+        }
+        else if (nic.empty())
         {
             problem = "no interface with a link: plug the cable in and the list fills itself";
         }
@@ -299,72 +300,56 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
 
         const auto width = terminal.width();
         const auto height = terminal.height();
-        frame.resize(width, height);
-        frame.clear(theme::desktop);
-
-        const auto put = [&frame](const int at, const char* color, const string& text)
+        if (canvas == nullptr)
         {
-            frame.put(at, 2, color, text);
-        };
-        const auto value = [&](const int at, const char* label, const string& text, const bool current)
-        {
-            frame.put(at, 2, theme::desktop, label);
-            frame.put(at, 2 + 28, current ? theme::selected : theme::desktop, " " + text + " ");
-        };
-
-        put(1, theme::desktopStrong, " Start run: " + spec.broker + " " + spec.version + " / " + spec.setFile);
-        put(3, theme::desktop, "Client");
-        value(4, "  interface", nic.empty() ? "(none with a link)" : nic + "  (link up)", row == 0);
-        value(5, "  first address", spec.subnet + "." + to_string(first), row == 1);
-        value(6, "  addresses", to_string(count), row == 2);
-        frame.put(7, 2, theme::desktop,
-                  "  range       " + spec.subnet + "." + to_string(first) + " .. " + spec.subnet + "." +
-                      to_string(first + count - 1) + "      present " + to_string(present) + " of " +
-                      to_string(count) + (present < count && !nic.empty() ? ", created on start" : ""));
-        put(9, theme::desktop, "Broker");
-        value(10, "  restart broker", spec.restartBroker ? "yes" : "no", row == 3);
-        frame.put(11, 2, theme::desktop,
-                  string("  ssh ") + spec.server + ": " + (sshWorks ? "passwordless" : "needs a key"));
-        if (needingPassword)
-        {
-            // Kept for this process only, the way sudo keeps it: never written to the run file,
-            // and the line shows the length rather than the characters.
-            frame.put(12, 2, theme::desktop, "  password");
-            frame.put(12, 30, row == 4 ? theme::selected : theme::desktop,
-                      " " + string(password.size(), '*') + (row == 4 ? "_" : "") +
-                          string(password.empty() ? 24 : 1, ' '));
+            frame.resize(width, height);
+            frame.clear(theme::desktop);
         }
 
+        // One dialog for everything the run cannot discover for itself, in the shape the run file
+        // form uses: a framed window with a label and an input line per field, and [Ok]/[Cancel]
+        // where a hand expects them. The broker and its version are asked here rather than in a
+        // separate prompt, so starting a run is one screen and not two.
+        const bool passwordField = needingPassword;
+        const int  fieldCount = passwordField ? 7 : 6;
+        const int  buttonRow = fieldCount;
+        const auto active = [row](const int index)
+        {
+            return row == index;
+        };
+        tui::Dialog dialog(frame, width, height, min(max(46, width - 20), 64),
+                           min(height - 1, 2 + 2 * fieldCount + 4), " Run setup ",
+                           {"~O~k", "Cancel"});
+        dialog.field(0, "Broker", broker.empty() ? "(none)" : broker, active(0));
+        dialog.field(2, "Version", version.empty() ? "(none)" : version, active(1));
+        dialog.field(4, "Interface",
+                     "< " + (nic.empty() ? string {"(none with a link)"} : nic) + " >", active(2));
+        dialog.field(6, "First address", spec.subnet + "." + to_string(first), active(3));
+        dialog.field(8, "Addresses", to_string(count) + "  (" + to_string(present) + " present)",
+                     active(4));
+        dialog.field(10, "Restart broker", "< " + string(spec.restartBroker ? "yes" : "no") + " >",
+                     active(5));
+        if (passwordField)
+        {
+            dialog.field(12, "SSH password", string(password.size(), '*'), active(6));
+        }
         if (!problem.empty())
         {
-            put(height - 3, theme::warningDesktop, clip(problem, width - 4));
+            dialog.line(2 * fieldCount, " ! " + problem, theme::warning);
         }
-        // A status hint, not a bare button: "F5 Start" says what F5 does, its colour reports
-        // whether the run may start, and "F10 Cancel" is always the same.
-        const auto ready = problem.empty();
+        dialog.drawButtons(okSelected ? 0 : 1);
+
         frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
-        const int col = 2;
-        if (ready)
-        {
-            // Ready: F5 red, Start black; F10 red, Cancel black.
-            tui::putMarked(frame, height, col, theme::status, theme::statusKey,
-                           "~F5~ Start  ~F10~ Cancel");
-        }
-        else
-        {
-            // Not ready: F5 Start grey; F10 red, Cancel black (colours unchanged).
-            frame.put(height, col, theme::statusDim, "F5 Start  ");
-            tui::putMarked(frame, height, col + 10, theme::status, theme::statusKey,
-                           "~F10~ Cancel");
-        }
+        tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
+                       "~↑↓~ field  ~←/→~ change  ~Enter~ Ok  ~Esc~ cancel");
         frame.flush();
 
         const auto press = terminal.readKey(200);
-        if (tui::Terminal::terminateFlag() != 0 || press.key == tui::Key::F10)
+        if (tui::Terminal::terminateFlag() != 0 || press.key == tui::Key::Escape ||
+            press.key == tui::Key::F10)
         {
             return false;
         }
-        const auto lastRow = needingPassword ? 4 : 3;
         const auto digit = [&press]() -> int
         {
             return press.text.size() == 1 && press.text[0] >= '0' && press.text[0] <= '9' ? press.text[0] - '0' : -1;
@@ -375,18 +360,100 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
             count = max(1, min(count, 251 - first));
         };
 
-        if (press.key == tui::Key::Up)
+        // Ok does what the button does, wherever the keyboard is: Enter is what a hand presses after
+        // typing the last field, and walking to [Ok] first is a step nobody expects.
+        const auto accept = [&]
         {
-            row = max(0, row - 1);
+            if (!problem.empty())
+            {
+                return;
+            }
+            // Starting is also what puts the stand in the state the run needs: the source
+            // addresses a set binds are created here, before the run, and remembered so that
+            // this process takes back only the ones it made.
+            if (present < static_cast<size_t>(count))
+            {
+                const auto script = loadTestDirectory() / "make_ip_addresses.py";
+                const auto before = missingAddresses(nic, spec.subnet, first, count);
+                const auto command = script.string() + " -i " + nic + " -s " + spec.subnet + " -f " +
+                                     to_string(first) + " -c " + to_string(count) +
+                                     " </dev/null >/dev/null 2>&1";
+                if (system(command.c_str()) == 0)
+                {
+                    const auto after = missingAddresses(nic, spec.subnet, first, count);
+                    for (const auto& address: before)
+                    {
+                        if (find(after.begin(), after.end(), address) == after.end())
+                        {
+                            createdAddresses.push_back(address + "/24 " + nic);
+                        }
+                    }
+                    if (!createdAddresses.empty())
+                    {
+                        static bool registered = false;
+                        if (!registered)
+                        {
+                            registered = true;
+                            atexit(removeCreatedAddresses);
+                        }
+                    }
+                }
+            }
+            start = true;
+            done = true;
+        };
+
+        if (press.key == tui::Key::Enter)
+        {
+            if (row == buttonRow && !okSelected)
+            {
+                return false;
+            }
+            accept();
         }
-        else if (press.key == tui::Key::Down)
+        else if (press.key == tui::Key::Up)
         {
-            row = min(lastRow, row + 1);
+            row = row == 0 ? buttonRow : row - 1;
         }
-        else if (row == 1 && (digit() >= 0 || press.key == tui::Key::Backspace))
+        else if (press.key == tui::Key::Down || press.key == tui::Key::Tab)
         {
-            // Typing replaces the number, one digit at a time; the arrows below nudge it.
-            static string typed;
+            row = (row + 1) % (buttonRow + 1);
+        }
+        else if (row == buttonRow)
+        {
+            if (press.key == tui::Key::Left || press.key == tui::Key::Right || press.text == " ")
+            {
+                okSelected = !okSelected;
+            }
+            else if (press.text == "o" || press.text == "O")
+            {
+                if (!okSelected)
+                {
+                    return false;
+                }
+                accept();
+            }
+        }
+        else if ((row == 0 || row == 1 || (passwordField && row == 6)) &&
+                 press.key == tui::Key::Backspace)
+        {
+            auto& text = row == 0 ? broker : row == 1 ? version : password;
+            if (!text.empty())
+            {
+                text.erase(text.size() - tui::Terminal::lastCodePointBytes(text));
+            }
+        }
+        else if ((row == 0 || row == 1 || (passwordField && row == 6)) &&
+                 press.key == tui::Key::Character)
+        {
+            auto& text = row == 0 ? broker : row == 1 ? version : password;
+            text += press.text;
+        }
+        else if ((row == 3 || row == 4) && (digit() >= 0 || press.key == tui::Key::Backspace))
+        {
+            static string typedFirst;
+            static string typedCount;
+            auto&         typed = row == 3 ? typedFirst : typedCount;
             if (press.key == tui::Key::Backspace)
             {
                 typed = typed.empty() ? string {} : typed.substr(0, typed.size() - 1);
@@ -395,42 +462,25 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
             {
                 typed += static_cast<char>('0' + digit());
             }
-            first = typed.empty() ? 0 : atoi(typed.c_str());
-            if (press.key == tui::Key::Backspace)
+            if (row == 3)
             {
-                first = max(first, 0);
-            }
-            clampAddress();
-        }
-        else if (row == 2 && (digit() >= 0 || press.key == tui::Key::Backspace))
-        {
-            static string typed;
-            if (press.key == tui::Key::Backspace)
-            {
-                typed = typed.empty() ? string {} : typed.substr(0, typed.size() - 1);
+                first = typed.empty() ? 0 : atoi(typed.c_str());
+                if (press.key == tui::Key::Backspace)
+                {
+                    first = max(first, 0);
+                }
             }
             else
             {
-                typed += static_cast<char>('0' + digit());
+                count = typed.empty() ? 1 : atoi(typed.c_str());
             }
-            count = typed.empty() ? 1 : atoi(typed.c_str());
             clampAddress();
         }
-        else if (row == 4 && press.key == tui::Key::Backspace)
-        {
-            if (!password.empty())
-            {
-                password.pop_back();
-            }
-        }
-        else if (row == 4 && !press.text.empty() && press.text[0] >= ' ')
-        {
-            password += press.text;
-        }
-        else if (press.key == tui::Key::Left || press.key == tui::Key::Right || press.text == " ")
+        else if ((row == 2 || row == 5) &&
+                 (press.key == tui::Key::Left || press.key == tui::Key::Right || press.text == " "))
         {
             const auto forward = press.key != tui::Key::Left;
-            if (row == 0)
+            if (row == 2)
             {
                 if (interfaces.size() > 1)
                 {
@@ -438,58 +488,9 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
                     interfaceIndex = (interfaceIndex + step) % interfaces.size();
                 }
             }
-            else if (row == 1)
-            {
-                first += forward ? 1 : -1;
-                clampAddress();
-            }
-            else if (row == 2)
-            {
-                count += forward ? 1 : -1;
-                clampAddress();
-            }
-            else if (row == 3)
+            else
             {
                 spec.restartBroker = !spec.restartBroker;
-            }
-        }
-        else if (press.key == tui::Key::F5)
-        {
-            if (problem.empty())
-            {
-                // Starting is also what puts the stand in the state the run needs: the source
-                // addresses a set binds are created here, before the run, and remembered so that
-                // this process takes back only the ones it made.
-                if (present < count)
-                {
-                    const auto script = loadTestDirectory() / "make_ip_addresses.sh";
-                    const auto before = missingAddresses(nic, spec.subnet, first, count);
-                    const auto command = script.string() + " -i " + nic + " -s " + spec.subnet + " -f " +
-                                         to_string(first) + " -c " + to_string(count) +
-                                         " </dev/null >/dev/null 2>&1";
-                    if (system(command.c_str()) == 0)
-                    {
-                        const auto after = missingAddresses(nic, spec.subnet, first, count);
-                        for (const auto& address: before)
-                        {
-                            if (find(after.begin(), after.end(), address) == after.end())
-                            {
-                                createdAddresses.push_back(address + "/24 " + nic);
-                            }
-                        }
-                        if (!createdAddresses.empty())
-                        {
-                            static bool registered = false;
-                            if (!registered)
-                            {
-                                registered = true;
-                                atexit(removeCreatedAddresses);
-                            }
-                        }
-                    }
-                }
-                start = true;
-                done = true;
             }
         }
         (void)terminal.takeResized();
@@ -502,6 +503,8 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared)
     spec.nic = interfaces[interfaceIndex];
     spec.firstOctet = to_string(first);
     spec.count = to_string(count);
+    spec.broker = broker;
+    spec.version = version;
     setupPassword() = password;
     return true;
 }

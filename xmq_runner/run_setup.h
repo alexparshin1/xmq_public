@@ -13,18 +13,24 @@
  */
 #pragma once
 
+#include "frame.h"
 #include "run_file.h"
 #include "tui.h"
 
 namespace stand {
 
 /**
- * @brief Ask for the interface, the source addresses and the restart policy; true to start.
+ * @brief Ask for the broker, its version, the interface, the addresses and the restart policy;
+ *        true to start.
  *
  * Values edited here go back into @p spec, so the run that starts is the one the screen showed.
- * F10 cancels; Enter or F5 starts when [Start] is enabled.
+ * Esc or [Cancel] closes without starting; [Ok] starts when nothing is refused.
+ *
+ * @param shared A terminal the caller already owns, or null to open one.
+ * @param canvas A frame the caller has already drawn its screen into, or null to clear the screen
+ *               first. Passing the screen the dialog was opened from leaves it visible behind.
  */
-bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared = nullptr);
+bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared = nullptr, tui::Frame* canvas = nullptr);
 
 /// @brief Interfaces that have a carrier and are not loopback, bridge or wireless.
 std::vector<std::string> clientInterfaces();

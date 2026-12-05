@@ -629,6 +629,12 @@ struct Report
     size_t           plannedTests {0};
     long             elapsedSec {0};
     long             etaSec {0};
+    // The broker's own cost as the run samples it, for a broker whose $SYS topics do not exist:
+    // run_scenario_set.py writes cpu, RSS and time every two seconds wherever they came from.
+    bool             sampled {false};
+    int              sampledCpuPct {0};
+    long             sampledRssMb {0};
+    long             sampledAgeSec {0};
 };
 
 struct ScenarioPlan
@@ -654,7 +660,7 @@ ScenarioPlan readScenarioPlan(const filesystem::path& setFile)
         {
             line.erase(comment);
         }
-        // Like run_scenario_set.sh, take the first field of each non-comment line.
+        // Like run_scenario_set.py, take the first field of each non-comment line.
         istringstream fields(line);
         string scenario;
         if (!(fields >> scenario))
@@ -715,7 +721,43 @@ Report buildReport(const filesystem::path& dir,
     {
         parseScenario(scenario);
     }
-    // stand_run.sh writes preflight diagnostics to run.log. They describe setup, not a load-test
+    // The figures the record will carry, live: the set script's sampler writes one line per two
+    // seconds as "cpu rss_kb epoch", from /proc over ssh or from XMQ's $SYS. Newest scenario wins.
+    {
+        auto newest = chrono::system_clock::time_point {};
+        for (const auto& scenario: report.scenarios)
+        {
+            if (scenario.lastWrite <= newest)
+            {
+                continue;
+            }
+            auto samples = scenario.block;
+            samples.replace_extension(".samples");
+            const auto content = readLog(samples);
+            const auto end = content.find_last_not_of("\n\r");
+            if (end == string::npos)
+            {
+                continue;
+            }
+            const auto start = content.find_last_of('\n', end);
+            istringstream line(content.substr(start == string::npos ? 0 : start + 1,
+                                               end - (start == string::npos ? 0 : start)));
+            long cpu = 0;
+            long rssKb = 0;
+            long at = 0;
+            if (!(line >> cpu >> rssKb >> at) || at <= 0)
+            {
+                continue;
+            }
+            newest = scenario.lastWrite;
+            report.sampled = true;
+            report.sampledCpuPct = static_cast<int>(cpu);
+            report.sampledRssMb = rssKb / 1024;
+            const auto nowSeconds = static_cast<long>(chrono::system_clock::to_time_t(chrono::system_clock::now()));
+            report.sampledAgeSec = max(0L, nowSeconds - at);
+        }
+    }
+    // stand_run.py writes preflight diagnostics to run.log. They describe setup, not a load-test
     // scenario, so expose the phase as run state rather than adding it to the result table. On a
     // managed run, old scenario logs may still be in the output directory. A scenario log can be
     // created/truncated while the broker is restarting, so preflight lasts until the current
@@ -813,6 +855,9 @@ void printBroker(const BrokerLoad& broker)
     printf("broker: %s\n", broker.state.c_str());
 }
 
+string latencyText(long us);
+string rateText(long rate);
+
 void printOnce(const Report& report)
 {
     printf("run: %zu scenario(s)\n", report.scenarios.size());
@@ -829,10 +874,11 @@ void printOnce(const Report& report)
         const auto  elapsedSec = scenario.intervals.empty()
                                      ? 0
                                      : (last.timeMs + scenario.windowMs) / 1000;
-        printf("  %-44s %-7s %3lds/%-3lds rate=%-7ld avg=%4.0fus p99=%5.0fus cpu=%3d%% rss=%4ldMb\n",
+        printf("  %-44s %-7s %3lds/%-3lds rate=%-7s avg=%-7s p99=%-7s cpu=%3d%% rss=%4ldMb\n",
                scenario.name.c_str(), scenario.finished ? "done" : "running",
                min(elapsedSec, scenario.durationSec), scenario.durationSec,
-               last.rate, last.avgUs, last.p99Us, last.cpuPct, last.rssMb);
+               rateText(last.rate).c_str(), latencyText(static_cast<long>(last.avgUs)).c_str(),
+               latencyText(static_cast<long>(last.p99Us)).c_str(), last.cpuPct, last.rssMb);
     }
     printf("host: cpu %.0f%%, used %.1fGb   eta %s\n", report.host.cpuPct, report.host.usedMb / 1024.0,
            humanDuration(report.etaSec).c_str());
@@ -952,6 +998,8 @@ struct TestResult
     bool   valid {false};
     long   averageUs {0};   ///< Whole-run mean latency from the Average row.
     long   medianUs {0};    ///< xmq_scn's median of interval latencies.
+    optional<long> p50Us;   ///< From the Average row's percentile columns, when the table has them.
+    optional<long> p90Us;
     optional<long> p95Us;
     optional<long> p99Us;
     size_t samples {0};
@@ -993,21 +1041,32 @@ TestResult readTestResult(const filesystem::path& path)
         fields >> key;
         if (key == "Average")
         {
-            // The latency comes first when the count has a Total row of its own; tables from
-            // before that carried the count in the first cell.
-            string first;
-            string second;
-            fields >> first >> second;
-            const auto microseconds = [](const string& text)
+            // The row carries the mean first, then p50/p90/p95/p99 once the table has those
+            // columns; tables from before them carry the mean alone, with or without the count in
+            // front. Every microsecond value is collected in order and the positions are read, so
+            // both layouts parse, and a table in another unit leaves a dash rather than a number
+            // wrong by a factor of a thousand.
+            vector<long> values;
+            string       token;
+            while (fields >> token)
             {
-                return text.size() > 2 && text.ends_with("us") &&
-                       text.find_first_not_of("0123456789") == text.size() - 2;
-            };
-            const auto latency = microseconds(first) ? first : microseconds(second) ? second : string {};
-            if (!latency.empty())
+                if (token.size() > 2 && token.ends_with("us") &&
+                    token.find_first_not_of("0123456789") == token.size() - 2)
+                {
+                    values.push_back(stol(token.substr(0, token.size() - 2)));
+                }
+            }
+            if (!values.empty())
             {
-                result.averageUs = stol(latency.substr(0, latency.size() - 2));
+                result.averageUs = values[0];
                 result.valid = true;
+                if (values.size() >= 5)
+                {
+                    result.p50Us = values[1];
+                    result.p90Us = values[2];
+                    result.p95Us = values[3];
+                    result.p99Us = values[4];
+                }
             }
         }
         else if (key == "p50" || key == "Median")
@@ -1181,24 +1240,138 @@ string percentDifference(long first, long second)
     {
         return "n/a";
     }
+    const auto value = static_cast<double>(second - first) * 100 / first;
     ostringstream text;
-    text << fixed << setprecision(1) << (static_cast<double>(second - first) * 100 / first) << '%';
+    // A hundred percent or more is a different regime, and the decimal only makes the cell wide:
+    // "+1250%" reads at a glance where "+1250.0%" wraps.
+    text << fixed << setprecision(fabs(value) >= 100 ? 0 : 1) << value << '%';
     return text.str();
 }
 
-/// A missing side of a comparison is a dash, never a zero: no measurement is not a measurement of 0.
-string resultCell(const TestResult& result)
+/// A latency in the unit that keeps the cell short: microseconds up to ten, then milliseconds to
+/// one decimal, whole milliseconds to a hundred, and seconds above one. Ten thousand microseconds
+/// is where the fifth digit starts costing a column for a precision nobody reads at a glance.
+string latencyText(const long us)
 {
-    return result.valid ? to_string(result.averageUs) + "us" : "-";
+    ostringstream text;
+    if (us >= 1000000)
+    {
+        text << fixed << setprecision(1) << us / 1000000.0 << "s";
+    }
+    else if (us >= 100000)
+    {
+        text << (us + 500) / 1000 << "ms";
+    }
+    else if (us >= 10000)
+    {
+        text << fixed << setprecision(1) << us / 1000.0 << "ms";
+    }
+    else
+    {
+        text << us << "us";
+    }
+    return text.str();
 }
 
-string differenceCell(const ComparisonRow& row, optional<long> first, optional<long> second)
+/// The later result's value for a metric and how far it moved from the baseline, e.g.
+/// "370us, -6.6%". A missing side is a dash, never a zero: no measurement is not a measurement
+/// of 0. The baseline's own values stay in its file; the table names it and shows the deltas.
+string comparedCell(const optional<long> first, const optional<long> second)
 {
-    if (!row.first.valid || !row.second.valid || !first || !second)
+    if (!second)
     {
         return "-";
     }
-    return percentDifference(*first, *second);
+    auto text = latencyText(*second);
+    if (first)
+    {
+        text += ", " + percentDifference(*first, *second);
+    }
+    return text;
+}
+
+optional<long> p50Of(const TestResult& result)
+{
+    if (result.p50Us)
+    {
+        return result.p50Us;
+    }
+    return result.medianUs != 0 ? optional<long>(result.medianUs) : nullopt;
+}
+
+optional<long> averageOf(const TestResult& result)
+{
+    return result.valid ? optional<long>(result.averageUs) : nullopt;
+}
+
+/// The baseline's four values in the order of the metric columns: "246/199/278/660us". One unit
+/// is printed for the whole tuple when all four share it; a value in another unit keeps its own.
+string baselineCell(const TestResult& result)
+{
+    const array<optional<long>, 4> values {averageOf(result), p50Of(result), result.p90Us, result.p99Us};
+    vector<string>                 texts;
+    for (const auto value: values)
+    {
+        texts.push_back(value ? latencyText(*value) : string {"-"});
+    }
+    string suffix;
+    bool   common = true;
+    bool   any = false;
+    for (const auto& text: texts)
+    {
+        if (text == "-")
+        {
+            continue;
+        }
+        any = true;
+        const auto unit = text.substr(text.find_first_not_of("0123456789."));
+        if (suffix.empty())
+        {
+            suffix = unit;
+        }
+        else if (suffix != unit)
+        {
+            common = false;
+        }
+    }
+    if (!any)
+    {
+        return "-";
+    }
+    string joined;
+    for (size_t i = 0; i < texts.size(); ++i)
+    {
+        auto text = texts[i];
+        if (common && text != "-")
+        {
+            text = text.substr(0, text.size() - suffix.size());
+        }
+        joined += (i == 0 ? "" : "/") + text;
+    }
+    return common ? joined + suffix : joined;
+}
+
+/// The column heading names the first result without its environment: the status line above
+/// already says which environment the comparison came from.
+string baselineHeader(const string& label)
+{
+    for (const auto* prefix: {"Bench ", "AWS "})
+    {
+        if (label.starts_with(prefix))
+        {
+            return label.substr(string(prefix).size());
+        }
+    }
+    return label;
+}
+
+array<string, 6> comparisonCells(const ComparisonRow& row)
+{
+    return {row.name, baselineCell(row.first),
+            comparedCell(averageOf(row.first), averageOf(row.second)),
+            comparedCell(p50Of(row.first), p50Of(row.second)),
+            comparedCell(row.first.p90Us, row.second.p90Us),
+            comparedCell(row.first.p99Us, row.second.p99Us)};
 }
 
 void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const string& firstLabel,
@@ -1230,28 +1403,24 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
     frame.put(bottom, left, theme::frame, "╚" + border + "╝");
     frame.put(2, 3, theme::frameActive, clipTo(" Comparison ", inner - 2));
 
-    const auto widths = [&]()
+    // One line per test: the baseline's four values under its own name, then the same metrics for
+    // the result it is compared with, each as "value, difference from the baseline". The widths
+    // come from the values, not from a guess: a Mosquitto comparison carries milliseconds and
+    // four-digit percentages, and fixed columns would push the last one off the screen.
+    array<int, 6> widths {10, tui::columnsOf(baselineHeader(firstLabel)) + 1, 4, 4, 4, 4};
+    for (const auto& row: rows)
     {
-        array<int, 7> result {4, 7, 7, 7, 7, 7, 7};
-        int spare = max(0, width - 55); // Three frame/margin cells and six column gaps.
-        const array desired {tui::columnsOf(firstLabel), tui::columnsOf(secondLabel)};
-        while (spare && (result[1] < desired[0] || result[2] < desired[1]))
+        const auto cells = comparisonCells(row);
+        for (size_t i = 0; i < widths.size(); ++i)
         {
-            for (int i = 0; i < 2 && spare; ++i)
-            {
-                if (result[i + 1] < desired[i])
-                {
-                    ++result[i + 1];
-                    --spare;
-                }
-            }
+            widths[i] = max(widths[i], tui::columnsOf(cells[i]) + 1);
         }
-        result[0] += min(spare, 60);
-        return result;
-    }();
+    }
+    const auto fixed = widths[1] + widths[2] + widths[3] + widths[4] + widths[5];
+    widths[0] = max(10, inner - 6 - fixed);
     // The row is one surface, as in the run watcher's table: columns are separated by a space in
     // the row's own colour, not by a gap of desktop blue showing through between cells.
-    const auto drawColumns = [&](const int row, const array<string, 7>& cells, const char* color)
+    const auto drawColumns = [&](const int row, const array<string, 6>& cells, const char* color)
     {
         string text = " " + padded(cells[0], widths[0]);
         for (size_t i = 1; i < cells.size(); ++i)
@@ -1260,7 +1429,7 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
         }
         frame.put(row, 2, color, padded(text, width - 2));
     };
-    drawColumns(4, {"Test", firstLabel, secondLabel, "D avg", "D med", "D p95", "D p99"}, theme::header);
+    drawColumns(4, {"Test", baselineHeader(firstLabel), "avg", "p50", "p90", "p99"}, theme::header);
     const auto room = static_cast<size_t>(max(0, bottom - 7));
     const auto rowsPerPage = room == 0 ? size_t {1} : room;
     const auto firstRow = min(chosen / rowsPerPage * rowsPerPage,
@@ -1268,13 +1437,8 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
     for (size_t i = 0; i < room && firstRow + i < rows.size(); ++i)
     {
         const auto& row = rows[firstRow + i];
-        const auto color = firstRow + i == chosen ? theme::fileListSelected : theme::fileList;
-        drawColumns(5 + static_cast<int>(i),
-                    {row.name, resultCell(row.first), resultCell(row.second),
-                     differenceCell(row, row.first.averageUs, row.second.averageUs),
-                     differenceCell(row, row.first.medianUs, row.second.medianUs),
-                     differenceCell(row, row.first.p95Us, row.second.p95Us),
-                     differenceCell(row, row.first.p99Us, row.second.p99Us)}, color);
+        const auto  color = firstRow + i == chosen ? theme::fileListSelected : theme::fileList;
+        drawColumns(5 + static_cast<int>(i), comparisonCells(row), color);
     }
     if (rows.empty())
     {
@@ -1330,41 +1494,31 @@ void drawAlert(tui::Frame& frame, const int width, const int height, const strin
 /// The About box: the runner's name and copyright, shown on every screen from F9.
 void showAbout(tui::Frame& frame, tui::Terminal& terminal)
 {
-    static const string text = "XMQ performance test runner. Copyright 2026 Alexey Parshin.";
+    // Two lines, both centred: the runner's name with the version matching the overall XMQ release,
+    // then the copyright on its own line.
+    static const string name = std::string("XMQ Runner ") + XMQ_RUNNER_VERSION + ".";
+    static const string copy = "(C)2026 Alexey Parshin.";
     const auto          width = terminal.width();
     const auto          height = terminal.height();
-    // On a narrow terminal the sentence is wrapped rather than cut by the frame edge; the box is
-    // then sized to the longest wrapped line.
-    const auto columns = static_cast<size_t>(max(24, min(width - 12, 62)));
-    vector<string> lines;
-    string         line;
-    for (size_t at = 0; at < text.size();)
-    {
-        const auto space = text.find(' ', at);
-        const auto word = text.substr(at, space == string::npos ? string::npos : space - at);
-        if (!line.empty() && line.size() + 1 + word.size() > columns)
-        {
-            lines.push_back(line);
-            line.clear();
-        }
-        line += line.empty() ? word : " " + word;
-        at = space == string::npos ? text.size() : space + 1;
-    }
-    if (!line.empty())
-    {
-        lines.push_back(line);
-    }
-    size_t widest = 0;
-    for (const auto& wrapped: lines)
-    {
-        widest = max(widest, static_cast<size_t>(tui::columnsOf(wrapped)));
-    }
-    const auto boxWidth = min(static_cast<int>(widest) + 6, width - 3);
+    vector<string>      lines { name, copy };
+    const auto boxWidth = min(static_cast<int>(max(name.size(), copy.size())) + 6, width - 3);
     const auto boxHeight = static_cast<int>(lines.size()) + 6;
     tui::Dialog dialog(frame, width, height, boxWidth, boxHeight, " About ", {"Close"});
+    // line() pads to the full content width with only leading spaces, so center each line here:
+    // content width is the box minus the three border columns on each side.
+    const auto contentWidth = boxWidth - 6;
     for (size_t i = 0; i < lines.size(); ++i)
     {
-        dialog.line(static_cast<int>(i), lines[i]);
+        const auto& text = lines[i];
+        const auto  widthOf = tui::columnsOf(text);
+        if (contentWidth <= widthOf)
+        {
+            dialog.line(static_cast<int>(i), text);
+            continue;
+        }
+        const auto  leading = (contentWidth - widthOf) / 2;
+        const auto  trailing = contentWidth - leading - widthOf;
+        dialog.line(static_cast<int>(i), string(leading, ' ') + text + string(trailing, ' '));
     }
     dialog.drawButtons(0);
     frame.flush();
@@ -1389,7 +1543,7 @@ void showAbout(tui::Frame& frame, tui::Terminal& terminal)
 /// What the run is doing, as the lines above the table: the client it is loading from, the broker
 /// it is loading, and the run itself. Above the table because the table's height changes with the
 /// run's own output, and a line that moves is a line that gets misread.
-vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* control, const bool stale)
+vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* control)
 {
     vector<ScreenLine> lines;
 
@@ -1398,13 +1552,25 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
            << report.host.usedMb / 1024.0 << "Gb";
     // No estimate until something is running: an eta computed from an abandoned run's last window
     // is a number about nothing.
-    if (!stale && report.etaSec > 0)
+    if (report.etaSec > 0)
     {
         client << ", ETA " << humanDuration(report.etaSec);
     }
     lines.push_back({client.str(), theme::desktop});
 
-    switch (report.broker.state == "live" ? (report.broker.ageSec <= 5 ? 0 : 1) : 2)
+    const auto brokerLive = report.broker.state == "live" && report.broker.ageSec <= 5;
+    if (!brokerLive && report.sampled)
+    {
+        // A broker without $SYS of our shape - FlashMQ, Mosquitto - leaves the watcher "waiting"
+        // forever, while the run's own sampler records its CPU and RSS every two seconds. The line
+        // says the same thing the record carries, in the same colour as the rest of the text: an
+        // old sample is still a figure, not a fault.
+        ostringstream broker;
+        broker << "broker: CPU " << report.sampledCpuPct << "%, RSS " << fixed << setprecision(1)
+               << report.sampledRssMb / 1024.0 << "Gb";
+        lines.push_back({broker.str(), theme::desktop});
+    }
+    else switch (report.broker.state == "live" ? (report.broker.ageSec <= 5 ? 0 : 1) : 2)
     {
         case 0:
         {
@@ -1427,7 +1593,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
 
     if (control == nullptr)
     {
-        lines.push_back({"run: watching only - no --run given, so nothing can be started here", theme::desktop});
+        lines.push_back({"run:   watching only - no --run given, so nothing can be started here", theme::desktop});
         return lines;
     }
 
@@ -1435,17 +1601,17 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            lines.push_back({"run: running " + humanDuration(state.elapsedSec) + ", pid " + to_string(state.pid), theme::desktop});
+            lines.push_back({"run:   running " + humanDuration(state.elapsedSec) + ", pid " + to_string(state.pid), theme::desktop});
             break;
         case stand::RunPhase::Exited:
-            lines.push_back({"run: exited with status " + to_string(state.exitCode),
+            lines.push_back({"run:   exited with status " + to_string(state.exitCode),
                              state.exitCode == 0 ? theme::desktop : theme::warningDesktop});
             break;
         case stand::RunPhase::Idle:
-            lines.push_back({"run: idle", theme::desktop});
+            lines.push_back({"run:   idle", theme::desktop});
             break;
         case stand::RunPhase::NoRunFile:
-            lines.push_back({"run: nothing to start", theme::desktop});
+            lines.push_back({"run:   nothing to start", theme::desktop});
             break;
     }
     if (!state.failure.empty())
@@ -1535,7 +1701,9 @@ size_t shownScenario(const Report& report, const size_t chosen)
 /// what "how far into the scenario" means to somebody watching it.
 string intervalColumns(const array<string, 10>& cells)
 {
-    constexpr array<size_t, 10> widths {11, 9, 7, 7, 7, 7, 7, 7, 5, 6};
+    // The rate column is seven wide: rateText() keeps a rate under a hundred thousand at one
+    // decimal place ("99.9K/s") and rounds from 99.5k ("100K/s"), so nothing it returns is longer.
+    constexpr array<size_t, 10> widths {11, 11, 7, 7, 7, 7, 7, 7, 5, 6};
     auto text = " " + left2(cells.front(), widths.front());
     for (size_t i = 1; i < cells.size(); ++i)
     {
@@ -1544,12 +1712,60 @@ string intervalColumns(const array<string, 10>& cells)
     return text;
 }
 
+/// A message rate as a person reads it: thousands and millions, one decimal below a hundred
+/// thousand, whole above it. A rate below a thousand stays a plain count.
+string rateText(const long rate)
+{
+    ostringstream text;
+    if (rate >= 1000000)
+    {
+        text << fixed << setprecision(1) << rate / 1000000.0 << "M/s";
+    }
+    else if (rate >= 99500)
+    {
+        // From 99.5k a decimal place only ever reads "100.0K/s", a hundred thousand with a tail
+        // of zeros. The same figure to the nearest thousand is the honest one, and it is a
+        // character shorter: the rate column does not have to be widened to hold it.
+        text << (rate + 500) / 1000 << "K/s";
+    }
+    else if (rate >= 1000)
+    {
+        text << fixed << setprecision(1) << rate / 1000.0 << "K/s";
+    }
+    else
+    {
+        text << rate << "/s";
+    }
+    return text.str();
+}
+
+/// A count with thousands separators, the way a person reads a number: 1,234,567.
+string countText(const long long value)
+{
+    auto       digits = to_string(value);
+    const auto negative = !digits.empty() && digits.front() == '-';
+    if (negative)
+    {
+        digits.erase(0, 1);
+    }
+    string text;
+    for (size_t i = 0; i < digits.size(); ++i)
+    {
+        if (i != 0 && (digits.size() - i) % 3 == 0)
+        {
+            text += ',';
+        }
+        text += digits[i];
+    }
+    return negative ? "-" + text : text;
+}
+
 string intervalRow(const Scenario& scenario, const Interval& interval)
 {
-    const auto latency = [](double us) { return to_string(static_cast<long>(us)) + "us"; };
+    const auto latency = [](double us) { return latencyText(static_cast<long>(us)); };
     return intervalColumns({
         to_string((interval.timeMs + scenario.windowMs) / 1000) + "s/" + to_string(scenario.durationSec) + "s",
-        to_string(interval.count), to_string(interval.rate), latency(interval.avgUs),
+        countText(interval.count), rateText(interval.rate), latency(interval.avgUs),
         interval.p50Us ? latency(*interval.p50Us) : "-", latency(interval.p90Us), latency(interval.p95Us), latency(interval.p99Us),
         to_string(interval.cpuPct) + "%", to_string(interval.rssMb) + "Mb"});
 }
@@ -1560,14 +1776,14 @@ string testSummary(const Scenario& scenario, const int width)
     {
         return " Summary: waiting for measured intervals";
     }
-    vector<double> averages, p50s, p95s, p99s;
+    vector<double> p50s, p95s, p99s;
     long totalCount = 0;
     long totalRate = 0;
     long totalCpu = 0;
     long peakRss = 0;
+    double latencySum = 0;
     for (const auto& interval: scenario.intervals)
     {
-        averages.push_back(interval.avgUs);
         if (interval.p50Us)
         {
             p50s.push_back(*interval.p50Us);
@@ -1575,6 +1791,7 @@ string testSummary(const Scenario& scenario, const int width)
         p95s.push_back(interval.p95Us);
         p99s.push_back(interval.p99Us);
         totalCount += interval.count;
+        latencySum += interval.avgUs * interval.count;
         totalRate += interval.rate;
         totalCpu += interval.cpuPct;
         peakRss = max(peakRss, interval.rssMb);
@@ -1585,34 +1802,27 @@ string testSummary(const Scenario& scenario, const int width)
         const auto middle = values.size() / 2;
         return values.size() % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
     };
-    const auto average = [](const vector<double>& values)
-    {
-        double total = 0;
-        for (const auto value: values)
-        {
-            total += value;
-        }
-        return total / values.size();
-    };
     const auto windows = static_cast<long>(scenario.intervals.size());
+    const auto meanLatency = totalCount > 0 ? latencySum / totalCount : 0;
     const array fields {
-        "Avg " + to_string(static_cast<long>(average(averages))) + "us",
-        p50s.empty() ? string("p50 -") : "p50 " + to_string(static_cast<long>(median(p50s))) + "us",
-        "p95 " + to_string(static_cast<long>(median(p95s))) + "us",
-        "p99 " + to_string(static_cast<long>(median(p99s))) + "us",
-        "count " + to_string(totalCount),
-        "rate " + to_string(totalRate / windows) + "/s",
+        "Avg " + latencyText(static_cast<long>(meanLatency)),
+        p50s.empty() ? string("p50 -") : "p50 " + latencyText(static_cast<long>(median(p50s))),
+        "p95 " + latencyText(static_cast<long>(median(p95s))),
+        "p99 " + latencyText(static_cast<long>(median(p99s))),
+        "count " + countText(totalCount),
+        "rate " + rateText(totalRate / windows),
         "CPU " + to_string(totalCpu / windows) + "%",
         "peak RSS " + to_string(peakRss) + "Mb"
     };
     string text;
     for (const auto& field: fields)
     {
-        if (tui::columnsOf(text) + 1 + tui::columnsOf(field) > width)
+        const auto separator = text.empty() ? string {} : string(", ");
+        if (tui::columnsOf(text) + tui::columnsOf(separator) + tui::columnsOf(field) > width)
         {
             break;
         }
-        text += " " + field;
+        text += separator + field;
     }
     return text;
 }
@@ -1666,17 +1876,16 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
     // preferred frame. Frame contents may be clipped on a tiny screen; the keys must not vanish.
     const auto bottom = min(height - 1, max(top + 8, height - 1));
 
-    // The strip across the top is this screen's title, not a menu: the run file it is showing, and
-    // what that file says the run is. Turbo Vision put a menu bar there; ours has one thing to say
-    // and says it, in the same grey bar with the name in red.
-    // The run file is named in the frame title below; the top strip says what the run is -
-    // its version and the broker it names. A bare-directory viewer still identifies what it watches.
+    // The strip across the top is this screen's title, not a menu: who is running and on which
+    // broker host. What the run itself measures is in the record and in the run file named below.
     const bool managingRun = control != nullptr && !control->spec().file.empty();
     put(1, 1, theme::status, string(static_cast<size_t>(width), ' '));
     if (managingRun)
     {
         const auto& spec = control->spec();
-        put(1, 2, theme::status, "XMQ Runner " + spec.version + "    " + spec.server);
+        // The version is the runner's own - the XMQ release it was built from - not the broker
+        // under test: a FlashMQ run is still XMQ Runner 1.2.1, and the record names the broker.
+        put(1, 2, theme::status, string("XMQ Runner ") + XMQ_RUNNER_VERSION + "    " + spec.server);
     }
     else
     {
@@ -1684,20 +1893,12 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
         put(1, 14, theme::status, " watching " + dir.string() + " - give --run to start one from here");
     }
 
-    // Output that was in the directory before this screen was opened is not a run in progress: a
-    // freshly opened viewer showing yesterday's numbers read as if something were happening. It is
-    // said out loud, and the test line says "earlier run" rather than "running".
-    const auto now = chrono::system_clock::now();
-    auto       latestWrite = chrono::system_clock::time_point {};
-    for (const auto& each: report.scenarios)
-    {
-        latestWrite = max(latestWrite, each.lastWrite);
-    }
+    // The Run screen shows a run, never a directory's history: buildReport clears the scenarios
+    // of a managed screen that this process has not started, and Results is where finished runs
+    // are read. There is therefore no "earlier run" note to explain here.
     const bool runningNow = control != nullptr && control->state().phase == stand::RunPhase::Running;
-    const bool stale = !runningNow && latestWrite != chrono::system_clock::time_point {} &&
-                       now - latestWrite > chrono::minutes(2);
 
-    auto info = infoLines(report, control, stale);
+    auto info = infoLines(report, control);
     if (control && !control->state().failure.empty())
     {
         const int columns = max(1, width - 5);
@@ -1724,13 +1925,6 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
             }
         }
         info = std::move(wrapped);
-    }
-    if (stale)
-    {
-        const auto age = chrono::duration_cast<chrono::seconds>(now - latestWrite).count();
-        info.insert(info.begin(), {string("an earlier run in this directory, last written ") +
-                                       humanDuration(static_cast<long>(age)) + " ago - s starts a new one",
-                                   theme::warningDesktop});
     }
     if (report.foreign)
     {
@@ -1794,11 +1988,7 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
             const auto total = report.plannedTests != 0 ? report.plannedTests : report.scenarios.size();
             text << " test " << (report.scenarios.empty() ? 0 : shown + 1) << '/' << total << "  "
                  << scenario.name << "   ";
-            if (stale)
-            {
-                text << "earlier run";
-            }
-            else if (!scenario.started)
+            if (!scenario.started)
             {
                 text << (scenario.finished ? "done" : "waiting");
             }
@@ -1932,7 +2122,8 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
 
 int monitorRun(filesystem::path dir, const string& runFile, bool once, bool runNow = false,
                string* browserError = nullptr, const string* brokerName = nullptr,
-               const string* brokerVersion = nullptr, bool askSetup = false);
+               const string* brokerVersion = nullptr, bool askSetup = false,
+               const stand::RunSpec* prepared = nullptr);
 int browseRuns();
 int showComparison(const string& first, const string& second);
 int showResults(bool once);
@@ -2011,7 +2202,7 @@ int main(int argc, char** argv)
                    "  xmq_runner                                         choose a run file\n"
                    "  xmq_runner --edit [run-file]                        fill in a run and write it\n"
                    "  xmq_runner --run <run-file> [--once]               watch, start, stop and file\n"
-                   "  xmq_runner --run-now <run-file> [--once]           start immediately, then watch\n"
+                   "  xmq_runner --run-now <run-file> [--once]           ask for the broker, start, watch\n"
                    "  xmq_runner --compare [ENV:]<broker>/<version> [ENV:]<broker>/<version>\n"
                    "                                                     compare two filed result sets\n"
                    "  xmq_runner --view <run-dir> [--once]               watch only\n"
@@ -2021,7 +2212,7 @@ int main(int argc, char** argv)
                    "                         the broker and version, then runs; F7 opens Results,\n"
                    "                         F8 deletes, F10 exits.\n"
                    "  --edit [run-file]      A form over the settings a bench run needs. F2 writes the\n"
-                   "                         file; it is a shell script that execs stand_run.sh, so it\n"
+                   "                         file; it is a Python script that execs stand_run.py, so it\n"
                    "                         runs as it stands and can be edited by hand afterwards.\n"
                    "                         Given an existing file, its values are loaded first.\n"
                    "  --view <run-dir>       Watch a run's own output: the INTERVAL lines xmq_scn writes\n"
@@ -2031,7 +2222,8 @@ int main(int argc, char** argv)
                    "                         and --server the file already names.\n"
                    "                         Keys: s start, x stop, f file the result, q quit; each\n"
                    "                         action asks for a y first.\n"
-                   "  --run-now <run-file>   Same, but starts the run on opening; no second F5.\n"
+                   "  --run-now <run-file>   Same, but opens the run setup and starts from it, with no\n"
+                   "                         second F5. The broker and its version are asked there.\n"
                    "  --compare B1/V1 B2/V2  Compare completed tests in results/Bench; a side may name its\n"
                    "                         environment (AWS:XMQ/1.0.0) and a bare V means XMQ/V.\n"
                    "  --results              One line per filed <broker> <version>, Bench first then AWS;\n"
@@ -2107,14 +2299,16 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    return monitorRun(dir, runFile, once, runNow);
+    // A run file no longer carries the broker or its version, so a run started on opening has to
+    // pass through the setup dialog exactly as one started with F5 does.
+    return monitorRun(dir, runFile, once, runNow, nullptr, nullptr, nullptr, true);
 }
 
 namespace {
 
 int monitorRun(filesystem::path dir, const string& runFile, const bool once, const bool runNow,
                string* browserError, const string* brokerName, const string* brokerVersion,
-               const bool askSetup)
+               const bool askSetup, const stand::RunSpec* prepared)
 {
     const auto fail = [browserError](const string& message)
     {
@@ -2132,7 +2326,21 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
     // A run file carries its own output directory and broker, so watching what it will do needs no
     // second set of arguments: the same file that starts the run says where to look.
     optional<stand::RunSpec> runSpec;
-    if (!runFile.empty())
+    if (prepared != nullptr)
+    {
+        // Confirmed in the setup dialog before this screen opened: the values the person chose are
+        // the run, and the dialog must not be put in front of them a second time.
+        runSpec = *prepared;
+        if (!runSpec->out.empty())
+        {
+            dir = runSpec->out;
+        }
+        else
+        {
+            dir.clear();
+        }
+    }
+    else if (!runFile.empty())
     {
         stand::RunSpec spec;
         if (!stand::fromScript(runFile, spec))
@@ -2204,6 +2412,9 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
             if (!askSetup || confirmRunSetup(*runSpec))
             {
                 control.emplace(*runSpec);
+                // What the setup screen asked for is what the record must say, whatever the run
+                // file still carries: these are appended last and win in stand_run.
+                control->setOverrides(runSpec->broker, runSpec->version);
                 control->start();
             }
             else if (askSetup)
@@ -2285,7 +2496,9 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
         const auto logDir = control && !control->state().monitorDir.empty()
                                 ? filesystem::path(control->state().monitorDir)
                                 : dir;
-        auto report = buildReport(logDir, logDir, managedRunSince, control.has_value(), managedRunStarted,
+        auto report = buildReport(logDir, logDir,
+                                  control ? managedRunSince : chrono::system_clock::time_point {},
+                                  control.has_value(), managedRunStarted,
                                   runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {});
         report.broker = watch.load();
 
@@ -2335,9 +2548,10 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                         // run started against the wrong interface records zero bound addresses and
                         // looks like a slow broker, and a run that does not restart the broker is
                         // not the instrument the published files were taken with.
-                        if (runSpec && confirmRunSetup(*runSpec, &terminal))
+                        if (runSpec && confirmRunSetup(*runSpec, &terminal, &frame))
                         {
                             control.emplace(*runSpec);
+                            control->setOverrides(runSpec->broker, runSpec->version);
                             control->start();
                         }
                         if (control->state().phase == stand::RunPhase::Running)
@@ -2534,16 +2748,31 @@ int showComparisonTable(const vector<ComparisonRow>& rows, const string& firstLa
     if (!tui::Terminal::available())
     {
         printf("Comparison: %s -> %s\n", firstLabel.c_str(), secondLabel.c_str());
+        array<int, 6> widths {4, tui::columnsOf(baselineHeader(firstLabel)) + 1, 4, 4, 4, 4};
         for (const auto& row: rows)
         {
-            // The same four differences the screen shows, so a log read later says what the row
-            // said on the day.
-            printf("  %-36s %8s %8s   D avg %6s   D med %6s   D p95 %6s   D p99 %6s\n", row.name.c_str(),
-                   resultCell(row.first).c_str(), resultCell(row.second).c_str(),
-                   differenceCell(row, row.first.averageUs, row.second.averageUs).c_str(),
-                   differenceCell(row, row.first.medianUs, row.second.medianUs).c_str(),
-                   differenceCell(row, row.first.p95Us, row.second.p95Us).c_str(),
-                   differenceCell(row, row.first.p99Us, row.second.p99Us).c_str());
+            const auto cells = comparisonCells(row);
+            for (size_t i = 0; i < widths.size(); ++i)
+            {
+                widths[i] = max(widths[i], tui::columnsOf(cells[i]) + 1);
+            }
+        }
+        const auto printRow = [&widths](const array<string, 6>& cells)
+        {
+            string line = "  ";
+            for (size_t i = 0; i < cells.size(); ++i)
+            {
+                line += cells[i];
+                line += string(static_cast<size_t>(max(0, widths[i] - tui::columnsOf(cells[i]))), ' ');
+                line += ' ';
+            }
+            printf("%s\n", line.c_str());
+        };
+        printRow({"Test", baselineHeader(firstLabel), "avg", "p50", "p90", "p99"});
+        for (const auto& row: rows)
+        {
+            // The same table the screen shows, so a log read later says what the screen said.
+            printRow(comparisonCells(row));
         }
         if (!problem.empty())
         {
@@ -3401,7 +3630,9 @@ int browseRuns()
         for (filesystem::directory_iterator it(dir, scanError), end; !scanError && it != end; it.increment(scanError))
         {
             error_code error;
-            if (it->path().filename().string().ends_with(".run.sh") && it->is_regular_file(error))
+            if ((it->path().filename().string().ends_with(".run.sh") ||
+                 it->path().filename().string().ends_with(".run.py")) &&
+                it->is_regular_file(error))
             {
                 const auto modified = it->last_write_time(error);
                 entries.push_back({it->path(), error ? filesystem::file_time_type::min() : modified});
@@ -3422,10 +3653,9 @@ int browseRuns()
         bool yesSelected = false;
         string newName;
         filesystem::path newPath;
-        string brokerName;
-        string brokerVersion;
-        int    brokerFocus {0}; // 0 name, 1 version, 2 buttons.
-        bool   brokerCancel {false};
+        // A run confirmed in the dialog drawn over this list; monitorRun starts that one instead of
+        // asking again, so F5 shows one screen and not two.
+        optional<stand::RunSpec> prepared;
         {
             // The editor and monitor own their own terminals. Release this one before entering either.
             tui::Terminal terminal;
@@ -3494,7 +3724,7 @@ int browseRuns()
                     }
                     const auto status = !message.empty() ? message :
                                         scanError ? "Cannot read run directory: " + scanError.message() :
-                                        entries.empty() ? "No .run.sh files" :
+                                        entries.empty() ? "No .run files" :
                                         to_string(index + 1) + " / " + to_string(entries.size());
                     frame.put(height - 2, 3, theme::desktop, clipTo(screenText(status), width - 3));
                 }
@@ -3524,7 +3754,7 @@ int browseRuns()
                     const auto contentWidth = framed ? dialog->contentWidth() : boxWidth;
                     if (framed)
                     {
-                        dialog->line(0, "File name (.run.sh)");
+                        dialog->line(0, "File name (.run.py)");
                         dialog->input(1, newName, false);
                         if (!message.empty())
                         {
@@ -3535,7 +3765,7 @@ int browseRuns()
                     else
                     {
                         frame.put(contentTop, contentLeft, theme::dialog,
-                                  padded("File name (.run.sh)", contentWidth));
+                                  padded("File name (.run.py)", contentWidth));
                         auto visible = newName;
                         const auto room = max(0, contentWidth - 2);
                         while (tui::Terminal::displayWidth(visible) > room)
@@ -3551,18 +3781,6 @@ int browseRuns()
                         frame.put(contentTop + (message.empty() ? 2 : 3), contentLeft, theme::dialog,
                                   padded(yesSelected ? "[Edit]   Cancel" : " Edit   [Cancel]", contentWidth));
                     }
-                }
-                else if (prompt == tui::Key::F5)
-                {
-                    tui::Dialog dialog(frame, width, height, min(60, width - 3), 10, " Run on broker ",
-                                       {"Ok", "Cancel"});
-                    dialog.field(0, "Broker name:", brokerName, brokerFocus == 0);
-                    dialog.field(2, "Broker version:", brokerVersion, brokerFocus == 1);
-                    if (!message.empty())
-                    {
-                        dialog.line(4, message, theme::warning);
-                    }
-                    dialog.drawButtons(brokerCancel ? 1 : 0);
                 }
                 else if (prompt == tui::Key::F8)
                 {
@@ -3586,74 +3804,6 @@ int browseRuns()
                 {
                     prompt = tui::Key::None;
                     message.clear();
-                    continue;
-                }
-                if (prompt == tui::Key::F5)
-                {
-                    if (key == tui::Key::Escape)
-                    {
-                        prompt = tui::Key::None;
-                        message.clear();
-                    }
-                    else if (key == tui::Key::Tab)
-                    {
-                        brokerFocus = (brokerFocus + 1) % 3;
-                    }
-                    else if (key == tui::Key::Left || key == tui::Key::Right)
-                    {
-                        if (brokerFocus == 2)
-                        {
-                            brokerCancel = !brokerCancel;
-                        }
-                        else
-                        {
-                            brokerFocus = 2;
-                        }
-                    }
-                    else if (key == tui::Key::Up || key == tui::Key::Down)
-                    {
-                        brokerFocus = brokerFocus == 0 ? 1 : 0;
-                    }
-                    else if (brokerFocus != 2 && key == tui::Key::Character &&
-                             (brokerFocus == 0 ? brokerName : brokerVersion).size() + press.text.size() <= 128)
-                    {
-                        if (brokerFocus == 0)
-                        {
-                            brokerName += press.text;
-                        }
-                        else
-                        {
-                            brokerVersion += press.text;
-                        }
-                        message.clear();
-                    }
-                    else if (brokerFocus != 2 && key == tui::Key::Backspace)
-                    {
-                        auto& value = brokerFocus == 0 ? brokerName : brokerVersion;
-                        if (!value.empty())
-                        {
-                            value.resize(value.size() - tui::Terminal::lastCodePointBytes(value));
-                        }
-                    }
-                    else if (key == tui::Key::Enter && brokerCancel)
-                    {
-                        prompt = tui::Key::None;
-                    }
-                    else if (key == tui::Key::Enter)
-                    {
-                        if (brokerName.find_first_not_of(' ') == string::npos ||
-                            brokerVersion.find_first_not_of(' ') == string::npos ||
-                            brokerName.find('/') != string::npos || brokerVersion.find('/') != string::npos ||
-                            brokerName == "." || brokerName == "..")
-                        {
-                            message = "Enter a broker name and version, without '/'.";
-                        }
-                        else
-                        {
-                            action = tui::Key::F5;
-                            break;
-                        }
-                    }
                     continue;
                 }
                 if (prompt != tui::Key::None &&
@@ -3683,12 +3833,13 @@ int browseRuns()
                             continue;
                         }
                         if (newName.find_first_not_of(' ') == string::npos || newName == "." || newName == ".." ||
-                            newName.find_first_of("/\\") != string::npos || newName == ".run.sh")
+                            newName.find_first_of("/\\") != string::npos || newName == ".run.py" || newName == ".run.sh")
                         {
                             message = "Enter a file name, not a path.";
                             continue;
                         }
-                        newPath = dir / (newName.ends_with(".run.sh") ? newName : newName + ".run.sh");
+                        const bool named = newName.ends_with(".run.py") || newName.ends_with(".run.sh");
+                        newPath = dir / (named ? newName : newName + ".run.py");
                         error_code error;
                         const auto status = filesystem::symlink_status(newPath, error);
                         if (filesystem::exists(status))
@@ -3758,12 +3909,15 @@ int browseRuns()
                             message = "Cannot read " + entries[index].path.filename().string();
                             break;
                         }
-                        brokerName.clear();
-                        brokerVersion.clear();
-                        brokerFocus = 0;
-                        brokerCancel = false;
-                        prompt = key;
-                        message.clear();
+                        // The setup dialog is drawn over this list, so the run file being started
+                        // stays in view behind it.
+                        if (!stand::confirmRunSetup(spec, &terminal, &frame))
+                        {
+                            message.clear();
+                            break;
+                        }
+                        prepared = spec;
+                        action = key;
                         break;
                     }
                     case tui::Key::F8: prompt = key; yesSelected = false; break;
@@ -3823,9 +3977,8 @@ int browseRuns()
         else
         {
             monitorRun({}, selectedPath.string(), false, action == tui::Key::F5, &message,
-                       action == tui::Key::F5 ? &brokerName : nullptr,
-                       action == tui::Key::F5 ? &brokerVersion : nullptr,
-                       action == tui::Key::F5);
+                       nullptr, nullptr, action == tui::Key::F5 && !prepared,
+                       prepared ? &*prepared : nullptr);
         }
     }
     return 0;
