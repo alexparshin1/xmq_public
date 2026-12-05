@@ -29,6 +29,19 @@ Requires SPTK 5.6.23.
   the two campaigns ran keeps its row, with dashes where there is no measurement to compare,
   instead of disappearing from the table; a missing measurement is a dash, never a zero.
 
+### Removed
+
+- **Acknowledgement batching (`parameters.ack_batch_size`).** A client now acknowledges every
+  received QoS 1 and 2 publication as soon as it is dispatched, one write per acknowledgement.
+  The batch deferred acknowledgements until sixteen of them accumulated, and that deferral is a
+  deadlock against a broker that waits for the acknowledgement before sending the next
+  publication - HiveMQ CE does, one publication at a time, and a HiveMQ subscriber measured zero
+  deliveries. Batching saved a write syscall per delivered message on the client and up to 40%
+  of server CPU on Fan-Out, and that saving was the behaviour of a client that was not
+  acknowledging in time; it is not worth a run that measures nothing on another broker. The
+  scenario parameter is gone from the configuration schema, the web API and the WSDL, so a
+  scenario file that still sets it must have it removed - an unknown element is refused.
+
 ## 1.2.0 — 2026-11-27
 
 Requires SPTK 5.6.22.

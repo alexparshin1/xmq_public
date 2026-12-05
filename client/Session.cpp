@@ -37,7 +37,6 @@ using namespace xmq;
 using namespace xmq::client;
 
 Timer            Session::keepAliveTimer;
-std::atomic<size_t> Session::m_defaultAckBatchSize {1};
 
 namespace {
 
@@ -61,6 +60,15 @@ size_t clientSessionThreadCount()
     }
     return 8;
 }
+
+/**
+ * The Receive Maximum announced when neither the scenario nor the command line asked for one.
+ *
+ * MessageQueue applies the same 32768 when it is given zero, so a session that says nothing and a
+ * session that announces this number hold the same amount; the difference is only that the broker
+ * is told which of the two it is looking at.
+ */
+constexpr uint16_t defaultReceiveMaximum = 32768;
 
 } // namespace
 
@@ -409,8 +417,7 @@ void Session::applyServerReceiveMaximum(const SMessage& connectAck)
         // Not announced: 65535, which is above any limit of ours.
         return;
     }
-    constexpr int64_t defaultLimit = 32768; // What a limit of 0 means to the queue.
-    const int64_t     limit = inflightLimit() > 0 ? inflightLimit() : defaultLimit;
+    const int64_t     limit = inflightLimit() > 0 ? inflightLimit() : defaultReceiveMaximum;
     if (receiveMaximum < limit)
     {
         setInflightLimit(static_cast<uint16_t>(receiveMaximum));
@@ -544,10 +551,6 @@ SendReceiveResult Session::receiveMessages()
     bool connectionLost = false;
     {
         const unique_lock lock(m_mutex);
-        // Acks left over from the previous drain are not dropped here: with ack_batch_size
-        // above 1 they are still waiting for company, and clearing the buffer would send nothing
-        // and forget them. The buffer is emptied by flushAckBatchUnlocked(), which is the only
-        // place that writes it.
         if (const auto socket = getSocket())
         {
             discardConsumedReadBufferUnlocked();
@@ -613,9 +616,17 @@ SendReceiveResult Session::receiveMessages()
 
             if (message->is(Message::Type::Publish) && message->getQos() != Qos::Qos0)
             {
-                // Batched under the lock already held: the acks go out in one write after
-                // the drain, instead of one write syscall per received message.
-                appendAckBatchUnlocked(*message);
+                // Acknowledged here and now, under the lock this drain already holds. Deferring
+                // the acknowledgement until the batch fills - or even until the drain ends -
+                // stalls any broker that waits for it before sending the next publication,
+                // and the run then measures nothing at all.
+                const auto ackMessage = make_shared<AckMessage>(messageTypeToAckType(message->type(), message->getQos()), message->getId());
+                const MessageDispatch messageDispatch(ackMessage, Qos::Qos1, message->getId());
+                sendMessageUnlocked(messageDispatch);
+
+                // The acknowledgement just went out, so the ping is not needed yet: a session
+                // that only receives still has to say it is alive, and this is where it does.
+                postponeKeepAlive();
             }
         }
 
@@ -681,7 +692,6 @@ SendReceiveResult Session::receiveMessages()
                     else
                     {
                         applyServerReceiveMaximum(message);
-                        applyServerPersistence(message);
                     }
                 }
                 break;
@@ -690,12 +700,6 @@ SendReceiveResult Session::receiveMessages()
             case Disconnect:
                 if (const auto disconnectMessage = dynamic_pointer_cast<DisconnectMessage>(message))
                 {
-                    {
-                        // Acks accumulated for earlier messages of this batch must go out
-                        // before hangup() closes the socket.
-                        const unique_lock lock(m_mutex);
-                        flushAckBatchUnlocked(true);
-                    }
                     const auto rc = disconnectMessage->getReasonCode();
                     hangup(rc);
                 }
@@ -719,10 +723,8 @@ SendReceiveResult Session::receiveMessages()
     }
 
     {
-        // Send the accumulated acks with a single write, and drop the consumed prefix so
-        // the buffer doesn't retain processed bytes.
+        // Drop the consumed prefix so the buffer doesn't retain processed bytes.
         const unique_lock lock(m_mutex);
-        flushAckBatchUnlocked();
         discardConsumedReadBufferUnlocked();
     }
 
@@ -1007,92 +1009,6 @@ void Session::autoAck(const Message* message)
 
     // The acknowledgement just went out, so the ping is not needed yet - see postponeKeepAlive().
     postponeKeepAlive();
-}
-
-void Session::setDefaultAckBatchSize(const size_t batchSize)
-{
-    if (batchSize == 0)
-    {
-        throw Exception("ack_batch_size must be greater than zero");
-    }
-    m_defaultAckBatchSize.store(batchSize, memory_order_relaxed);
-}
-
-size_t Session::defaultAckBatchSize()
-{
-    return m_defaultAckBatchSize.load(memory_order_relaxed);
-}
-
-void Session::applyServerPersistence(const SMessage& connectAck)
-{
-    const auto& properties = connectAck->getProperties();
-    if (!properties)
-    {
-        return;
-    }
-    if (properties->getUserProperty(ConnectAckMessage::PersistenceProperty) != "durable")
-    {
-        return;
-    }
-
-    // Under m_mutex, which flushAckBatchUnlocked() holds when it reads the size. Anything already
-    // buffered is left where it is: it was collected under the old size and the next flush sends it.
-    const unique_lock lock(m_mutex);
-    m_ackBatchSize = 1;
-}
-
-void Session::appendAckBatchUnlocked(const Message& message)
-{
-    const auto            ackMessage = make_shared<AckMessage>(messageTypeToAckType(message.type(), message.getQos()), message.getId());
-    const MessageDispatch messageDispatch(ackMessage, Qos::Qos1, message.getId());
-    m_ackBatchBuffer.append(writeMessageUnlocked(messageDispatch));
-    ++m_ackBatchCount;
-}
-
-void Session::flushAckBatchUnlocked(const bool force)
-{
-    if (m_ackBatchBuffer.empty())
-    {
-        return;
-    }
-
-    // Experimental: one write per this many acknowledgements. Measured on the stand, one write
-    // per acknowledgement is a syscall per delivered message, and the receive path pays for it
-    // twice - here and in the broker's arrival of the ack. 1 is the original behaviour.
-    // Off by one: the batch exists as an option for the load generator, not as the new normal.
-    // Every waiting acknowledgement has to outlive the traffic that brought it, so a size this
-    // large turns punctual decisions about flow control into multi-second guesses.
-    // The size is a member, not a process-wide constant: a durable broker overrides it per
-    // connection, see applyServerPersistence().
-    if (!force && m_ackBatchCount < m_ackBatchSize)
-    {
-        return;
-    }
-
-    if (const auto socket = getSocket();
-        socket && socket->active())
-    {
-        try
-        {
-            socket->write(m_ackBatchBuffer);
-        }
-        catch (const ConnectionException&)
-        {
-            closeSocketUnlocked();
-        }
-        catch (const Exception& e)
-        {
-            logError(e.what());
-            closeSocketUnlocked();
-        }
-
-        // A QoS acknowledgement is a control packet, and MQTT wants a ping only when nothing else
-        // was sent. These acks go straight to the socket, so this is the only place a session that
-        // is only receiving can say it is still talking - and it must, or it pings on schedule.
-        postponeKeepAlive();
-    }
-    m_ackBatchBuffer.bytes(0);
-    m_ackBatchCount = 0;
 }
 
 const string& Session::getClientId() const

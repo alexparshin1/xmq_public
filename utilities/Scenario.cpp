@@ -445,11 +445,6 @@ void Scenario::executeScenario() const
     engine.load(scenarioFile);
 
     overrideScenarioParameters(engine.scenario());
-    const auto& ackBatchSize = engine.scenario().m_parameters.m_ack_batch_size;
-    const auto ackBatchSizeValue = ackBatchSize.isNull() ? client::Session::defaultScenarioAckBatchSize
-                                                         : static_cast<size_t>(ackBatchSize.asInteger());
-    client::Session::setDefaultAckBatchSize(ackBatchSizeValue);
-    COUT("Scenario acknowledgement batch size: " << ackBatchSizeValue);
     // --output picks who reads the progress: a person gets the bar, a program gets interval lines.
     // They are exclusive because both write to stdout, one with carriage returns and one with
     // whole lines. --progress stays as the older spelling of "--output terminal".
