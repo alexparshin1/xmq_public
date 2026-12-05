@@ -8,7 +8,7 @@
 # --persistent also waits for a persistent session (MQTT 5, clean start off) to be accepted: EMQX with
 # durable sessions carries a clean-session message long before it accepts a persistent one, and
 # answers "Server not available" to those in between. It is implied when \$XMQ_SCENARIO, which
-# run_scenario_set.sh sets, names a persistent scenario.
+# run_scenario_set.py sets, names a persistent scenario.
 set -u
 host="" unit="" port="" user="" password="" persistent=0
 while [ $# -gt 0 ]; do

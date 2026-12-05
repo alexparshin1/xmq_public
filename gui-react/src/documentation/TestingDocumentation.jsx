@@ -113,12 +113,12 @@ xmq_scn -s 1M-Connections-5K-rate.json -h broker -p 1883`}</pre>
                 addresses on the client: a connection is identified by its source address and port,
                 so one address runs out of ports long before a million connections. The tested
                 1,000,000-connection runs used 30 client addresses, about 33,000 connections each.
-                The <code>make_ip_addresses.sh</code> helper in the same directory adds them, and
-                <code>remove_ip_addresses.sh</code> takes them away again:
+                The <code>make_ip_addresses.py</code> helper in the same directory adds them, and
+                <code>remove_ip_addresses.py</code> takes them away again:
             </p>
 
             <pre
-                className="userManualCode">{`./make_ip_addresses.sh -s <first three octets> -p <prefix> -f <first host octet> -c 29`}</pre>
+                className="userManualCode">{`./make_ip_addresses.py -s <first three octets> -p <prefix> -f <first host octet> -c 29`}</pre>
 
             <p>
                 Scenarios spread their clients across whatever addresses the host has, so the

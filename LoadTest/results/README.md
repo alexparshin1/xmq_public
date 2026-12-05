@@ -30,7 +30,7 @@ A change is checked for regressions against the previous version's `Bench/<versi
 ## Filing a run
 
 ```
-./run_scenario_set.sh Scenario-Set-Bench.txt ... --record results/raw/<run>/record.txt --version 0.9.20
+./run_scenario_set.py Scenario-Set-Bench.txt ... --record results/raw/<run>/record.txt --version 0.9.20
 ./file_results.py --env Bench results/raw/<run>/record.txt
 ```
 

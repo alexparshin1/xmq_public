@@ -9,7 +9,7 @@ measured.
     ./site_results.py --site ~/workspace/xmq_web_site --env Bench record-XMQ-0.9.20.txt record-FlashMQ-1.27.2.txt ...
     ./site_results.py --out results/Bench/2026-10-07 --env Bench record-*.txt     a campaign kept for comparison
 
-The records are run_scenario_set.sh --record files. Each broker block carries the meta the site
+The records are run_scenario_set.py --record files. Each broker block carries the meta the site
 reads (Version, CPU Load, Max RAM), the broker's settings, a Status line when the scenario did not
 finish, and the interval table with the broker's RSS in each interval as its last column.
 """
@@ -152,9 +152,10 @@ def with_rss_column(table, memory):
         if m := re.match(r"^(\d+)ms\s+(\d+ (?:Mb|Gb))$", line.strip()):
             rss[m.group(1)] = m.group(2)
     rows = [line.rstrip() for line in table]
-    # Newer records carry the RSS in the table already; it is summarised all the same.
+    # Newer records carry the RSS, and the CPU beside it, in the table already; they are
+    # summarised all the same.
     in_table = {m.group(1): m.group(2) for line in rows
-                if (m := re.match(r"^(\d+)ms\s+\d+\s+\d+us\s+\d+(?:(?:\s+\d+us){4})?\s+([\d.]+ (?:Mb|Gb))$", line))}
+                if (m := re.match(r"^(\d+)ms\s+\d+\s+\d+us\s+\d+(?:(?:\s+\d+us){4})?\s+([\d.]+ (?:Mb|Gb))(?:\s+\d+%)?$", line))}
     if not rss and not in_table:
         return table
     # Where the RSS column begins: the header's width without it.
@@ -173,7 +174,7 @@ def with_rss_column(table, memory):
     out = []
     for stripped in rows:
         if in_table and not rss:
-            if (label := stripped.split(" ", 1)[0]) in summary and not stripped.endswith((" Mb", " Gb")):
+            if (label := stripped.split(" ", 1)[0]) in summary and " Mb" not in stripped and " Gb" not in stripped:
                 stripped = f"{stripped.ljust(width)}{summary[label]:>11}"
             out.append(stripped)
         elif stripped.startswith("Interval"):
@@ -218,10 +219,13 @@ def main():
             print(f"{scenario}: in none of the records, {file_name} left alone", file=sys.stderr)
             continue
         server_host = first.get("Host", "").split("; ", 1)[0]
+        # Records no longer carry a Date line of their own; the started stamp has the day.
+        started = first.get("Started", "")
+        run_date = first.get("Date") or started.split(" ", 1)[0]
         preamble = "\n".join([
             f"Scenario: {description}",
             f"          {args.conditions}",
-            f"Date:     {first.get('Date', '')}",
+            f"Date:     {run_date}",
             f"Server:   {args.env}: {server_host}",
             f"Client:   {first.get('Client', '')}",
             "",

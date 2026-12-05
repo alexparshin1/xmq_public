@@ -10,7 +10,7 @@ record's header - broker, version, host, client, date and
 notes - followed by that test's own table, so it can be read and compared on its own.
 
 The tree is what a release is checked against: release.sh refuses a version that has no results
-here for the AWS set and the Bench set. A record written by run_scenario_set.sh --record is the
+here for the AWS set and the Bench set. A record written by run_scenario_set.py --record is the
 input; the raw per-run logs stay in results/raw/, which is not kept in git.
 
 Filing a successful campaign replaces its directory whole rather than the files this record
@@ -104,7 +104,7 @@ def main():
     parser.add_argument("--results-dir", type=pathlib.Path, default=RESULTS, help="Results root.")
     parser.add_argument("--broker", help="Broker name, when the record's Server: line is wrong - "
                                          "records of other brokers were once written as XMQ.")
-    parser.add_argument("record", type=pathlib.Path, help="Record written by run_scenario_set.sh --record.")
+    parser.add_argument("record", type=pathlib.Path, help="Record written by run_scenario_set.py --record.")
     args = parser.parse_args()
 
     header, tests = parse(args.record.read_text())

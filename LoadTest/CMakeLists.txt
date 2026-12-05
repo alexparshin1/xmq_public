@@ -7,16 +7,48 @@
 # carrying all five, and less than none on Windows, whose package shipped them together with seven
 # .sh files.
 FILE(GLOB XMQ_SCN_FILES *.sh)
-# preflight.sh became preflight.py in 1.2.1 and is gone from the tree; the filter keeps a stale copy
-# in an old checkout from being installed. packages/baseline/expected-removals.txt declares its
-# removal, so the package check reports it as intended rather than as a file an upgrade silently
-# deletes.
+# preflight.sh became preflight.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+# make_ip_addresses.sh became make_ip_addresses.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+# remove_ip_addresses.sh became remove_ip_addresses.py in 1.2.1; the filter keeps a stale copy in an
+# old checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/preflight\\.sh$")
 LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/preflight.py")
 # stand_readiness.sh became stand_readiness.py in 1.2.1; the filter keeps a stale copy in an old
 # checkout from being installed.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/stand_readiness\\.sh$")
 LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/stand_readiness.py")
+# broker_versions.sh became broker_versions.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/broker_versions\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/broker_versions.py")
+# make_ip_addresses.sh became make_ip_addresses.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/make_ip_addresses\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/make_ip_addresses.py")
+# remove_ip_addresses.sh became remove_ip_addresses.py in 1.2.1; the filter keeps a stale copy in an
+# old checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/remove_ip_addresses\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/remove_ip_addresses.py")
+# run_load_test.sh became run_load_test.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/run_load_test\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/run_load_test.py")
+# run_scenario_set.sh became run_scenario_set.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/run_scenario_set\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/run_scenario_set.py")
+# stand_run.sh stays for one release as a wrapper around stand_run.py: old .run.sh files exec it.
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/stand_run.py")
+# agent_run.sh became agent_run.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/agent_run\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/agent_run.py")
+# regression.sh became regression.py in 1.2.1; the filter keeps a stale copy in an old
+# checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/regression\\.sh$")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/regression.py")
 # Local to our own machines and ignored by git (see .gitignore): the glob would still find them on a
 # disk that has them, and the 0.9.18 package shipped both that way.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/(aws_campaign|init_environment_client-host)\\.sh$")

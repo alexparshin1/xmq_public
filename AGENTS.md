@@ -32,12 +32,12 @@ in the shared database`.
 The bench set runs with one command, from `LoadTest` on thinker10:
 
 ```bash
-./stand_run.sh --version <XMQ version>            # full set, ~40 min; profile bench-<version>
-./stand_run.sh ... --set Scenario-Set-Smoke.txt   # ~2 min wiring check
+./stand_run.py --version <XMQ version>            # full set, ~40 min; profile bench-<version>
+./stand_run.py ... --set Scenario-Set-Smoke.txt   # ~2 min wiring check
 ```
 
 Read `LoadTest/STAND-RUNBOOK.md` before running anything on the stand. Do not call
-`LoadTest/run_scenario_set.sh` or `run_load_test.sh` directly: host, ports, restart command,
-source addresses, record path and version string all belong to `stand_run.sh`, and a hand-built
+`LoadTest/run_scenario_set.py` or `run_load_test.py` directly: host, ports, restart command,
+source addresses, record path and version string all belong to `stand_run.py`, and a hand-built
 invocation has produced records that named a version that never ran. Do not invent flags for
-`stand_run.sh`; its `--help` is the list.
+`stand_run.py`; its `--help` is the list.

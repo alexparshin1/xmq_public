@@ -54,7 +54,7 @@ def usage():
         "  --set FILE      scenario set; a name containing 'persist' skips the persistence-off check",
         "  -h, --help      this",
         "",
-        "Called by stand_run.sh/agent_run.sh before a set starts; can also be run by hand.",
+        "Called by stand_run.py/agent_run.py before a set starts; can also be run by hand.",
     ]
     sys.stdout.write("\n".join(lines) + "\n")
     sys.exit(0)

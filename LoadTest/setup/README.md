@@ -112,7 +112,7 @@ ulimit -n 500000        # WRONG - caps every run at 499983 connections
 
 `ulimit -n` sets the soft **and hard** limit. Once the hard limit is lowered, nothing
 unprivileged can raise it again — so a later `ulimit -n 2000000` in `~/.bashrc`, and
-`run_load_test.sh`'s own attempt, both fail with
+`run_load_test.py`'s own attempt, both fail with
 `cannot modify limit: Operation not permitted`. Everything else on the box was already
 provisioned for 2097152; this one line was the binding constraint.
 
@@ -144,7 +144,7 @@ Two things to know:
     --setenv=XMQ_CLIENT_SUBNET="$XMQ_CLIENT_SUBNET" --setenv=XMQ_CLIENT_FIRST=150 \
     --setenv=XMQ_CLIENT_COUNT=29 --setenv=XMQ_CLIENT_PREFIX=vm1- \
     --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
-    /bin/bash ./run_load_test.sh <scenario>.json -p 1884 --skip-ip-setup
+    python3 ./run_load_test.py <scenario>.json -p 1884 --skip-ip-setup
   ```
 
 ## 3. sysctl (`/etc/sysctl.d/`)
@@ -167,9 +167,9 @@ See `sysctl.d/mqtt.conf` for the annotated values. The ones that matter most:
   scenarios, but it is *not* what limits a connection-count test.
 
 `port_range.conf` widens the ephemeral range to `1024 65535`, matching what
-`run_load_test.sh --apply-sysctl` sets. Client-side port capacity is
+`run_load_test.py --apply-sysctl` sets. Client-side port capacity is
 `(number of bound source IPs) x 64512`; with the 30 interfaces
-`make_ip_addresses.sh` creates that is 1935360 tuples, ample for 1M.
+`make_ip_addresses.py` creates that is 1935360 tuples, ample for 1M.
 
 ## 4. Kernel boot parameters and kernel flavour
 
@@ -285,7 +285,7 @@ failure falls back automatically instead of needing hands at the console.
 ## 5. Client-side secondary IP addresses
 
 Not a file — but the client needs multiple source IPs, since a single IP allows only
-~64512 concurrent connections to one destination. `make_ip_addresses.sh` adds 29
+~64512 concurrent connections to one destination. `make_ip_addresses.py` adds 29
 secondary addresses (`${XMQ_CLIENT_SUBNET}.150`-`.178`), giving 30 source IPs with the primary.
 
 These are transient `ip addr add` entries and **do not survive** a reboot or a
@@ -293,11 +293,11 @@ NetworkManager reconfiguration. They were found silently missing between two run
 with:
 
 ```sh
-./make_ip_addresses.sh -s "$XMQ_CLIENT_SUBNET" -p 24 -f 150 -c 29
+./make_ip_addresses.py -s "$XMQ_CLIENT_SUBNET" -p 24 -f 150 -c 29
 ip -4 -o addr show | grep -c "${XMQ_CLIENT_SUBNET}\.1[5-7][0-9]"   # expect 29
 ```
 
-`run_load_test.sh` does this itself unless `--skip-ip-setup` is passed.
+`run_load_test.py` does this itself unless `--skip-ip-setup` is passed.
 
 ## 6. Broker thread counts (`server_limits`)
 

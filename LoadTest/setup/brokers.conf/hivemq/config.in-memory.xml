@@ -9,6 +9,17 @@
     <restrictions>
         <max-connections>2000000</max-connections>
     </restrictions>
+    <!-- The default 1000-message queue is an artificial cap for a load test: HiveMQ discards
+         whatever arrives once it is full, and the Fan-In scenario fills a shared-subscription
+         queue at 50000 messages a second. Raised to 500000, HiveMQ's documented per-shared-
+         subscription limit, so a stall of a few seconds is absorbed instead of turning into
+         "The shared subscription message queue is full" for every message that follows.
+         Mosquitto runs unlimited here; EMQX uses a 100000-message session queue. -->
+    <mqtt>
+        <queued-messages>
+            <max-queue-size>500000</max-queue-size>
+        </queued-messages>
+    </mqtt>
     <persistence>
         <mode>in-memory</mode>
     </persistence>

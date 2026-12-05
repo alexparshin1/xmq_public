@@ -6,7 +6,7 @@
 # started is the only order in which the setting is certainly the one that took effect - and the
 # file is read back afterwards to say so.
 #
-# Meant for --setup-cmd of run_scenario_set.sh:
+# Meant for --setup-cmd of run_scenario_set.py:
 #   --setup-cmd './set_persistence.sh --host 10.0.0.1 --for "$XMQ_SCENARIO"'
 
 set -u

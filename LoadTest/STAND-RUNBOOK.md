@@ -12,7 +12,7 @@ mirrored to the website: it names our hosts, our accounts and our paths.
 - **theater** - cluster tests only, not part of this set.
 
 The systemd `xmq_server` unit must not be running on thinker11: the bench broker owns port 1883.
-`stand_run.sh` stops it when it finds it active - through `systemctl`, because the unit's
+`stand_run.py` stops it when it finds it active - through `systemctl`, because the unit's
 `Restart=always` would bring a killed process back - and notes that in the record.
 
 ## The broker must be configured
@@ -81,7 +81,7 @@ exit 0
 ```
 
 The `setsid nohup ... </dev/null` in a subshell is what lets the ssh command return; a plain
-background job keeps the channel open and `stand_run.sh` hangs at the restart.
+background job keeps the channel open and `stand_run.py` hangs at the restart.
 
 **3. `xmq_extensions.d`.** The broker reads `xmq_extensions.conf` and `xmq_extensions.d` *beside
 its own configuration file*, not from `~/.local/etc/xmq`. The profile has its own configuration, so
@@ -94,14 +94,14 @@ installed fragments rather than copying them:
 ln -sfn ~/.local/etc/xmq/xmq_extensions.d ~/bench-1.1.2/xmq_extensions.d
 ```
 
-`stand_run.sh` refuses a profile that has none of this while anonymous connections are off.
+`stand_run.py` refuses a profile that has none of this while anonymous connections are off.
 
 ## The one command
 
 From `~/workspace/xmq_public/LoadTest` on thinker10:
 
 ```bash
-./stand_run.sh --version 1.1.2
+./stand_run.py --version 1.1.2
 ```
 
 `--version` is the XMQ version the run measures, and it is the one input that changes between
@@ -130,13 +130,13 @@ Filing replaces a version's directory, so compare against the previous version's
 Check the plan without starting anything:
 
 ```bash
-./stand_run.sh --version 1.1.2 --dry-run
+./stand_run.py --version 1.1.2 --dry-run
 ```
 
 Prove the wiring in about two minutes, before committing forty:
 
 ```bash
-./stand_run.sh --version 1.1.2 --set Scenario-Set-Smoke.txt
+./stand_run.py --version 1.1.2 --set Scenario-Set-Smoke.txt
 ```
 
 That set is one short scenario and exists only to show that restart, readiness wait, stats
@@ -160,17 +160,17 @@ Summary - interval p50, as xmq_scn reports them:
 ## Running a set from an agent session
 
 A forty-minute set cannot be held inside one tool call, and this host runs the model that would
-be holding it. `agent_run.sh` starts the same `stand_run.sh` detached and returns at once:
+be holding it. `agent_run.py` starts the same `stand_run.py` detached and returns at once:
 
 ```bash
-./agent_run.sh --version 1.1.2 --file
+./agent_run.py --version 1.1.2 --file
 ```
 
 It prints the log, a `.status` file that receives the exit code and duration when the set ends,
-and the record path it expects. Everything else is passed to `stand_run.sh` unchanged, so the
+and the record path it expects. Everything else is passed to `stand_run.py` unchanged, so the
 record is still written by the script that owns it; this only decides when it runs.
 
-The point is the turn ends there. `stand_run.sh` is not modified, and nothing stops an agent from
+The point is the turn ends there. `stand_run.py` is not modified, and nothing stops an agent from
 generating tokens during a set - that is what the run would then measure, so the log and the
 record should be read afterwards, not watched.
 
@@ -186,16 +186,18 @@ the network: it reaches the broker through a virtual adapter and NAT, so its fig
 that path and not to the broker, and a measurement is taken from a host running Linux rather than
 from a virtual one.
 
-A bench run needs a version, a set, a host and a handful of switches, and getting one of them wrong
-is only visible after forty minutes. `xmq_runner --edit` is a form over exactly those settings: it
-writes a run file, and nothing else.
+A bench run needs a broker, its version, a set, a host and a handful of switches. The run file keeps
+what belongs to the measurement - the set, the host, the interface range, the switches - and the
+broker and its version are asked in the setup dialog when the run starts. Getting one of them wrong
+is only visible after forty minutes, which is why they are asked every time and are never prefilled
+from the file. `xmq_runner --edit` is a form over the rest: it writes a run file, and nothing else.
 
 ```bash
 cmake .                                  # from the repository root
 cmake --build . --target xmq_runner
 cmake --install . --component runner
 xmq_runner --edit                        # create a run file
-xmq_runner --edit xmq-1.1.2.run.sh
+xmq_runner --edit xmq-1.1.2.run.py
 ```
 
 The default home install puts the binary in `~/.local/bin` and its scenario sets,
@@ -207,49 +209,76 @@ the administrator must make the state directory writable by the account running 
 Existing results and run files are not migrated automatically.
 
 Enter edits a value, Enter again keeps it, arrows move, F2 writes the file, Esc leaves without
-writing. A value that cannot work - a version that is empty, a set that is not there - is refused
-with the reason, and the form stays open.
+writing. A value that cannot work - a set that is not there, a host that is empty - is refused with
+the reason, and the form stays open.
 
-The file it writes is a shell script, not a private format: the invocation `stand_run.sh` would get
-from a person, one flag per line. It runs as it stands, and it can be edited by hand afterwards:
+The file it writes is a Python script, not a private format: the invocation `stand_run.py` would
+get from a person, one flag per line and each value its own list element, so nothing needs shell
+quoting. It names no broker and no version, so one file measures whatever it is pointed at; its
+name is the time it was written. It runs as it stands, with the broker passed as arguments - they
+reach `stand_run.py` after the file's own flags, so they win:
 
 ```bash
-../runs/2026-11-18-1729-xmq1.1.2.run.sh           # runs stand_run.sh with those flags
-../runs/2026-11-18-1729-xmq1.1.2.run.sh --dry-run # the same, for one that only prints
+../runs/2026-11-18-1729.run.py --broker FlashMQ --version 1.27.4
+../runs/2026-11-18-1729.run.py --broker FlashMQ --version 1.27.4 --dry-run
 ```
+
+Run files written before 1.2.1 keep the old `.run.sh` name and are shell scripts that exec
+`stand_run.sh`; the loader accepts both extensions and runs such a file as it is. `stand_run.sh`
+itself remains for this release as a one-line wrapper around `stand_run.py`, so a saved file or an
+external caller naming it still works.
 
 ### The screen a run passes through
 
 Starting from the run-file list, or from the run screen, opens a screen first:
 
 ```
-  interface                  enp87s0  (link up)
-  first address              10.1.1.150
-  addresses                  29
-  range      10.1.1.150 .. 10.1.1.178      present 0 of 29, created on start
-  restart broker             no
-  ssh thinker11: passwordless
-
- [Start]   <-/-> change  up/down field  F5 Start  F10 Cancel
+┌[■]───────────────────────── Run setup ─────────────────────────┐
+│                                                                │
+│ Broker                                                         │
+│  FlashMQ                                                       │
+│ Version                                                        │
+│  1.27.4                                                        │
+│ Interface                                                      │
+│  < enp87s0 >                                                   │
+│ First address                                                  │
+│  10.1.1.150                                                    │
+│ Addresses                                                      │
+│  29  (29 present)                                              │
+│ Restart broker                                                 │
+│  < no >                                                        │
+│                                                                │
+│                      Ok   ▄   Cancel ▄                         │
+└────────────────────────────────────────────────────────────────┘
 ```
 
-`F5` starts, `F10` cancels, the arrows change the field under the cursor. The interface list holds
-only ports that have a cable: a port without one binds the source addresses to nothing, and the
-record then says `0 bound source addresses` while looking like a slow broker.
+`Tab`/`↑`/`↓` move between fields, `←`/`→` change a choice, typing edits a text or
+number field, `Enter` on a field walks to the buttons, and `[Ok]` starts the run.
+`Esc` or `[Cancel]` closes the dialog without starting. The interface list holds only ports
+that have a cable: a port without one binds the source addresses to nothing, and the record then
+says `0 bound source addresses` while looking like a slow broker.
 
-Two of these settings belong to the stand rather than to the machine, which is why they are asked
+Everything the run cannot discover for itself is asked here, once, and the values win over the
+run file: a run file says what to measure, not whose numbers these are or against what. The broker
+name and version, the source addresses, and the restart policy all come from this dialog, and the
+record, the results directory and the process the sampler reads follow them.
+
+When ssh to the broker needs a password, a password field appears between `Restart broker` and the
+buttons; it is kept in this process only and never written to the run file.
+
+Two settings belong to the stand rather than to the machine, which is why they are asked
 for at every start instead of being remembered in the run file:
 
-- **the source addresses** are created as the first thing `F5` does, from the values on the screen,
+- **the source addresses** are created as the first thing `[Ok]` does, from the values on the screen,
   and only the ones this process created are removed when it exits. A machine that already carried
   some of them keeps those: the tool takes back what it added, not what it found;
 - **the restart policy** decides whether the broker is restarted before each scenario. A set run
   without restarts is a different instrument from one run with them, and the record says which it
   was.
 
-The screen refuses to start with no interface carrying a link, or with `restart broker` on and the
-broker host not answering ssh without a password. A missing address is not a refusal: creating it
-is part of starting.
+The screen refuses to start with no interface carrying a link, with an empty broker name or version,
+or with `restart broker` on and the broker host not answering ssh without a password. A missing
+address is not a refusal: creating it is part of starting.
 
 The interface names change when a cable moves to the other port of the same machine, and that is
 not a fault to be repaired by hand - the list is what has a link at that moment.
@@ -258,7 +287,7 @@ While it runs, a second window watches it - and, given the run file, also starts
 files the result, so a set can be run from one window and watched from another:
 
 ```bash
-./xmq_runner --view --run ../runs/2026-11-18-1729-xmq1.1.2.run.sh
+./xmq_runner --view --run ../runs/2026-11-18-1729-xmq1.1.2.run.py
 ```
 
 The screen takes `<run-dir>` and the broker from the file's own `--out` and `--server`, so nothing
@@ -299,7 +328,7 @@ host named in the run file: it needs `xmq_sub` in `PATH` and a broker that publi
 (1.1.2 or later). A broker line that reads `xmq_sub exited` means the subscriber died - the broker
 restarted under it, or the binary is missing - and the figures stop rather than going stale.
 
-The record carries the same figures on its own, without the runner. `run_scenario_set.sh` reads the
+The record carries the same figures on its own, without the runner. `run_scenario_set.py` reads the
 broker's `/proc` over ssh whenever it was given a host to log into: the managed profiles always do,
 and `--existing-broker` does when the broker's host answers ssh without a password, which is how a
 FlashMQ or Mosquitto already running on thinker11 is recorded. The process is derived from the
@@ -311,6 +340,22 @@ Without ssh, XMQ's own topics are the fallback: it subscribes to `$SYS` itself (
 `--existing-broker` record of XMQ still shows CPU and RSS with no login to its host. A broker with
 neither ssh nor those topics records no figures, and the note in the record says which of the three
 cases it was.
+
+Wherever the figures come from, the interval table carries them as its last two columns: the
+interval's peak RSS in Mb and its mean CPU in percent, and the `Total`, `Average` and `Median` rows
+summarise both. Below the table the same samples are printed once more as the scenario's `server CPU
+mean/peak` and `server RSS peak`.
+
+The bench scenarios enable `auto_reconnect` for publishers and subscribers, so a broker that drops a
+client under load no longer ends the run. What it does instead is recorded, in the summary and in the
+record:
+
+```
+Reconnects: publishers=N subscribers=M
+```
+
+A non-zero count is part of the result: the run finished, but the broker did not keep every client,
+and the rate and latencies should be read with that in mind rather than as an undisturbed run.
 
 ## What it refuses to do
 
@@ -328,7 +373,7 @@ cases it was.
   process.
 - **It does not file a failed set.** Non-zero exit leaves the logs in `results/raw/` and prints
   the tail of the record.
-- **It does not call `run_scenario_set.sh` directly.** Do not reimplement the invocation: the
+- **It does not call `run_scenario_set.py` directly.** Do not reimplement the invocation: the
   record's version, Host line and restart command all come from the flags above, and a hand-built
   call has produced records that named the wrong version.
 
@@ -342,7 +387,7 @@ cases it was.
 | `xmq_scn is already running` | another set is in progress | wait or `pgrep -af xmq_scn` |
 | `another broker is running ... would answer on 1883` | `--keep-other-brokers` in use, non-bench broker owns the port | drop the flag to have it stopped, or stop it yourself |
 | `did not carry a pub/sub round-trip` | broker came up but not serving | read `~/bench-*/xmq_server.log` on thinker11 |
-| `WARNING: N address(es) ... need 29` | source addresses not bound | `./make_ip_addresses.sh --iface enp86s0 --subnet 10.1.1 --first 150 --count 29` |
+| `WARNING: N address(es) ... need 29` | source addresses not bound | `./make_ip_addresses.py --iface enp86s0 --subnet 10.1.1 --first 150 --count 29` |
 | scenario prints no `p50` line | run aborted mid-way | look at `<scenario>.log` in the run directory |
 | `file_results.py refused the record` | XMQ record has a failed scenario; a campaign missing one is not filed | fix the failure and rerun the set; the record stays in `results/raw/` |
 

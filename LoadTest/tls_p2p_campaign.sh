@@ -123,7 +123,7 @@ for broker in $BROKERS; do
         echo "$scenario" > "$set_file"
         cp "$LT/$scenario" "$OUT/$scenario"
         say "$broker ${rate}K: started"
-        XMQ_SCN_EXTRA="--encrypted" ./run_scenario_set.sh \
+        XMQ_SCN_EXTRA="--encrypted" ./run_scenario_set.py \
             --restart-cmd "./restart_broker.sh --host $HOST --unit $unit --port $plain -u user -P secret" \
             --wait-for "$ADDR:$plain" --stats-host "$HOST" --stats-process "$proc" --nic "$NIC" \
             --out "$OUT/$broker-${rate}K" --record "$OUT/record-$broker-${rate}K.txt" --broker "$(display "$broker")" --version "$(version "$broker")" \

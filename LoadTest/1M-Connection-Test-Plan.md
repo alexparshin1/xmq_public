@@ -37,7 +37,7 @@ IPs) — see `AWS-Setup.md` for the full per-instance runbook.
 `c5n.4xlarge` for the larger per-ENI IP allowance.
 ```
 # Adds 29 secondary IPs (up to 30 total per ENI, 1 is the primary) to the interface
-./make_ip_addresses.sh -s "$XMQ_CLIENT_SUBNET" -p 24 -f 150 -c 29
+./make_ip_addresses.py -s "$XMQ_CLIENT_SUBNET" -p 24 -f 150 -c 29
 ```
 
 **vm2**: not provisioned yet. Until it exists, reuse vm1's `${XMQ_CLIENT_SUBNET}.150`–`.178` range as a
@@ -51,7 +51,7 @@ local port table gets too full (see incident 2026-07-23: a client run appeared h
 from a prior run occupying a large fraction of the then-14 IPs' port ranges, not yet confirmed
 by direct measurement). Adjust `-s`/`-f`/`-c`
 to your actual VPC CIDR; pass `-i <iface>` if autodetection picks the wrong interface. Tear
-down with the matching `remove_ip_addresses.sh` between test iterations.
+down with the matching `remove_ip_addresses.py` between test iterations.
 
 ## 4. OS tuning
 

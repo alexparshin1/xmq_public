@@ -3,6 +3,6 @@
 # it produces are not comparable with a full set and must not be filed or published; files this
 # scene lands in results/raw/ only.
 #
-#   ./stand_run.sh --version X.Y.Z --bench-dir bench-X.Y.Z --set Scenario-Set-Smoke.txt
+#   ./stand_run.py --version X.Y.Z --bench-dir bench-X.Y.Z --set Scenario-Set-Smoke.txt
 
 500K-Connections-5000-rate.json

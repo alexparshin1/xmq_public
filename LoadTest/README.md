@@ -2,10 +2,10 @@
 
 This directory contains scripts and scenario files for use with xmq_scn MQTT Load Testing utility on Linux.
 
-The main script is run_load_test.sh. If you run it without command line arguments, or with the wrong arguments, it will
+The main script is run_load_test.py. If you run it without command line arguments, or with the wrong arguments, it will
 print help explaining its command line options.
 
-The run_load_test.sh expects the MQTT server running on the localhost or on a remote server. It can simulate multiple
+The run_load_test.py expects the MQTT server running on the localhost or on a remote server. It can simulate multiple
 (up to 1M) clients working with such server.
 
 The scenario files can be customized to your requirements. The supplied scenario files are designed to use the approach
@@ -16,13 +16,13 @@ described by EMQ team in https://www.emqx.com/en/blog/open-mqtt-benchmarking-com
 Results under `results/` are assembled by hand from `xmq_scn` output plus a few meta
 lines. **Include a `Version:` line for every broker**: none of the broker install scripts
 here pin a version, so a published latency figure cannot be reproduced later without it,
-and a re-run months on may silently compare against a different build. `broker_versions.sh`
+and a re-run months on may silently compare against a different build. `broker_versions.py`
 prints the lines ready to paste:
 
 ```
-./broker_versions.sh                  # brokers on this host
-./broker_versions.sh -H <host>        # over ssh, e.g. the server host
-./broker_versions.sh -s EMQX          # one broker only
+./broker_versions.py                  # brokers on this host
+./broker_versions.py -H <host>        # over ssh, e.g. the server host
+./broker_versions.py -s EMQX          # one broker only
 ```
 
 ```
@@ -73,7 +73,7 @@ sudo modprobe nf_conntrack && sudo sysctl --system
 # or restart the service, before running a large test. Check ~/.profile too.
 ```
 
-`run_load_test.sh --apply-sysctl` applies a subset of this at runtime for convenience, but
+`run_load_test.py --apply-sysctl` applies a subset of this at runtime for convenience, but
 the drop-in files persist across reboots and are the recommended approach for a dedicated
 load-test box. See `1M-Connection-Test-Plan.md` section 4 for the role-specific values
 (client vs. server) these numbers are drawn from, and `results/` for measured
@@ -81,7 +81,7 @@ per-connection memory costs.
 
 ### Secondary bind IPs must not collide with other traffic
 
-`make_ip_addresses.sh` statically assigns a range of local IPs (default `--subnet`/`--first`/
+`make_ip_addresses.py` statically assigns a range of local IPs (default `--subnet`/`--first`/
 `--count`) for `xmq_scn` to bind clients across. What "don't collide" requires depends on
 where the client box lives:
 
@@ -101,7 +101,7 @@ where the client box lives:
   on AWS is picking a range that's already statically assigned to a *different* instance in
   the same VPC — avoid that by choosing from a range you know is unused in your subnet.
 
-`make_ip_addresses.sh` pings each candidate address before claiming it and skips (with a
+`make_ip_addresses.py` pings each candidate address before claiming it and skips (with a
 warning) anything that's already answering, which catches the shared-LAN case above (and a
 same-VPC collision on AWS) — but it's only a best-effort, point-in-time check: a mobile
 device that's asleep at setup time and wakes mid-test won't be caught, and it does nothing
@@ -112,11 +112,11 @@ load-test failure.
 
 ## Contents
 
-- `run_load_test.sh` — main entry point; runs `xmq_scn` against a scenario file.
-- `make_ip_addresses.sh` / `remove_ip_addresses.sh` — add/remove the secondary bind IPs
-  `run_load_test.sh` needs to spread client connections across source addresses.
+- `run_load_test.py` — main entry point; runs `xmq_scn` against a scenario file.
+- `make_ip_addresses.py` / `remove_ip_addresses.py` — add/remove the secondary bind IPs
+  `run_load_test.py` needs to spread client connections across source addresses.
 - `init_environment_aws.sh` — example environment variables (server host/port, client subnet)
-  for a given client VM; source it before running `run_load_test.sh` to avoid repeating flags.
+  for a given client VM; source it before running `run_load_test.py` to avoid repeating flags.
 - `setup/sysctl.d/`, `setup/limits.d/` — OS tuning drop-in files, see "Environment setup" above.
 - `1M-Connection-Test-Plan.md` — full runbook for the 1M-connection scenario: topology,
   instance sizing, and multi-VM setup.
