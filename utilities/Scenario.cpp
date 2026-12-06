@@ -441,7 +441,8 @@ void Scenario::executeScenario() const
 
     scenarioFile = resolveScenarioFile(scenarioFile, m_executableDirectory);
 
-    ScenarioRunner runner(scenarioFile);
+    // .string(): a path converts to std::string only where its value_type is char.
+    ScenarioRunner runner(scenarioFile.string());
     runner.enableTopicNamespace();
     runner.logEngine(logEngine());
 
