@@ -231,6 +231,8 @@ sudo service xmq_server status`}</pre>
                 as usual. In a Docker container, run it with{" "}
                 <code>docker exec -it &lt;container&gt; xmq_server --set-password admin</code>, then
                 restart the container; keep <code>/etc/xmq</code> on a volume and it stays set.
+                On start the entrypoint also checks the configuration and prints a reason and stops
+                if the mounted config is not usable, rather than bringing the broker up partway.
             </p>
 
             <p>

@@ -101,6 +101,28 @@ export default function PrometheusDocumentation() {
             <pre className="userManualCode">{`curl -i http://broker-1:9184/healthz   # 200 {"status":"ok"} while the process is alive
 curl -i http://broker-1:9184/readyz    # 200 ready, 503 not ready with a reason`}</pre>
 
+            <pre className="userManualCode">{`startupProbe:
+  httpGet: {path: /healthz, port: 9184}
+  periodSeconds: 2
+  timeoutSeconds: 2
+  failureThreshold: 60
+livenessProbe:
+  httpGet: {path: /healthz, port: 9184}
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
+readinessProbe:
+  httpGet: {path: /readyz, port: 9184}
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 2`}</pre>
+
+            <p>
+                A <code>startupProbe</code> holds liveness off until the broker has finished its cold
+                start, and a 10-second <code>preStop</code> pause lets Kubernetes withdraw the pod
+                from Service endpoints before readiness drops and the broker shuts down.
+            </p>
+
             <p>
                 <code>/healthz</code> says only that the process is alive. <code>/readyz</code> is
                 <code>503</code> while MQTT is stopped or starting, and on a cluster node that does

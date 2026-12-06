@@ -42,6 +42,44 @@ export default function TestingDocumentation() {
             </p>
 
             <p>
+                Every run started from <code>xmq_runner</code> passes through a screen first: the
+                client interface, the first source address and how many of them the run binds, and
+                whether the broker is restarted before each scenario. <code>F5</code> starts,
+                <code>F10</code> cancels, the arrows change the field under the cursor. The scenario
+                engine is the shared <code>xmq_scn_worker</code> library, so the screen receives each
+                interval as typed data instead of parsing a log the load client wrote. Each test of
+                the set keeps its own live table: the name and the interval number above it are that
+                test's own, and the arrows reach the tests that already finished while the run goes
+                on.
+            </p>
+
+            <pre className="userManualCode">{`  interface                  enp87s0  (link up)
+  first address              10.1.1.150
+  addresses                  29
+  range      10.1.1.150 .. 10.1.1.178      present 0 of 29, created on start
+  restart broker             no
+  ssh thinker11: passwordless`}</pre>
+
+            <p>
+                Only ports that carry a cable are offered, and the source addresses are created as
+                the first thing <code>F5</code> does, from the values on the screen. Only the
+                addresses the tool created are removed when it exits: a machine that already held
+                some of them keeps those. The screen refuses to start with no interface carrying a
+                link, or with a restart asked for and the broker host not answering ssh without a
+                password; a missing address is not a refusal, because creating it is part of
+                starting.
+            </p>
+
+            <p>
+                The runner drives bash scripts that restart a broker over ssh, so it is built for
+                Linux only. The broker itself builds on Windows; <code>xmq_runner</code> does not.
+                The load client is the same <code>xmq_scn</code> everywhere, but a client inside
+                WSL2 reaches the broker through a virtual adapter and NAT, and that path is what
+                makes its figures incomparable with those of a native Linux client: measurements
+                are taken from a host running Linux, not from a virtual one.
+            </p>
+
+            <p>
                 A scenario file names the client groups, their counts, the topics, and the pacing.
                 The shipped set covers connection ramps, fan-in, fan-out, and point-to-point, at
                 sizes from 10,000 to 1,000,000 connections. Writing a new one is a matter of copying
