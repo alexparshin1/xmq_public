@@ -135,7 +135,7 @@ function buildGroups(connected, sections) {
         items: {"/login": "Login"}
     };
     if (!connected) {
-        return [loginGroup, documentationGroup(), extensionDocsGroup()];
+        return [loginGroup, documentationGroup(), extensionDocsGroup(), commandLineUtilitiesGroup()];
     }
 
     const configurationItems = {
@@ -192,7 +192,8 @@ function buildGroups(connected, sections) {
             }
         },
         documentationGroup(),
-        extensionDocsGroup()
+        extensionDocsGroup(),
+        commandLineUtilitiesGroup()
     ];
 }
 
@@ -214,5 +215,20 @@ function extensionDocsGroup() {
     return {
         title: "Extension Docs",
         items: Object.fromEntries(documentationPagesIn("Extensions").map(page => [page.path, page.label]))
+    };
+}
+
+/**
+ * @brief The command-line clients shipped with the broker: xmq_con, xmq_pub and xmq_sub.
+ *
+ * Their own group rather than an entry in Documentation: they are read as a set of tools for
+ * testing a running broker, not as chapters of the manual. Like the Extension Docs they are
+ * reachable before signing in, because they talk to the broker over MQTT, not through the
+ * configuration interface.
+ */
+function commandLineUtilitiesGroup() {
+    return {
+        title: "Command Line Utilities",
+        items: Object.fromEntries(documentationPagesIn("Command Line Utilities").map(page => [page.path, page.label]))
     };
 }

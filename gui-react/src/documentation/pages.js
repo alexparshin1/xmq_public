@@ -76,7 +76,27 @@ export const documentationPages = [
     {id: "load-balancer", label: "Load Balancer", path: "/xmq_doc_load_balancer",
         title: "A Load Balancer in Front of a Cluster",
         description: "IPVS and HAProxy in front of an XMQ cluster, without session affinity.",
-        anchors: ["load-balancer"]}
+        anchors: ["load-balancer"]},
+    {id: "command-line-utilities", label: "Command Line Utilities", path: "/xmq_doc_command_line_utilities",
+        menu: "Command Line Utilities",
+        title: "Command Line Utilities",
+        description: "xmq_con, xmq_pub and xmq_sub: command-line MQTT clients for testing connections, publishing and subscribing.",
+        anchors: ["cli-con", "cli-pub", "cli-sub"]},
+    {id: "cli_con", label: "xmq_con", path: "/xmq_doc_cli_con",
+        menu: "Command Line Utilities",
+        title: "xmq_con",
+        description: "Command-line MQTT client for connection tests and verification.",
+        anchors: []},
+    {id: "cli_pub", label: "xmq_pub", path: "/xmq_doc_cli_pub",
+        menu: "Command Line Utilities",
+        title: "xmq_pub",
+        description: "Command-line MQTT client for publishing messages.",
+        anchors: []},
+    {id: "cli_sub", label: "xmq_sub", path: "/xmq_doc_cli_sub",
+        menu: "Command Line Utilities",
+        title: "xmq_sub",
+        description: "Command-line MQTT client for subscribing to topics and receiving messages.",
+        anchors: []}
 ];
 
 export function documentationPage(id) {

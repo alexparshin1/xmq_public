@@ -16,6 +16,10 @@ import PrometheusDocumentation from "./PrometheusDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
 import SizingDocumentation from "./SizingDocumentation";
+import CommandLineUtilitiesDocumentation from "./CommandLineUtilitiesDocumentation";
+import XmqConDocumentation from "./XmqConDocumentation";
+import XmqPubDocumentation from "./XmqPubDocumentation";
+import XmqSubDocumentation from "./XmqSubDocumentation";
 
 const screens = {
     index: DocumentationIndex,
@@ -34,7 +38,11 @@ const screens = {
     prometheus: PrometheusDocumentation,
     cluster: ClusterDocumentation,
     sizing: SizingDocumentation,
-    "load-balancer": LoadBalancerDocumentation
+    "load-balancer": LoadBalancerDocumentation,
+    "command-line-utilities": CommandLineUtilitiesDocumentation,
+    cli_con: XmqConDocumentation,
+    cli_pub: XmqPubDocumentation,
+    cli_sub: XmqSubDocumentation
 };
 
 export default function Documentation({page = "index"}) {
