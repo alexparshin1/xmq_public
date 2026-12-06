@@ -41,6 +41,12 @@ Requires SPTK 5.6.23.
   carries the last test's name over everyone's numbers. The arrows still reach the tests already
   finished while the run continues.
 
+- **A record written by `xmq_runner` carries each test's totals.** The table is followed by the
+  `Total` and `Average` rows, the `Percentiles` block down to p99.9 and the maximum, and the CPU,
+  RSS and interval-p50 summary that `run_scenario_set.py` used to add: a filed result and a
+  comparison read those lines, and without them a test measured in-process showed as a dash. The
+  header also states the date and the time the campaign started instead of the output directory.
+
 - **The comparison shows p95 next to the average, median and p99.** A scenario that only one of
   the two campaigns ran keeps its row, with dashes where there is no measurement to compare,
   instead of disappearing from the table; a missing measurement is a dash, never a zero.

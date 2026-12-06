@@ -49,7 +49,10 @@ def parse(record_text):
 
     header = []
     for line in lines:
-        if line.startswith("Summary -"):
+        # The header ends at the old summary block or, in a record the in-process runner wrote,
+        # directly at the first test. Without the second test the header swallowed the whole
+        # record and every filed file carried all of it.
+        if line.startswith("Summary -") or line.startswith("Scenario:"):
             break
         header.append(line)
     while header and not header[-1].strip():
@@ -60,9 +63,15 @@ def parse(record_text):
     for line in lines:
         match = re.match(r"^Scenario:\s+(\S+)", line)
         if match:
-            current = match.group(1)
+            # The in-process runner names the scenario file, "Fan-In-50K-500-50K-50K.json"; the
+            # filed result and both sides of a comparison are keyed by the test without the
+            # extension, as every record written before it was.
+            name = match.group(1)
+            if name.endswith(".json"):
+                name = name[:-5]
+            current = name
             # A test run twice in one record keeps its last table, which is the one that counted.
-            tests[current] = [line]
+            tests[current] = [f"Scenario: {name}"]
             continue
         if current is not None:
             tests[current].append(line)

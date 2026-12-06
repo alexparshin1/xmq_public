@@ -893,6 +893,9 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
     if (m_paceMaker)
     {
         roundTripLatency.stop();
+        // A Connections scenario has no publish phase; the connect windows are its result, so
+        // its record is written from these totals.
+        m_runSummary = roundTripLatency.totals();
         roundTripLatency.print(scenarioTitle);
         COUT("PaceMaker re-bases: " << m_paceMaker->reBases()
             << " (the offered rate dropped whenever the generator fell more than 50 ms behind)");
@@ -1985,6 +1988,9 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     }
 
     auto summaryPublishLatency = RoundTripLatency::combine(clientPublishLatencies);
+
+    // The same figures the table below reports, kept for whoever writes the record.
+    m_runSummary = summaryPublishLatency.totals();
 
     summaryPublishLatency.print(scenarioTitle + (publishFailure ? " [PARTIAL]" : ""));
 

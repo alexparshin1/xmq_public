@@ -125,6 +125,11 @@ std::string ScenarioRunner::type() const
     return m_engine->type();
 }
 
+std::optional<RoundTripLatency::Totals> ScenarioRunner::summary() const
+{
+    return m_engine ? m_engine->runSummary() : std::nullopt;
+}
+
 void ScenarioRunner::enableTopicNamespace()
 {
     m_engine->enableTopicNamespace();

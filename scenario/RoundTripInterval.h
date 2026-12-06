@@ -184,6 +184,24 @@ public:
     /// instead of waiting for the end-of-run table. Same buckets, same approximation.
     static std::chrono::microseconds intervalPercentile(const Histogram& histogram, double percent);
 
+    /// The figures print() puts under the table: the count the run delivered, its average and
+    /// rate, and the percentiles of every delivery rather than of the windows. A record written
+    /// without them is a record the comparison and the site cannot read.
+    struct Totals
+    {
+        size_t                    count {0};
+        std::chrono::microseconds average {0};
+        size_t                    rate {0};
+        std::chrono::microseconds p50 {0};
+        std::chrono::microseconds p90 {0};
+        std::chrono::microseconds p95 {0};
+        std::chrono::microseconds p99 {0};
+        std::chrono::microseconds p99_9 {0};
+        std::chrono::microseconds max {0};
+    };
+
+    [[nodiscard]] Totals totals() const;
+
     static RoundTripLatency combine(const std::vector<RoundTripLatency>& roundTripLatencies)
     {
         RoundTripLatency summaryRoundTripLatency({});
@@ -218,6 +236,9 @@ public:
     }
 
 private:
+    /// The summary rows of the table, computed with the lock already held.
+    Totals summarise() const;
+
     void addDirect(Clock::time_point now, std::chrono::microseconds latency);
     mutable std::mutex                                 m_mutex;
     sptk::SynchronizedQueue<std::chrono::microseconds> m_started;

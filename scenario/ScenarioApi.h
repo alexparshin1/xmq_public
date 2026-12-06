@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -174,6 +175,14 @@ public:
      * @brief The scenario's type, e.g. "publish".
      */
     std::string type() const;
+
+    /**
+     * @brief The run's final figures, available once the run has finished.
+     *
+     * The same count, average, rate and percentiles the engine prints under the table, as data:
+     * a record written from the interval callback alone has the windows but not the run.
+     */
+    std::optional<RoundTripLatency::Totals> summary() const;
 
     /**
      * @brief Turn the topic namespace on or off from the command line.

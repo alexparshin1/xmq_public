@@ -26,6 +26,7 @@
 
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <ranges>
 #include <utility>
 
@@ -60,6 +61,13 @@ public:
 
     std::string name() const;
     std::string type() const;
+
+    /// The run's final figures - count, average, rate and the percentiles of every delivery -
+    /// once its measured phase has closed; empty until then. A record is written from these.
+    [[nodiscard]] std::optional<RoundTripLatency::Totals> runSummary() const
+    {
+        return m_runSummary;
+    }
 
     /**
      * @brief Replace the loaded scenario, e.g. to swap in a different one before execution.
@@ -263,6 +271,8 @@ private:
     LatencyTraceTotal                m_latencyTraceTotal;
     std::shared_ptr<PublishPairing>  m_publishPairing;
     std::atomic_bool                 m_scenarioCompleted;
+    /// Filled as the measured phase closes, so a record can be written from data.
+    mutable std::optional<RoundTripLatency::Totals> m_runSummary;
     std::atomic_bool                 m_stopRequested {false};
     std::atomic_bool                 m_warmingUp {false};
     std::atomic<int64_t>             m_measurementEndNs {0};

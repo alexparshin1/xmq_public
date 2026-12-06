@@ -471,6 +471,47 @@ size_t RoundTripLatency::unmatchedReceived() const
     return m_unmatchedReceived;
 }
 
+RoundTripLatency::Totals RoundTripLatency::totals() const
+{
+    const std::scoped_lock lock(m_mutex);
+    return summarise();
+}
+
+RoundTripLatency::Totals RoundTripLatency::summarise() const
+{
+    Totals   result;
+    const auto end = reportEnd(m_intervals, m_lastIntervalPartial);
+    microseconds totalLatency {0};
+    for (auto it = m_intervals.begin(); it != end; ++it)
+    {
+        const auto& intervalData = it->second;
+        if (intervalData.m_count < 10)
+        {
+            continue;
+        }
+        result.count += intervalData.m_count;
+        totalLatency += intervalData.m_summaryLatency;
+    }
+    if (result.count == 0)
+    {
+        return result;
+    }
+    const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
+    result.rate = totalSeconds > 0 ? static_cast<size_t>(result.count / totalSeconds) : 0;
+    result.average = totalLatency / static_cast<int64_t>(result.count);
+    // p50, not the median of the interval averages: the figure a report is scored by is the
+    // 50th percentile of the deliveries themselves, and the median of the averages sits above
+    // it by however much each window's tail pulled its average up.
+    const auto histogram = reportHistogram(m_intervals, end);
+    result.p50 = percentileOf(histogram, 50);
+    result.p90 = percentileOf(histogram, 90);
+    result.p95 = percentileOf(histogram, 95);
+    result.p99 = percentileOf(histogram, 99);
+    result.p99_9 = percentileOf(histogram, 99.9);
+    result.max = percentileOf(histogram, 100);
+    return result;
+}
+
 void RoundTripLatency::print(const string& scenarioTitle) const
 {
     if (stdoutIsTerminal())
@@ -494,8 +535,6 @@ void RoundTripLatency::print(const string& scenarioTitle) const
     // rate - this is what shows the actual delivered throughput once backpressure (e.g.
     // max_inflight_messages) makes publishers self-throttle below the nominal target rate.
     const auto           intervalSeconds = duration<double>(m_groupIntervalDuration).count();
-    size_t               totalCount = 0;
-    microseconds         totalLatency {0};
     vector<microseconds> intervalAverageLatencies;
     const auto end = reportEnd(m_intervals, m_lastIntervalPartial);
     for (auto it = m_intervals.begin(); it != end; ++it)
@@ -505,8 +544,6 @@ void RoundTripLatency::print(const string& scenarioTitle) const
         {
             continue;
         }
-        totalCount += intervalData.m_count;
-        totalLatency += intervalData.m_summaryLatency;
         if (intervalData.m_count == 0)
         {
             COUT(format(columns, duration_cast<milliseconds>(interval), intervalData.m_count,
@@ -530,40 +567,36 @@ void RoundTripLatency::print(const string& scenarioTitle) const
     }
     COUT(separator);
 
-    if (totalCount)
+    // The summary rows come from the same totals() a record uses, so the table in the log and the
+    // figures in the filed result cannot disagree.
+    const auto totals = summarise();
+    if (totals.count)
     {
-        const auto totalSeconds = duration<double>(prev(end)->first + m_groupIntervalDuration).count();
-        const auto averageRate = totalSeconds > 0 ? static_cast<size_t>(totalCount / totalSeconds) : 0;
-        // p50, not the median of the interval averages: the figure a report is scored by is the
-        // 50th percentile of the deliveries themselves, and the median of the averages sits above
-        // it by however much each window's tail pulled its average up.
-        const auto histogram = reportHistogram(m_intervals, end);
         // Two summary rows, in this order: the count the set delivered, then the averages and the
         // percentiles of the same histogram the block below reports - so that a table copied into a
         // result carries both its volume and its latency, and the p50..p99 here and there cannot
         // disagree.
-        COUT(std::format(columns, "Total", totalCount, "", "", "", "", "", ""));
-        COUT(std::format(columns, "Average", "", totalLatency / totalCount, averageRate,
-                         percentileOf(histogram, 50), percentileOf(histogram, 90),
-                         percentileOf(histogram, 95), percentileOf(histogram, 99)));
+        COUT(std::format(columns, "Total", totals.count, "", "", "", "", "", ""));
+        COUT(std::format(columns, "Average", "", totals.average, totals.rate,
+                         totals.p50, totals.p90, totals.p95, totals.p99));
         // Kept for the set script, which takes the scoring figure from this line instead of
         // re-deriving it from the intervals: it is the p50 column of the row above.
-        COUT(std::format("{:<21} {:>10}", "p50", percentileOf(histogram, 50)));
+        COUT(std::format("{:<21} {:>10}", "p50", totals.p50));
         COUT("");
         COUT("Percentiles");
-        COUT(std::format("{:<6} {}", "p50", percentileOf(histogram, 50)));
-        COUT(std::format("{:<6} {}", "p90", percentileOf(histogram, 90)));
-        COUT(std::format("{:<6} {}", "p95", percentileOf(histogram, 95)));
-        COUT(std::format("{:<6} {}", "p99", percentileOf(histogram, 99)));
+        COUT(std::format("{:<6} {}", "p50", totals.p50));
+        COUT(std::format("{:<6} {}", "p90", totals.p90));
+        COUT(std::format("{:<6} {}", "p95", totals.p95));
+        COUT(std::format("{:<6} {}", "p99", totals.p99));
         // Below a thousand samples the 99.9th percentile is the maximum: one slow delivery is
         // enough to set it, and calling that a percentile says more about the sample count than
         // about the tail. Print it only when enough deliveries make it a percentile, and always
         // print the maximum so the worst delivery is not hidden.
-        if (totalCount >= 1000)
+        if (totals.count >= 1000)
         {
-            COUT(std::format("{:<6} {}", "p99.9", percentileOf(histogram, 99.9)));
+            COUT(std::format("{:<6} {}", "p99.9", totals.p99_9));
         }
-        COUT(std::format("{:<6} {}", "max", percentileOf(histogram, 100)));
+        COUT(std::format("{:<6} {}", "max", totals.max));
         if (m_unmatchedReceived > 0)
         {
             COUT("Unmatched deliveries: " << m_unmatchedReceived

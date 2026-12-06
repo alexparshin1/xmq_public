@@ -19,7 +19,9 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <sstream>
 #include <string>
@@ -141,39 +143,125 @@ string us(double value)
     return out.str();
 }
 
+/// A scenario's part of the record: its table, and the run's own figures once it has closed.
+struct ScenarioResult
+{
+    string                             name;
+    vector<Row>                        rows;
+    optional<xmq::RoundTripLatency::Totals> totals;
+};
+
+string timeStamp(const chrono::system_clock::time_point& at, const char* format)
+{
+    const auto time = chrono::system_clock::to_time_t(at);
+    tm         parts {};
+    localtime_r(&time, &parts);
+    char buffer[64] {};
+    strftime(buffer, sizeof(buffer), format, &parts);
+    return buffer;
+}
+
 void writeRecord(const filesystem::path& path, const RunSpec& spec,
-                 const vector<pair<string, vector<Row>>>& results, long elapsedSec)
+                 const vector<ScenarioResult>& results, long elapsedSec,
+                 const chrono::system_clock::time_point& startedAt)
 {
     ofstream out(path, ios::trunc);
     out << "Server:   " << spec.broker << '\n'
         << "Version:  " << spec.version << '\n'
         << "Host:     " << spec.server << '\n'
         << "Client:   xmq_runner, shared xmq_scn_worker, typed interval callback\n"
-        << "Started:  " << spec.out << '\n'
+        << "Date:     " << timeStamp(startedAt, "%Y-%m-%d") << '\n'
+        << "Started:  " << timeStamp(startedAt, "%Y-%m-%d %H:%M:%S %Z") << '\n'
         << "Total execution time: " << timeText(elapsedSec) << '\n'
         << "Campaign status: passed\n\n";
     if (spec.restartBroker)
     {
         out << "Broker restarted before each scenario.\n\n";
     }
-    for (const auto& [name, rows]: results)
+    for (const auto& result: results)
     {
-        out << "Scenario: " << name << '\n'
+        const auto& rows = result.rows;
+        // The file name, not the path the set entry may have carried: a filed result and both
+        // sides of a comparison are keyed by the test's name.
+        const auto label = filesystem::path(result.name).filename().string();
+        out << "Scenario: " << label << '\n'
             << "Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU\n"
             << "────────────────────────────────────────────────────────────────────────────────────────────────────────────\n";
         for (const auto& row: rows)
         {
             const auto& d = row.data;
-            out << setw(6) << duration_cast<milliseconds>(d.time_ms).count() << "ms"
-                << setw(12) << d.count
-                << setw(12) << us(d.avg_us.count())
-                << setw(14) << d.rate
-                << setw(11) << us(d.p50_us.count())
-                << setw(10) << us(d.p90_us.count())
-                << setw(10) << us(d.p95_us.count())
-                << setw(10) << us(d.p99_us.count())
-                << setw(9) << row.brokerRssMb << " Mb"
-                << setw(7) << static_cast<long>(row.brokerCpuPct + 0.5) << "%\n";
+            // The columns of the table above, which are xmq_scn's own: the count ends at 21, the
+            // average at 32, the rate at 45, p50..p99 at 56/67/78/89, "Mb" at 100 and the CPU at
+            // 108. A row that does not line up with them is a table nobody can read.
+            out << left << setw(10) << (to_string(duration_cast<milliseconds>(d.time_ms).count()) + "ms") << right
+                << ' ' << setw(10) << d.count
+                << ' ' << setw(10) << us(d.avg_us.count())
+                << ' ' << setw(12) << d.rate
+                << ' ' << setw(10) << us(d.p50_us.count())
+                << ' ' << setw(10) << us(d.p90_us.count())
+                << ' ' << setw(10) << us(d.p95_us.count())
+                << ' ' << setw(10) << us(d.p99_us.count())
+                << setw(8) << row.brokerRssMb << " Mb"
+                << setw(8) << (to_string(static_cast<long>(row.brokerCpuPct + 0.5)) + "%") << '\n';
+        }
+        out << "────────────────────────────────────────────────────────────────────────────────────────────────────────────\n";
+
+        if (result.totals && result.totals->count > 0 && !rows.empty())
+        {
+            const auto& totals = *result.totals;
+            long       peakRss = 0;
+            double     cpuSum = 0;
+            double     cpuPeak = 0;
+            long       minP50 = numeric_limits<long>::max();
+            long       maxP50 = 0;
+            for (const auto& row: rows)
+            {
+                peakRss = max(peakRss, row.brokerRssMb);
+                cpuSum += row.brokerCpuPct;
+                cpuPeak = max(cpuPeak, row.brokerCpuPct);
+                const auto p50 = static_cast<long>(row.data.p50_us.count());
+                minP50 = min(minP50, p50);
+                maxP50 = max(maxP50, p50);
+            }
+            const auto windows = static_cast<long>(rows.size());
+            const auto meanCpu = static_cast<long>(cpuSum / windows + 0.5);
+            const auto peakCpu = static_cast<long>(cpuPeak + 0.5);
+
+            // The shape every filed result and every comparison is read in: the count the run
+            // delivered, the averages and percentiles of the deliveries themselves, then where
+            // the run's own figures came from.
+            // The two summary rows keep the columns of the table above them.
+            const auto peakCpuText = to_string(peakCpu) + "%";
+            out << left << setw(10) << "Total" << right
+                << ' ' << setw(10) << totals.count
+                << ' ' << setw(10) << "" << ' ' << setw(12) << ""
+                << ' ' << setw(10) << "" << ' ' << setw(10) << "" << ' ' << setw(10) << "" << ' ' << setw(10) << ""
+                << setw(8) << peakRss << " Mb" << setw(8) << peakCpuText << '\n'
+                << left << setw(10) << "Average" << right
+                << ' ' << setw(10) << ""
+                << ' ' << setw(10) << us(totals.average.count())
+                << ' ' << setw(12) << totals.rate
+                << ' ' << setw(10) << us(totals.p50.count())
+                << ' ' << setw(10) << us(totals.p90.count())
+                << ' ' << setw(10) << us(totals.p95.count())
+                << ' ' << setw(10) << us(totals.p99.count())
+                << setw(8) << peakRss << " Mb" << setw(8) << peakCpuText << '\n' << '\n';
+
+            out << "Percentiles\n"
+                << left << setw(6) << "p50" << " " << totals.p50.count() << "us\n"
+                << left << setw(6) << "p90" << " " << totals.p90.count() << "us\n"
+                << left << setw(6) << "p95" << " " << totals.p95.count() << "us\n"
+                << left << setw(6) << "p99" << " " << totals.p99.count() << "us\n";
+            if (totals.count >= 1000)
+            {
+                out << left << setw(6) << "p99.9" << " " << totals.p99_9.count() << "us\n";
+            }
+            out << left << setw(6) << "max" << " " << totals.max.count() << "us\n" << right;
+
+            out << "  interval p50 " << totals.p50.count() << "us over " << windows
+                << " samples (as xmq_scn reports it), range " << minP50 << '-' << maxP50 << "us\n"
+                << "  server CPU   mean " << meanCpu << "%, peak " << peakCpu << "%\n"
+                << "  server RSS   " << peakRss << " Mb peak\n";
         }
         out << '\n';
     }
@@ -183,6 +271,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                const ScenarioBegin& beginScenario, const atomic<bool>& stop,
                mutex& stopMutex, function<void()>& stopRunner, ostream& out, string& failureOut)
 {
+    // When the campaign started, for the record's Date and Started lines.
+    const auto startedAt = chrono::system_clock::now();
     // The engine's progress lines go to the same log as this driver's messages. A managed run
     // must never write over the terminal screen that is drawing the same intervals from callbacks.
     struct OutputGuard
@@ -263,7 +353,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     }
 
     const auto started = steady_clock::now();
-    vector<pair<string, vector<Row>>> results;
+    vector<ScenarioResult> results;
     for (const auto& name: names)
     {
         if (stop)
@@ -299,7 +389,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             }
         }
         out << "xmq_runner: " << name << " running" << endl;
-        results.emplace_back(name, vector<Row> {});
+        results.push_back(ScenarioResult {name, {}, {}});
 
         xmq::scn::ScenarioRunner runner(scenarioFile.string());
         auto& scenario = runner.scenario();
@@ -370,7 +460,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 lock_guard<mutex> lock(queueMutex);
                 while (!rows.empty())
                 {
-                    results.back().second.push_back(rows.front());
+                    results.back().rows.push_back(rows.front());
                     rows.pop();
                 }
             }
@@ -386,6 +476,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // next scenario reuses the process-wide topic namespace and client ids, so a leftover
         // session is a session takeover, and the run that follows loses its clients to it.
         runner.disconnectClients();
+        // The run's own figures, taken before the engine goes out of scope with the scenario.
+        results.back().totals = runner.summary();
         lock_guard<mutex> lock(stopMutex);
         stopRunner = {};
         if (stop)
@@ -401,7 +493,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     }
 
     const auto elapsed = duration_cast<seconds>(steady_clock::now() - started).count();
-    writeRecord(record, spec, results, static_cast<long>(elapsed));
+    writeRecord(record, spec, results, static_cast<long>(elapsed), startedAt);
     out << "xmq_runner: record " << record << endl;
     if (spec.fileResults)
     {
