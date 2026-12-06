@@ -688,49 +688,62 @@ ScenarioPlan readScenarioPlan(const filesystem::path& setFile)
 /// A fresh run is one whose log was written after this screen opened (or after the operator pressed
 /// start). Its own intervals are what the table shows; whatever was in the directory before that is
 /// a previous run and must not appear as if it had just been measured.
-/// Intervals delivered by the shared worker, in the shape the table already draws.
+/// Intervals delivered by the shared worker, in the shape the table already draws. One Scenario per
+/// test of the set: each carries the intervals it measured, so a table never shows one test's
+/// numbers under another test's name.
 vector<Scenario> liveScenarios(const stand::ManagedRun::Snapshot& live)
 {
-    if (!live.running && live.names.empty() && live.intervals.empty())
+    vector<Scenario> result;
+    for (const auto& entry: live.scenarios)
     {
-        return {};
+        Scenario scenario;
+        scenario.name = entry.name.empty() ? "starting" : entry.name;
+        scenario.lastWrite = chrono::system_clock::now();
+        scenario.durationSec = entry.durationSec;
+        scenario.started = true;
+        scenario.runPhase = true;
+        scenario.finished = entry.finished;
+        for (const auto& item: entry.intervals)
+        {
+            Interval interval;
+            // A final partial window can carry a negative timestamp; the table is measured from
+            // the start of the run, not from before it.
+            interval.timeMs = max<long>(0, duration_cast<chrono::milliseconds>(item.data.time_ms).count());
+            interval.count = static_cast<long>(item.data.count);
+            interval.avgUs = item.data.avg_us.count();
+            interval.p50Us = item.data.p50_us.count();
+            interval.p90Us = item.data.p90_us.count();
+            interval.p95Us = item.data.p95_us.count();
+            interval.p99Us = item.data.p99_us.count();
+            interval.rate = static_cast<long>(item.data.rate);
+            interval.cpuPct = static_cast<int>(item.brokerCpuPct + 0.5);
+            interval.rssMb = item.brokerRssMb;
+            scenario.intervals.push_back(interval);
+        }
+        if (scenario.durationSec > 0)
+        {
+            // The engine divides the measured duration into ten windows. Deriving the width from the
+            // first two intervals made the first row show 0s until the second one arrived and then
+            // jump to 60s; the old file-based viewer always showed 60s/600s from the start.
+            scenario.windowMs = scenario.durationSec * 100;
+        }
+        else if (scenario.intervals.size() > 1)
+        {
+            scenario.windowMs = scenario.intervals.back().timeMs - scenario.intervals[scenario.intervals.size() - 2].timeMs;
+        }
+        result.push_back(std::move(scenario));
     }
-    Scenario scenario;
-    scenario.name = live.scenario.empty() ? (live.names.empty() ? "starting" : live.names.front()) : live.scenario;
-    scenario.lastWrite = chrono::system_clock::now();
-    scenario.durationSec = live.durationSec;
-    scenario.started = true;
-    scenario.runPhase = true;
-    scenario.finished = live.finished;
-    for (const auto& item: live.intervals)
+    if (result.empty() && live.running)
     {
-        Interval interval;
-        // A final partial window can carry a negative timestamp; the table is measured from
-        // the start of the run, not from before it.
-        interval.timeMs = max<long>(0, duration_cast<chrono::milliseconds>(item.data.time_ms).count());
-        interval.count = static_cast<long>(item.data.count);
-        interval.avgUs = item.data.avg_us.count();
-        interval.p50Us = item.data.p50_us.count();
-        interval.p90Us = item.data.p90_us.count();
-        interval.p95Us = item.data.p95_us.count();
-        interval.p99Us = item.data.p99_us.count();
-        interval.rate = static_cast<long>(item.data.rate);
-        interval.cpuPct = static_cast<int>(item.brokerCpuPct + 0.5);
-        interval.rssMb = item.brokerRssMb;
-        scenario.intervals.push_back(interval);
+        // A run that has not reached its first scenario yet still wants a title.
+        Scenario scenario;
+        scenario.name = "starting";
+        scenario.lastWrite = chrono::system_clock::now();
+        scenario.started = true;
+        scenario.runPhase = true;
+        result.push_back(std::move(scenario));
     }
-    if (scenario.durationSec > 0)
-    {
-        // The engine divides the measured duration into ten windows. Deriving the width from the
-        // first two intervals made the first row show 0s until the second one arrived and then
-        // jump to 60s; the old file-based viewer always showed 60s/600s from the start.
-        scenario.windowMs = scenario.durationSec * 100;
-    }
-    else if (scenario.intervals.size() > 1)
-    {
-        scenario.windowMs = scenario.intervals.back().timeMs - scenario.intervals[scenario.intervals.size() - 2].timeMs;
-    }
-    return {scenario};
+    return result;
 }
 
 Report buildReport(const filesystem::path& dir,
@@ -743,7 +756,7 @@ Report buildReport(const filesystem::path& dir,
 {
     Report report;
     report.host = sampleHostLoad();
-    const bool usingLive = live && (live->running || !live->names.empty() || !live->intervals.empty());
+    const bool usingLive = live && (live->running || !live->scenarios.empty());
     if (usingLive)
     {
         report.scenarios = liveScenarios(*live);
@@ -2391,7 +2404,8 @@ int main(int argc, char** argv)
         {
             control.poll();
             const auto live = control.liveSnapshot();
-            printf("live: intervals=%zu scenario=%s\n", live.intervals.size(), live.scenario.c_str());
+            const auto current = live.scenarios.empty() ? size_t {0} : live.scenarios.back().intervals.size();
+            printf("live: scenario=%s intervals=%zu tests=%zu\n", live.scenario.c_str(), current, live.scenarios.size());
             fflush(stdout);
             this_thread::sleep_for(chrono::milliseconds(1000));
         }

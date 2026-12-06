@@ -31,6 +31,17 @@ struct LiveInterval
     long              brokerRssMb {0};
 };
 
+/// One scenario of the run as the screen sees it. Each keeps its own intervals: a set of four
+/// tests is four tables, not one table that grows for forty minutes and loses the name of the
+/// test whose numbers are on screen.
+struct LiveScenario
+{
+    std::string               name;
+    long                      durationSec {0};
+    std::vector<LiveInterval> intervals;
+    bool                      finished {false};
+};
+
 /// A run driven by this process, with intervals delivered as they close.
 class ManagedRun final
 {
@@ -47,10 +58,8 @@ public:
         bool                    finished {false};
         int                     exitCode {0};
         long                    elapsedSec {0};
-        long                    durationSec {0};
         std::string             scenario;
-        std::vector<std::string> names;
-        std::vector<LiveInterval> intervals;
+        std::vector<LiveScenario> scenarios;
         std::string             record;
         std::string             error;
     };
@@ -69,10 +78,8 @@ private:
     std::atomic<bool>      m_finished {false};
     int                    m_exitCode {0};
     std::chrono::steady_clock::time_point m_startedAt;
-    long                   m_durationSec {0};
     std::string            m_scenario;
-    std::vector<std::string> m_names;
-    std::vector<LiveInterval> m_intervals;
+    std::vector<LiveScenario> m_scenarios;
     std::string            m_record;
     std::string            m_error;
     std::mutex             m_runnerMutex;

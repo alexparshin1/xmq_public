@@ -36,6 +36,11 @@ Requires SPTK 5.6.23.
   format. `xmq_scn` remains the same CLI over the same worker, and Python helpers still prepare
   the host and file the finished record.
 
+- **The live table shows one test of the set at a time.** Every scenario keeps its own intervals,
+  so a run of four tests is four tables rather than one table that grows for forty minutes and
+  carries the last test's name over everyone's numbers. The arrows still reach the tests already
+  finished while the run continues.
+
 - **The comparison shows p95 next to the average, median and p99.** A scenario that only one of
   the two campaigns ran keeps its row, with dashes where there is no measurement to compare,
   instead of disappearing from the table; a missing measurement is a dash, never a zero.

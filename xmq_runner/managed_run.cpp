@@ -45,6 +45,8 @@ struct Row
 };
 
 using Sink = function<void(const string&, const LiveInterval&)>;
+/// A scenario of the set is starting: the screen begins a table of its own here.
+using ScenarioBegin = function<void(const string&, long durationSec)>;
 
 bool waitForPort(const string& host, uint16_t port, seconds timeout)
 {
@@ -178,7 +180,7 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
 }
 
 int executeRun(const RunSpec& spec, const string& outOverride, const string& logFile, const Sink& sink,
-               const function<void(long)>& setDuration, const atomic<bool>& stop,
+               const ScenarioBegin& beginScenario, const atomic<bool>& stop,
                mutex& stopMutex, function<void()>& stopRunner, ostream& out, string& failureOut)
 {
     // The engine's progress lines go to the same log as this driver's messages. A managed run
@@ -306,7 +308,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         scenario.m_server.m_username = sptk::String(spec.brokerUser);
         scenario.m_server.m_password = sptk::String(spec.brokerPassword);
         const auto durationSec = scenario.m_parameters.m_duration_sec.asInteger();
-        setDuration(durationSec);
+        beginScenario(name, durationSec);
         // The CLI path sets these in Scenario::executeScenario(); without them the engine runs
         // with an empty topic namespace and no client-side logger, which changes reconnect and
         // delivery behaviour on a 100k-session P2P run.
@@ -438,8 +440,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
     m_finished = false;
     m_exitCode = 0;
     m_error.clear();
-    m_intervals.clear();
-    m_names.clear();
+    m_scenarios.clear();
     m_scenario.clear();
     m_record = (filesystem::path(outDir.empty() ? runOutputDirectory(spec) : outDir) / "record.txt").string();
     m_startedAt = steady_clock::now();
@@ -449,12 +450,25 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
         const auto sink = [this](const string& name, const LiveInterval& interval)
         {
             lock_guard<mutex> lock(m_mutex);
-            m_scenario = name;
-            m_intervals.push_back(interval);
-            if (find(m_names.begin(), m_names.end(), name) == m_names.end())
+            // Normally beginScenario() opened the table; this guards a caller that only ever
+            // reports intervals.
+            if (m_scenarios.empty() || m_scenarios.back().name != name)
             {
-                m_names.push_back(name);
+                m_scenarios.push_back(LiveScenario {name});
             }
+            m_scenarios.back().intervals.push_back(interval);
+        };
+        const auto begin = [this](const string& name, long durationSec)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            // One table per test: the scenario before this one is complete, and its intervals stay
+            // with it, so the screen's arrows can still reach them.
+            if (!m_scenarios.empty())
+            {
+                m_scenarios.back().finished = true;
+            }
+            m_scenarios.push_back(LiveScenario {name, durationSec});
+            m_scenario = name;
         };
         ofstream log;
         string   failure;
@@ -463,13 +477,12 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
             log.open(logFile, ios::trunc);
         }
         ostream& out = log.is_open() ? static_cast<ostream&>(log) : cout;
-        const auto setDuration = [this](long seconds)
-        {
-            lock_guard<mutex> lock(m_mutex);
-            m_durationSec = seconds;
-        };
-        const auto code = executeRun(spec, outDir, logFile, sink, setDuration, m_stop, m_runnerMutex, m_stopRunner, out, failure);
+        const auto code = executeRun(spec, outDir, logFile, sink, begin, m_stop, m_runnerMutex, m_stopRunner, out, failure);
         lock_guard<mutex> lock(m_mutex);
+        if (!m_scenarios.empty())
+        {
+            m_scenarios.back().finished = true;
+        }
         m_exitCode = code;
         m_error = failure;
         m_finished = true;
@@ -488,7 +501,12 @@ void ManagedRun::stop()
 size_t ManagedRun::intervalCount() const
 {
     lock_guard<mutex> lock(m_mutex);
-    return m_intervals.size();
+    size_t count = 0;
+    for (const auto& scenario: m_scenarios)
+    {
+        count += scenario.intervals.size();
+    }
+    return count;
 }
 
 ManagedRun::Snapshot ManagedRun::snapshot() const
@@ -499,10 +517,8 @@ ManagedRun::Snapshot ManagedRun::snapshot() const
     result.finished = m_finished;
     result.exitCode = m_exitCode;
     result.elapsedSec = static_cast<long>(duration_cast<seconds>(steady_clock::now() - m_startedAt).count());
-    result.durationSec = m_durationSec;
     result.scenario = m_scenario;
-    result.names = m_names;
-    result.intervals = m_intervals;
+    result.scenarios = m_scenarios;
     result.record = m_record;
     result.error = m_error;
     return result;
@@ -514,7 +530,8 @@ int runHeadless(const RunSpec& spec)
     mutex stopMutex;
     function<void()> stopRunner;
     string failure;
-    return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](long) {}, stop, stopMutex, stopRunner, cout, failure);
+    return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](const string&, long) {},
+                      stop, stopMutex, stopRunner, cout, failure);
 }
 
 } // namespace stand
