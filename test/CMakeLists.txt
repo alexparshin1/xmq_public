@@ -54,7 +54,7 @@ ENDIF ()
 
 ADD_EXECUTABLE(xmq_unit_tests ${XMQ_TEST_FILES} ${XMQ_EXTENSION_TEST_FILES} ServerTests/Publish_LargeMessages.cpp)
 
-TARGET_LINK_LIBRARIES(xmq_unit_tests xmq_utils xmq_scn_worker ${GTest_LIBRARY} ${GTest_MAIN_LIBRARY})
+TARGET_LINK_LIBRARIES(xmq_unit_tests xmq_base xmq_storage xmq_common xmq_service xmq_server_core xmq_client xmq_utils xmq_scenario ${GTest_LIBRARY} ${GTest_MAIN_LIBRARY})
 
 IF (TARGET PkgConfig::RDKAFKA)
     TARGET_COMPILE_DEFINITIONS(xmq_unit_tests PRIVATE XMQ_TEST_KAFKA_SINK XMQ_TEST_KAFKA_BROKERS="theater:9092")
