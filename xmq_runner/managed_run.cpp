@@ -1,0 +1,520 @@
+/*
+ * Run execution in the xmq_runner process: the scenario engine is the shared xmq_scn_worker
+ * library and intervals arrive through its typed callback. Python helpers prepare the host and
+ * file the finished record; they are never the data channel between engine and screen.
+ */
+
+#include "managed_run.h"
+
+#include "ScenarioApi.h"
+#include "ScenarioOutput.h"
+
+#include <sptk5/StreamLogEngine.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <mutex>
+#include <queue>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace stand {
+namespace {
+
+using namespace std;
+using namespace std::chrono;
+
+struct Row
+{
+    xmq::IntervalData data;
+    double            brokerCpuPct {0};
+    long              brokerRssMb {0};
+};
+
+using Sink = function<void(const string&, const LiveInterval&)>;
+
+bool waitForPort(const string& host, uint16_t port, seconds timeout)
+{
+    addrinfo hints {};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* resolved = nullptr;
+    if (getaddrinfo(host.c_str(), nullptr, &hints, &resolved) != 0 || resolved == nullptr)
+    {
+        return false;
+    }
+    const auto deadline = steady_clock::now() + timeout;
+    bool connected = false;
+    while (steady_clock::now() < deadline && !connected)
+    {
+        for (auto* entry = resolved; entry != nullptr; entry = entry->ai_next)
+        {
+            const int socketFd = socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
+            if (socketFd < 0)
+            {
+                continue;
+            }
+            reinterpret_cast<sockaddr_in*>(entry->ai_addr)->sin_port = htons(port);
+            if (connect(socketFd, entry->ai_addr, entry->ai_addrlen) == 0)
+            {
+                connected = true;
+            }
+            close(socketFd);
+            if (connected)
+            {
+                break;
+            }
+        }
+        if (!connected)
+        {
+            this_thread::sleep_for(milliseconds(500));
+        }
+    }
+    freeaddrinfo(resolved);
+    return connected;
+}
+
+string shellQuote(const string& text)
+{
+    string quoted = "'";
+    for (const char c: text)
+    {
+        quoted += c == '\'' ? "'\\''" : string(1, c);
+    }
+    return quoted + "'";
+}
+
+int call(const string& command, ostream& out, const string& logFile = {})
+{
+    out << "  " << command << endl;
+    // A child inherits this process's stdout, which is the terminal the TUI is drawing on. When a
+    // log file is given, send the child's output there too - printing the command to `out` is not
+    // enough to keep Python's preflight and IP setup off the screen.
+    const auto redirected = logFile.empty() ? command : command + " >> " + shellQuote(logFile) + " 2>&1";
+    return system(redirected.c_str());
+}
+
+vector<string> scenarioNames(const filesystem::path& setFile)
+{
+    vector<string> names;
+    ifstream input(setFile);
+    string line;
+    while (getline(input, line))
+    {
+        const auto first = line.find_first_not_of(" \t\r\n");
+        if (first == string::npos || line[first] == '#')
+        {
+            continue;
+        }
+        const auto last = line.find_last_not_of(" \t\r\n");
+        names.push_back(line.substr(first, last - first + 1));
+    }
+    return names;
+}
+
+string timeText(long seconds)
+{
+    ostringstream out;
+    out << (seconds / 60) << ':' << setw(2) << setfill('0') << (seconds % 60);
+    return out.str();
+}
+
+string us(double value)
+{
+    ostringstream out;
+    out << static_cast<long>(value) << "us";
+    return out.str();
+}
+
+void writeRecord(const filesystem::path& path, const RunSpec& spec,
+                 const vector<pair<string, vector<Row>>>& results, long elapsedSec)
+{
+    ofstream out(path, ios::trunc);
+    out << "Server:   " << spec.broker << '\n'
+        << "Version:  " << spec.version << '\n'
+        << "Host:     " << spec.server << '\n'
+        << "Client:   xmq_runner, shared xmq_scn_worker, typed interval callback\n"
+        << "Started:  " << spec.out << '\n'
+        << "Total execution time: " << timeText(elapsedSec) << '\n'
+        << "Campaign status: passed\n\n";
+    if (spec.restartBroker)
+    {
+        out << "Broker restarted before each scenario.\n\n";
+    }
+    for (const auto& [name, rows]: results)
+    {
+        out << "Scenario: " << name << '\n'
+            << "Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU\n"
+            << "────────────────────────────────────────────────────────────────────────────────────────────────────────────\n";
+        for (const auto& row: rows)
+        {
+            const auto& d = row.data;
+            out << setw(6) << duration_cast<milliseconds>(d.time_ms).count() << "ms"
+                << setw(12) << d.count
+                << setw(12) << us(d.avg_us.count())
+                << setw(14) << d.rate
+                << setw(11) << us(d.p50_us.count())
+                << setw(10) << us(d.p90_us.count())
+                << setw(10) << us(d.p95_us.count())
+                << setw(10) << us(d.p99_us.count())
+                << setw(9) << row.brokerRssMb << " Mb"
+                << setw(7) << static_cast<long>(row.brokerCpuPct + 0.5) << "%\n";
+        }
+        out << '\n';
+    }
+}
+
+int executeRun(const RunSpec& spec, const string& outOverride, const string& logFile, const Sink& sink,
+               const function<void(long)>& setDuration, const atomic<bool>& stop,
+               mutex& stopMutex, function<void()>& stopRunner, ostream& out, string& failureOut)
+{
+    // The engine's progress lines go to the same log as this driver's messages. A managed run
+    // must never write over the terminal screen that is drawing the same intervals from callbacks.
+    struct OutputGuard
+    {
+        reference_wrapper<ostream> previous;
+        explicit OutputGuard(ostream& target) : previous(xmq::scn::scenarioOutput) { xmq::scn::scenarioOutput = target; }
+        ~OutputGuard() { xmq::scn::scenarioOutput = previous; }
+    } outputGuard(out);
+
+    const auto loadTest = loadTestDirectory();
+    const auto setFile = loadTest / spec.setFile;
+    if (!filesystem::exists(setFile))
+    {
+        cerr << "xmq_runner: no scenario set at " << setFile << endl;
+        return 2;
+    }
+    const auto outDir = filesystem::path(outOverride.empty() ? runOutputDirectory(spec) : outOverride);
+    filesystem::create_directories(outDir);
+    const auto record = outDir / "record.txt";
+    const auto names = scenarioNames(setFile);
+    out << "xmq_runner: " << names.size() << " scenario(s), output " << outDir << endl;
+
+    if (!spec.skipPreflight)
+    {
+        if (call("python3 " + shellQuote((loadTest / "preflight.py").string()), out, logFile) != 0)
+        {
+            cerr << "xmq_runner: preflight reported a problem" << endl;
+        }
+    }
+    const auto ipCommand = "python3 " + shellQuote((loadTest / "make_ip_addresses.py").string()) +
+                           " --iface " + shellQuote(spec.nic) + " --subnet " + shellQuote(spec.subnet) +
+                           " --prefix-len 24 --first " + shellQuote(spec.firstOctet) +
+                           " --count " + shellQuote(spec.count);
+    if (call(ipCommand, out, logFile) != 0)
+    {
+        cerr << "xmq_runner: source address setup failed" << endl;
+        return 1;
+    }
+
+    // The record still carries the broker's CPU and RSS. A small sampler updates the figures
+    // outside the engine thread; the callback only copies the latest value.
+    struct BrokerStats { double cpu {0}; long rss {0}; };
+    mutex statsMutex;
+    BrokerStats stats;
+    atomic<bool> sampling {true};
+    const auto process = spec.broker == "FlashMQ" ? string("flashmq") : string("xmq_server");
+    const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(spec.server) +
+                              " 'ps -o pcpu=,rss= -C " + process + " | head -1'";
+    thread sampler([&]
+    {
+        while (sampling)
+        {
+            if (FILE* pipe = popen(statsCommand.c_str(), "r"); pipe != nullptr)
+            {
+                double cpu = 0; long rss = 0;
+                if (fscanf(pipe, "%lf %ld", &cpu, &rss) == 2)
+                {
+                    lock_guard<mutex> lock(statsMutex);
+                    stats = {cpu, rss / 1024};
+                }
+                pclose(pipe);
+            }
+            this_thread::sleep_for(seconds(2));
+        }
+    });
+    struct SamplerGuard
+    {
+        atomic<bool>& flag;
+        thread&       worker;
+        ~SamplerGuard() { flag = false; if (worker.joinable()) { worker.join(); } }
+    } samplerGuard {sampling, sampler};
+
+    sptk::Strings addresses;
+    const auto first = stoi(spec.firstOctet);
+    for (int index = 0; index < stoi(spec.count); ++index)
+    {
+        addresses.emplace_back(spec.subnet + "." + to_string(first + index));
+    }
+
+    const auto started = steady_clock::now();
+    vector<pair<string, vector<Row>>> results;
+    for (const auto& name: names)
+    {
+        if (stop)
+        {
+            break;
+        }
+        // A set entry is normally a bare file name. Only an absolute path is complete; treating
+        // any *.json name as absolute would look for it in the TUI's working directory.
+        auto         scenarioFile = filesystem::path(name);
+        if (!scenarioFile.is_absolute())
+        {
+            scenarioFile = loadTest / scenarioFile;
+        }
+        if (scenarioFile.extension() != ".json")
+        {
+            scenarioFile += ".json";
+        }
+        if (!filesystem::exists(scenarioFile))
+        {
+            failureOut = "no scenario file " + scenarioFile.string();
+            cerr << "xmq_runner: " << failureOut << endl;
+            return 1;
+        }
+        if (spec.restartBroker)
+        {
+            const auto benchDir = spec.benchDir.empty() ? "bench-" + spec.version : spec.benchDir;
+            const auto restart = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " '~/" + benchDir + "/restart.sh'";
+            if (call(restart, out, logFile) != 0 || !waitForPort(spec.server, 1883, seconds(60)))
+            {
+                failureOut = "broker did not come back on " + spec.server;
+                cerr << "xmq_runner: " << failureOut << endl;
+                return 1;
+            }
+        }
+        out << "xmq_runner: " << name << " running" << endl;
+        results.emplace_back(name, vector<Row> {});
+
+        xmq::scn::ScenarioRunner runner(scenarioFile.string());
+        auto& scenario = runner.scenario();
+        scenario.m_server.m_hostname = sptk::String(spec.server);
+        scenario.m_server.m_port = 1883;
+        scenario.m_server.m_username = sptk::String(spec.brokerUser);
+        scenario.m_server.m_password = sptk::String(spec.brokerPassword);
+        const auto durationSec = scenario.m_parameters.m_duration_sec.asInteger();
+        setDuration(durationSec);
+        // The CLI path sets these in Scenario::executeScenario(); without them the engine runs
+        // with an empty topic namespace and no client-side logger, which changes reconnect and
+        // delivery behaviour on a 100k-session P2P run.
+        runner.enableTopicNamespace();
+        auto clientLog = make_shared<sptk::StreamLogEngine>(out);
+        clientLog->minPriority(sptk::LogPriority::Info);
+        runner.logEngine(clientLog);
+        runner.bindAddresses(addresses);
+        runner.warmup(seconds(30));
+        runner.runOutput(true);
+        runner.resultInterval(milliseconds(max<int64_t>(1000, durationSec * 100)));
+
+        {
+            lock_guard<mutex> lock(stopMutex);
+            stopRunner = [&runner] { runner.requestStop(); };
+        }
+        mutex queueMutex;
+        queue<Row> rows;
+        runner.intervalCallback([&](const xmq::IntervalData& data)
+        {
+            // Connect-phase windows are setup, not a result; only publish-phase intervals belong
+            // in the table and in the record (Connections scenarios mark their connect windows).
+            if (!data.measured)
+            {
+                return;
+            }
+            double cpu = 0; long rss = 0;
+            {
+                lock_guard<mutex> lock(statsMutex);
+                cpu = stats.cpu;
+                rss = stats.rss;
+            }
+            lock_guard<mutex> lock(queueMutex);
+            rows.push(Row {data, cpu, rss});
+            sink(name, LiveInterval {data, cpu, rss});
+        });
+
+        atomic<bool> done {false};
+        atomic<bool> failed {false};
+        string       failure;
+        thread worker([&]
+        {
+            try
+            {
+                runner.run();
+            }
+            catch (const exception& e)
+            {
+                failure = e.what();
+                failed = true;
+                failureOut = failure;
+                out << "xmq_runner: scenario failed: " << e.what() << endl;
+            }
+            done = true;
+        });
+        while (!done && !stop)
+        {
+            {
+                lock_guard<mutex> lock(queueMutex);
+                while (!rows.empty())
+                {
+                    results.back().second.push_back(rows.front());
+                    rows.pop();
+                }
+            }
+            this_thread::sleep_for(milliseconds(200));
+        }
+        if (stop)
+        {
+            runner.requestStop();
+        }
+        worker.join();
+        // The engine's clients are disconnected here, on the thread that owns the run, once its
+        // loop has returned. A stopped or failed run must not leave sessions on the broker: the
+        // next scenario reuses the process-wide topic namespace and client ids, so a leftover
+        // session is a session takeover, and the run that follows loses its clients to it.
+        runner.disconnectClients();
+        lock_guard<mutex> lock(stopMutex);
+        stopRunner = {};
+        if (stop)
+        {
+            return 0;
+        }
+        if (failed)
+        {
+            // The exception is the failure. Do not write a passing record over a partial run: the
+            // diagnostic is in run.log and file_results.py would refuse a failed XMQ record anyway.
+            return 1;
+        }
+    }
+
+    const auto elapsed = duration_cast<seconds>(steady_clock::now() - started).count();
+    writeRecord(record, spec, results, static_cast<long>(elapsed));
+    out << "xmq_runner: record " << record << endl;
+    if (spec.fileResults)
+    {
+        const auto resultsDir = filesystem::path(loadTest) / "results";
+        const auto command = "python3 " + shellQuote((loadTest / "file_results.py").string()) +
+                             " --env " + shellQuote(spec.env) + " --results-dir " + shellQuote(resultsDir.string()) +
+                             " " + shellQuote(record.string());
+        if (call(command, out, logFile) != 0)
+        {
+            cerr << "xmq_runner: filing the record failed" << endl;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+} // namespace
+
+ManagedRun::~ManagedRun()
+{
+    stop();
+    if (m_thread.joinable())
+    {
+        m_thread.join();
+    }
+}
+
+void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std::string& logFile)
+{
+    lock_guard<mutex> lock(m_mutex);
+    if (m_running)
+    {
+        return;
+    }
+    m_stop = false;
+    m_finished = false;
+    m_exitCode = 0;
+    m_error.clear();
+    m_intervals.clear();
+    m_names.clear();
+    m_scenario.clear();
+    m_record = (filesystem::path(outDir.empty() ? runOutputDirectory(spec) : outDir) / "record.txt").string();
+    m_startedAt = steady_clock::now();
+    m_running = true;
+    m_thread = thread([this, spec, outDir, logFile]
+    {
+        const auto sink = [this](const string& name, const LiveInterval& interval)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            m_scenario = name;
+            m_intervals.push_back(interval);
+            if (find(m_names.begin(), m_names.end(), name) == m_names.end())
+            {
+                m_names.push_back(name);
+            }
+        };
+        ofstream log;
+        string   failure;
+        if (!logFile.empty())
+        {
+            log.open(logFile, ios::trunc);
+        }
+        ostream& out = log.is_open() ? static_cast<ostream&>(log) : cout;
+        const auto setDuration = [this](long seconds)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            m_durationSec = seconds;
+        };
+        const auto code = executeRun(spec, outDir, logFile, sink, setDuration, m_stop, m_runnerMutex, m_stopRunner, out, failure);
+        lock_guard<mutex> lock(m_mutex);
+        m_exitCode = code;
+        m_error = failure;
+        m_finished = true;
+        m_running = false;
+    });
+}
+
+void ManagedRun::stop()
+{
+    // Only signal. Calling into the engine from the UI thread races with the worker thread's own
+    // stop()/disconnectClients(): two clears of the client vector give a double free. The worker
+    // sees this flag at its next tick and stops the scenario itself.
+    m_stop = true;
+}
+
+size_t ManagedRun::intervalCount() const
+{
+    lock_guard<mutex> lock(m_mutex);
+    return m_intervals.size();
+}
+
+ManagedRun::Snapshot ManagedRun::snapshot() const
+{
+    lock_guard<mutex> lock(m_mutex);
+    Snapshot result;
+    result.running = m_running;
+    result.finished = m_finished;
+    result.exitCode = m_exitCode;
+    result.elapsedSec = static_cast<long>(duration_cast<seconds>(steady_clock::now() - m_startedAt).count());
+    result.durationSec = m_durationSec;
+    result.scenario = m_scenario;
+    result.names = m_names;
+    result.intervals = m_intervals;
+    result.record = m_record;
+    result.error = m_error;
+    return result;
+}
+
+int runHeadless(const RunSpec& spec)
+{
+    atomic<bool> stop {false};
+    mutex stopMutex;
+    function<void()> stopRunner;
+    string failure;
+    return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](long) {}, stop, stopMutex, stopRunner, cout, failure);
+}
+
+} // namespace stand

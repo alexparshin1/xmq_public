@@ -25,8 +25,11 @@
 #include "service/CTestScenario.h"
 
 #include <atomic>
+#include <functional>
 #include <ranges>
 #include <utility>
+
+#include "IntervalData.h"
 
 namespace xmq {
 
@@ -57,6 +60,15 @@ public:
 
     std::string name() const;
     std::string type() const;
+
+    /**
+     * @brief Replace the loaded scenario, e.g. to swap in a different one before execution.
+     * @param scenario The scenario to use in its place.
+     */
+    void setScenario(CTestScenario scenario)
+    {
+        m_scenario = std::move(scenario);
+    }
 
     /**
      * @brief Access the loaded scenario, e.g. to override its parameters before execution.
@@ -193,6 +205,26 @@ public:
         m_logEngine = std::move(logEngine);
     }
 
+    /**
+     * @brief Set the callback invoked once per closed measurement interval.
+     * @param callback Called with the typed interval data, at both the connect and publish reports,
+     * next to the corresponding `INTERVAL` line. Empty by default disables the call.
+     */
+    void intervalCallback(std::function<void(const IntervalData&)> callback)
+    {
+        m_intervalCallback = std::move(callback);
+    }
+
+    /// Ask the running loops to finish. Safe to call from another thread: it only sets a flag;
+    /// the clients are disconnected by the thread that owns the run.
+    void requestStop()
+    {
+        // A separate latch: the phases reset m_scenarioCompleted when they start, which would
+        // silently undo a stop requested during connect or warm-up.
+        m_stopRequested = true;
+        m_scenarioCompleted = true;
+    }
+
     void                      connectClients(std::vector<RoundTripLatency>& clientPublishLatencies, const std::string& scenarioTitle);
     void                      disconnectClients();
     static const Topic*       substituteTopic(const sptk::String& topicTemplate, size_t clientIndex, std::string_view clientId);
@@ -231,6 +263,7 @@ private:
     LatencyTraceTotal                m_latencyTraceTotal;
     std::shared_ptr<PublishPairing>  m_publishPairing;
     std::atomic_bool                 m_scenarioCompleted;
+    std::atomic_bool                 m_stopRequested {false};
     std::atomic_bool                 m_warmingUp {false};
     std::atomic<int64_t>             m_measurementEndNs {0};
     std::atomic_size_t               m_receivedMessageCount {0};
@@ -247,6 +280,7 @@ private:
     bool                             m_subscriberSslKeysSet {false}; ///< The subscribers use m_subscriberSslKeys.
     std::shared_ptr<MessageProperties> m_connectProperties; ///< Properties for the CONNECT, from the command line.
     std::shared_ptr<MessageProperties> m_publishProperties; ///< Properties for every PUBLISH, from the command line.
+    std::function<void(const IntervalData&)> m_intervalCallback; ///< Invoked once per closed interval, next to the INTERVAL line.
 
     void                             verifyScenario() const;
 

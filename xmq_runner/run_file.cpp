@@ -604,12 +604,17 @@ bool fromScript(const fs::path& file, RunSpec& spec)
         return false;
     }
 
+    // The extension is not authoritative: a run file saved years ago as .run.sh was rewritten as
+    // a Python exec list, and splitting that list as shell turns "--set", into "--set," - the
+    // scenario set then silently falls back to the default. Sniff the content instead.
+    const string text((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
+    const bool python = file.filename().string().ends_with(".run.py") ||
+                        text.find("os.execv(") != string::npos;
     vector<string> arguments;
-    if (file.filename().string().ends_with(".run.py"))
+    if (python)
     {
         // The Python run file spells every element of the exec list as its own double-quoted
         // literal, in order; the header comments avoid the character so nothing else matches.
-        const string text((istreambuf_iterator<char>(input)), istreambuf_iterator<char>());
         for (size_t at = 0; at < text.size(); ++at)
         {
             if (text[at] != '"')
@@ -640,8 +645,9 @@ bool fromScript(const fs::path& file, RunSpec& spec)
     }
     else
     {
+        istringstream lines(text);
         string line;
-        while (getline(input, line))
+        while (getline(lines, line))
         {
             const auto first = line.find_first_not_of(" \t");
             if (first == string::npos || line[first] == '#')
@@ -746,11 +752,9 @@ vector<string> validate(const RunSpec& spec)
 {
     vector<string> problems;
 
-    if (spec.version.empty())
-    {
-        problems.push_back("--version is required: it goes into the record and names the profile to restart");
-    }
-    else if (spec.version.find_first_of(" \t/'\"") != string::npos)
+    // The run-parameters form asks for the version at start; a run file deliberately omits it,
+    // so --edit must not require it. Only reject a value that would be unusable once supplied.
+    if (!spec.version.empty() && spec.version.find_first_of(" \t/'\"") != string::npos)
     {
         problems.push_back("--version cannot contain spaces or quotes");
     }

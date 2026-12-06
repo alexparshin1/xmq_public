@@ -12,6 +12,7 @@
 */
 
 #include "RoundTripInterval.h"
+#include "ScenarioOutput.h"
 
 #include <algorithm>
 #include <bit>

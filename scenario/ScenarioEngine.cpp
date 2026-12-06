@@ -12,6 +12,7 @@
 */
 
 #include "ScenarioEngine.h"
+#include "ScenarioOutput.h"
 #include "base/MessageProperties.h"
 #include "common/HostName.h"
 #include <random>
@@ -664,9 +665,9 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
 
     if (m_showProgress)
     {
-        progress.thread = thread([&connectedCount, clientCount, &progressBar, &progress]
+        progress.thread = thread([this, &connectedCount, clientCount, &progressBar, &progress]
         {
-            while (!progress.stop && connectedCount.load() < clientCount)
+            while (!progress.stop && !m_stopRequested.load() && connectedCount.load() < clientCount)
             {
                 progressBar.update(connectedCount.load(), clientCount);
                 this_thread::sleep_for(50ms);
@@ -700,7 +701,7 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
         feed->intervalWidth = duration_cast<microseconds>(statsInterval);
         feed->cpuMicros = processCpuMicros();
 
-        roundTripLatency.intervalObserver([feed](const microseconds intervalStart, const size_t count,
+        roundTripLatency.intervalObserver([feed, this](const microseconds intervalStart, const size_t count,
                                                  const microseconds summaryLatency,
                                                  const RoundTripLatency::Histogram& histogram)
         {
@@ -753,6 +754,25 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
                         wallMicros > 0 ? static_cast<int>(cpuMicros * 100 / wallMicros) : 0,
                         residentKb / 1024)
                  << endl);
+            {
+                IntervalData data;
+                data.time_ms = duration_cast<milliseconds>(intervalStart);
+                data.count = count;
+                data.avg_us = average;
+                data.p50_us = RoundTripLatency::intervalPercentile(histogram, 50);
+                data.p90_us = RoundTripLatency::intervalPercentile(histogram, 90);
+                data.p95_us = RoundTripLatency::intervalPercentile(histogram, 95);
+                data.p99_us = RoundTripLatency::intervalPercentile(histogram, 99);
+                data.rate = rate;
+                data.cpu_pct = wallMicros > 0 ? static_cast<int>(cpuMicros * 100 / wallMicros) : 0;
+                data.rss_mb = residentKb / 1024;
+                // A Connections scenario has no publish phase; its connect windows are the result.
+                data.measured = type() == "Connections";
+                if (m_intervalCallback)
+                {
+                    m_intervalCallback(data);
+                }
+            }
         });
     }
 
@@ -763,7 +783,7 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
             clientCount, &clients, &clientCounted, testEndTime, &roundTripLatency, &sslKeys, connectProgress]
         {
             size_t clientIndex = 0;
-            while (!clientIndices.empty() && clientIndices.pop_front(clientIndex, 100ms))
+            while (!m_stopRequested.load() && !clientIndices.empty() && clientIndices.pop_front(clientIndex, 100ms))
             {
                 if (m_paceMaker)
                 {
@@ -1155,6 +1175,7 @@ void ScenarioEngine::checkSystemLimits(const size_t clientCount) const
 
 void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLatencies, const string& scenarioTitle)
 {
+    m_stopRequested = false;
     verifyScenario();
     const auto sessionCount = static_cast<size_t>(m_scenario.m_publishers.m_client_count.asInteger()) +
                               static_cast<size_t>(m_scenario.m_subscribers.m_client_count.asInteger());
@@ -1635,6 +1656,24 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
                         cpuPercent,
                         residentKb / 1024)
                  << endl);
+            {
+                IntervalData data;
+                data.time_ms = duration_cast<milliseconds>(nextWindow);
+                data.count = window.m_count;
+                data.avg_us = average;
+                data.p50_us = RoundTripLatency::intervalPercentile(window.m_histogram, 50);
+                data.p90_us = RoundTripLatency::intervalPercentile(window.m_histogram, 90);
+                data.p95_us = RoundTripLatency::intervalPercentile(window.m_histogram, 95);
+                data.p99_us = RoundTripLatency::intervalPercentile(window.m_histogram, 99);
+                data.rate = rate;
+                data.cpu_pct = cpuPercent;
+                data.rss_mb = residentKb / 1024;
+                data.measured = true;
+                if (m_intervalCallback)
+                {
+                    m_intervalCallback(data);
+                }
+            }
         }
     };
 
@@ -1756,7 +1795,8 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
 
             if (!m_warmingUp.load())
             {
-                if ((publishMessageCount && sendMessageCount == static_cast<size_t>(publishMessageCount)) || m_scenarioCompleted.load())
+                if ((publishMessageCount && sendMessageCount == static_cast<size_t>(publishMessageCount)) ||
+                    m_scenarioCompleted.load() || m_stopRequested.load())
                 {
                     break;
                 }

@@ -7,9 +7,11 @@
  */
 #pragma once
 
+#include "managed_run.h"
 #include "run_file.h"
 
 #include <chrono>
+#include <memory>
 #include <string>
 
 namespace stand {
@@ -71,6 +73,17 @@ public:
         return m_state;
     }
 
+    /// Live intervals from an in-process run, empty when this screen watches a child process.
+    [[nodiscard]] ManagedRun::Snapshot liveSnapshot() const
+    {
+        return m_managed ? m_managed->snapshot() : ManagedRun::Snapshot {};
+    }
+
+    [[nodiscard]] size_t liveIntervalCount() const
+    {
+        return m_managed ? m_managed->intervalCount() : 0;
+    }
+
     /// The run this screen controls, for the title line.
     [[nodiscard]] const RunSpec& spec() const
     {
@@ -85,6 +98,7 @@ private:
 
     RunSpec   m_spec;
     RunState  m_state;
+    std::shared_ptr<ManagedRun> m_managed;
     std::chrono::steady_clock::time_point m_startedAt;
     std::chrono::steady_clock::time_point m_stopDeadline;
     std::string m_processStart;

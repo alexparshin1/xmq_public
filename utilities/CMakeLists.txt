@@ -33,5 +33,9 @@ ADD_EXECUTABLE(xmq_scn_cluster
 TARGET_LINK_LIBRARIES(xmq_pub xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_sub xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_con xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
-TARGET_LINK_LIBRARIES(xmq_scn xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client xmq_service xmq_scenario)
-TARGET_LINK_LIBRARIES(xmq_scn_cluster xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client xmq_service xmq_scenario)
+# The shared worker already carries the engine, client, service and common code. Linking those
+# archives into the executable as well would give every static (Session::keepAliveTimer, for one)
+# two copies and a double free at exit, so xmq_scn links only its own CLI utility code and the
+# worker.
+TARGET_LINK_LIBRARIES(xmq_scn xmq_utils xmq_scn_worker)
+TARGET_LINK_LIBRARIES(xmq_scn_cluster xmq_utils xmq_scn_worker)

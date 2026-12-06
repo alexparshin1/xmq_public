@@ -25,6 +25,12 @@ Requires SPTK 5.6.23.
 
 ### Changed
 
+- **`xmq_runner` runs scenarios through the shared `xmq_scn_worker` library.** The load engine is
+  no longer a child process whose `INTERVAL` lines are read back from a log: the runner receives
+  a typed interval callback, so a run's live table cannot be broken by a change to the text
+  format. `xmq_scn` remains the same CLI over the same worker, and Python helpers still prepare
+  the host and file the finished record.
+
 - **The comparison shows p95 next to the average, median and p99.** A scenario that only one of
   the two campaigns ran keeps its row, with dashes where there is no measurement to compare,
   instead of disappearing from the table; a missing measurement is a dash, never a zero.

@@ -51,6 +51,7 @@
 
 #include "dialog.h"
 #include "frame.h"
+#include "managed_run.h"
 #include "run_control.h"
 #include "theme.h"
 #include "run_file.h"
@@ -687,16 +688,70 @@ ScenarioPlan readScenarioPlan(const filesystem::path& setFile)
 /// A fresh run is one whose log was written after this screen opened (or after the operator pressed
 /// start). Its own intervals are what the table shows; whatever was in the directory before that is
 /// a previous run and must not appear as if it had just been measured.
+/// Intervals delivered by the shared worker, in the shape the table already draws.
+vector<Scenario> liveScenarios(const stand::ManagedRun::Snapshot& live)
+{
+    if (!live.running && live.names.empty() && live.intervals.empty())
+    {
+        return {};
+    }
+    Scenario scenario;
+    scenario.name = live.scenario.empty() ? (live.names.empty() ? "starting" : live.names.front()) : live.scenario;
+    scenario.lastWrite = chrono::system_clock::now();
+    scenario.durationSec = live.durationSec;
+    scenario.started = true;
+    scenario.runPhase = true;
+    scenario.finished = live.finished;
+    for (const auto& item: live.intervals)
+    {
+        Interval interval;
+        // A final partial window can carry a negative timestamp; the table is measured from
+        // the start of the run, not from before it.
+        interval.timeMs = max<long>(0, duration_cast<chrono::milliseconds>(item.data.time_ms).count());
+        interval.count = static_cast<long>(item.data.count);
+        interval.avgUs = item.data.avg_us.count();
+        interval.p50Us = item.data.p50_us.count();
+        interval.p90Us = item.data.p90_us.count();
+        interval.p95Us = item.data.p95_us.count();
+        interval.p99Us = item.data.p99_us.count();
+        interval.rate = static_cast<long>(item.data.rate);
+        interval.cpuPct = static_cast<int>(item.brokerCpuPct + 0.5);
+        interval.rssMb = item.brokerRssMb;
+        scenario.intervals.push_back(interval);
+    }
+    if (scenario.durationSec > 0)
+    {
+        // The engine divides the measured duration into ten windows. Deriving the width from the
+        // first two intervals made the first row show 0s until the second one arrived and then
+        // jump to 60s; the old file-based viewer always showed 60s/600s from the start.
+        scenario.windowMs = scenario.durationSec * 100;
+    }
+    else if (scenario.intervals.size() > 1)
+    {
+        scenario.windowMs = scenario.intervals.back().timeMs - scenario.intervals[scenario.intervals.size() - 2].timeMs;
+    }
+    return {scenario};
+}
+
 Report buildReport(const filesystem::path& dir,
                    const filesystem::path& blockDir,
                    const chrono::system_clock::time_point since = chrono::system_clock::time_point {},
                    const bool managedScreen = false,
                    const bool ownRunRunning = false,
-                   const filesystem::path& scenarioSet = {})
+                   const filesystem::path& scenarioSet = {},
+                   const stand::ManagedRun::Snapshot* live = nullptr)
 {
     Report report;
     report.host = sampleHostLoad();
-    report.scenarios = scanRunDir(dir, blockDir);
+    const bool usingLive = live && (live->running || !live->names.empty() || !live->intervals.empty());
+    if (usingLive)
+    {
+        report.scenarios = liveScenarios(*live);
+    }
+    else
+    {
+        report.scenarios = scanRunDir(dir, blockDir);
+    }
     if (managedScreen && !ownRunRunning)
     {
         // A run file is not executed just by opening its viewer. If logs are changing while this
@@ -717,9 +772,14 @@ Report buildReport(const filesystem::path& dir,
     {
         erase_if(report.scenarios, [since](const Scenario& scenario) { return scenario.lastWrite < since; });
     }
-    for (auto& scenario: report.scenarios)
+    if (!usingLive)
     {
-        parseScenario(scenario);
+        // parseScenario() clears intervals and re-reads a scenario log. A live scenario has no log
+        // yet - its intervals came from the worker callback - so parsing it would empty the table.
+        for (auto& scenario: report.scenarios)
+        {
+            parseScenario(scenario);
+        }
     }
     // The figures the record will carry, live: the set script's sampler writes one line per two
     // seconds as "cpu rss_kb epoch", from /proc over ssh or from XMQ's $SYS. Newest scenario wins.
@@ -940,7 +1000,7 @@ void printOperator(const stand::RunControl* control, const Pending& pending)
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            printf("run:   running %s, pid %ld\n", humanDuration(state.elapsedSec).c_str(), state.pid);
+            printf("run:   running %s\n", humanDuration(state.elapsedSec).c_str());
             break;
         case stand::RunPhase::Exited:
             printf("run:   exited with status %d\n", state.exitCode);
@@ -1601,7 +1661,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            lines.push_back({"run:   running " + humanDuration(state.elapsedSec) + ", pid " + to_string(state.pid), theme::desktop});
+            lines.push_back({"run:   running " + humanDuration(state.elapsedSec), theme::desktop});
             break;
         case stand::RunPhase::Exited:
             lines.push_back({"run:   exited with status " + to_string(state.exitCode),
@@ -2142,6 +2202,8 @@ int main(int argc, char** argv)
     bool              view = false;
     bool              once = false;
     bool              runNow = false;
+    bool              headless = false;
+    bool              managedCli = false;
     bool              compare = false;
     string            compareFirst, compareSecond;
     bool              results = false;
@@ -2177,6 +2239,26 @@ int main(int argc, char** argv)
             }
             runFile = argv[++i];
         }
+        else if (arg == "--run-managed")
+        {
+            managedCli = true;
+            if (i + 1 >= argc || argv[i + 1][0] == '-')
+            {
+                fprintf(stderr, "xmq_runner: --run-managed requires a run file\n");
+                return 2;
+            }
+            runFile = argv[++i];
+        }
+        else if (arg == "--run-headless")
+        {
+            headless = true;
+            if (i + 1 >= argc || argv[i + 1][0] == '-')
+            {
+                fprintf(stderr, "xmq_runner: --run-headless requires a run file\n");
+                return 2;
+            }
+            runFile = argv[++i];
+        }
         else if (arg == "--compare")
         {
             compare = true;
@@ -2202,6 +2284,8 @@ int main(int argc, char** argv)
                    "  xmq_runner                                         choose a run file\n"
                    "  xmq_runner --edit [run-file]                        fill in a run and write it\n"
                    "  xmq_runner --run <run-file> [--once]               watch, start, stop and file\n"
+                   "  xmq_runner --run-headless <run-file>               run in-process via xmq_scn_worker\n"
+                   "  xmq_runner --run-managed <run-file>                same, printing live interval counts\n"
                    "  xmq_runner --run-now <run-file> [--once]           ask for the broker, start, watch\n"
                    "  xmq_runner --compare [ENV:]<broker>/<version> [ENV:]<broker>/<version>\n"
                    "                                                     compare two filed result sets\n"
@@ -2291,6 +2375,39 @@ int main(int argc, char** argv)
     if (results)
     {
         return showResults(once);
+    }
+
+    if (managedCli)
+    {
+        stand::RunSpec spec;
+        if (!stand::fromScript(runFile, spec))
+        {
+            fprintf(stderr, "xmq_runner: cannot read %s\n", runFile.c_str());
+            return 2;
+        }
+        stand::RunControl control(spec);
+        control.start();
+        while (control.state().phase == stand::RunPhase::Running)
+        {
+            control.poll();
+            const auto live = control.liveSnapshot();
+            printf("live: intervals=%zu scenario=%s\n", live.intervals.size(), live.scenario.c_str());
+            fflush(stdout);
+            this_thread::sleep_for(chrono::milliseconds(1000));
+        }
+        printf("done: exit=%d record=%s\n", control.state().exitCode, control.state().record.c_str());
+        return control.state().exitCode;
+    }
+
+    if (headless)
+    {
+        stand::RunSpec spec;
+        if (!stand::fromScript(runFile, spec))
+        {
+            fprintf(stderr, "xmq_runner: cannot read %s\n", runFile.c_str());
+            return 2;
+        }
+        return stand::runHeadless(spec);
     }
 
     if (dir.empty() && runFile.empty())
@@ -2443,9 +2560,11 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
         const auto logDir = control && !control->state().monitorDir.empty()
                                 ? filesystem::path(control->state().monitorDir)
                                 : dir;
+        const auto live = control ? control->liveSnapshot() : stand::ManagedRun::Snapshot {};
         auto report = buildReport(logDir, logDir, {}, control.has_value(),
                                   control && control->state().phase == stand::RunPhase::Running,
-                                  runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {});
+                                  runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {},
+                                  control ? &live : nullptr);
         report.broker = watch.load();
         printOnce(report);
         if (control)
@@ -2496,10 +2615,12 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
         const auto logDir = control && !control->state().monitorDir.empty()
                                 ? filesystem::path(control->state().monitorDir)
                                 : dir;
+        const auto live = control ? control->liveSnapshot() : stand::ManagedRun::Snapshot {};
         auto report = buildReport(logDir, logDir,
                                   control ? managedRunSince : chrono::system_clock::time_point {},
                                   control.has_value(), managedRunStarted,
-                                  runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {});
+                                  runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {},
+                                  control ? &live : nullptr);
         report.broker = watch.load();
 
         if (interactive)

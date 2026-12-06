@@ -1,4 +1,6 @@
-ADD_EXECUTABLE(xmq_runner stand_runner.cpp run_file.cpp run_form.cpp run_setup.cpp run_control.cpp dialog.cpp tui.cpp)
+ADD_EXECUTABLE(xmq_runner stand_runner.cpp run_file.cpp run_form.cpp run_setup.cpp run_control.cpp managed_run.cpp dialog.cpp tui.cpp)
+TARGET_INCLUDE_DIRECTORIES(xmq_runner PRIVATE ${PROJECT_SOURCE_DIR}/scenario)
+TARGET_LINK_LIBRARIES(xmq_runner xmq_scn_worker)
 TARGET_COMPILE_FEATURES(xmq_runner PRIVATE cxx_std_20)
 TARGET_COMPILE_DEFINITIONS(xmq_runner PRIVATE
     XMQ_RUNNER_VERSION="${VERSION}"

@@ -298,75 +298,40 @@ void RunControl::start()
     m_state.log = (fs::path(m_state.monitorDir) / "run.log").string();
     m_state.record = (fs::path(m_state.monitorDir) / "record.txt").string();
 
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, m_state.log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
-
-    posix_spawnattr_t attributes;
-    posix_spawnattr_init(&attributes);
-    // Its own session: a stop then reaches the shell, stand_run.py, run_scenario_set.py and xmq_scn
-    // together, and the run outlives this screen, which is what lets a set be watched by one
-    // terminal and started from another.
-    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
-
-    // The run file's own flags come first; these extras come last so stand_run.py sees them last
-    // and they win without the file ever being changed. The interface and the restart policy are
-    // here rather than in the file because the screen asks for them at every start: the interface
-    // a cable is in changes when somebody moves a machine, and a file that says "existing broker"
-    // is not the instrument a set with restarts was taken with.
-    vector<string> values {m_spec.file.string(), "--out", m_state.monitorDir,
-                           m_spec.restartBroker ? "--managed-profile" : "--existing-broker",
-                           "--nic", m_spec.nic,
-                           "--first", m_spec.firstOctet,
-                           "--count", m_spec.count,
-                           "--results-dir", resultsDirectory().string()};
+    // The run file's broker and version can be overridden for this one start, just as the old
+    // trailing flags on stand_run.py were. The managed run then owns the scenario engine; this
+    // screen is the only host process, so closing it ends the run.
     if (!m_overrideBroker.empty())
     {
-        values.push_back("--broker");
-        values.push_back(m_overrideBroker);
+        m_spec.broker = m_overrideBroker;
     }
     if (!m_overrideVersion.empty())
     {
-        values.push_back("--version");
-        values.push_back(m_overrideVersion);
+        m_spec.version = m_overrideVersion;
     }
-    vector<char*> arguments;
-    for (auto& value: values)
-    {
-        arguments.push_back(value.data());
-    }
-    arguments.push_back(nullptr);
+    m_managed = make_shared<ManagedRun>();
+    m_managed->start(m_spec, m_state.monitorDir, m_state.log);
 
-    pid_t      pid = 0;
-    const auto spawned = posix_spawnp(&pid, m_spec.file.c_str(), &actions, &attributes,
-                                      arguments.data(), environ);
-    posix_spawnattr_destroy(&attributes);
-    posix_spawn_file_actions_destroy(&actions);
-
-    if (spawned != 0)
-    {
-        m_state.lastAction = "cannot execute " + m_spec.file.string() + ": " + strerror(spawned);
-        return;
-    }
-
-    // A fresh run: whatever was there belonged to the run before it.
     m_state.exitCode = 0;
-    m_state.pid = pid;
-    m_processStart = processStart(pid);
-    m_ownedChild = true;
+    m_state.pid = 0;
+    m_ownedChild = false;
     m_state.phase = RunPhase::Running;
     m_startedAt = chrono::steady_clock::now();
     m_stopping = false;
-    writePidFile();
-    m_state.lastAction = "started, logging to " + m_state.log;
+    m_state.lastAction.clear();
 }
 
 void RunControl::stop()
 {
     if (!canStop())
     {
+        return;
+    }
+
+    if (m_managed)
+    {
+        m_managed->stop();
+        m_state.lastAction = "stopping the in-process run";
         return;
     }
 
@@ -458,6 +423,38 @@ void RunControl::file()
 
 void RunControl::poll()
 {
+    if (m_managed)
+    {
+        if (m_state.phase != RunPhase::Running)
+        {
+            return;
+        }
+        const auto live = m_managed->snapshot();
+        m_state.elapsedSec = live.elapsedSec;
+        if (live.finished)
+        {
+            m_state.phase = RunPhase::Exited;
+            m_state.exitCode = live.exitCode;
+            if (live.exitCode == 0)
+            {
+                m_state.lastAction = "run finished";
+            }
+            else
+            {
+                // The engine's own sentence, not just the status: "Not connected in MqttClient.cpp"
+                // says what to look at, "run failed with status 1" does not.
+                auto reason = live.error;
+                if (const auto newline = reason.find('\n'); newline != string::npos)
+                {
+                    reason.erase(newline);
+                }
+                m_state.lastAction = reason.empty() ? "run failed with status " + to_string(live.exitCode)
+                                                    : "run failed: " + reason;
+            }
+        }
+        return;
+    }
+
     if (m_state.phase != RunPhase::Running)
     {
         return;

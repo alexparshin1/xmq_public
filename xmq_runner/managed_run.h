@@ -1,0 +1,85 @@
+/**
+ * Headless execution of a run file in the xmq_runner process.
+ *
+ * The scenario engine is the shared xmq_scn_worker library; intervals arrive through its typed
+ * callback, not by reading INTERVAL lines back out of a file. Python helpers still prepare the
+ * host and file the finished record; they are not a data channel.
+ */
+#pragma once
+
+#include "run_file.h"
+
+#include "IntervalData.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace stand {
+
+/// One measured interval, in the form the screen already draws.
+struct LiveInterval
+{
+    xmq::IntervalData data;
+    double            brokerCpuPct {0};
+    long              brokerRssMb {0};
+};
+
+/// A run driven by this process, with intervals delivered as they close.
+class ManagedRun final
+{
+public:
+    ~ManagedRun();
+
+    void start(const RunSpec& spec, const std::string& outDir = {}, const std::string& logFile = {});
+    void stop();
+
+    /// Copy the current state out under the lock, for the screen's tick.
+    struct Snapshot
+    {
+        bool                    running {false};
+        bool                    finished {false};
+        int                     exitCode {0};
+        long                    elapsedSec {0};
+        long                    durationSec {0};
+        std::string             scenario;
+        std::vector<std::string> names;
+        std::vector<LiveInterval> intervals;
+        std::string             record;
+        std::string             error;
+    };
+    Snapshot snapshot() const;
+
+    /// Cheap count for the status line: copying every interval for each screen tick is wasteful.
+    size_t intervalCount() const;
+
+private:
+    void execute(const RunSpec& spec, const std::string& outDir, const std::string& logFile);
+
+    mutable std::mutex     m_mutex;
+    std::thread            m_thread;
+    std::atomic<bool>      m_stop {false};
+    std::atomic<bool>      m_running {false};
+    std::atomic<bool>      m_finished {false};
+    int                    m_exitCode {0};
+    std::chrono::steady_clock::time_point m_startedAt;
+    long                   m_durationSec {0};
+    std::string            m_scenario;
+    std::vector<std::string> m_names;
+    std::vector<LiveInterval> m_intervals;
+    std::string            m_record;
+    std::string            m_error;
+    std::mutex             m_runnerMutex;
+    std::function<void()>  m_stopRunner;
+};
+
+/// Execute one run file end to end and return its exit status (the CLI path).
+int runHeadless(const RunSpec& spec);
+
+} // namespace stand

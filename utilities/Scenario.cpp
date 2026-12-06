@@ -24,6 +24,7 @@
 #include "ScenarioCommandLine.h"
 #include "base/CpuAffinity.h"
 #include "scenario/ScenarioEngine.h"
+#include "scenario/ScenarioApi.h"
 
 #ifdef _WIN32
 // Keep these four in separate blocks: the include sorter only sorts within a contiguous run, and
@@ -51,6 +52,7 @@
 using namespace std;
 using namespace sptk;
 using namespace xmq;
+using xmq::scn::ScenarioRunner;
 
 namespace {
 
@@ -439,12 +441,11 @@ void Scenario::executeScenario() const
 
     scenarioFile = resolveScenarioFile(scenarioFile, m_executableDirectory);
 
-    ScenarioEngine engine;
-    engine.enableTopicNamespace();
-    engine.logEngine(logEngine());
-    engine.load(scenarioFile);
+    ScenarioRunner runner(scenarioFile);
+    runner.enableTopicNamespace();
+    runner.logEngine(logEngine());
 
-    overrideScenarioParameters(engine.scenario());
+    overrideScenarioParameters(runner.scenario());
     // --output picks who reads the progress: a person gets the bar, a program gets interval lines.
     // They are exclusive because both write to stdout, one with carriage returns and one with
     // whole lines. --progress stays as the older spelling of "--output terminal".
@@ -457,28 +458,28 @@ void Scenario::executeScenario() const
             throw Exception("--output runner and --progress are exclusive: a progress bar and "
                             "machine-readable interval lines cannot share one output");
         }
-        engine.runnerOutput(true);
+        runner.runOutput(true);
     }
     else
     {
-        engine.showProgress(progressBar || outputMode == "terminal");
+        runner.showProgress(progressBar || outputMode == "terminal");
     }
-    engine.warmup(chrono::seconds(commandLine().getOptionValue("warmup").toInt()));
+    runner.warmup(chrono::seconds(commandLine().getOptionValue("warmup").toInt()));
     // Null unless --encrypted, --cafile or --cert/--key were given; see RunDefinition::load().
-    engine.sslKeys(runDefinition().m_sslKeys);
-    engine.subscriptionRate(static_cast<size_t>(commandLine().getOptionValue("subscribe-rate").toInt()));
-    engine.subscriptionTimeout(chrono::seconds(commandLine().getOptionValue("subscribe-timeout").toInt()));
+    runner.sslKeys(runDefinition().m_sslKeys);
+    runner.subscriptionRate(static_cast<size_t>(commandLine().getOptionValue("subscribe-rate").toInt()));
+    runner.subscriptionTimeout(chrono::seconds(commandLine().getOptionValue("subscribe-timeout").toInt()));
 
     // Whatever "-D connect ..." and "-D publish ..." asked for. Scenarios carry no properties of
     // their own, so this is the only way to measure what MQTT5 properties cost in a load test -
     // and the only way to compare brokers on anything but the plainest MQTT3 traffic.
-    engine.commandProperties(runDefinition().m_commandConnectProperties,
+    runner.commandProperties(runDefinition().m_commandConnectProperties,
                              runDefinition().m_commandPublishProperties);
 
     if (const auto connectIntervals = commandLine().getOptionValue("connect-intervals").toInt();
         connectIntervals > 0)
     {
-        engine.connectIntervals(static_cast<size_t>(connectIntervals));
+        runner.connectIntervals(static_cast<size_t>(connectIntervals));
     }
 
     // --result-interval NNNs | NNNm. The command line has already checked the shape, so the last
@@ -488,12 +489,12 @@ void Scenario::executeScenario() const
     {
         const auto count = String(resultInterval.substr(0, resultInterval.length() - 1)).toInt();
         const auto unit = resultInterval.back() == 'm' ? 60 : 1;
-        engine.reportInterval(chrono::seconds(count * unit));
+        runner.resultInterval(chrono::seconds(count * unit));
     }
 
     // Two ways the traffic can leave through something that is not the network being measured: the
     // addresses bound to may sit on a tunnel, or the route to the broker may take one anyway.
-    const auto& server = engine.scenario().m_server;
+    const auto& server = runner.scenario().m_server;
     if (const auto outgoing = outgoingInterface(std::string(server.m_hostname.asString()), static_cast<uint16_t>(server.m_port.asInteger()));
         !outgoing.empty() && looksLikeTunnel(outgoing))
     {
@@ -523,12 +524,12 @@ void Scenario::executeScenario() const
                 CERR(format("WARNING: bound addresses live on {}, which is a tunnel.", name));
             }
         }
-        engine.bindAddresses(addresses);
+        runner.bindAddresses(addresses);
     }
 
     vector<RoundTripLatency> clientPublishLatencies;
 
-    // Guarantees engine.disconnectClients() runs before clientPublishLatencies is destroyed, even
+    // Guarantees runner.disconnectClients() runs before clientPublishLatencies is destroyed, even
     // if connectClients()/publish() throws (e.g. MqttClient::sendMessage() throwing "Not connected"
     // for a publisher that dropped mid-run, which is plausible under sustained high connection
     // counts). Without this, subscriber onMessage callbacks captured by reference into this vector
@@ -538,19 +539,19 @@ void Scenario::executeScenario() const
     // runs first (C++ destroys locals in reverse declaration order).
     struct DisconnectGuard
     {
-        ScenarioEngine& engine;
+        ScenarioRunner& runner;
 
         ~DisconnectGuard()
         {
-            engine.disconnectClients();
+            runner.disconnectClients();
         }
-    } disconnectGuard {engine};
+    } disconnectGuard {runner};
 
-    const auto scenarioTitle = engine.name() + " [" + engine.topicNamespace() + "]";
-    engine.connectClients(clientPublishLatencies, scenarioTitle);
-    if (ScenarioEngine::typeFromString(engine.type()) != ScenarioEngine::Type::Connections)
+    const auto scenarioTitle = runner.name() + " [" + runner.topicNamespace() + "]";
+    runner.connectClients(clientPublishLatencies, scenarioTitle);
+    if (ScenarioEngine::typeFromString(runner.type()) != ScenarioEngine::Type::Connections)
     {
-        engine.publish(clientPublishLatencies, scenarioTitle);
+        runner.publish(clientPublishLatencies, scenarioTitle);
     }
 }
 
