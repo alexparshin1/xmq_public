@@ -1,10 +1,14 @@
 import React from "react";
+import {Link} from "react-router-dom";
 import DocumentationPage from "./DocumentationPage";
 
 export default function CommandLineUtilitiesDocumentation() {
     return <DocumentationPage page="command-line-utilities">
         <p>
             XMQ provides several command-line utilities for testing and interacting with the MQTT broker.
+            These three are the MQTT clients; the load-test tools - <code>xmq_scn</code>,
+            <code>xmq_scn_cluster</code> and <code>xmq_runner</code> - are described under{" "}
+            <Link to="/xmq_doc_testing">Testing</Link>.
         </p>
         <section>
             <h2>Quick Start</h2>
@@ -21,7 +25,7 @@ xmq_pub -h broker.example.com -t demo -m "hello"`}</pre>
                 A client for connection tests and verification.
             </p>
             <p>
-                <a href="/xmq_doc_cli_con">View details</a>
+                <Link to="/xmq_doc_cli_con">View details</Link>
             </p>
         </section>
         <section>
@@ -30,7 +34,7 @@ xmq_pub -h broker.example.com -t demo -m "hello"`}</pre>
                 A client for publishing messages to topics.
             </p>
             <p>
-                <a href="/xmq_doc_cli_pub">View details</a>
+                <Link to="/xmq_doc_cli_pub">View details</Link>
             </p>
         </section>
         <section>
@@ -39,7 +43,7 @@ xmq_pub -h broker.example.com -t demo -m "hello"`}</pre>
                 A client for subscribing to topics and receiving messages.
             </p>
             <p>
-                <a href="/xmq_doc_cli_sub">View details</a>
+                <Link to="/xmq_doc_cli_sub">View details</Link>
             </p>
         </section>
     </DocumentationPage>;

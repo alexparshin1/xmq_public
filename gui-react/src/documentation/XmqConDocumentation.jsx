@@ -27,7 +27,9 @@ xmq_con -h broker.example.com -V 5 -D connect receive-maximum 10`}</pre>
         <section>
             <h2>Options</h2>
             <ul>
+                <li><code>-n</code>, <code>--sessions</code>: Number of sessions to connect. (Default: 1)</li>
                 <li><code>-R</code>, <code>--connect-rate</code>: Connect rate per second.</li>
+                <li><code>--result-interval</code>: How much time each reported result row covers, e.g. <code>30s</code> or <code>1m</code>.</li>
                 <li><code>--quiet</code>: Don't print to stdout.</li>
                 <li><code>-d</code>, <code>--debug</code>: Print debug messages.</li>
                 <li><code>-?</code>, <code>--help</code>: Print this help.</li>

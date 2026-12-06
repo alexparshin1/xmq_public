@@ -1,5 +1,6 @@
 # Command Line Utilities
 This section describes the command-line utilities provided with XMQ for testing and operational tasks.
+These three are the MQTT clients; the load-test tools (`xmq_scn`, `xmq_scn_cluster` and `xmq_runner`) are described in the testing documentation.
 
 - [xmq_con](#xmq_con) - Connection tests
 - [xmq_pub](#xmq_pub) - Publish tests

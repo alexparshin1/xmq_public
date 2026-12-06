@@ -20,7 +20,9 @@ xmq_con -h broker.example.com -V 5 -D connect receive-maximum 10
 ```
 
 ### Options
+- `-n`, `--sessions`: Number of sessions to connect. (Default: 1)
 - `-R`, `--connect-rate`: Connect rate per second.
+- `--result-interval`: How much time each reported result row covers, e.g. `30s` or `1m`.
 - `--quiet`: Don't print to stdout.
 - `-d`, `--debug`: Print debug messages.
 - `-?`, `--help`: Print this help.
