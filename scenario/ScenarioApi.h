@@ -19,7 +19,6 @@
 #include <string>
 #include <vector>
 
-#include "base/xmq.h"
 #include "client/MqttClient.h"
 #include "service/CTestScenario.h"
 
@@ -37,7 +36,7 @@ namespace scn {
  * old `INTERVAL` line is printed. Not a new runner - xmq_scn's command line, flags and the
  * `INTERVAL` text it emit are unchanged, only how the interval is reached.
  */
-class XMQ_EXPORT ScenarioRunner
+class ScenarioRunner
 {
 public:
     /**
