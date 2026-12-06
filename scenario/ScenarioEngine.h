@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "base/xmq.h"
+
 #include "ConnectProgress.h"
 
 #include <set>
@@ -33,7 +35,7 @@
 
 namespace xmq {
 
-class ScenarioEngine
+class XMQ_EXPORT ScenarioEngine
 {
 public:
     enum class Type : uint8_t
