@@ -14,3 +14,8 @@ config
 # 1.2.1: preflight and stand_readiness were ported to Python, joining the runner's helpers. The
 # .deb and the FreeBSD package declare the interpreter explicitly; RPM finds it by itself, above.
 python3
+
+# 1.2.1: the load engine moved into libxmq_scn_worker.so, which xmq_scn and xmq_runner name in
+# DT_NEEDED. The library ships in the same package, so RPM's scan lists it as a dependency that
+# the package itself provides; the .deb resolves it as internal and names no dependency.
+libxmq_scn_worker.so
