@@ -23,6 +23,11 @@ Requires SPTK 5.6.23.
   which the command could not compare before; a side without a prefix is still a Bench result,
   and a bare version is still `XMQ`/version.
 
+- **The Docker entrypoint checks the finished configuration before starting the server.** A
+  `xmq_server -c "$CONF" --check-config` before the run prints the reason and exits if the
+  mounted ConfigMap, environment, or file edit left the config unusable, so a bad start reports
+  itself instead of bringing the broker up partway.
+
 ### Changed
 
 - **`xmq_runner` runs scenarios through the shared `xmq_scn_worker` library.** The load engine is

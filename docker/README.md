@@ -88,6 +88,11 @@ activity shows up; `XMQ_LOG_LEVEL` alone does not do it.
 accounts and the certificate live there. Without a volume, every restart is a fresh
 install: the admin password is gone and the certificate changes.
 
+**A bad container start is reported, not started halfway.** The entrypoint checks the
+ready `/etc/xmq/xmq_server.conf` before it launches the broker. A ConfigMap, environment,
+or file edit that leaves the config unusable prints the reason and stops instead of a
+partial start, so the broker either comes up clean or does not come at all.
+
 ```bash
 docker run -d -p 1883:1883 -v xmq-config:/etc/xmq alexeyparshin/xmq
 ```

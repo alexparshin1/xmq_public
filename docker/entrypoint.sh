@@ -91,4 +91,10 @@ fi
 # No flag needed to stay in the foreground, which is what a container wants: the broker
 # runs where it is started. It used to fork itself into the background unless told not
 # to, and Docker read the parent exiting as the container having finished.
+#
+# Check the finished file before exec: a ConfigMap that left the config unusable would
+# otherwise start the broker partway, half the subsystems alive and the reason only in
+# the logs. This prints the reason and exits instead. The flag points at the mounted
+# config $CONF, the file just written, not the default one.
+xmq_server -c "$CONF" --check-config || exit $?
 exec xmq_server "$@"
