@@ -2,30 +2,6 @@
 # inspect_package.py prints them (no leading slash). A path missing from a new package is deleted on
 # upgrade, so each line here is a decision, not a convenience. Cleared at every release.
 
-# 1.2.1: preflight.sh was replaced by preflight.py, which the package installs in its place.
-usr/local/share/xmq/preflight.sh
-
-# 1.2.1: broker_versions.sh was replaced by broker_versions.py, which the package installs in its place.
-usr/local/share/xmq/broker_versions.sh
-
-# 1.2.1: make_ip_addresses.sh was replaced by make_ip_addresses.py, which the package installs in its place.
-usr/local/share/xmq/make_ip_addresses.sh
-
-# 1.2.1: run_load_test.sh was replaced by run_load_test.py, which the package installs in its place.
-usr/local/share/xmq/run_load_test.sh
-
-# 1.2.1: run_scenario_set.sh was replaced by run_scenario_set.py, which the package installs in its place.
-usr/local/share/xmq/run_scenario_set.sh
-
-# 1.2.1: agent_run.sh was replaced by agent_run.py, which the package installs in its place.
-usr/local/share/xmq/agent_run.sh
-
-# 1.2.1: regression.sh was replaced by regression.py, which the package installs in its place.
-usr/local/share/xmq/regression.sh
-
-# 1.2.1: remove_ip_addresses.sh was replaced by remove_ip_addresses.py, which the package installs in its place.
-usr/local/share/xmq/remove_ip_addresses.sh
-
 # RPM build-ID links are intentionally omitted since 0.9.20 to avoid conflicts
 # between bundled SPTK libraries and standalone SPTK packages. These are the
 # exact links present in the previous RPM releases on EL9 and EL10.
