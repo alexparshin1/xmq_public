@@ -46,6 +46,27 @@ belong to the enterprise tier of HiveMQ and EMQX and are deliberately **out of s
   it was typed; the extras are presentation-only and do not change what the broker accepts. A
   visual drag-and-drop designer is explicitly **not** part of 1.2.1.
 
+## Bugs to fix
+
+- [ ] **The client must announce its Receive Maximum in CONNECT.**
+  The load-test client never sends the property, so it holds up to 32768 unacknowledged
+  QoS 1/2 publications while the server applies its own window (128 by default). That mismatch
+  deadlocked brokers that wait for each acknowledgement before sending the next publication -
+  HiveMQ CE, one publication at a time - and a batched acknowledgement made it worse by
+  deferring the PUBACK until sixteen had accumulated (removed in 1.2.1, but the client still
+  announces nothing). Acceptance: the client sends ReceiveMaximum in CONNECT with the value it
+  actually holds - 128 by default, matching the server's - so a broker can size its own window
+  from what the client says instead of guessing; covered by a test that the CONNECT carries the
+  property, and by a HiveMQ CE run that completes without the deadlock.
+
+- [ ] **Verify the client honours the server's Receive Maximum in the CONNACK.**
+  `applyServerReceiveMaximum()` exists and lowers the client's limit when the CONNACK announces
+  one, but nothing in the test suite proves the client stops at that number under load: a broker
+  that announces 10 must not be handed 11 in-flight publications. Acceptance: a test where the
+  server announces a small Receive Maximum and the client is shown to respect it (no
+  over-announced in-flight window, no stalling), and a note in the changelog if the behaviour
+  changes.
+
 ## Out of scope for 1.2.1
 
 The following were compared against HiveMQ and EMQX in the 1.2.0 discussion and are not planned:

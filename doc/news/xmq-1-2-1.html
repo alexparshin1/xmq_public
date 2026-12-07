@@ -1,0 +1,55 @@
+<!--
+  Title: XMQ 1.2.1: honest benchmarks, Kubernetes that survives a drain, and no more ack deadlocks
+  Date:  2026-12-07
+-->
+
+<p>
+    XMQ 1.2.1 makes benchmark results something a second reader can verify, keeps brokers alive
+    through a node drain in Kubernetes, and removes the one client behaviour that made the
+    comparison numbers lie. <a href='/downloads'>Download XMQ 1.2.1</a>.
+</p>
+
+<ul>
+    <li>
+        <b>Acknowledgement batching is gone from the load-test client.</b> The client used to
+        collect sixteen acknowledgements before writing a single PUBACK batch. A broker that
+        waits for each acknowledgement before sending the next publication - HiveMQ CE does, one
+        publication at a time - deadlocked against that deferral, and a HiveMQ subscriber
+        measured zero deliveries. Now every QoS 1 and 2 publication is acknowledged as soon as it
+        is dispatched. Scenario files that still set <code>ack_batch_size</code> must remove it:
+        an unknown element is refused.
+    </li>
+    <li>
+        <b>What that cost, and what it bought.</b> Fan-Out server CPU went from 259% to 419%: the
+        saving batching used to show was not real work, it was a client that was not
+        acknowledging in time, and the broker was being starved. In exchange, the numbers are the
+        broker's, not a deadlock's - and they are comparable with every other broker on the same
+        stand, because the client no longer plays favourites. Latency barely moved: Point-To-Point
+        average latency 256 µs against 233 µs, Fan-In 185 µs against 183 µs.
+    </li>
+    <li>
+        <b>Benchmarks you can verify.</b> The load-test harness moved from bash to Python, and
+        every filed record now carries each test's totals, percentiles down to p99.9 and a
+        CPU/RSS summary. <code>xmq_runner --results</code> lists every result set, F6 compares a
+        run against another in the same environment, and <code>--compare</code> reaches the AWS
+        sets too. A missing measurement is a dash, never a zero.
+    </li>
+    <li>
+        <b>Kubernetes that does not lose a quorum.</b> The pilot manifests and the operator gained
+        startup probes, graceful pod drain before stopping, a 45-second termination grace period
+        and a pod disruption budget, so a node drain cannot take all brokers at once and a
+        pod is never stopped while still serving clients. The Kubernetes pilot guide and the
+        operator documentation cover the settings.
+    </li>
+    <li>
+        <b>Docker starts clean or not at all.</b> The entrypoint runs
+        <code>--check-config</code> on the finished configuration before the server starts, so a
+        bad ConfigMap, environment or file edit reports itself and exits instead of bringing the
+        broker up partway with a configuration it cannot read.
+    </li>
+</ul>
+
+<p>
+    XMQ 1.2.1 requires SPTK 5.6.23. See the <a href='/changelog'>changelog</a> for the full list
+    of changes.
+</p>
