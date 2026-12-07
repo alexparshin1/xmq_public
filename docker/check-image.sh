@@ -31,10 +31,9 @@ wait_started() {
 # the one to wait for; the log survives the restart.
 wait_started 1
 
-python3 - "$PORT" <<'PY'
+docker exec -i "$NAME" python3 - <<'PY'
 import json, ssl, sys, urllib.request
 
-port = int(sys.argv[1])
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
@@ -45,7 +44,7 @@ def call(method, body, token=None):
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(
-        f"https://127.0.0.1:{port}/{method}",
+        f"https://127.0.0.1:18883/{method}",
         data=json.dumps(body).encode(),
         headers=headers,
     )
