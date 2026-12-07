@@ -25,13 +25,68 @@ wait_started() {
     done
 }
 
-# A password first, the way a user sets one: without it the configuration interface stays on the
-# container's own loopback, where a published port - and so this check - cannot reach it. The
-# suffix meets the rest of the password rules: the hex has only lowercase letters and digits.
+# Set up through the REST API, the way a browser does: without an administrator password the
+# configuration interface stays on the container's own loopback, where a published port - and so
+# this check - cannot reach it. Initial setup restarts the server itself, so the second start is
+# the one to wait for; the log survives the restart.
 wait_started 1
-printf '%s' "$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')Z!" \
-    | docker exec -i "$NAME" xmq_server --set-password admin >/dev/null || exit 1
-docker restart "$NAME" >/dev/null || exit 1
+
+python3 - "$PORT" <<'PY'
+import json, ssl, sys, urllib.request
+
+port = int(sys.argv[1])
+ctx = ssl.create_default_context()
+ctx.check_hostname = False
+ctx.verify_mode = ssl.CERT_NONE
+
+
+def call(method, body, token=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        f"https://127.0.0.1:{port}/{method}",
+        data=json.dumps(body).encode(),
+        headers=headers,
+    )
+    try:
+        return json.loads(urllib.request.urlopen(req, context=ctx, timeout=10).read())
+    except Exception as error:
+        print(f"FAILED  {method} - {error}")
+        sys.exit(1)
+
+
+# Sign in as the administrator the fresh server admits with no password yet.
+login = call("Login", {"username": "admin", "password": ""})
+if not login.get("result", {}).get("success"):
+    print("FAILED  Login - the fresh server did not admit the administrator")
+    sys.exit(1)
+token = login["token"]
+
+# Initial setup gives the administrator a password, configures the server, and restarts it.
+setup = call("InitialSetupControl", {
+    "action": "set",
+    "setup": {
+        "admin_password": "ImageCheck1!",
+        "cluster_password": "ImageCheck2!",
+        "node_name": "image-check",
+        "node_host": "localhost",
+        "mqtt_port": 1883,
+        "mqtt_ssl_port": 8883,
+        "web_service_port": 18883,
+        "redis_host": "",
+        "redis_port": 0,
+        "redis_database": 0,
+        "redis_username": "",
+        "redis_password": "",
+        "database_uri": "",
+    },
+}, token)
+if not setup.get("result", {}).get("success"):
+    print("FAILED  InitialSetupControl - the server did not apply the setup")
+    sys.exit(1)
+PY
+
 wait_started 2    # the log survives the restart, so the second start is the one to wait for
 
 python3 - "$PORT" <<'PY'
