@@ -18,12 +18,21 @@
 #include "base/Topic.h"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace xmq {
 
 class ClientSession;
+
+/// The cluster-assignment state of a forwarded message, kept together so that a message with
+/// neither cluster shares nor cluster sessions does not carry the storage of two empty vectors.
+struct ClusterAssignments
+{
+    std::vector<std::string> m_shares;   ///< Shared subscriptions assigned to this node.
+    std::vector<std::string> m_sessions; ///< Sessions moved to this node.
+};
 
 /**
  * Generic Publish message - used as a base class for all Publish messages
@@ -43,6 +52,55 @@ public:
      * @brief Destructor.
      */
     ~PublishMessage() override = default;
+
+    /**
+     * @brief Copy constructor - clones the cluster assignments.
+     */
+    PublishMessage(const PublishMessage& other)
+        : Message(other)
+        , m_sender(other.m_sender)
+        , m_fromCluster(other.m_fromCluster)
+        , m_clusterAssignments(other.m_clusterAssignments
+                                   ? std::make_unique<ClusterAssignments>(*other.m_clusterAssignments)
+                                   : nullptr)
+    {
+    }
+
+    /**
+     * @brief Copy assignment - clones the cluster assignments.
+     */
+    PublishMessage& operator=(const PublishMessage& other)
+    {
+        Message::operator=(other);
+        m_sender = other.m_sender;
+        m_fromCluster = other.m_fromCluster;
+        if (other.m_clusterAssignments)
+        {
+            if (m_clusterAssignments)
+            {
+                *m_clusterAssignments = *other.m_clusterAssignments;
+            }
+            else
+            {
+                m_clusterAssignments = std::make_unique<ClusterAssignments>(*other.m_clusterAssignments);
+            }
+        }
+        else
+        {
+            m_clusterAssignments.reset();
+        }
+        return *this;
+    }
+
+    /**
+     * @brief Move constructor.
+     */
+    PublishMessage(PublishMessage&&) noexcept = default;
+
+    /**
+     * @brief Move assignment.
+     */
+    PublishMessage& operator=(PublishMessage&&) noexcept = default;
 
     /**
      * @brief Get message sender.
@@ -146,17 +204,21 @@ public:
 
     [[nodiscard]] const std::vector<std::string>& clusterShares() const
     {
-        return m_clusterShares;
+        static const std::vector<std::string> empty {};
+        return m_clusterAssignments ? m_clusterAssignments->m_shares : empty;
     }
 
     [[nodiscard]] bool isAssignedClusterShare(std::string_view share) const
     {
-        return std::ranges::find(m_clusterShares, share) != m_clusterShares.end();
+        if (!m_clusterAssignments) { return false; }
+        const auto& shares = m_clusterAssignments->m_shares;
+        return std::ranges::find(shares, share) != shares.end();
     }
 
     void setClusterShares(std::vector<std::string> shares)
     {
-        m_clusterShares = std::move(shares);
+        auto& assigned = ensureClusterAssignments().m_shares;
+        assigned = std::move(shares);
     }
 
     /// The user property a forwarded message names a session in that has just moved to the node it
@@ -168,19 +230,30 @@ public:
     /// their subscriptions are here yet.
     [[nodiscard]] const std::vector<std::string>& clusterSessions() const
     {
-        return m_clusterSessions;
+        static const std::vector<std::string> empty {};
+        return m_clusterAssignments ? m_clusterAssignments->m_sessions : empty;
     }
 
     void setClusterSessions(std::vector<std::string> sessions)
     {
-        m_clusterSessions = std::move(sessions);
+        auto& assigned = ensureClusterAssignments().m_sessions;
+        assigned = std::move(sessions);
     }
 
 private:
-    std::string              m_sender;              ///< Message sender.
-    bool                     m_fromCluster {false}; ///< Forwarded by another cluster node.
-    std::vector<std::string> m_clusterShares;       ///< Shared subscriptions assigned to this node, for a forwarded message.
-    std::vector<std::string> m_clusterSessions;     ///< Sessions moved to this node, for a forwarded message.
+    /// The cluster assignments, created on the first setClusterShares/setClusterSessions call.
+    [[nodiscard]] ClusterAssignments& ensureClusterAssignments()
+    {
+        if (!m_clusterAssignments)
+        {
+            m_clusterAssignments = std::make_unique<ClusterAssignments>();
+        }
+        return *m_clusterAssignments;
+    }
+
+    std::string                         m_sender;              ///< Message sender.
+    bool                                m_fromCluster {false}; ///< Forwarded by another cluster node.
+    std::unique_ptr<ClusterAssignments> m_clusterAssignments;  ///< Cluster assignments, if any, for a forwarded message.
 };
 
 using SPublishMessage = std::shared_ptr<PublishMessage>;
