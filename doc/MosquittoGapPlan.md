@@ -7,9 +7,18 @@ how large the work is.
 Excluded on purpose: BSD/kqueue (already done), traffic modification via plugins (not planned),
 Sparkplug, TLS key logging, a libmosquitto-style C client library, pluggable persistence backends.
 
+Release mapping (internal, this document): the plan targets **XMQ 1.2.2 and 1.2.3**, two releases
+of roughly 2–3 weeks each. The items are ordered by value, not by release; 1.2.2 takes the items
+that are independent and highest-value, 1.2.3 the ones that depend on 1.2.2 plus the parity items.
+
+- **1.2.2** — PROXY protocol, listener-level security options, systemd watchdog, duplicate-message
+  control and zero-length client IDs.
+- **1.2.3** — TLS-PSK (depends on listener scoping from 1.2.2), will delay interval, bridge options
+  parity, `xmq_rr`.
+
 ---
 
-## 1. PROXY protocol (v1 and v2)
+## 1. PROXY protocol (v1 and v2) — 1.2.2
 
 **Mosquitto:** a listener can be configured with `proxy_protocol` and reads real client IP, port
 and TLS info from a preceding PROXY header, even behind a TCP load balancer.
@@ -44,7 +53,7 @@ for one end-to-end check.
 
 ---
 
-## 2. Listener-level security options
+## 2. Listener-level security options — 1.2.2
 
 **Mosquitto:** with `per_listener_settings` (now replaced by listener-scoped options in 2.1) each
 listener independently controls `allow_anonymous`, `password_file`, `acl_file`, `psk_file`,
@@ -79,7 +88,7 @@ applies to all listeners unless overridden). No user action required.
 
 ---
 
-## 3. Systemd watchdog
+## 3. Systemd watchdog — 1.2.2
 
 **Mosquitto:** 2.1 adds `WatchdogSec` support via `sd_notify` — the broker tells systemd it is
 alive, and if it hangs, systemd kills and restarts it.
@@ -105,7 +114,7 @@ must be shorter than `WatchdogSec` with margin.
 
 ---
 
-## 4. Duplicate-message control and zero-length client IDs
+## 4. Duplicate-message control and zero-length client IDs — 1.2.2
 
 **Mosquitto:** `allow_duplicate_messages` (default `true` in 2.1) lets the operator reject QoS>0
 retransmissions; `allow_zero_length_clientid false` + `auto_id_prefix` force unique client IDs
@@ -128,7 +137,7 @@ ticket.
 
 ---
 
-## 5. TLS-PSK
+## 5. TLS-PSK — 1.2.3
 
 **Mosquitto:** `psk_file` with `identity:key` lines and `use_identity_as_username`.
 
@@ -145,7 +154,7 @@ interaction, and the mapping of PSK identity onto the XMQ account/ACL model. Est
 
 ---
 
-## 6. Will Delay Interval
+## 6. Will Delay Interval — 1.2.3
 
 **Mosquitto:** `will_delay_interval` — publish the will later instead of immediately, which lets
 a cleanly-disconnecting client's will not fire, and lets a broker survive a brief disconnect.
@@ -164,7 +173,7 @@ behaviour, not the broken one).
 
 ---
 
-## 7. Bridge options parity
+## 7. Bridge options parity — 1.2.3
 
 **Mosquitto:** `bridge_receive_maximum`, `bridge_session_expiry_interval`,
 `bridge_tls_use_os_certs`, improved reconnection backoff.
@@ -180,7 +189,7 @@ care with session state.
 
 ---
 
-## 8. Client tools
+## 8. Client tools — 1.2.3
 
 **Mosquitto:** `mosquitto_rr` (request/response), `mosquitto_passwd`, `mosquitto_ctrl` (dynamic
 management), `mosquitto_sub --message-rate/--latency`.
@@ -198,12 +207,23 @@ highest-value piece; a `xmq_passwd`-like tool is optional given the web interfac
 
 ## Suggested order
 
-1. **PROXY protocol** — blocks real deployments behind load balancers; security-relevant parsing.
-2. **Listener-level security** — unblocks multi-tenant / trusted-vs-edge listener setups.
-3. **Systemd watchdog** — cheapest, and directly improves package quality on Linux.
-4. **Duplicate-message control + zero-length client ID handling** — small, high support value.
-5. **TLS-PSK** — depends on 2 (listener scoping) landing first.
-6. **Will Delay Interval** and **bridge options** — parity items, schedule as capacity allows.
-7. **`xmq_rr`** — nice-to-have tooling.
+1. **PROXY protocol** (1.2.2) — blocks real deployments behind load balancers; security-relevant parsing.
+2. **Listener-level security** (1.2.2) — unblocks multi-tenant / trusted-vs-edge listener setups.
+3. **Systemd watchdog** (1.2.2) — cheapest, and directly improves package quality on Linux.
+4. **Duplicate-message control + zero-length client ID handling** (1.2.2) — small, high support value.
+5. **TLS-PSK** (1.2.3) — depends on 2 (listener scoping) landing first.
+6. **Will Delay Interval** and **bridge options** (1.2.3) — parity items.
+7. **`xmq_rr`** (1.2.3) — nice-to-have tooling.
 
 Items 1–3 are independent and can start in parallel; item 5 should wait for item 2.
+
+## Release split
+
+**1.2.2** — PROXY protocol, listener-level security, systemd watchdog, duplicate-message control
+and zero-length client IDs. All four are independent of each other, so they can start in
+parallel. This is the release that unblocks load-balancer deployments and trusted-vs-edge
+listener setups.
+
+**1.2.3** — TLS-PSK, will delay interval, bridge options parity, `xmq_rr`. TLS-PSK lands after
+listener-level security from 1.2.2 because it needs per-listener PSK enablement; the rest are
+parity items scheduled as capacity allows.
