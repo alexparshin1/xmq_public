@@ -158,6 +158,8 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
                                resolveThreadCount(settings->m_server_limits.m_send_threads.asString()),
                                resolveReceiveThreadCount(settings->m_server_limits.m_receive_threads.asString()),
                                *logEngine)
+      , m_receiveSteerThreshold(xmq::receiveSteerThreshold())
+      , m_sendSteerThreshold(xmq::sendSteerThreshold())
       , m_messageDeliveryThreads(*m_subscriptionManager,
                                  resolveDeliveryThreadCount(settings->m_server_limits.m_delivery_threads.asString()))
       , m_cluster(make_shared<cluster::Cluster>(this))
@@ -1198,7 +1200,7 @@ void Server::socketEventCallback(const shared_ptr<ServerConnection>& connection,
         {
             session->setReactorReadyTimestamp(LatencyTrace::now());
         }
-        session->clientSessionReceiveThread()->queueProcessSession(session);
+        session->enqueueReceive(session);
     }
 }
 
@@ -1570,9 +1572,9 @@ void Server::completePendingConnect(const SClientSession&             newClientS
         {
             reader->adoptPendingBytes(std::move(awaiting));
         }
-        if (const auto receiveThread = reader->clientSessionReceiveThread())
+        if (reader)
         {
-            receiveThread->queueProcessSession(reader);
+            reader->enqueueReceive(reader);
         }
     }
     else
@@ -2549,6 +2551,21 @@ void Server::clear()
 ClientSessionThreads Server::getClientSessionThreads()
 {
     return m_clientSessionThreads.getClientSessionThreads();
+}
+
+SClientSessionReceiveThread Server::findEmptyReceiveThread(const SClientSessionReceiveThread& current)
+{
+    return m_clientSessionThreads.findEmptyReceiveThread(current);
+}
+
+SClientSessionSendThread Server::findEmptySendThread(const SClientSessionSendThread& current)
+{
+    return m_clientSessionThreads.findEmptySendThread(current);
+}
+
+ClientSessionThreadManager::SendQueueSnapshot Server::sendQueueSnapshot()
+{
+    return m_clientSessionThreads.sendQueueSnapshot();
 }
 
 void Server::publishMessage(const SPublishMessage& publishMessage) const

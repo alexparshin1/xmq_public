@@ -20,6 +20,25 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
+void ClientSessionReceiveThread::processBatch(std::span<SClientSession> sessions)
+{
+    for (auto& clientSession: sessions)
+    {
+        if (terminated())
+        {
+            break;
+        }
+        if (!clientSession)
+        {
+            runSession(clientSession);
+            continue;
+        }
+        clientSession->receivePassBegin();
+        runSession(clientSession);
+        clientSession->receivePassEnd();
+    }
+}
+
 void ClientSessionReceiveThread::processSession(SClientSession& clientSession)
 {
     // The connection this pass is about, taken before any of it runs. A reconnect can hand the
@@ -65,7 +84,7 @@ void ClientSessionReceiveThread::processSession(SClientSession& clientSession)
             {
                 // EdgeTriggered: the socket stays armed, but leftover bytes never re-fire
                 // on their own — take another pass over this session.
-                queueProcessSession(clientSession);
+                clientSession->enqueueReceive(clientSession);
             }
         }
     }

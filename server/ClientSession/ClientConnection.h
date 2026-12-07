@@ -20,6 +20,7 @@
 #include "common/GenericProtocols.h"
 
 #include <atomic>
+#include <mutex>
 
 namespace xmq {
 
@@ -89,19 +90,62 @@ public:
         return m_connection.load(std::memory_order_acquire);
     }
 
-    [[nodiscard]] const SClientSessionSendThread& clientSessionSendThread() const
-    {
-        return m_clientSessionThreads.m_sendThread;
-    }
+    [[nodiscard]] SClientSessionSendThread clientSessionSendThread() const;
 
-    [[nodiscard]] const SClientSessionReceiveThread& clientSessionReceiveThread() const
-    {
-        return m_clientSessionThreads.m_receiveThread;
-    }
+    /**
+     * @brief Put this session in its send worker's queue.
+     *
+     * An active session stays on the worker that owns it. Only an idle session may be steered to
+     * an empty worker, so one session is never written by two send workers at once.
+     */
+    void enqueueSend(const SClientSession& self);
+
+    /// Mark the start/end of a send pass over this session.
+    void sendPassBegin();
+    void sendPassEnd();
+
+    /**
+     * @brief The receive worker this session is currently assigned to.
+     *
+     * The assignment may move while the session is idle, so the value is taken under the session's
+     * receive lock rather than returned by reference.
+     */
+    [[nodiscard]] SClientSessionReceiveThread clientSessionReceiveThread() const;
+
+    /**
+     * @brief Put this session in its receive worker's queue.
+     *
+     * While the session is queued or being processed, every enqueue goes to the worker that owns
+     * it, so the session is never in two receive queues at once. Only an idle session may be
+     * steered: when its worker's queue is above the steering threshold, an empty worker takes it.
+     */
+    void enqueueReceive(const SClientSession& self);
+
+    /**
+     * @brief Mark the start of a receive pass over this session.
+     */
+    void receivePassBegin();
+
+    /**
+     * @brief Mark the end of a receive pass over this session.
+     */
+    void receivePassEnd();
 
 private:
     ClientSessionThreads m_clientSessionThreads; ///< Assigned client connection thread.
     const STopicManager  m_topicManager;         ///< Topic manager.
+
+    mutable std::mutex           m_receiveMutex;
+    SClientSessionReceiveThread  m_receiveThread;  ///< Current receive worker (guarded).
+    SClientSessionReceiveThread  m_receiveOwner;   ///< Worker holding queued work or processing (guarded).
+    size_t                       m_receiveQueued {0};      ///< Entries this session has in the owner's queue (guarded).
+    bool                         m_receiveProcessing {false}; ///< The owner is inside a receive pass (guarded).
+
+    mutable std::mutex           m_sendStateMutex;
+    SClientSessionSendThread     m_sendThread;  ///< Current send worker (guarded).
+    SClientSessionSendThread     m_sendOwner;   ///< Worker holding queued work or writing (guarded).
+    size_t                       m_sendQueued {0};         ///< Entries this session has in the owner's queue (guarded).
+    bool                         m_sendProcessing {false}; ///< The owner is writing this session (guarded).
 
     /// Server connection; replaced on takeover and cleared on close, read by three threads meanwhile.
     AtomicSharedPtr<ServerConnectionExt> m_connection;

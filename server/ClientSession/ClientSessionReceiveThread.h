@@ -34,6 +34,11 @@ public:
 
 protected:
     void processSession(SClientSession& clientSession) override;
+
+    /**
+     * @brief Runs one popped session, tracking the receive-pass state around it.
+     */
+    void processBatch(std::span<SClientSession> sessions) override;
 };
 
 using SClientSessionReceiveThread = std::shared_ptr<ClientSessionReceiveThread>;

@@ -14,6 +14,10 @@
 
 #include "SocketWriteBuffer.h"
 #include "ClientSession.h"
+#include "server/Server.h"
+
+#include <iterator>
+#include <string>
 
 using namespace std;
 using namespace std::chrono;
@@ -31,11 +35,36 @@ std::atomic<uint64_t> g_sendWaitCounts[] = {0, 0, 0, 0, 0};
 std::atomic<uint64_t> g_noticeQueued{0};
 std::atomic<uint64_t> g_flushCleared{0};
 
+// TEMPORARY 2026-12-07: send-queue occupancy when a queued buffer waited over 1ms for a send worker.
+std::atomic<uint64_t> g_tailSamples {0};
+std::atomic<uint64_t> g_tailEmptySum {0};
+std::atomic<uint64_t> g_tailTotalSum {0};
+std::atomic<uint64_t> g_tailOwnSum {0};
+std::atomic<uint64_t> g_tailMaxUs {0};
+std::atomic<uint64_t> g_tailEmptyHist[16] {};
+
 void noteSendWait(const uint64_t elapsedNs)
 {
     const auto   us = elapsedNs / 1000;
     const size_t bucket = us < 10 ? 0 : us < 50 ? 1 : us < 200 ? 2 : us < 1000 ? 3 : 4;
     g_sendWaitCounts[bucket].fetch_add(1, std::memory_order_relaxed);
+}
+
+void noteSendTail(const uint64_t elapsedNs, const size_t emptyThreads, const size_t totalQueued, const size_t ownQueued)
+{
+    const auto us = elapsedNs / 1000;
+    g_tailSamples.fetch_add(1, std::memory_order_relaxed);
+    g_tailEmptySum.fetch_add(emptyThreads, std::memory_order_relaxed);
+    g_tailTotalSum.fetch_add(totalQueued, std::memory_order_relaxed);
+    g_tailOwnSum.fetch_add(ownQueued, std::memory_order_relaxed);
+    if (emptyThreads < std::size(g_tailEmptyHist))
+    {
+        g_tailEmptyHist[emptyThreads].fetch_add(1, std::memory_order_relaxed);
+    }
+    auto current = g_tailMaxUs.load(std::memory_order_relaxed);
+    while (us > current && !g_tailMaxUs.compare_exchange_weak(current, us, std::memory_order_relaxed))
+    {
+    }
 }
 
 bool sendPathDiagnosticsEnabled()
@@ -59,6 +88,27 @@ void reportSendWait()
     const auto cleared = g_flushCleared.exchange(0, std::memory_order_relaxed);
     COUT(std::format("SEND-PATH-DIAG per second: to10us={} to50={} to200={} to1ms={} over1ms={} notices={} flushWrites={}",
         w0, w1, w2, w3, w4, noticed, cleared));
+
+    const auto samples = g_tailSamples.exchange(0, std::memory_order_relaxed);
+    if (samples != 0)
+    {
+        const auto emptySum = g_tailEmptySum.exchange(0, std::memory_order_relaxed);
+        const auto totalSum = g_tailTotalSum.exchange(0, std::memory_order_relaxed);
+        const auto ownSum = g_tailOwnSum.exchange(0, std::memory_order_relaxed);
+        const auto maxUs = g_tailMaxUs.exchange(0, std::memory_order_relaxed);
+        std::string histogram;
+        for (size_t i = 0; i < std::size(g_tailEmptyHist); ++i)
+        {
+            const auto count = g_tailEmptyHist[i].exchange(0, std::memory_order_relaxed);
+            if (count != 0)
+            {
+                histogram += (histogram.empty() ? "" : ",") + std::to_string(i) + ":" + std::to_string(count);
+            }
+        }
+        COUT(std::format("SEND-TAIL samples={} avg_empty={:.3f} avg_queued={:.1f} avg_own={:.1f} max_wait_us={} empty_hist={{{}}}",
+            samples, double(emptySum) / double(samples), double(totalSum) / double(samples),
+            double(ownSum) / double(samples), maxUs, histogram));
+    }
 }
 
 } // namespace sendpathdiagnostics
@@ -116,7 +166,7 @@ void SocketWriteBuffer::queueMessageIfBufferWasEmpty(const bool bufferWasEmpty, 
         sendpathdiagnostics::g_noticeQueued.fetch_add(1, std::memory_order_relaxed);
         const_cast<std::atomic<uint64_t>&>(m_enqueuedNs).store(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count());
-        m_clientSession->clientSessionSendThread()->queueProcessSession(m_clientSession->shared());
+        m_clientSession->enqueueSend(m_clientSession->shared());
     }
 }
 
@@ -129,6 +179,23 @@ void SocketWriteBuffer::detach(std::unique_ptr<Buffer>& exchangeBuffer)
     m_publishCount = 0;
 }
 
+void SocketWriteBuffer::noteFlushWait()
+{
+    if (const auto enqueued = m_enqueuedNs.exchange(0); enqueued != 0)
+    {
+        sendpathdiagnostics::g_flushCleared.fetch_add(1, std::memory_order_relaxed);
+        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const auto waited = static_cast<uint64_t>(now) > enqueued ? static_cast<uint64_t>(now) - enqueued : 0;
+        sendpathdiagnostics::noteSendWait(waited);
+        if (waited >= 1000000 && sendpathdiagnostics::sendPathDiagnosticsEnabled())
+        {
+            const auto snapshot = m_clientSession->serverUnlockedForDiagnostics().sendQueueSnapshot();
+            const auto own = m_clientSession->clientSessionSendThread()->sessionQueueLength();
+            sendpathdiagnostics::noteSendTail(waited, snapshot.m_empty, snapshot.m_total, own);
+        }
+    }
+}
+
 SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchangeBuffer)
 {
     // One section for the taking and the sending, so no writer of this session's socket can slip
@@ -136,17 +203,11 @@ SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchan
     // lock keeps the swap and the counters atomic inside it.
     std::scoped_lock sendLock(m_sendMutex);
 
+    noteFlushWait();
+
     const auto bytes = m_buffer->bytes();
     const auto messages = m_messageCount.load(std::memory_order_relaxed);
     const auto publishes = m_publishCount.load(std::memory_order_relaxed);
-
-    // TEMPORARY 2026-11-08, see the header's note: how long the queue carried this buffer.
-    if (const auto enqueued = m_enqueuedNs.exchange(0); enqueued != 0)
-    {
-        sendpathdiagnostics::g_flushCleared.fetch_add(1, std::memory_order_relaxed);
-        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        sendpathdiagnostics::noteSendWait(static_cast<uint64_t>(now) > enqueued ? now - enqueued : 0);
-    }
 
     detach(exchangeBuffer);
 

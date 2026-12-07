@@ -82,6 +82,40 @@ size_t ClientSessionThreadManager::receiveQueueLength() const
     return total;
 }
 
+SClientSessionReceiveThread ClientSessionThreadManager::findEmptyReceiveThread(const SClientSessionReceiveThread& current) const
+{
+    std::scoped_lock lock(m_mutex);
+    const auto       count = m_receiveThreads.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto index = (m_nextSteerIndex + i) % count;
+        const auto& thread = m_receiveThreads[index];
+        if (thread != current && thread->sessionQueueLength() == 0)
+        {
+            m_nextSteerIndex = (index + 1) % count;
+            return thread;
+        }
+    }
+    return nullptr;
+}
+
+SClientSessionSendThread ClientSessionThreadManager::findEmptySendThread(const SClientSessionSendThread& current) const
+{
+    std::scoped_lock lock(m_mutex);
+    const auto       count = m_sendThreads.size();
+    for (size_t i = 0; i < count; ++i)
+    {
+        const auto index = (m_nextSendSteerIndex + i) % count;
+        const auto& thread = m_sendThreads[index];
+        if (thread != current && thread->sessionQueueLength() == 0)
+        {
+            m_nextSendSteerIndex = (index + 1) % count;
+            return thread;
+        }
+    }
+    return nullptr;
+}
+
 size_t ClientSessionThreadManager::sendQueueLength() const
 {
     std::scoped_lock lock(m_mutex);
@@ -91,4 +125,20 @@ size_t ClientSessionThreadManager::sendQueueLength() const
         total += thread->sessionQueueLength();
     }
     return total;
+}
+
+ClientSessionThreadManager::SendQueueSnapshot ClientSessionThreadManager::sendQueueSnapshot() const
+{
+    std::scoped_lock lock(m_mutex);
+    SendQueueSnapshot snapshot;
+    for (const auto& thread: m_sendThreads)
+    {
+        const auto length = thread->sessionQueueLength();
+        if (length == 0)
+        {
+            ++snapshot.m_empty;
+        }
+        snapshot.m_total += length;
+    }
+    return snapshot;
 }

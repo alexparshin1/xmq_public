@@ -160,6 +160,27 @@ public:
 
     ClientSessionThreads getClientSessionThreads();
 
+    /// Queue depth above which an idle session is steered to an empty receive worker.
+    [[nodiscard]] size_t receiveSteerThreshold() const
+    {
+        return m_receiveSteerThreshold;
+    }
+
+    /// An empty receive worker other than the one the session is already on, or nullptr.
+    [[nodiscard]] SClientSessionReceiveThread findEmptyReceiveThread(const SClientSessionReceiveThread& current);
+
+    /// Queue depth above which an idle session is steered to an empty send worker.
+    [[nodiscard]] size_t sendSteerThreshold() const
+    {
+        return m_sendSteerThreshold;
+    }
+
+    /// An empty send worker other than the one the session is already on, or nullptr.
+    [[nodiscard]] SClientSessionSendThread findEmptySendThread(const SClientSessionSendThread& current);
+
+    /// Temporary tail diagnostic: empty send-worker count and total queued sessions.
+    [[nodiscard]] ClientSessionThreadManager::SendQueueSnapshot sendQueueSnapshot();
+
     void publishMessage(const SPublishMessage& publishMessage) const;
 
     /**
@@ -490,6 +511,8 @@ private:
     std::unique_ptr<ReliableMessageStore> m_reliableMessageStore;
     SSubscriptionManager              m_subscriptionManager;                                     ///< Subscription manager.
     ClientSessionThreadManager        m_clientSessionThreads;                                    ///< Message session threads.
+    size_t                            m_receiveSteerThreshold;                                   ///< Session queue depth that triggers steering.
+    size_t                            m_sendSteerThreshold;                                      ///< Session queue depth that triggers send steering.
     MessageDeliveryThreads            m_messageDeliveryThreads;                                  ///< Message delivery threads.
     std::shared_ptr<sptk::SSLKeys>    m_keys;                                                    ///< Server SSL keys.
 

@@ -58,7 +58,12 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
     size_t index = 0;
     for (auto& clientSession: sessions)
     {
-        if (!clientSession || !clientSession->isConnected())
+        if (!clientSession)
+        {
+            continue;
+        }
+        clientSession->sendPassBegin();
+        if (!clientSession->isConnected())
         {
             continue;
         }
@@ -70,6 +75,10 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
         {
             continue;
         }
+
+        // Consume the enqueue stamp before detaching: this batched path never goes through
+        // SocketWriteBuffer::send(), so without this the send-wait diagnostic sees nothing.
+        socketWriteBuffer->noteFlushWait();
 
         const auto sendBytes = socketWriteBuffer->bytes();
         const auto messageCount = socketWriteBuffer->messageCount();
@@ -155,6 +164,13 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
         // client was left believing it was connected while the broker read nothing from it. This
         // is the path a failing reconnect test names.
         server().closeSession(clientSession, false, m_connectionOfItem[item]);
+    }
+    for (const auto& clientSession: sessions)
+    {
+        if (clientSession)
+        {
+            clientSession->sendPassEnd();
+        }
     }
     m_sessionOfItem.clear();
     m_connectionOfItem.clear();

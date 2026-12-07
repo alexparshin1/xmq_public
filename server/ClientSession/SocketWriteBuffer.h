@@ -23,6 +23,7 @@ namespace sendpathdiagnostics {
 // TEMPORARY 2026-11-08: where a queued send waits from the queue to its write. Exposed for the
 // metrics scan only; reads and clears the counters it holds.
 void noteSendWait(uint64_t elapsedNs);
+void noteSendTail(uint64_t elapsedNs, size_t emptyThreads, size_t totalQueued, size_t ownQueued);
 void reportSendWait();
 }
 
@@ -105,6 +106,14 @@ public:
      * @return Bytes, messages and publishes the flush carried; zeros when nothing was waiting.
      */
     SocketWriteMetrics send(std::unique_ptr<sptk::Buffer>& exchangeBuffer);
+
+    /**
+     * @brief Consume the enqueue stamp and record how long this flush waited for a send worker.
+     *
+     * Called both by the single-session send path and by the batched path that detaches the buffer
+     * directly; without it the batched path never reads the stamp.
+     */
+    void noteFlushWait();
 
     size_t bytes() const;
     size_t messageCount() const;

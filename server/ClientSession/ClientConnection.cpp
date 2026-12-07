@@ -26,7 +26,135 @@ ClientConnection::ClientConnection(Server*                          server,
     : PersistentClientSession(server, connectParameters, connectMessageProperties)
     , m_clientSessionThreads(server->getClientSessionThreads())
     , m_topicManager(topicManager)
+    , m_receiveThread(m_clientSessionThreads.m_receiveThread)
+    , m_sendThread(m_clientSessionThreads.m_sendThread)
 {
+}
+
+SClientSessionReceiveThread ClientConnection::clientSessionReceiveThread() const
+{
+    const std::scoped_lock lock(m_receiveMutex);
+    return m_receiveThread;
+}
+
+void ClientConnection::enqueueReceive(const SClientSession& self)
+{
+    SClientSessionReceiveThread target;
+    {
+        const std::scoped_lock lock(m_receiveMutex);
+        if (m_receiveProcessing || m_receiveQueued > 0)
+        {
+            // Already owned by a worker: stay on it, whatever its queue says. Moving now would put
+            // one session in two queues, and two workers would then process it at once.
+            ++m_receiveQueued;
+            target = m_receiveOwner ? m_receiveOwner : m_receiveThread;
+            if (!m_receiveOwner)
+            {
+                m_receiveOwner = target;
+            }
+        }
+        else
+        {
+            target = m_receiveThread;
+            const auto threshold = serverUnlocked().receiveSteerThreshold();
+            if (threshold > 0 && target && target->sessionQueueLength() > threshold)
+            {
+                if (auto empty = serverUnlocked().findEmptyReceiveThread(target))
+                {
+                    m_receiveThread = empty;
+                    target = empty;
+                }
+            }
+            m_receiveOwner = target;
+            m_receiveQueued = 1;
+        }
+    }
+    if (target)
+    {
+        target->queueProcessSession(self);
+    }
+}
+
+void ClientConnection::receivePassBegin()
+{
+    const std::scoped_lock lock(m_receiveMutex);
+    if (m_receiveQueued > 0)
+    {
+        --m_receiveQueued;
+    }
+    m_receiveProcessing = true;
+}
+
+void ClientConnection::receivePassEnd()
+{
+    const std::scoped_lock lock(m_receiveMutex);
+    m_receiveProcessing = false;
+    if (m_receiveQueued == 0)
+    {
+        m_receiveOwner.reset();
+    }
+}
+
+SClientSessionSendThread ClientConnection::clientSessionSendThread() const
+{
+    const std::scoped_lock lock(m_sendStateMutex);
+    return m_sendThread;
+}
+
+void ClientConnection::enqueueSend(const SClientSession& self)
+{
+    SClientSessionSendThread target;
+    {
+        const std::scoped_lock lock(m_sendStateMutex);
+        if (m_sendProcessing || m_sendQueued > 0)
+        {
+            ++m_sendQueued;
+            target = m_sendOwner ? m_sendOwner : m_sendThread;
+            if (!m_sendOwner)
+            {
+                m_sendOwner = target;
+            }
+        }
+        else
+        {
+            target = m_sendThread;
+            const auto threshold = serverUnlocked().sendSteerThreshold();
+            if (threshold > 0 && target && target->sessionQueueLength() > threshold)
+            {
+                if (auto empty = serverUnlocked().findEmptySendThread(target))
+                {
+                    m_sendThread = empty;
+                    target = empty;
+                }
+            }
+            m_sendOwner = target;
+            m_sendQueued = 1;
+        }
+    }
+    if (target)
+    {
+        target->queueProcessSession(self);
+    }
+}
+
+void ClientConnection::sendPassBegin()
+{
+    const std::scoped_lock lock(m_sendStateMutex);
+    if (m_sendQueued > 0)
+    {
+        --m_sendQueued;
+    }
+    m_sendProcessing = true;
+}
+
+void ClientConnection::sendPassEnd()
+{
+    const std::scoped_lock lock(m_sendStateMutex);
+    m_sendProcessing = false;
+    if (m_sendQueued == 0)
+    {
+        m_sendOwner.reset();
+    }
 }
 
 void ClientConnection::clearConnection()

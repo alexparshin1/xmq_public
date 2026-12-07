@@ -20,6 +20,7 @@
 
 #include <span>
 
+#include <atomic>
 #include <sptk5/cutils>
 
 namespace xmq {
@@ -70,6 +71,7 @@ public:
 
     void queueProcessSession(const SClientSession& clientSession)
     {
+        m_queueLength.fetch_add(1, std::memory_order_relaxed);
         if (m_sendQueue)
         {
             m_sendQueue->push(clientSession);
@@ -82,8 +84,7 @@ public:
 
     size_t sessionQueueLength() const
     {
-        std::scoped_lock lock(m_mutex);
-        return m_sendQueue ? m_sendQueue->size() : m_sessionQueue.size();
+        return m_queueLength.load(std::memory_order_relaxed);
     }
 
     Server& server() const
@@ -172,6 +173,8 @@ private:
     Server*                                 m_server;
     sptk::SynchronizedQueue<SClientSession> m_sessionQueue;
     std::unique_ptr<SendSessionQueue<SClientSession>> m_sendQueue;
+    const bool                              m_sendWorker;                  ///< True for send workers, false for receive.
+    std::atomic<size_t>                     m_queueLength {0};             ///< Receive queue depth, maintained on push/pop.
     const size_t                            m_sessionBatch;               ///< Sessions taken per round; 1 for receive workers.
     sptk::Logger                            m_logger;
     std::thread                             m_sessionThread;

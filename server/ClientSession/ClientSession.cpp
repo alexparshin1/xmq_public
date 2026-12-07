@@ -717,10 +717,7 @@ void ClientSession::resumeAfterWriteCapacity()
 
     // The bytes it stopped at are still in the read buffer, and the socket may hold more that the
     // reactor has already reported and will not report again.
-    if (const auto receiveThread = clientSessionReceiveThread())
-    {
-        receiveThread->queueProcessSession(shared());
-    }
+    enqueueReceive(shared());
 }
 
 void ClientSession::scheduleIdleDisconnect()
@@ -1361,7 +1358,7 @@ SendReceiveResult ClientSession::receiveMessages()
                             auto pending = std::make_shared<Buffer>();
                             pending->append(m_readBuffer.data() + offset, m_readBuffer.bytes() - offset);
                             owner->adoptPendingBytes(std::move(pending));
-                            owner->clientSessionReceiveThread()->queueProcessSession(owner);
+                            owner->enqueueReceive(owner);
                         }
                         m_readBuffer.bytes(0);
                         result.noMoreMessages = true;

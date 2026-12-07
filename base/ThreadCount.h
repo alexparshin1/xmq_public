@@ -15,6 +15,9 @@
 
 #include <sptk5/String.h>
 
+#include <cstddef>
+#include <cstdlib>
+
 namespace xmq {
 
 /**
@@ -75,6 +78,45 @@ namespace xmq {
         return automaticReceiveThreadCount();
     }
     return static_cast<size_t>(sptk::String(configured).trim().toInt());
+}
+
+/**
+ * @brief Queue depth above which a session waiting to be received is steered to an empty worker.
+ *
+ * Read once from XMQ_RECEIVE_STEER_THRESHOLD, default 5. Zero disables steering. The number is
+ * sessions waiting in the receive worker's queue, not messages.
+ */
+[[nodiscard]] inline size_t receiveSteerThreshold()
+{
+    static const size_t threshold = []
+    {
+        const char* text = std::getenv("XMQ_RECEIVE_STEER_THRESHOLD");
+        if (text == nullptr)
+        {
+            return size_t {5};
+        }
+        return static_cast<size_t>(std::strtoul(text, nullptr, 10));
+    }();
+    return threshold;
+}
+
+/**
+ * @brief Queue depth above which an idle session waiting to be sent is steered to an empty worker.
+ *
+ * Read once from XMQ_SEND_STEER_THRESHOLD, default 5. Zero disables steering.
+ */
+[[nodiscard]] inline size_t sendSteerThreshold()
+{
+    static const size_t threshold = []
+    {
+        const char* text = std::getenv("XMQ_SEND_STEER_THRESHOLD");
+        if (text == nullptr)
+        {
+            return size_t {5};
+        }
+        return static_cast<size_t>(std::strtoul(text, nullptr, 10));
+    }();
+    return threshold;
 }
 
 [[nodiscard]] inline size_t resolveThreadCount(const sptk::String& configured)

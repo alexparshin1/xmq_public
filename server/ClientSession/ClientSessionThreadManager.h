@@ -66,15 +66,37 @@ public:
      * latency: sessions handed over by the reactor and not yet taken. Summed across workers, so a
      * single busy worker does not hide behind idle ones.
      *
-     * Reading it takes each queue's own mutex - the same one push and pop take - so this is for
-     * the once-a-second metrics scan, not for anything on the message path.
+     * Reading it is a load of an atomic the workers maintain on push and pop, so it is cheap enough
+     * to consult on the message path.
      */
     [[nodiscard]] size_t receiveQueueLength() const;
+
+    /**
+     * @brief An empty receive worker, other than the one the session is already on.
+     *
+     * Scanned in rotation so that several sessions arriving at once do not all choose the same
+     * worker. Returns nullptr when every queue has work.
+     */
+    [[nodiscard]] SClientSessionReceiveThread findEmptyReceiveThread(const SClientSessionReceiveThread& current) const;
+
+    /**
+     * @brief An empty send worker, scanned in rotation.
+     */
+    [[nodiscard]] SClientSessionSendThread findEmptySendThread(const SClientSessionSendThread& current) const;
 
     /**
      * @brief Total number of sessions waiting in the send workers' queues.
      */
     [[nodiscard]] size_t sendQueueLength() const;
+
+    /// Temporary tail diagnostic: empty send-worker count and total queued sessions.
+    struct SendQueueSnapshot
+    {
+        size_t m_empty {0};
+        size_t m_total {0};
+    };
+
+    [[nodiscard]] SendQueueSnapshot sendQueueSnapshot() const;
 
 private:
     mutable std::mutex                       m_mutex;                      ///< Mutex to protect access to the thread list
@@ -82,6 +104,8 @@ private:
     std::vector<SClientSessionSendThread>    m_sendThreads;                ///< Session send threads
     size_t                                   m_nextSendThreadIndex {0};    ///< Next thread index
     size_t                                   m_nextReceiveThreadIndex {0}; ///< Next thread index
+    mutable size_t                           m_nextSteerIndex {0};         ///< Rotation for the empty-queue search
+    mutable size_t                           m_nextSendSteerIndex {0};     ///< Rotation for the empty send-queue search
 };
 
 } // namespace xmq

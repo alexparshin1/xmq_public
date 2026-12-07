@@ -30,6 +30,7 @@ namespace xmq {
 ClientSessionThread::ClientSessionThread(Server* server, LogEngine& logEngine, const size_t sessionBatch,
                                          const bool sendWorker)
     : m_server(server)
+    , m_sendWorker(sendWorker)
     , m_sessionBatch(sessionBatch < 1 ? size_t {1} : sessionBatch)
     , m_logger(logEngine)
 {
@@ -88,9 +89,13 @@ void ClientSessionThread::threadFunction()
         // queue's mutex for each. An idle worker still blocks exactly as it did before.
         const bool ready = m_sendQueue ? m_sendQueue->pop(batch, m_sessionBatch, 1s)
                                        : m_sessionQueue.pop_front(batch, m_sessionBatch, 1s);
-        if (ready && !terminated())
+        if (ready)
         {
-            processBatch(batch);
+            m_queueLength.fetch_sub(batch.size(), std::memory_order_relaxed);
+            if (!terminated())
+            {
+                processBatch(batch);
+            }
         }
         if (measure && chrono::steady_clock::now() >= nextReport)
         {
@@ -187,10 +192,12 @@ void ClientSessionThread::clear()
     if (m_sendQueue)
     {
         m_sendQueue->clear();
+        m_queueLength.store(0, std::memory_order_relaxed);
     }
     else
     {
         m_sessionQueue.clear();
+        m_queueLength.store(0, std::memory_order_relaxed);
     }
 }
 

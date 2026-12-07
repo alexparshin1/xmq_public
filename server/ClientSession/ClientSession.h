@@ -48,6 +48,14 @@ class XMQ_EXPORT ClientSession final
 
 public:
     /**
+     * @brief The owning server without taking the session lock, for the send-path diagnostic.
+     */
+    [[nodiscard]] Server& serverUnlockedForDiagnostics() const
+    {
+        return serverUnlocked();
+    }
+
+    /**
      * @brief Discard anything left in the inbound read buffer.
      *
      * A session that is not clean outlives the connection it was reading from, and whatever
