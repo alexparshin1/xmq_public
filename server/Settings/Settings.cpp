@@ -658,6 +658,8 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
         startup.m_connections.m_ssl_keys.m_verify_depth = "0";
     }
     startup.m_authentication = m_authentication;
+    startup.m_web_service.m_listener_port = m_web_service.m_listener_port;
+    startup.m_web_service.m_encrypted = m_web_service.m_encrypted;
     startup.m_web_service.m_certfile = m_web_service.m_certfile;
     startup.m_web_service.m_keyfile = m_web_service.m_keyfile;
     startup.m_prometheus = m_prometheus;

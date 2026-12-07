@@ -246,6 +246,8 @@
                  they are what the Settings screen edits and what the next start has to read. -->
             <xsd:complexType name="StartupWebService">
                 <xsd:sequence>
+                    <xsd:element name="listener_port" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="encrypted" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="certfile" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="keyfile" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
