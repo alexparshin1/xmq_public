@@ -650,6 +650,13 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     CStartupSettings startup;
     startup.m_database_uri = m_cluster.m_database_uri;
     startup.m_connections.m_ssl_keys = m_connections.m_ssl_keys;
+    // The bootstrap file is read back as a CStartupSettings, whose SSLKeys type requires a
+    // verify_depth. The node's own configuration may leave it null - a database-backed node does
+    // not keep it in the file - so provide the default the server would use anyway.
+    if (startup.m_connections.m_ssl_keys.m_verify_depth.isNull())
+    {
+        startup.m_connections.m_ssl_keys.m_verify_depth = "0";
+    }
     startup.m_authentication = m_authentication;
     startup.m_web_service.m_certfile = m_web_service.m_certfile;
     startup.m_web_service.m_keyfile = m_web_service.m_keyfile;
@@ -3671,7 +3678,7 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
         document.load(configString);
 
         CServerConfiguration parsed;
-        parsed.load(document.root());
+        loadEitherShape(parsed, document.root());
 
         validateConfigurationValues(parsed, warnings);
         collectUnknownKeys(parsed, document.root(), "", warnings);
