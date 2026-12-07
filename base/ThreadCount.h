@@ -83,7 +83,7 @@ namespace xmq {
 /**
  * @brief Queue depth above which a session waiting to be received is steered to a shorter worker.
  *
- * Read once from XMQ_RECEIVE_STEER_THRESHOLD, default 5. Zero disables steering. The number is
+ * Read once from XMQ_RECEIVE_STEER_THRESHOLD, default 10. Zero disables steering. The number is
  * sessions waiting in the receive worker's queue, not messages.
  */
 [[nodiscard]] inline size_t receiveSteerThreshold()
@@ -93,7 +93,7 @@ namespace xmq {
         const char* text = std::getenv("XMQ_RECEIVE_STEER_THRESHOLD");
         if (text == nullptr)
         {
-            return size_t {5};
+            return size_t {10};
         }
         return static_cast<size_t>(std::strtoul(text, nullptr, 10));
     }();
@@ -103,7 +103,7 @@ namespace xmq {
 /**
  * @brief Queue depth above which an idle session waiting to be sent is steered to a shorter worker.
  *
- * Read once from XMQ_SEND_STEER_THRESHOLD, default 5. Zero disables steering.
+ * Read once from XMQ_SEND_STEER_THRESHOLD, default 10. Zero disables steering.
  */
 [[nodiscard]] inline size_t sendSteerThreshold()
 {
@@ -112,7 +112,7 @@ namespace xmq {
         const char* text = std::getenv("XMQ_SEND_STEER_THRESHOLD");
         if (text == nullptr)
         {
-            return size_t {5};
+            return size_t {10};
         }
         return static_cast<size_t>(std::strtoul(text, nullptr, 10));
     }();
