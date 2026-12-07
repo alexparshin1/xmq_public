@@ -2553,14 +2553,14 @@ ClientSessionThreads Server::getClientSessionThreads()
     return m_clientSessionThreads.getClientSessionThreads();
 }
 
-SClientSessionReceiveThread Server::findEmptyReceiveThread(const SClientSessionReceiveThread& current)
+SClientSessionReceiveThread Server::findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current)
 {
-    return m_clientSessionThreads.findEmptyReceiveThread(current);
+    return m_clientSessionThreads.findLeastLoadedReceiveThread(current);
 }
 
-SClientSessionSendThread Server::findEmptySendThread(const SClientSessionSendThread& current)
+SClientSessionSendThread Server::findLeastLoadedSendThread(const SClientSessionSendThread& current)
 {
-    return m_clientSessionThreads.findEmptySendThread(current);
+    return m_clientSessionThreads.findLeastLoadedSendThread(current);
 }
 
 ClientSessionThreadManager::SendQueueSnapshot Server::sendQueueSnapshot()

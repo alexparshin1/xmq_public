@@ -166,17 +166,17 @@ public:
         return m_receiveSteerThreshold;
     }
 
-    /// An empty receive worker other than the one the session is already on, or nullptr.
-    [[nodiscard]] SClientSessionReceiveThread findEmptyReceiveThread(const SClientSessionReceiveThread& current);
+    /// The least loaded receive worker other than the one the session is on, or nullptr.
+    [[nodiscard]] SClientSessionReceiveThread findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current);
 
-    /// Queue depth above which an idle session is steered to an empty send worker.
+    /// Queue depth above which an idle session is steered to a shorter send worker.
     [[nodiscard]] size_t sendSteerThreshold() const
     {
         return m_sendSteerThreshold;
     }
 
-    /// An empty send worker other than the one the session is already on, or nullptr.
-    [[nodiscard]] SClientSessionSendThread findEmptySendThread(const SClientSessionSendThread& current);
+    /// The least loaded send worker other than the one the session is on, or nullptr.
+    [[nodiscard]] SClientSessionSendThread findLeastLoadedSendThread(const SClientSessionSendThread& current);
 
     /// Temporary tail diagnostic: empty send-worker count and total queued sessions.
     [[nodiscard]] ClientSessionThreadManager::SendQueueSnapshot sendQueueSnapshot();

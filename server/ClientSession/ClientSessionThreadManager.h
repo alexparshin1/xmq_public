@@ -72,17 +72,17 @@ public:
     [[nodiscard]] size_t receiveQueueLength() const;
 
     /**
-     * @brief An empty receive worker, other than the one the session is already on.
+     * @brief The least loaded receive worker other than the one the session is already on.
      *
-     * Scanned in rotation so that several sessions arriving at once do not all choose the same
-     * worker. Returns nullptr when every queue has work.
+     * Scanned in rotation so that ties do not always choose the same worker. Returns nullptr when
+     * no worker is shorter than the one the session is on.
      */
-    [[nodiscard]] SClientSessionReceiveThread findEmptyReceiveThread(const SClientSessionReceiveThread& current) const;
+    [[nodiscard]] SClientSessionReceiveThread findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current) const;
 
     /**
-     * @brief An empty send worker, scanned in rotation.
+     * @brief The least loaded send worker, scanned in rotation.
      */
-    [[nodiscard]] SClientSessionSendThread findEmptySendThread(const SClientSessionSendThread& current) const;
+    [[nodiscard]] SClientSessionSendThread findLeastLoadedSendThread(const SClientSessionSendThread& current) const;
 
     /**
      * @brief Total number of sessions waiting in the send workers' queues.

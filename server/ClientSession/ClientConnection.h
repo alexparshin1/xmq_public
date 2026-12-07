@@ -96,7 +96,7 @@ public:
      * @brief Put this session in its send worker's queue.
      *
      * An active session stays on the worker that owns it. Only an idle session may be steered to
-     * an empty worker, so one session is never written by two send workers at once.
+     * a less loaded worker, so one session is never written by two send workers at once.
      */
     void enqueueSend(const SClientSession& self);
 
@@ -117,7 +117,8 @@ public:
      *
      * While the session is queued or being processed, every enqueue goes to the worker that owns
      * it, so the session is never in two receive queues at once. Only an idle session may be
-     * steered: when its worker's queue is above the steering threshold, an empty worker takes it.
+     * steered: when its worker's queue is above the steering threshold, the least loaded worker
+     * takes it.
      */
     void enqueueReceive(const SClientSession& self);
 

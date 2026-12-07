@@ -81,7 +81,7 @@ namespace xmq {
 }
 
 /**
- * @brief Queue depth above which a session waiting to be received is steered to an empty worker.
+ * @brief Queue depth above which a session waiting to be received is steered to a shorter worker.
  *
  * Read once from XMQ_RECEIVE_STEER_THRESHOLD, default 5. Zero disables steering. The number is
  * sessions waiting in the receive worker's queue, not messages.
@@ -101,7 +101,7 @@ namespace xmq {
 }
 
 /**
- * @brief Queue depth above which an idle session waiting to be sent is steered to an empty worker.
+ * @brief Queue depth above which an idle session waiting to be sent is steered to a shorter worker.
  *
  * Read once from XMQ_SEND_STEER_THRESHOLD, default 5. Zero disables steering.
  */

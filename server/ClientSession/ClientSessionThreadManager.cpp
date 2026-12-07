@@ -82,38 +82,54 @@ size_t ClientSessionThreadManager::receiveQueueLength() const
     return total;
 }
 
-SClientSessionReceiveThread ClientSessionThreadManager::findEmptyReceiveThread(const SClientSessionReceiveThread& current) const
+SClientSessionReceiveThread ClientSessionThreadManager::findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current) const
 {
     std::scoped_lock lock(m_mutex);
     const auto       count = m_receiveThreads.size();
+    size_t           bestLength = current ? current->sessionQueueLength() : SIZE_MAX;
+    SClientSessionReceiveThread best;
     for (size_t i = 0; i < count; ++i)
     {
         const auto index = (m_nextSteerIndex + i) % count;
         const auto& thread = m_receiveThreads[index];
-        if (thread != current && thread->sessionQueueLength() == 0)
+        if (thread == current)
         {
+            continue;
+        }
+        const auto length = thread->sessionQueueLength();
+        if (length < bestLength)
+        {
+            bestLength = length;
+            best = thread;
             m_nextSteerIndex = (index + 1) % count;
-            return thread;
         }
     }
-    return nullptr;
+    return best;
 }
 
-SClientSessionSendThread ClientSessionThreadManager::findEmptySendThread(const SClientSessionSendThread& current) const
+SClientSessionSendThread ClientSessionThreadManager::findLeastLoadedSendThread(const SClientSessionSendThread& current) const
 {
     std::scoped_lock lock(m_mutex);
     const auto       count = m_sendThreads.size();
+    size_t           bestLength = current ? current->sessionQueueLength() : SIZE_MAX;
+    SClientSessionSendThread best;
     for (size_t i = 0; i < count; ++i)
     {
         const auto index = (m_nextSendSteerIndex + i) % count;
         const auto& thread = m_sendThreads[index];
-        if (thread != current && thread->sessionQueueLength() == 0)
+        if (thread == current)
         {
+            continue;
+        }
+        const auto length = thread->sessionQueueLength();
+        if (length < bestLength)
+        {
+            bestLength = length;
+            best = thread;
             m_nextSendSteerIndex = (index + 1) % count;
-            return thread;
         }
     }
-    return nullptr;
+    return best;
 }
 
 size_t ClientSessionThreadManager::sendQueueLength() const

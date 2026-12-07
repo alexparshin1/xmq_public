@@ -59,10 +59,10 @@ void ClientConnection::enqueueReceive(const SClientSession& self)
             const auto threshold = serverUnlocked().receiveSteerThreshold();
             if (threshold > 0 && target && target->sessionQueueLength() > threshold)
             {
-                if (auto empty = serverUnlocked().findEmptyReceiveThread(target))
+                if (auto shorter = serverUnlocked().findLeastLoadedReceiveThread(target))
                 {
-                    m_receiveThread = empty;
-                    target = empty;
+                    m_receiveThread = shorter;
+                    target = shorter;
                 }
             }
             m_receiveOwner = target;
@@ -121,10 +121,10 @@ void ClientConnection::enqueueSend(const SClientSession& self)
             const auto threshold = serverUnlocked().sendSteerThreshold();
             if (threshold > 0 && target && target->sessionQueueLength() > threshold)
             {
-                if (auto empty = serverUnlocked().findEmptySendThread(target))
+                if (auto shorter = serverUnlocked().findLeastLoadedSendThread(target))
                 {
-                    m_sendThread = empty;
-                    target = empty;
+                    m_sendThread = shorter;
+                    target = shorter;
                 }
             }
             m_sendOwner = target;
