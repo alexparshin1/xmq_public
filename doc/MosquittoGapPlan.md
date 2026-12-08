@@ -17,6 +17,45 @@ them in the work, not in a later version.
   control and zero-length client IDs, TLS-PSK, will delay interval, bridge options parity,
   `xmq_rr`.
 
+## How the estimates below turned out
+
+Written after all eight items shipped (2026-12-09), because the estimates were the one part of this
+document that proved wrong, and wrong in the same direction every time.
+
+The plan said roughly two weeks: a week for the four 1.2.2 items and a week for the four 1.2.3
+ones. The work took about **25 hours** of agent time - three to four working days - measured from
+the commits and the session record, not instrumented. Every item was delivered; the split between
+the two releases was dropped when the second four turned out to fit with the first.
+
+| Item | Planned | Actual | Size of the change | What dominated |
+| --- | --- | --- | --- | --- |
+| PROXY protocol | 1–2 weeks | ~3 h | 21 files, +1075 | The v2 parser and its malformed-input tests; a peek in SPTK |
+| Listener-level security | 1–2 weeks | ~3 h | 19 files, +1654 | Per-listener resolution replacing one global policy; tests |
+| Systemd watchdog | 1 day | ~2 h | 10 files, +1066 | The unit file and the executor; little of it is code |
+| Duplicate control | a few days | ~4.5 h | 15 files, +927 | A test that looked like a broker bug for an hour; then moving the takeover behind authentication |
+| TLS-PSK | ~1 week | ~5.5 h | 19 files, +838 (two repos) | Three SPTK guards that silently disabled PSK; the rest was plumbing |
+| Will delay interval | small-to-medium | ~2.5 h | 6 files, +334 | Session-expiry interaction; one self-inflicted deadlock in the timer |
+| Bridge options | small-to-medium | ~2.5 h | 11 files, +362 | Finding that the client never announced its own Receive Maximum |
+| `xmq_rr` | small | ~2 h | 14 files, +770 | Writing the brief and reviewing what came back |
+
+What the numbers say, in the form useful for the next plan:
+
+- **A planned human-day is worth about three agent hours** on work of this shape. The ratio held
+  across all eight items: the plan's 80 hours became 25.
+- **The variation is in the unknowns, not the size.** `xmq_rr` is 770 lines in two hours; TLS-PSK
+  is 838 in five and a half, because the second one had a foreign API whose behaviour had to be
+  discovered. Lines of diff say nothing; unverified API behaviour says everything.
+- **Review is part of the estimate, not extra.** Three of the eight items had a real defect found
+  in review - the takeover before authentication, the timer cancel deadlock, the missing Receive
+  Maximum. They cost one to two hours of the total and would have cost far more after a release.
+- **What these hours exclude**: full test runs (nine minutes each, several per item), time waiting
+  for background runs, and any human review or decision time.
+
+For planning, size the items in unknowns rather than days: a field plumbed end to end is one
+unknown and one to two hours; new behaviour on the wire is three to five unknowns and three to five
+hours; anything touching an API this codebase does not already use is unbounded until it has been
+read, and should be estimated only after that reading.
+
 ---
 
 ## 1. PROXY protocol (v1 and v2) — 1.2.2
@@ -46,7 +85,7 @@ production deployments.
 harder and must reject malformed headers (see the Mosquitto CVEs for v2 — duplicate SSL_CN,
 non-UTF-8 strings — treat them as security-relevant input validation). TLS handshake must start
 *after* the PROXY header when the listener is TLS, which touches the handshake ordering in the
-connection setup. Estimate: 1–2 weeks of careful work including tests.
+connection setup. **Actual: about three hours**, 21 files and 1075 lines including tests.
 
 **Test plan:** unit tests for v1/v2 parsing (valid, truncated, oversized, duplicate fields);
 integration test with a fake proxy that sends the header; a docker-compose setup with HAProxy
@@ -82,7 +121,8 @@ specific port without disabling them everywhere.
 
 **Sizing:** medium. The config plumbing is mechanical (same shape as `threads`, `whitelist`
 today). The risk is concentrated in ClientSession: per-connection authentication decisions and
-the anonymous check. Estimate: 1–2 weeks, plus documentation and the web UI fields.
+the anonymous check. **Actual: about three hours**, 19 files and 1654 lines, documentation and the
+web UI fields included.
 
 **Migration:** default values must preserve today's behaviour exactly (global `allow_anonymous`
 applies to all listeners unless overridden). No user action required.
@@ -109,7 +149,7 @@ lines plus one package change.
   code so it is a no-op outside systemd (plain `sd_notify` with `NOTIFY_SOCKET` unset is a no-op,
   which is exactly the behaviour we want).
 
-**Sizing:** small — a day of work plus testing in a VM with systemd. Watch for two pitfalls:
+**Sizing:** small. **Actual: about two hours**, most of it the unit file. Watch for two pitfalls:
 the ping must come from a thread that cannot be blocked by a stuck listener, and the interval
 must be shorter than `WatchdogSec` with margin.
 
@@ -134,7 +174,8 @@ ticket.
   and duplicate-ID policy; on publish, apply the duplicate policy (MQTT 5 has the `dup` flag and
   the `idempotent` property to key on).
 
-**Sizing:** small — a few days each, mostly plumbing and tests.
+**Sizing:** small. **Actual: about four and a half hours** for both policies together, 927 lines -
+and half of that was a test that looked like a broker bug and was not.
 
 ---
 
@@ -151,7 +192,10 @@ cipher string) and has no PSK configuration path at all.
 (map identity → username for authorization), `CListener` (enable PSK per listener).
 
 **Sizing:** medium. OpenSSL PSK is a known API; the work is config plumbing, the cipher-string
-interaction, and the mapping of PSK identity onto the XMQ account/ACL model. Estimate: ~1 week.
+interaction, and the mapping of PSK identity onto the XMQ account/ACL model. **Actual: about five
+and a half hours** across two repositories. The estimate was right in shape and wrong in where the
+time would go: the parsing and the callbacks were quick, and three SPTK guards that quietly made a
+configured key set unusable took the rest.
 
 ---
 
@@ -170,7 +214,9 @@ gap for users migrating from Mosquitto configs.
 
 **Sizing:** small-to-medium. The tricky part is interaction with session expiry and reconnection
 (a will must not fire for a client that came back — Mosquitto had CVEs here, so copy the fixed
-behaviour, not the broken one).
+behaviour, not the broken one). **Actual: about two and a half hours**, including a deadlock of my
+own making in the session timer: clearing the deadline re-armed the timer, and cancelling an event
+that is already firing waits for the thread running it.
 
 ---
 
@@ -186,7 +232,9 @@ behaviour on flaky links and removes the need for manual CA management on bridge
 schema (`CBridge`, `service/`-generated, web UI).
 
 **Sizing:** small-to-medium per option; the OS-cert-store one is trivial, the MQTT-5 ones need
-care with session state.
+care with session state. **Actual: about two and a half hours** for all three. One of them,
+`bridge_receive_maximum`, exposed that the MQTT client never announced a Receive Maximum of its
+own.
 
 ---
 
@@ -202,7 +250,9 @@ password management tool (users are managed through the web UI or API today).
 **Where it lands:** `utilities/` — a new `xmq_rr` client alongside `xmq_pub`/`xmq_sub` is the
 highest-value piece; a `xmq_passwd`-like tool is optional given the web interface exists.
 
-**Sizing:** small for `xmq_rr` (reuse `UtilityClient`), small for a password tool.
+**Sizing:** small for `xmq_rr` (reuse `UtilityClient`), small for a password tool. **Actual: about
+two hours** for `xmq_rr`, more than half of it the brief and the review of what a delegated model
+returned.
 
 ---
 
