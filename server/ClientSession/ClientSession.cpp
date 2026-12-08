@@ -1752,8 +1752,12 @@ void ClientSession::publishLastWill()
 
 void ClientSession::cancelPendingWillUnlocked()
 {
+    // The deadline only. The timer event already in the queue fires, finds nothing due, and arms
+    // itself at whatever the session waits on next - the same rule clearSessionUnlocked() follows
+    // for the expiration deadline. Cancelling the event from here is what hung a pipelined
+    // CONNECT: cancel() waits for the timer's own lock while the thread running the event waits
+    // for this session's, and the CONNACK was never written.
     m_willDeadline = noDeadline;
-    armSessionTimerUnlocked();
 }
 
 void ClientSession::handleConnectMessage(const SMessage& message)
