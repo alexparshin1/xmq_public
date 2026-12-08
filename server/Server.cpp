@@ -573,7 +573,7 @@ bool Server::loadSslKeys(const shared_ptr<Settings>& settings)
     });
     auto sslKeysLoaded = false;
     if (const auto settingsKeys = settings->m_connections.m_ssl_keys;
-        !settingsKeys.m_certfile.asString().empty())
+        !settingsKeys.m_certfile.asString().empty() || !settingsKeys.m_psk_file.asString().empty())
     {
         auto verifyDepth = settingsKeys.m_verify_depth.asInteger();
         auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
@@ -583,17 +583,25 @@ bool Server::loadSslKeys(const shared_ptr<Settings>& settings)
             // interface gets its own. An installation that was never given a certificate still
             // serves MQTT+SSL, and does it with a key of its own rather than one every other
             // installation of XMQ also holds. A pair already in place is left untouched.
-            if (String description;
-                SelfSignedCertificate::create(settingsKeys.m_certfile.asString().c_str(),
-                                              settingsKeys.m_keyfile.asString().c_str(),
-                                              settings->nodeHostName(), description))
+            //
+            // Only asked for when a certificate is configured: a listener that admits pre-shared
+            // key clients only has no name to certify, and inventing a certificate it never uses
+            // would still put a private key on disk.
+            if (!settingsKeys.m_certfile.asString().empty())
             {
-                logMessage(LogSubject::ServerEvents, LogPriority::Info, "Created a " + description + ".");
+                if (String description;
+                    SelfSignedCertificate::create(settingsKeys.m_certfile.asString().c_str(),
+                                                  settingsKeys.m_keyfile.asString().c_str(),
+                                                  settings->nodeHostName(), description))
+                {
+                    logMessage(LogSubject::ServerEvents, LogPriority::Info, "Created a " + description + ".");
+                }
             }
 
             m_keys = make_shared<SSLKeys>(settingsKeys.m_keyfile.asString().c_str(),
                                           settingsKeys.m_certfile.asString().c_str(), "",
-                                          settingsKeys.m_cafile.asString().c_str(), verifyMode, verifyDepth);
+                                          settingsKeys.m_cafile.asString().c_str(), verifyMode, verifyDepth,
+                                          settingsKeys.m_psk_file.asString().c_str());
             if (m_keys)
             {
                 setSSLKeys(m_keys);
@@ -941,6 +949,10 @@ void Server::rebuildListenerSecurity()
                 if (!listener.m_auto_id_prefix.isNull())
                 {
                     policy.autoIdPrefix = listener.m_auto_id_prefix.asString();
+                }
+                if (!listener.m_use_identity_as_username.isNull())
+                {
+                    policy.useIdentityAsUsername = listener.m_use_identity_as_username.asBool();
                 }
             }
             catch (const std::exception& e)
@@ -1716,7 +1728,18 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     const auto& parameters = connectMessage->getParameters();
     const auto protocolVersion = parameters->m_protocolVersion;
     const auto& clientId = parameters->getClientId();
-    if (reasonCode == ReasonCode::Success && (m_extensions.authenticating() || m_extensions.authorizing()))
+
+    // A listener that takes the pre-shared key identity as the username has already authenticated
+    // this client at the TLS layer: the handshake proved it holds the key the file names. Asking an
+    // extension for a password would ask for a second credential the client does not have, so the
+    // connection goes to admission with "allowed" - the same answer an extension would give - and
+    // topic permissions are then judged against the identity's name.
+    const auto pskAuthenticated = applyPskIdentity(newClientSession, connectMessage);
+    const auto authenticationDecision =
+        pskAuthenticated ? ExtensionHost::AuthDecision::Allow : ExtensionHost::AuthDecision::NotHandled;
+
+    if (reasonCode == ReasonCode::Success && !pskAuthenticated &&
+        (m_extensions.authenticating() || m_extensions.authorizing()))
     {
         // The extensions are asked on a thread of their own and the answer arrives later, so this
         // receive worker is released here rather than held for the length of somebody else's
@@ -1779,11 +1802,49 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
         // Left pending the same way as for an extension: nothing more is read from this client
         // until the CONNECT is finished, and this receive thread does not wait for Redis.
         newClientSession->setAuthenticationPending(true);
-        lookUpSessionThen(newClientSession, connectMessage, ExtensionHost::AuthDecision::NotHandled);
+        lookUpSessionThen(newClientSession, connectMessage, authenticationDecision);
         return ReasonCode::Success;
     }
 
-    return completeConnectMessage(newClientSession, connectMessage, ExtensionHost::AuthDecision::NotHandled);
+    return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
+}
+
+bool Server::applyPskIdentity(const SClientSession& newClientSession, const SConnectMessage& connectMessage) const
+{
+    const auto connection = newClientSession->getConnection();
+    if (!connection)
+    {
+        return false;
+    }
+    if (!listenerSecurityFor(connection->listenerPort()).useIdentityAsUsername)
+    {
+        return false;
+    }
+
+    const auto socket = dynamic_pointer_cast<SSLSocket>(newClientSession->getSocket());
+    if (!socket)
+    {
+        return false;
+    }
+
+    // Empty for a certificate client, and for a PSK client the name it proved with the key. A
+    // listener that asks for identity-as-username leaves a certificate client to the ordinary
+    // authentication rather than refusing it: the option says where a username may come from, not
+    // that every client must arrive with a key.
+    const auto identity = socket->pskIdentity().trim();
+    if (identity.empty())
+    {
+        return false;
+    }
+
+    connectMessage->setUsername(identity);
+    logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+               [identity, &connectMessage]
+               {
+                   return "Client '" + connectMessage->getParameters()->getClientId() +
+                          "' authenticated with the pre-shared key identity '" + identity.c_str() + "'.";
+               });
+    return true;
 }
 
 bool Server::needsSessionLookup(const SConnectMessage& connectMessage) const

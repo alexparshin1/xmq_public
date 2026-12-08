@@ -26,7 +26,10 @@ public:
     {
         if (sslKeys)
         {
-            const auto sslSocket = std::make_shared<sptk::SSLSocket>("HIGH:!aNULL:!kRSA:!PSK:!SRP:!MD5:!RC4", true);
+            // PSK suites are left in the list: whether a pre-shared key handshake can complete is
+            // decided by the key set, which needs a PSK file to answer one. Excluding them here is
+            // what made a configured PSK file unusable.
+            const auto sslSocket = std::make_shared<sptk::SSLSocket>("HIGH:PSK:!aNULL:!kRSA:!SRP:!MD5:!RC4", true);
             sslSocket->loadKeys(*sslKeys);
             return sslSocket;
         }

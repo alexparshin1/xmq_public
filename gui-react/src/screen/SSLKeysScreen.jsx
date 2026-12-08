@@ -26,7 +26,8 @@ export default class SSLKeysScreen extends React.Component {
             cafile: "",
             keyfile: "",
             certfile: "",
-            crlfile: ""
+            crlfile: "",
+            psk_file: ""
         },
         // Content of the files chosen in this session, keyed the same way. Only these are sent.
         uploaded: {},
@@ -91,7 +92,8 @@ export default class SSLKeysScreen extends React.Component {
                     cafile: keys.cafile ? keys.cafile : "",
                     keyfile: keys.keyfile ? keys.keyfile : "",
                     certfile: keys.certfile ? keys.certfile : "",
-                    crlfile: keys.crlfile || ""
+                    crlfile: keys.crlfile || "",
+                    psk_file: keys.psk_file || ""
                 },
                 verify_depth: keys.verify_depth ? keys.verify_depth : 0,
                 identity_field: keys.identity_field || "off"
@@ -126,7 +128,8 @@ export default class SSLKeysScreen extends React.Component {
                 certfile: uploaded.certfile ? uploaded.certfile : "",
                 verify_depth: String(this.state.verify_depth),
                 identity_field: this.state.identity_field,
-                crlfile: uploaded.crlfile || ""
+                crlfile: uploaded.crlfile || "",
+                psk_file: uploaded.psk_file || ""
             }
         }).then(result => {
             if (result === null) {
@@ -284,7 +287,7 @@ export default class SSLKeysScreen extends React.Component {
     renderSslKey(label, fieldName, helpKey = null) {
         return <div className="inputScreenRow">
             <label htmlFor={fieldName} className="inputScreenLabel">{label}:</label>
-            <FileLoad name={fieldName} accept=".crt,.key,.pem,.cert,.crl"
+            <FileLoad name={fieldName} accept={fieldName === "psk_file" ? ".conf,.txt,.psk" : ".crt,.key,.pem,.cert,.crl"}
                       onLoad={(fileName, fileContent) =>
                           this.onFileChosen(fieldName, fileName, fileContent)}/>
             <HelpButton helpKey={helpKey}/>
@@ -323,6 +326,7 @@ export default class SSLKeysScreen extends React.Component {
             {this.renderSslKey("Server key", "keyfile")}
             {this.renderSslKey("Server certificate", "certfile")}
             {this.renderSslKey("Client CRL bundle", "crlfile", "ssl_keys.crlfile")}
+            {this.renderSslKey("Pre-shared key file", "psk_file", "ssl_keys.psk_file")}
 
             <div className="inputScreenRow">
                 <label htmlFor="identity_field" className="inputScreenLabel">Client identity:</label>

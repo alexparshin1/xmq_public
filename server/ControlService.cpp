@@ -2611,6 +2611,11 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
             const auto crlFileName = writeCertificate(keysDirectory, "clients.crl.pem",
                                                        input.m_keys.m_crlfile.asString(),
                                                        currentKeys.m_crlfile.asString());
+            // Pre-shared keys: written like the others, and readable only by the broker's account,
+            // because the file is the credential itself rather than a proof of one.
+            const auto pskFileName = writeCertificate(keysDirectory, "psk.conf",
+                                                       input.m_keys.m_psk_file.asString(),
+                                                       currentKeys.m_psk_file.asString(), true);
 
             auto verifyDepth = input.m_keys.m_verify_depth.asInteger();
             auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
@@ -2620,10 +2625,12 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
             storedKeys.m_keyfile = serverKeyFileName;
             storedKeys.m_certfile = serverCertFileName;
             storedKeys.m_crlfile = crlFileName;
+            storedKeys.m_psk_file = pskFileName;
             settings.sslKeysControl(input.m_action, storedKeys);
             const auto sslKeys = make_shared<SSLKeys>(serverKeyFileName.c_str(),
                                                       serverCertFileName, "",
-                                                      serverCAFileName, verifyMode, verifyDepth);
+                                                      serverCAFileName, verifyMode, verifyDepth,
+                                                      pskFileName);
             if (const auto runningServer = server())
             {
                 runningServer->setSSLKeys(sslKeys);

@@ -427,6 +427,13 @@
                          Absent means "auto-". -->
                     <xsd:element name="auto_id_prefix" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
+                    <!-- Whether the identity a client proves with a pre-shared key becomes its
+                         username. Absent means false: PSK encrypts the channel and the client
+                         still authenticates with a username and password. True makes the PSK the
+                         credential itself - the identity is the username, no password is asked
+                         for, and topic permissions apply to that name. -->
+                    <xsd:element name="use_identity_as_username" type="xsd:boolean" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -452,6 +459,12 @@
                     <xsd:element name="verify_depth" type="xsd:string"/>
                     <xsd:element name="identity_field" type="xsd:string" minOccurs="0"/>
                     <xsd:element name="crlfile" type="xsd:string" minOccurs="0"/>
+                    <!-- Pre-shared keys for TLS-PSK: one "identity:hex-key" per line, the shape
+                         Mosquitto's psk_file has. Present, it lets a TLS listener admit clients
+                         that carry a key instead of a certificate; the certificate and key above
+                         stay optional in that case, and a listener may serve both kinds of client.
+                         Absent, TLS is certificate-only, as it always was. -->
+                    <xsd:element name="psk_file" type="xsd:string" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

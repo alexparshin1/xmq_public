@@ -218,6 +218,23 @@ const ParameterHelp = {
             "the installed file; removing CRL enforcement requires clearing crlfile in configuration."
         ]
     },
+    "ssl_keys.psk_file": {
+        title: "Pre-shared key file",
+        text: [
+            "A file of pre-shared keys, one identity:key per line, the key in hexadecimal - the " +
+            "shape Mosquitto's psk_file has, so a file already in use can be uploaded unchanged.",
+            "Present, it lets a TLS listener admit clients that hold a key instead of a " +
+            "certificate: battery sensors and other devices that cannot carry an X.509 " +
+            "certificate. A listener may serve both kinds of client at once, and the certificate " +
+            "and key above stay optional when only keys are used.",
+            "A client that presents an identity the file does not name cannot complete the " +
+            "handshake. Whether that identity also becomes the username is a per-listener " +
+            "setting; see the Listeners page.",
+            "The file is written to the certificates directory, readable only by the broker's " +
+            "account, because the keys in it are the credentials themselves."
+        ]
+    },
+
     "web_service.encrypted": {
         title: "Serve over HTTPS",
         text: [
@@ -439,6 +456,22 @@ const ParameterHelp = {
             "boundary."
         ],
         suggested: "auto-"
+    },
+
+    "listener.use_identity_as_username": {
+        title: "PSK identity is username",
+        text: [
+            "Whether the identity a client proves with a pre-shared key becomes its username.",
+            "Off, which is the default, a PSK connection is only an encrypted channel: the client " +
+            "authenticates with a username and password exactly as it would over a certificate.",
+            "On, the key is the credential. The handshake already proved the client holds the key " +
+            "the file names for that identity, so no password is asked for and no authenticator " +
+            "is consulted; topic permissions apply to the identity's name. A client that sends a " +
+            "different username is admitted as the identity, not as what it sent.",
+            "A certificate client on the same listener is unaffected and authenticates normally: " +
+            "the setting says where a username may come from, not that every client must bring a key."
+        ],
+        suggested: "off, unless clients hold keys and nothing else"
     },
 
     "bridge.mode": {

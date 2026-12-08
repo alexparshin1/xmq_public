@@ -72,6 +72,9 @@ struct ListenerSecurity
     bool                     allowZeroLengthClientId {false};
     /// Prefix for a generated client id; the broker appends 16 hex characters from a secure source.
     std::string              autoIdPrefix {"auto-"};
+    /// Whether the identity a client proved with a pre-shared key becomes its username, and the
+    /// PSK is the credential: no password is asked for, and permissions apply to that name.
+    bool                     useIdentityAsUsername {false};
 };
 
 /**
@@ -382,6 +385,22 @@ public:
      */
     [[nodiscard]] ReasonCode handleConnectMessage(const SClientSession& newClientSession, const SConnectMessage& connectMessage);
     ReasonCode continueConnectAuthentication(const SClientSession& newClientSession, const SConnectMessage& connectMessage);
+
+    /**
+     * @brief Makes the identity a client proved with a pre-shared key its username, where the
+     *        listener asks for that.
+     *
+     * The TLS handshake has already proved the client holds the key named for that identity, so the
+     * connection is authenticated: no password is asked for and no authenticator is consulted. The
+     * option is per listener and off by default; a certificate client on the same listener is left
+     * to the ordinary authentication, and a PSK client on a listener that does not ask for this
+     * keeps its own username and password.
+     *
+     * @param newClientSession      The session carrying the CONNECT.
+     * @param connectMessage        The CONNECT, whose username is replaced when the identity applies.
+     * @return true when the identity became the username.
+     */
+    bool applyPskIdentity(const SClientSession& newClientSession, const SConnectMessage& connectMessage) const;
 
     /**
      * @brief Everything a CONNECT does once it is known whether the client may connect.

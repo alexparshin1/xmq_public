@@ -14,6 +14,19 @@ Requires SPTK 5.6.24.
 
 ### Added
 
+- **TLS pre-shared keys.** A client that cannot carry an X.509 certificate can prove itself with
+  a key both ends hold: `connections.ssl_keys.psk_file` names a file of `identity:hex-key` lines,
+  the shape Mosquitto's `psk_file` has, so a file already in use is uploaded unchanged. A TLS
+  listener then admits key clients alongside certificate clients, and the certificate and key
+  become optional when only keys are used. An identity the file does not name cannot complete the
+  handshake, and a malformed or repeated entry refuses the start with the line number instead of
+  coming up and answering nobody. With `use_identity_as_username` on a listener (off by default),
+  the identity the client proved becomes its username and the key is the credential - no password
+  is asked for, no authenticator is consulted, and topic permissions apply to that name; a
+  certificate client on the same listener is unaffected. TLS 1.2 carries these keys: TLS 1.3 moves
+  external pre-shared keys to a handshake XMQ does not implement, and a listener that also has a
+  certificate keeps 1.3 for its certificate clients. The cipher lists no longer exclude PSK suites.
+
 - **PROXY protocol v1/v2 support.** A listener can be marked as sitting behind a load
   balancer with the `proxy_protocol` option (`none`, `v1`, or `v2`). When set, the server
   reads a PROXY header from the connection before the MQTT/TLS handshake begins, and uses

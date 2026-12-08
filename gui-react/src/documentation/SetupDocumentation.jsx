@@ -329,6 +329,14 @@ xmq_server --reset-configuration`}</pre>
                         appended.</td>
                     <td>The prefix <code>auto-</code>.</td>
                 </tr>
+                <tr>
+                    <td><code>use_identity_as_username</code></td>
+                    <td>Whether the identity a client proves with a pre-shared key becomes its
+                        username, and the key is the whole credential: no password is asked for,
+                        and topic permissions apply to that name.</td>
+                    <td>Off: the key only encrypts the channel, and the client authenticates with a
+                        username and password.</td>
+                </tr>
                 </tbody>
             </table>
 
@@ -408,6 +416,50 @@ xmq_server --reset-configuration`}</pre>
                 If the keys are missing or fail to load, the server logs an error, skips the
                 MQTT+SSL listener, and carries on serving the plain one. That is worth checking in
                 the log after installing certificates for the first time.
+            </p>
+
+            <h5 id="tls-psk">TLS with pre-shared keys</h5>
+
+            <p>
+                Devices that cannot carry an X.509 certificate - battery sensors, LPWAN gateways -
+                can prove themselves with a key both ends already hold. Upload a
+                <b>pre-shared key file</b> on the <b>SSL Keys</b> page: one
+                <code>identity:key</code> per line, the key in hexadecimal. That is the shape
+                Mosquitto&apos;s <code>psk_file</code> has, so a file already in use can be
+                uploaded unchanged.
+            </p>
+
+            <pre className="userManualCode">{`sensor-01:00112233445566778899aabbccddeeff
+sensor-02:ffeeddccbbaa99887766554433221100`}</pre>
+
+            <p>
+                With a key file in place, the TLS listeners admit key clients as well as
+                certificate clients, and a listener may serve both at once. A client that presents
+                an identity the file does not name cannot complete the handshake: the broker
+                answers no key, and the failure happens at the TLS layer, before any MQTT byte.
+                A key that is malformed or repeated refuses the listener&apos;s start with the line
+                number, rather than coming up and answering nobody. Keys are loaded with the rest
+                of the TLS material, so replacing the file takes effect for new connections
+                without a restart.
+            </p>
+
+            <p>
+                Whether the identity also becomes the MQTT username is a per-listener setting,
+                <code>use_identity_as_username</code>, off by default. Off, the key only encrypts
+                the channel and the client authenticates with a username and password as it would
+                over a certificate - useful when the broker already has accounts and only the
+                device transports are constrained. On, the key is the credential: the handshake
+                proved the client holds it, no password is asked for, no authenticator is
+                consulted, and topic permissions apply to the identity&apos;s name. A client that
+                sends a different username is admitted as its identity, not as what it sent. A
+                certificate client on the same listener is unaffected and authenticates normally.
+            </p>
+
+            <p>
+                One limitation, from how the keys are carried: the connection is TLS 1.2. TLS 1.3
+                moves external pre-shared keys to a different handshake, which XMQ does not
+                implement; a listener that also has a certificate keeps TLS 1.3 for its
+                certificate clients.
             </p>
 
             <h5>Logging</h5>

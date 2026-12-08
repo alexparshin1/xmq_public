@@ -111,6 +111,11 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'text'}
             },
             {
+                headerName: "PSK identity is username", field: "use_identity_as_username", width: 190,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'select', options: ["inherit", "true", "false"]}
+            },
+            {
                 headerName: "Threads", field: "threads", type: 'numericColumn', width: 120,
                 context: {inputType: 'integer', required: false}
             },
@@ -141,6 +146,8 @@ export default class ListenersScreen extends React.Component {
                             ? "inherit" : String(listener.allow_anonymous === true),
                         allow_zero_length_clientid: listener.allow_zero_length_clientid == null
                             ? "inherit" : String(listener.allow_zero_length_clientid === true),
+                        use_identity_as_username: listener.use_identity_as_username == null
+                            ? "inherit" : String(listener.use_identity_as_username === true),
                         protocol_versions: listener.protocol_versions || "",
                         clientid_prefixes: listener.clientid_prefixes || "",
                         auto_id_prefix: listener.auto_id_prefix || ""
@@ -181,8 +188,10 @@ export default class ListenersScreen extends React.Component {
                     <HelpButton helpKey="listener.clientid_prefixes"/>,
                     whether it accepts an empty client id
                     <HelpButton helpKey="listener.allow_zero_length_clientid"/>
-                    and the prefix for a name it generates
-                    <HelpButton helpKey="listener.auto_id_prefix"/>.
+                    the prefix for a name it generates
+                    <HelpButton helpKey="listener.auto_id_prefix"/>,
+                    and whether a pre-shared key identity becomes the username
+                    <HelpButton helpKey="listener.use_identity_as_username"/>.
                     Each is optional: left unset, the listener inherits the global setting.
                 </p>
             </div>
@@ -233,6 +242,11 @@ export default class ListenersScreen extends React.Component {
             delete listener.allow_zero_length_clientid;
         } else {
             listener.allow_zero_length_clientid = data.allow_zero_length_clientid === "true";
+        }
+        if (data.use_identity_as_username == null || data.use_identity_as_username === "inherit") {
+            delete listener.use_identity_as_username;
+        } else {
+            listener.use_identity_as_username = data.use_identity_as_username === "true";
         }
         // An empty text field is left out, which is the inherit/default case for each: every version,
         // any client id, and the "auto-" prefix for a generated name.
