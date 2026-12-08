@@ -9,7 +9,9 @@ Two questions, two instruments:
    writes the same records - key, position in a session's queue, packed bytes - and commits them a
    batch at a time.
 
-Both were taken on 2026-12-09. The broker was XMQ 1.2.2 built on thinker11.
+The broker runs were taken on 2026-12-09 against XMQ 1.2.2 built on thinker11; the engine figures
+were reworked the same day after the SQL schema was brought to the shape a backend needs (see
+[What the first set of SQL numbers got wrong](#what-the-first-set-of-sql-numbers-got-wrong)).
 
 ## The broker, standard scenario
 
@@ -34,6 +36,14 @@ A record is written only if its delivery has not finished within the 10 ms write
 and 836 of 37.8 million did not. Storage here is a session directory, not a message store: the
 240 000 session and subscription records written during the connect storm are the entire load.
 
+The same is true at twice the rate. `Point-To-Point-50K-50K-50K-100K` (100 000 msg/s) run with
+persistence on and off, one after the other on the same broker: p50 **221 µs with persistence,
+218 µs without**, and Redis was asked to write **no message records at all** - the scenario's
+subscribers are `clean_session = true`, so there are no queues to fill and every delivery fits
+inside the 10 ms window. The tail that grows at 100 000 msg/s belongs to the broker, not to
+storage: the same scenario in the 1.2.2 bench record (persistence off) shows p99 660 µs,
+p99.9 9.9 ms, max 31.6 ms at 517% CPU.
+
 ## The broker, backlog
 
 320 persistent sessions subscribed to one topic, disconnected, then `xmq_pub` paced to write into
@@ -51,52 +61,97 @@ answered with 18 000 records only when a third run reused a full queue, which is
 point B. The 1000-write window throttled the publishers (2 336 pauses) before Redis was saturated:
 with two connections this is the broker profile's own ceiling, not the engine's.
 
-## The engines, same records
+## The engines, in the schema a backend needs
 
-`persistence_bench`, 1 000 000 records, 320 sessions, 64-byte records, one transaction per batch,
-`--verify` counting every run back.
+```
+record_id   BIGSERIAL PRIMARY KEY     -- SQLite: INTEGER PRIMARY KEY, the rowid
+session_id  BIGINT NOT NULL           -- indexed: restoring a session reads by it
+record      BYTEA NOT NULL            -- SQLite: BLOB
+```
 
-| Backend | Threads | Batch | Durability | Records/s | Batch p50 |
+plus `CREATE INDEX ... ON t (session_id)`. The key exists because a delete has to find its row by
+it; the session index exists because restoring a node reads a session's queue, and without it that
+read scans the table. Both cost something on every insert, which is why the table the first
+measurements used - a composite primary key on `(session_id, seq)` and no surrogate id - flattered
+the result.
+
+`persistence_bench`, 320 sessions, 64-byte records, one transaction per batch, `--verify` counting
+every run back, `synchronous_commit = on` for PostgreSQL and `PRAGMA synchronous = FULL` with WAL
+for SQLite - the settings that correspond to the broker's Durable mode.
+
+**PostgreSQL**
+
+| Table state | Threads | Batch | Acks deleted | Records/s | Batch p50 |
 |---|---|---|---|---|---|
-| Redis | 2 | 1 000 | as configured | 512 546 | 3.1 ms |
-| Redis | 2 | 5 000 | as configured | 776 765 | 8.2 ms |
-| SQLite | 1 | 1 000 | `synchronous = NORMAL`, WAL | 72 889 | 4.7 ms |
-| SQLite | 1 | 1 000 | `synchronous = FULL`, WAL | 76 903 | 9.6 ms |
-| SQLite | 2 | 1 000 | `synchronous = FULL`, WAL | 57 132 | 28.7 ms |
-| PostgreSQL | 2 | 1 000 | `synchronous_commit = on` | 114 458 | 14.2 ms |
-| PostgreSQL | 2 | 1 000 | `synchronous_commit = off` | 134 328 | 10.1 ms |
-| PostgreSQL | 4 | 5 000 | `synchronous_commit = on` | 161 507 | 88.5 ms |
-| PostgreSQL | 6 | 1 000 | `synchronous_commit = on` | 138 954 | 30.8 ms |
+| empty | 2 | 1 000 | - | 132 502 | 14.3 ms |
+| 5 000 000 rows already there | 2 | 1 000 | - | 73 677 | 15.1 ms |
+| 5 000 000 rows | 2 | 1 000 | 900 000 | 70 034 | 17.8 ms |
+| 5 000 000 rows | 4 | 1 000 | 900 000 | 75 609 | 20.5 ms |
+| churned 5M-row table, kept between runs | 2 | 1 000 | 400 000 | 39 648 | 18.8 ms |
+| churned 5M-row table | 2 | 5 000 | 400 000 | 132 273 | 60.0 ms |
+| churned 5M-row table | 4 | 5 000 | 400 000 | 180 431 | 82.4 ms |
 
-Holding at scale: PostgreSQL, 4 threads, batch 5 000, `synchronous_commit = on`, 5 000 000 records
-- 148 766 records/s. SQLite, 1 thread, batch 1 000, `synchronous = FULL`, 3 000 000 records -
-76 404 records/s.
+**SQLite** (one writer, batch 1 000, local NVMe)
+
+| Table state | Threads | Acks deleted | Records/s | Batch p50 |
+|---|---|---|---|---|
+| empty | 1 | - | 58 131 | 16.3 ms |
+| 2 000 000 rows | 1 | - | 70 940 | 9.0 ms |
+| 2 000 000 rows | 1 | 450 000 | 31 100 | 8.1 ms |
+
+Filling a table is itself worth knowing: five million rows of prefill run at 53 000-57 000 rows/s
+on PostgreSQL and 46 000-65 000 on SQLite, so a backlog built up over a long run is written at the
+lower rate, not the headline one.
 
 ## What the numbers say
 
 - **The hot path is not where storage is measured.** In the standard scenario the broker could run
-  on any of the three engines: 836 records in eleven minutes. Only the backlog separates them.
-- **The backlog needs 60 000 records/s, not 100 000 and not 500 000.** All three engines reach it
-  on this hardware, and PostgreSQL reaches it with durability left on, at 114 000 records/s from
-  two connections.
-- **Batch size dominates, thread count does not.** PostgreSQL at 2 threads and batch 1 000 beats
-  6 threads at the same batch; the gain from 2 to 4 threads comes with batch 5 000. SQLite loses
-  a third of its throughput at 2 threads, because it has one writer and the second thread only
-  queues against the write lock.
-- **SQLite is viable, with a ceiling.** ~76 000 records/s on the local NVMe with `synchronous =
-  FULL` is enough for a 60 000 records/s backlog and not enough for much more. That is a published
-  number, not a defect: `capabilities.maxBatchRecords` and the manual should say so.
-- **Redis in this instrument is far faster than the broker's use of it** (500-780 thousand/s
-  against the broker's 100 780/s). The difference is the delivery work and the broker's two
-  connections with a 1000-write window, not the engine. Comparing the two numbers directly would
-  be wrong, and the tool's README says so.
+  on any of the three engines: 836 records in eleven minutes. Even at 100 000 msg/s with
+  persistence on, Redis was asked for nothing. Only the backlog separates the engines.
+- **An empty table is not a table.** PostgreSQL writes 132 000 rows/s into an empty table and
+  73 000 into one that already holds five million - 1.8 times slower before a single delete. A
+  churned table that has been through inserts and deletes is slower again: 39 600 rows/s at batch
+  1 000. Any figure quoted without the table state is a figure about an empty table.
+- **Batch size, not thread count, decides whether PostgreSQL makes 60 000/s.** At batch 1 000 on a
+  churned table it lands at 39 600 - which is the 40 000-45 000 that was measured years ago
+  without batching. At batch 5 000 the same table takes 132 000. This is the single most important
+  number for the SQL backend's design: the write path has to hand storage large batches.
+- **Acknowledgement deletes are affordable.** 900 000 row deletes interleaved with 1 000 000
+  inserts cost PostgreSQL about 5% of the insert rate; the delete itself runs at a p50 of 7.8-10 ms
+  per 1 000 rows. On SQLite the same interleaving halves throughput, because the single writer
+  serialises inserts behind deletes.
+- **SQLite is viable for what it is for.** 31 000 records/s with acknowledgements is enough for a
+  backlog of 40-50 thousand a second only at batch 1 000 exactly; it is a niche engine for a small
+  single node, and its ceiling belongs in `capabilities` and in the manual.
+- **PostgreSQL with `synchronous_commit = on` reaches the 60 000 records/s a backlog needs**, with
+  roughly 15% margin at batch 1 000 and a factor of two at batch 5 000. That is what makes the
+  "already have PostgreSQL, do not want Redis" deployment honest rather than a compromise.
 
-## Method notes and traps
+## What the first set of SQL numbers got wrong
+
+The first runs of the tool, recorded here before the schema was fixed, wrote into a table with a
+composite primary key `(session_id, seq)`, no surrogate key, and started from an empty table every
+time. They read 114 000 records/s for PostgreSQL at batch 1 000 and 76 000 for SQLite. Both were
+measurements of a table nobody would run, and the difference is not marginal: with a surrogate key,
+a session index, a populated table and acknowledges, the same PostgreSQL configuration gives
+39 600-73 700 depending on whether the table has been churned.
+
+Two further traps worth keeping:
 
 - **The filesystem decides SQLite's number.** The first runs wrote the database under `/tmp`, which
-  is tmpfs here, and reported 790 000 records/s with `synchronous = FULL` - an fsync to memory.
-  The figures above are on the NVMe filesystem under `/home`. Any SQLite measurement must name the
-  filesystem it ran on.
+  is tmpfs here: a run there reported 790 000 records/s with `synchronous = FULL`, an fsync to
+  memory. Every SQLite figure above is on the NVMe filesystem under `/home`.
+- **`BulkQuery` and RETURNING do not work together in SPTK 5.6.24.** Asking `insertRows` for the
+  inserted ids makes it append `RETURNING <key>`; with a reused `BulkQuery` only the first batch is
+  actually inserted and the rest are silently lost (400 rows inserted, 100 in the table), and on
+  SQLite the commit fails outright with "cannot commit transaction - SQL statements in progress".
+  Building a fresh `BulkQuery` per batch fixes the loss and costs an order of magnitude of
+  throughput. The tool therefore assigns `record_id` itself and inserts it explicitly: the index a
+  serial key maintains is the same index, and what is missing is one sequence call per row. A SQL
+  backend that needs the id back has to solve this first, not inherit it.
+
+## Method notes
+
 - **A batch is one commit, and that is enforced in the tool**: an explicit transaction around the
   statements `BulkQuery` emits. Without it SQLite would commit every 400-row statement separately
   and the measured unit would silently change.
@@ -104,9 +159,11 @@ Holding at scale: PostgreSQL, 4 threads, batch 5 000, `synchronous_commit = on`,
   `max_queued_writes` names.** The tool's `--window` is that setting.
 - **The broker profile is not the published bench set.** It is a diagnostic profile
   (`~/bench-persist-1.2.2` on thinker11, its node row in `xmq_node` recreated by
-  `recreate-bench-persist-row.sql`), because the bench profile keeps its settings in the database
-  and its rewritten configuration file drops the `persistence` section. Results from it belong in
-  this document, not under `LoadTest/results/Bench/`.
+  `../persistence/stand/bench-persist-row.sql`), because the bench profile keeps its settings in
+  the database and its rewritten configuration file drops the `persistence` section. Results from
+  it belong in this document, not under `LoadTest/results/Bench/`.
+- **Acknowledges are deleted in ascending key order**, which is the in-order drain of a backlog.
+  An acknowledgement pattern that deletes at random would cost more.
 
 ## Reproducing
 
@@ -115,8 +172,9 @@ Holding at scale: PostgreSQL, 4 threads, batch 5 000, `synchronous_commit = on`,
 xmq_sub -h thinker11 -u user -P '...' -c -x 3600 -q 1 -t bulk/test -n 320 -i bulk-sub-
 xmq_pub -h thinker11 -u user -P '...' -t bulk/test -n 200 -q 1 -g 315 -r 14175 --max-inflight 1024
 
-# The engine side.
+# The engine side: a populated table, then acknowledgements while inserting.
 persistence/build/persistence_bench --backend postgresql \
     --uri postgresql://user:secret@host/persistence_bench \
-    --records 1000000 --batch 1000 --threads 2 --sessions 320 --sync on --verify
+    --records 1000000 --batch 5000 --threads 2 --sessions 320 --sync on \
+    --prefill 5000000 --backlog 100000 --verify
 ```

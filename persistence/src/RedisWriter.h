@@ -24,7 +24,7 @@ public:
     RedisWriter(const std::string& uri, int window, int sessions);
     ~RedisWriter() override;
 
-    void writeBatch(std::span<const Record> batch) override;
+    void writeBatch(std::span<const Record> batch, std::vector<int64_t>* insertedIds = nullptr) override;
     void finish() override;
     void erase() override;
     [[nodiscard]] std::string describe() const override;

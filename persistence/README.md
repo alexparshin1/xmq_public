@@ -49,21 +49,37 @@ Nothing outside this directory is built or changed; the broker's CMake does not 
 | `--window` | Redis only: records allowed in flight before a writer waits. This is the broker's `persistence.max_queued_writes` |
 | `--sessions` | Distinct sessions the records are spread over - the broker's hashes (Redis) or the `session_id` cardinality (SQL) |
 | `--sync` | Durability per commit: `default`, `off`, `normal`, `on`, `remote` |
+| `--prefill` | SQL only: write this many rows before timing anything, so the run measures a table that already has rows and a live index |
+| `--backlog` | SQL only: after each batch, delete the oldest rows until a thread holds no more than this. That is the acknowledgement path, and it is metered separately |
 | `--verify` | Count the records back after the run and fail if they do not match |
 | `--keep` | Leave the records in place instead of deleting them |
 
 ## What a run does
 
 Records are laid out the way the broker stores a queued message: a key (the session and a hash, or
-a `session_id` and a `seq`), and a packed record whose header carries the session and position,
-padded to `--payload` bytes. A batch is one commit:
+a row with a `record_id` of its own plus its `session_id`), and a packed record whose header
+carries the session and position, padded to `--payload` bytes. The SQL table is the one a backend
+would run, indexes included:
+
+```sql
+record_id  BIGSERIAL PRIMARY KEY   -- SQLite: INTEGER PRIMARY KEY, the rowid
+session_id BIGINT NOT NULL         -- indexed: restoring a session reads by it
+record     BYTEA NOT NULL
+```
+
+A batch is one commit:
 
 - **Redis** - one pipelined group of `HSET`s per session, issued without waiting for the previous
   batch, with `--window` bounding the records in flight. The layout is `bench_<session>_messages`,
   field = position, value = record.
 - **SQL** - one explicit transaction around the statements `BulkQuery` emits. `BulkQuery` builds a
   multi-row insert out of `UNION ALL` terms; SQLite refuses more than 500 of them, so a batch is
-  split across statements of 400 rows (5 000 on PostgreSQL) inside the one transaction.
+  split across statements of 400 rows (5 000 on PostgreSQL) inside the one transaction. The record
+  id is assigned by the tool and inserted explicitly: asking `BulkQuery` for the inserted ids
+  makes it append `RETURNING`, and with a reused query object every batch but the first is
+  silently lost (on SQLite the commit fails). A fresh `BulkQuery` per batch fixes that and costs
+  an order of magnitude, so the id comes from a counter instead - the index a serial key maintains
+  is the same index, and only the sequence call per row is missing.
 
 Runs start from an empty store and delete what they wrote unless `--keep` is given. The tables and
 keys are named by the tool, so a run never touches a broker's own state in the same database: the
@@ -82,6 +98,11 @@ Redis keys are `bench_*`, the table is `--table` (`bench_message` by default).
   else; the broker at 100 780 records/s was also delivering 120 000 MQTT messages a second. The
   comparable numbers are engine-to-engine within this tool, and broker-to-broker between runs of
   the bench set.
+
+An empty table is not a table: PostgreSQL writes 132 000 rows/s into an empty one and 73 000 into
+one that already holds five million, before a single delete. `--prefill` exists so that the number
+describes the table a broker would actually be writing into, and `--backlog` so that it includes
+the deletes an acknowledgement performs.
 
 Measured results, with the broker's own write rates beside them, are in
 [../doc/persistence/StorageWriteRate.md](../doc/persistence/StorageWriteRate.md).

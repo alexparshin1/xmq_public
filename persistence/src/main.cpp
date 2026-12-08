@@ -9,11 +9,11 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <deque>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <mutex>
-#include <numeric>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -48,20 +48,56 @@ std::string thousands(const int64_t value)
     return text;
 }
 
-double percentile(std::vector<double> values, const double fraction)
+double percentile(const std::vector<double>& values, const double fraction)
 {
     if (values.empty())
         return 0;
-    std::sort(values.begin(), values.end());
-    const auto index = static_cast<size_t>(fraction * static_cast<double>(values.size() - 1));
-    return values[index];
+    std::vector<double> sorted(values);
+    std::sort(sorted.begin(), sorted.end());
+    const auto index = static_cast<size_t>(fraction * static_cast<double>(sorted.size() - 1));
+    return sorted[index];
 }
 
 struct Result
 {
     std::vector<double> batchMs;
+    std::vector<double> deleteMs;
     int64_t             written {0};
+    int64_t             deleted {0};
 };
+
+std::unique_ptr<Writer> makeWriter(const Options& options,
+                                  const std::shared_ptr<sptk::DatabaseConnectionPool>& pool,
+                                  std::atomic<int64_t>* nextId)
+{
+    if (options.backend == Backend::Redis)
+        return std::make_unique<RedisWriter>(options.uri, options.window, options.sessions);
+    return std::make_unique<SqlWriter>(pool, options.backend, options.table, options.batch, options.sync,
+                                       nextId);
+}
+
+/// Fills the table with rows that are already there when the measurement starts: an insert into
+/// an empty table is not an insert into a table a broker has been writing into for an hour.
+void prefill(const Options& options, const std::shared_ptr<sptk::DatabaseConnectionPool>& pool, Writer& writer)
+{
+    const auto started = Clock::now();
+    int64_t    written = 0;
+    while (written < options.prefill)
+    {
+        const auto count = std::min<int64_t>(options.batch, options.prefill - written);
+        std::vector<Record> records;
+        records.reserve(static_cast<size_t>(count));
+        for (int64_t index = written; index < written + count; ++index)
+            records.push_back(makeRecord(index % options.sessions, index / options.sessions, options.payload));
+        writer.writeBatch(records);
+        written += count;
+    }
+    const auto elapsed = std::chrono::duration<double>(Clock::now() - started).count();
+    std::cout << "  prefill   " << thousands(options.prefill) << " rows in " << std::fixed
+              << std::setprecision(2) << elapsed << " s ("
+              << thousands(static_cast<int64_t>(static_cast<double>(options.prefill) / elapsed))
+              << " rows/s)\n";
+}
 
 /// One writer thread: takes batches of the record range until it is exhausted, and times each
 /// write. A batch is written by the thread that built it, so the batch latency is that writer's
@@ -71,6 +107,11 @@ void runWriter(Writer& writer, const Options& options, std::atomic<int64_t>& nex
 {
     try
     {
+        // Rows this thread still holds, oldest first: with --backlog the thread deletes the
+        // oldest as it goes, which is the broker acknowledging messages it published a while ago.
+        std::deque<int64_t> held;
+        const auto keep = options.backlog > 0 ? std::max<int64_t>(options.backlog / options.threads, options.batch) : 0;
+
         while (true)
         {
             const auto start = nextIndex.fetch_add(options.batch);
@@ -81,18 +122,34 @@ void runWriter(Writer& writer, const Options& options, std::atomic<int64_t>& nex
             std::vector<Record> records;
             records.reserve(static_cast<size_t>(count));
             for (int64_t index = start; index < start + count; ++index)
-            {
-                const auto session = index % options.sessions;
-                const auto sequence = index / options.sessions;
-                records.push_back(makeRecord(session, sequence, options.payload));
-            }
+                records.push_back(makeRecord(index % options.sessions, index / options.sessions, options.payload));
 
+            std::vector<int64_t> ids;
             const auto before = Clock::now();
-            writer.writeBatch(records);
+            writer.writeBatch(records, keep > 0 ? &ids : nullptr);
             const auto after = Clock::now();
 
             result.batchMs.push_back(std::chrono::duration<double, std::milli>(after - before).count());
             result.written += count;
+
+            if (keep > 0)
+            {
+                held.insert(held.end(), ids.begin(), ids.end());
+                if (static_cast<int64_t>(held.size()) > keep)
+                {
+                    const auto expire = static_cast<size_t>(held.size() - keep);
+                    std::vector<int64_t> expired(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(expire));
+                    held.erase(held.begin(), held.begin() + static_cast<std::ptrdiff_t>(expire));
+
+                    const auto deleteBefore = Clock::now();
+                    writer.deleteBatch(expired);
+                    const auto deleteAfter = Clock::now();
+
+                    result.deleteMs.push_back(
+                        std::chrono::duration<double, std::milli>(deleteAfter - deleteBefore).count());
+                    result.deleted += static_cast<int64_t>(expired.size());
+                }
+            }
         }
     }
     catch (...)
@@ -122,19 +179,25 @@ int run(int argc, char** argv)
 {
     const auto options = parseOptions(argc, argv);
 
+    const bool sql = options.backend != Backend::Redis;
+    if (!sql && (options.prefill > 0 || options.backlog > 0))
+    {
+        std::cerr << "persistence_bench: --prefill and --backlog are SQL only; Redis deletes a hash "
+                     "field, not a row\n";
+        return 2;
+    }
+
     std::shared_ptr<sptk::DatabaseConnectionPool> pool;
-    std::string                                   table = options.table;
-    if (options.backend == Backend::SQLite3 || options.backend == Backend::PostgreSQL)
+    std::atomic<int64_t>                          nextId {0};
+    const std::string                             table = options.table;
+    if (sql)
     {
         pool = std::make_shared<sptk::DatabaseConnectionPool>(sptk::String(options.uri),
                                                               static_cast<unsigned>(options.threads));
-        SqlWriter::createTable(pool, options.backend, table);
-        if (!options.keep)
-        {
-            // A run measures a storage that starts empty, and --verify counts what this run wrote.
-            SqlWriter cleaner(pool, options.backend, table, options.batch, options.sync);
-            cleaner.erase();
-        }
+        // A run measures a storage that starts empty, and --verify counts what this run wrote:
+        // with --keep the table is kept as it is and the rows are added to it.
+        SqlWriter::createTable(pool, options.backend, table, !options.keep);
+        nextId = SqlWriter::maxId(pool, table);
     }
     else if (!options.keep)
     {
@@ -144,11 +207,28 @@ int run(int argc, char** argv)
         cleaner.erase();
     }
 
+    std::string writerDescription;
+    {
+        const auto probe = makeWriter(options, pool, &nextId);
+        writerDescription = probe->describe();
+    }
+
+    std::cout << "=== persistence_bench ===\n";
+    std::cout << "  backend   " << maskedUri(options.uri) << "\n";
+    std::cout << "  writer    " << writerDescription << "\n";
+    std::cout << "  threads   " << options.threads << ", batch " << options.batch
+              << ", sessions " << options.sessions << ", payload " << options.payload << " B\n";
+    if (options.prefill > 0)
+    {
+        auto filler = makeWriter(options, pool, &nextId);
+        prefill(options, pool, *filler);
+        filler->finish();
+    }
+
     std::atomic<int64_t> nextIndex {0};
     std::vector<Result>  results(static_cast<size_t>(options.threads));
     std::exception_ptr   failure;
     std::mutex           failureMutex;
-    std::string          writerDescription;
 
     const auto started = Clock::now();
 
@@ -157,15 +237,7 @@ int run(int argc, char** argv)
     for (int index = 0; index < options.threads; ++index)
     {
         threads.emplace_back([&, index] {
-            std::unique_ptr<Writer> writer;
-            if (options.backend == Backend::Redis)
-                writer = std::make_unique<RedisWriter>(options.uri, options.window, options.sessions);
-            else
-                writer = std::make_unique<SqlWriter>(pool, options.backend, table, options.batch, options.sync);
-
-            if (index == 0)
-                writerDescription = writer->describe();
-
+            auto writer = makeWriter(options, pool, &nextId);
             runWriter(*writer, options, nextIndex, results[static_cast<size_t>(index)], failure, failureMutex);
             writer->finish();
         });
@@ -188,19 +260,18 @@ int run(int argc, char** argv)
         return 1;
     }
 
-    int64_t written = 0;
+    int64_t             written = 0;
+    int64_t             deleted = 0;
     std::vector<double> batchMs;
+    std::vector<double> deleteMs;
     for (const auto& result: results)
     {
         written += result.written;
+        deleted += result.deleted;
         batchMs.insert(batchMs.end(), result.batchMs.begin(), result.batchMs.end());
+        deleteMs.insert(deleteMs.end(), result.deleteMs.begin(), result.deleteMs.end());
     }
 
-    std::cout << "=== persistence_bench ===\n";
-    std::cout << "  backend   " << maskedUri(options.uri) << "\n";
-    std::cout << "  writer    " << writerDescription << "\n";
-    std::cout << "  threads   " << options.threads << ", batch " << options.batch
-              << ", sessions " << options.sessions << ", payload " << options.payload << " B\n";
     std::cout << "  records   " << thousands(written) << "\n";
     std::cout << "  elapsed   " << std::fixed << std::setprecision(3) << elapsed << " s\n";
     std::cout << "  rate      " << thousands(static_cast<int64_t>(static_cast<double>(written) / elapsed))
@@ -208,45 +279,40 @@ int run(int argc, char** argv)
     std::cout << "  batch     p50 " << std::setprecision(2) << percentile(batchMs, 0.50) << " ms"
               << ", p95 " << percentile(batchMs, 0.95) << " ms"
               << ", p99 " << percentile(batchMs, 0.99) << " ms"
-              << ", max " << (batchMs.empty() ? 0.0 : *std::max_element(batchMs.begin(), batchMs.end()))
-              << " ms\n";
+              << ", max " << percentile(batchMs, 1.0) << " ms\n";
+    if (deleted > 0)
+    {
+        std::cout << "  deletes   " << thousands(deleted) << " rows, p50 " << percentile(deleteMs, 0.50)
+                  << " ms, p99 " << percentile(deleteMs, 0.99) << " ms\n";
+        std::cout << "  retained  " << thousands(written - deleted) << " rows\n";
+    }
 
-    int64_t counted = -1;
+    const auto expected = options.prefill + written - deleted;
+    int64_t    counted = -1;
     if (options.verify)
     {
-        if (options.backend == Backend::Redis)
-        {
-            RedisWriter verifier(options.uri, options.window, options.sessions);
-            counted = verifier.verify();
-        }
-        else
-        {
-            SqlWriter verifier(pool, options.backend, table, options.batch, options.sync);
-            counted = verifier.verify();
-        }
-        std::cout << "  verify    " << thousands(counted) << " records counted back\n";
+        auto verifier = makeWriter(options, pool, &nextId);
+        counted = verifier->verify();
+        std::cout << "  verify    " << thousands(counted) << " rows counted back\n";
     }
 
     if (!options.keep)
     {
-        if (options.backend == Backend::Redis)
-        {
-            RedisWriter cleaner(options.uri, options.window, options.sessions);
-            cleaner.erase();
-        }
+        if (sql)
+            SqlWriter::dropTable(pool, table);
         else
         {
-            SqlWriter cleaner(pool, options.backend, table, options.batch, options.sync);
-            cleaner.erase();
+            auto cleaner = makeWriter(options, pool, &nextId);
+            cleaner->erase();
         }
     }
 
     const bool complete = written == options.records;
-    const bool verified = !options.verify || counted == options.records;
+    const bool verified = !options.verify || counted == expected;
     if (!complete)
         std::cerr << "persistence_bench: wrote " << written << " of " << options.records << " records\n";
     if (!verified)
-        std::cerr << "persistence_bench: counted back " << counted << " of " << options.records << " records\n";
+        std::cerr << "persistence_bench: counted back " << counted << " of " << expected << " records\n";
     return complete && verified ? 0 : 1;
 }
 

@@ -136,6 +136,19 @@ batch therefore has to be split across statements inside one transaction, or SQL
 `VALUES`-based multi-row insert of its own. PostgreSQL takes 5 000 rows in a statement without
 difficulty. This is what `maxBatchRecords` exists to express.
 
+Two constraints the measurements already forced, and they belong to the SQL backend rather than to
+the layer:
+
+- **The schema needs a surrogate key and a session index**, not a composite key over the session's
+  own fields: an acknowledgement names the row it removes, and restoring a node reads a session's
+  queue. A table without them is 1.8 times faster to write and not a table the broker could run.
+- **`BulkQuery::insertRows` cannot be asked for the inserted ids on SPTK 5.6.24.** It appends
+  `RETURNING <key>`, and with a reused query object only the first batch is inserted while the
+  rest are silently lost; on SQLite the commit then fails with "SQL statements in progress".
+  Building a fresh `BulkQuery` per batch fixes the loss and costs an order of magnitude. A SQL
+  backend either assigns the key itself, as the measurement tool does, or needs this fixed in
+  SPTK first - it must not inherit it.
+
 ## Configuration
 
 `persistence.uri` names the backend by scheme; `persistence.redis_uri` stays as an alias so an

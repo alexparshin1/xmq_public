@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <stdexcept>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace persistence_bench {
 
@@ -30,8 +32,21 @@ public:
 
     /// Writes one batch and returns when it is durable as far as this engine is configured:
     /// acknowledged by Redis (pipelined when --window is larger than one batch), or committed
-    /// by the database.
-    virtual void writeBatch(std::span<const Record> batch) = 0;
+    /// by the database. A SQL backend reports the row ids it was given, because the broker has
+    /// to name a record again when the message is acknowledged and the row is deleted.
+    virtual void writeBatch(std::span<const Record> batch, std::vector<int64_t>* insertedIds = nullptr) = 0;
+
+    /// Deletes rows by primary key - the acknowledgement path of a SQL backend. Redis deletes a
+    /// hash field instead and is not offered here; its cost is not what this bounds.
+    virtual void deleteBatch(std::span<const int64_t>)
+    {
+        throw std::runtime_error("this backend does not delete by id");
+    }
+
+    [[nodiscard]] virtual bool deletesById() const
+    {
+        return false;
+    }
 
     /// Waits for everything still in flight. Called before the writer is destroyed.
     virtual void finish()

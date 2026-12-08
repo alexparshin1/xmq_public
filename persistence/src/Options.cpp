@@ -94,6 +94,10 @@ Options parseOptions(const int argc, char** argv)
             options.table = value(argument);
         else if (argument == "--sync")
             options.sync = value(argument);
+        else if (argument == "--prefill")
+            options.prefill = integer(argument, value(argument));
+        else if (argument == "--backlog")
+            options.backlog = integer(argument, value(argument));
         else if (argument == "--keep")
             options.keep = true;
         else if (argument == "--verify")
@@ -145,6 +149,11 @@ std::string usage()
         "                     FULL and enables WAL; PostgreSQL to synchronous_commit off/local/on/\n"
         "                     remote_apply. 'on' is the honest comparison with the broker's Durable\n"
         "                     mode; 'off' measures the pipeline, not the disk.\n"
+        "  --prefill N        SQL only: write N rows before timing anything, so the measurement\n"
+        "                     starts on a table that already has rows and a live index.\n"
+        "  --backlog N        SQL only: after each batch, delete the oldest rows until a thread\n"
+        "                     holds no more than N. This is the acknowledgement path, and it is\n"
+        "                     metered separately. 0 keeps everything.\n"
         "  --keep             Leave the written records in place.\n"
         "  --verify           Count the records back after the run.\n"
         "\n"

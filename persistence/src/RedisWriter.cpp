@@ -38,7 +38,7 @@ std::string RedisWriter::hashKey(const int64_t session)
     return "bench_" + std::to_string(session) + "_messages";
 }
 
-void RedisWriter::writeBatch(std::span<const Record> batch)
+void RedisWriter::writeBatch(std::span<const Record> batch, std::vector<int64_t>* insertedIds)
 {
     std::map<int64_t, sptk::RedisConnect::KeysAndValues> groups;
     for (const auto& record: batch)

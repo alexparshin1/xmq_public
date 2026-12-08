@@ -26,6 +26,8 @@ struct Options
     int         payload {64};
     std::string table {"bench_message"};
     std::string sync {"default"};
+    int64_t     prefill {0};
+    int64_t     backlog {0};
     bool        keep {false};
     bool        verify {false};
 };
