@@ -603,15 +603,18 @@ bool Server::loadSslKeys(const shared_ptr<Settings>& settings)
                 }
             }
 
-            // The source the configuration names: the file, the shared database, or both merged
-            // into one file. Asked here, once, because reading the table is work a node should do
-            // at start rather than per handshake.
-            const auto pskFile = settings->effectivePskFile();
+            // The source the configuration names: the file, the shared table, or both. Read here,
+            // once, because loading keys is work a node does at start rather than per handshake.
+            auto psk = settings->effectivePskKeys();
 
             m_keys = make_shared<SSLKeys>(settingsKeys.m_keyfile.asString().c_str(),
                                           settingsKeys.m_certfile.asString().c_str(), "",
                                           settingsKeys.m_cafile.asString().c_str(), verifyMode, verifyDepth,
-                                          pskFile);
+                                          psk.m_file);
+            if (!psk.m_identities.empty())
+            {
+                m_keys->setPskIdentities(std::move(psk.m_identities));
+            }
             if (m_keys)
             {
                 setSSLKeys(m_keys);
@@ -2860,6 +2863,55 @@ void Server::accountsChanged()
                    std::string("Cannot reload topic permissions: ") + e.what() + ".");
     }
     m_extensions.accountsChanged();
+}
+
+void Server::pskKeysChanged()
+{
+    const auto settings = getSettings();
+    bool       changed = false;
+    try
+    {
+        changed = settings->applyPskChanges();
+    }
+    catch (const Exception& e)
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                   std::string("Cannot read the shared pre-shared keys: ") + e.what() + ".");
+        return;
+    }
+
+    if (!changed)
+    {
+        return;
+    }
+
+    try
+    {
+        // The set changed, so the keys the listeners answer with have to change with it. The
+        // context cache tells one set from another by its contents, so this builds a context for
+        // the new set and leaves the one open connections use alone: a key proved at a handshake
+        // is not withdrawn by removing it, it stops admitting new ones.
+        const auto keys = settings->sslKeysControl("get", CSSLKeys {});
+        const auto psk = settings->effectivePskKeys();
+        const auto verifyDepth = keys.m_verify_depth.asInteger();
+        const auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
+
+        auto sslKeys = make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(), keys.m_certfile.asString(), "",
+                                            keys.m_cafile.asString(), verifyMode, verifyDepth, psk.m_file);
+        if (!psk.m_identities.empty())
+        {
+            sslKeys->setPskIdentities(psk.m_identities);
+        }
+        setSSLKeys(sslKeys);
+
+        logMessage(LogSubject::ServerEvents, LogPriority::Info,
+                   "Pre-shared keys changed in the shared database; the TLS listeners now admit the new set.");
+    }
+    catch (const Exception& e)
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                   std::string("Cannot apply the shared pre-shared keys: ") + e.what() + ".");
+    }
 }
 
 ReasonCode Server::grantPublish(const SClientSession& client, const Topic* topic,

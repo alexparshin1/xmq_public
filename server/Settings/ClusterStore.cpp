@@ -40,6 +40,27 @@ constexpr string_view nodeColumns =
     " persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections, persist_max_queued_writes,"
     " bridges_json";
 
+/// How this driver spells "the current time in milliseconds". Taken from the database, because the
+/// pre-shared key cursor is compared against stamps the database writes: one clock, one answer.
+String databaseNowExpression(const String& driver)
+{
+    if (driver.starts_with("sqlite"))
+    {
+        return "CAST(strftime('%s','now') AS INTEGER) * 1000";
+    }
+    if (driver.starts_with("mysql") || driver.starts_with("mariadb"))
+    {
+        return "CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6)) * 1000 AS SIGNED)";
+    }
+    return "(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000)::bigint";
+}
+
+/// How long the cursor trails the database's clock. CURRENT_TIMESTAMP is the transaction's start,
+/// not its commit, so a write that began before one already read can land after it; the window has
+/// to be wider than the longest such write, and a key change here is one statement from the
+/// interface. Applying a row twice is harmless, so the window costs a few rows, not correctness.
+constexpr int64_t pskCursorWindowMs = 5000;
+
 String nowUtc()
 {
     return DateTime::Now().isoDateTimeString(DateTime::PrintAccuracy::MILLISECONDS, true);
@@ -295,10 +316,11 @@ void ClusterStore::createSchema()
     // node's setting but the cluster's, and one device is one row for all of them.
     executeStatement("CREATE TABLE IF NOT EXISTS " + String(pskTable) +
                      " ("
-                     "  identity   varchar(255) NOT NULL,"
-                     "  key_hex    TEXT,"
-                     "  enabled    int,"
-                     "  updated_at varchar(40),"
+                     "  identity      varchar(255) NOT NULL,"
+                     "  key_hex       TEXT,"
+                     "  enabled       int,"
+                     "  deleted       int,"
+                     "  updated_at_ms bigint,"
                      "  CONSTRAINT pk_xmq_psk_identity PRIMARY KEY (identity))" + tableSuffix());
 
     // Added in XMQ 1.1: each node stores its PEM certificate so other nodes can trust it
@@ -529,14 +551,16 @@ std::vector<ClusterStore::PskIdentity> ClusterStore::pskIdentities()
 
     const AutoDatabaseConnection connection(*m_database);
     Query query(connection.connection(),
-                "SELECT identity, key_hex FROM " + String(pskTable) + " WHERE enabled <> 0 ORDER BY identity");
+                "SELECT identity, key_hex, enabled, deleted FROM " + String(pskTable) +
+                " WHERE deleted IS NULL OR deleted = 0 ORDER BY identity");
     query.open();
     while (!query.eof())
     {
         PskIdentity identity;
         identity.m_identity = query["identity"].asString();
         identity.m_keyHex = query["key_hex"].asString();
-        identity.m_enabled = true;
+        identity.m_enabled = query["enabled"].isNull() || query["enabled"].asInteger() != 0;
+        identity.m_deleted = false;
         identities.push_back(std::move(identity));
         query.next();
     }
@@ -544,20 +568,94 @@ std::vector<ClusterStore::PskIdentity> ClusterStore::pskIdentities()
     return identities;
 }
 
-void ClusterStore::setPskIdentity(const PskIdentity& identity)
+int64_t ClusterStore::databaseNowMs() const
 {
-    // Deleted first: an upsert would need a per-dialect statement, and one device is one row, so
-    // the delete is what makes the write idempotent on SQLite, PostgreSQL and MySQL alike.
-    removePskIdentity(identity.m_identity);
+    const AutoDatabaseConnection connection(*m_database);
+    Query query(connection.connection(),
+                "SELECT " + databaseNowExpression(m_database->driverName().toLowerCase()) + " AS now_ms");
+    query.open();
+    if (query.eof())
+    {
+        query.close();
+        throw Exception("The database did not answer what time it is");
+    }
+    const auto now = query["now_ms"].asInt64();
+    query.close();
+    return now;
+}
+
+int64_t ClusterStore::pskCursor() const
+{
+    return databaseNowMs() - pskCursorWindowMs;
+}
+
+std::vector<ClusterStore::PskIdentity> ClusterStore::pskChangesSince(const int64_t cursor)
+{
+    std::vector<PskIdentity> changes;
+    if (!tableExists(String(pskTable)))
+    {
+        return changes;
+    }
 
     const AutoDatabaseConnection connection(*m_database);
+    Query query(connection.connection(),
+                "SELECT identity, key_hex, enabled, deleted FROM " + String(pskTable) +
+                " WHERE updated_at_ms >= :cursor ORDER BY updated_at_ms");
+    query.param("cursor") = static_cast<int64_t>(cursor);
+    query.open();
+    while (!query.eof())
+    {
+        PskIdentity identity;
+        identity.m_identity = query["identity"].asString();
+        identity.m_keyHex = query["key_hex"].asString();
+        identity.m_enabled = query["enabled"].isNull() || query["enabled"].asInteger() != 0;
+        identity.m_deleted = !query["deleted"].isNull() && query["deleted"].asInteger() != 0;
+        changes.push_back(std::move(identity));
+        query.next();
+    }
+    query.close();
+    return changes;
+}
+
+void ClusterStore::prunePskTombstones(const int retentionDays)
+{
+    if (!tableExists(String(pskTable)))
+    {
+        return;
+    }
+
+    const auto  now = databaseNowMs();
+    const auto  cutoff = now - static_cast<int64_t>(retentionDays) * 24 * 60 * 60 * 1000;
+    const AutoDatabaseConnection connection(*m_database);
+    Query remove(connection.connection(),
+                 "DELETE FROM " + String(pskTable) +
+                 " WHERE deleted <> 0 AND updated_at_ms < :cutoff");
+    remove.param("cutoff") = static_cast<int64_t>(cutoff);
+    remove.exec();
+}
+
+void ClusterStore::setPskIdentity(const PskIdentity& identity)
+{
+    // The old row goes for real, not as a tombstone: this write replaces it, and the insert below
+    // is the record a node has to read. A leftover tombstone would also block the primary key.
+    if (tableExists(String(pskTable)))
+    {
+        const AutoDatabaseConnection connection(*m_database);
+        Query drop(connection.connection(),
+                   "DELETE FROM " + String(pskTable) + " WHERE identity = :identity");
+        drop.param("identity") = identity.m_identity;
+        drop.exec();
+    }
+
+    const auto                   now = databaseNowMs();
+    const AutoDatabaseConnection connection(*m_database);
     Query insert(connection.connection(),
-                 "INSERT INTO " + String(pskTable) + " (identity, key_hex, enabled, updated_at)"
-                 " VALUES (:identity, :key_hex, :enabled, :updated_at)");
+                 "INSERT INTO " + String(pskTable) + " (identity, key_hex, enabled, deleted, updated_at_ms)"
+                 " VALUES (:identity, :key_hex, :enabled, 0, :updated_at_ms)");
     insert.param("identity") = identity.m_identity;
     insert.param("key_hex") = identity.m_keyHex;
     insert.param("enabled") = identity.m_enabled ? 1 : 0;
-    insert.param("updated_at") = nowUtc();
+    insert.param("updated_at_ms") = static_cast<int64_t>(now);
     insert.exec();
 }
 
@@ -568,10 +666,16 @@ void ClusterStore::removePskIdentity(const String& identity)
         return;
     }
 
+    // A tombstone, not a delete: a node that has not read this row yet has to hear that the device
+    // is gone. The row itself is dropped later by prunePskTombstones().
+    const auto                   now = databaseNowMs();
     const AutoDatabaseConnection connection(*m_database);
     Query remove(connection.connection(),
-                 "DELETE FROM " + String(pskTable) + " WHERE identity = :identity");
+                 "UPDATE " + String(pskTable) +
+                 " SET deleted = 1, key_hex = '', updated_at_ms = :updated_at_ms"
+                 " WHERE identity = :identity");
     remove.param("identity") = identity;
+    remove.param("updated_at_ms") = static_cast<int64_t>(now);
     remove.exec();
 }
 

@@ -475,10 +475,20 @@ sensor-02:ffeeddccbbaa99887766554433221100`}</pre>
             </p>
 
             <p>
-                A node reads the table when it starts, and immediately when a key is added or
-                removed on that node; a key added on another node reaches this one at its next
-                start. Removing a device refuses its next handshake, while a connection it already
-                holds stays until it ends - the key was proved when that connection was made.
+                A node reads the table when it starts, and follows it afterwards: a key added or
+                removed on any node reaches the others as a cluster message, and each of them reads
+                only what changed since its last look, so a large table costs a node the size of the
+                change rather than the size of the table. The keys themselves never travel between
+                nodes - the message says that the table moved on, and every node reads it from the
+                database, which stays the single record. A node that was away catches up when its
+                link is re-attached, and one that has been away longer than the tombstones are kept
+                reads the table whole.
+            </p>
+
+            <p>
+                Removing a device refuses its next handshake, while a connection it already holds
+                stays until it ends - the key was proved when that connection was made, and a
+                handshake already accepted is not withdrawn by a later change.
             </p>
 
             <h5>Logging</h5>

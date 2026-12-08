@@ -15,6 +15,7 @@
 #include "server/Settings/PasswordHash.h"
 #include "server/Settings/Settings.h"
 #include "server/Settings/UserStore.h"
+#include "server/Settings/ClusterStore.h"
 #include "common/RedisCredentials.h"
 
 #include "common/DirectoryNames.h"
@@ -1307,6 +1308,89 @@ TEST(XMQ_Settings, duplicatePoliciesDefaultOnAndSurviveTheInterface)
     EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_messages.asBool())
         << "an absent field must not turn the policy back on";
     EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_clientids.asBool());
+}
+
+TEST(XMQ_Settings, sharedKeysAreReadAsDeltaAfterTheFirstLoad)
+{
+    // The cluster shape at the Settings level: the table is the source, the first read takes it
+    // whole, and every later read takes only what changed - which is what keeps a reload cheap
+    // when the table holds every device the fleet has.
+    const auto directory = emptyTestDirectory("xmq_psk_delta");
+    const auto configurationFile = directory / "xmq_server.conf";
+    Settings::createConfiguration(configurationFile, directory / "no_such.conf.template");
+
+    Settings settings;
+    settings.loadConfiguration(configurationFile);
+
+    ASSERT_TRUE(settings.accountsPool()) << "the default accounts database is a SQLite file beside the configuration";
+
+    // The node serves the table, not a file.
+    CSSLKeys sslKeys = settings.sslKeysControl("get", CSSLKeys {});
+    sslKeys.m_psk_file = "";
+    sslKeys.m_psk_source = "database";
+    settings.sslKeysControl("set", sslKeys);
+
+    ClusterStore store(settings.accountsPool());
+    store.createSchema();
+
+    ClusterStore::PskIdentity first;
+    first.m_identity = "sensor-01";
+    first.m_keyHex = "00112233";
+    store.setPskIdentity(first);
+
+    // The node starts: the whole table.
+    auto immediate = settings.effectivePskKeys();
+    ASSERT_EQ(1U, immediate.m_identities.size());
+    // The key is bytes, and the first one is zero: a length has to be given, or the string stops
+    // there and the assertion compares two empty strings.
+    EXPECT_EQ(std::string("\x00\x11\x22\x33", 4), immediate.m_identities["sensor-01"]);
+
+    // Nothing changed: a delta finds nothing and reports nothing to reload.
+    EXPECT_FALSE(settings.applyPskChanges()) << "an unchanged table must not rebuild the TLS context";
+
+    // One device added on another node, and one removed on it.
+    ClusterStore::PskIdentity second;
+    second.m_identity = "sensor-02";
+    second.m_keyHex = "aabbccdd";
+    store.setPskIdentity(second);
+    store.removePskIdentity("sensor-01");
+
+    ASSERT_TRUE(settings.applyPskChanges()) << "the delta did not see the change";
+    auto after = settings.effectivePskKeys();
+    EXPECT_FALSE(after.m_identities.contains("sensor-01")) << "the tombstone did not remove the device";
+    ASSERT_TRUE(after.m_identities.contains("sensor-02"));
+    EXPECT_EQ(std::string("\xaa\xbb\xcc\xdd", 4), after.m_identities["sensor-02"]);
+
+    // And a second delta over an unchanged table is quiet again.
+    EXPECT_FALSE(settings.applyPskChanges());
+}
+
+TEST(XMQ_Settings, aRemovedKeyIsATombstoneUntilRetentionPasses)
+{
+    const auto directory = emptyTestDirectory("xmq_psk_tombstone");
+    const auto configurationFile = directory / "xmq_server.conf";
+    Settings::createConfiguration(configurationFile, directory / "no_such.conf.template");
+
+    Settings settings;
+    settings.loadConfiguration(configurationFile);
+    ASSERT_TRUE(settings.accountsPool());
+
+    ClusterStore store(settings.accountsPool());
+    store.createSchema();
+
+    ClusterStore::PskIdentity key;
+    key.m_identity = "sensor-03";
+    key.m_keyHex = "0011";
+    store.setPskIdentity(key);
+
+    // A node that has not read the change yet sees the device in a delta, as gone: the row is
+    // still there, carrying the deletion, because a node that has not read it must learn of it.
+    store.removePskIdentity("sensor-03");
+
+    const auto changes = store.pskChangesSince(0);
+    ASSERT_FALSE(changes.empty());
+    EXPECT_TRUE(changes.back().m_deleted) << "a removed key must stay in the table as a tombstone";
+    EXPECT_TRUE(store.pskIdentities().empty()) << "a tombstone is not a live device";
 }
 
 TEST(XMQ_Settings, configurationDirectoryFollowsTheSelectedFile)

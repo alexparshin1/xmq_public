@@ -131,6 +131,15 @@ public:
     void accountsChanged();
 
     /**
+     * @brief Re-reads the shared pre-shared key table and reloads the TLS keys if it changed.
+     *
+     * Reached when another node reports a change, and when a link is attached - which is what
+     * repairs whatever a node missed while it was away. The read is a delta from the last cursor,
+     * so the cost is the changed rows rather than the table.
+     */
+    void pskKeysChanged();
+
+    /**
      * @brief Stop the server.
      */
     void stopServer();

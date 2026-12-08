@@ -28,6 +28,7 @@
 #include <ranges>
 #include <set>
 #include <sptk5/JWT.h>
+#include <sptk5/net/SSLKeys.h>
 
 using namespace std;
 using namespace sptk;
@@ -2239,19 +2240,63 @@ CPersistence Settings::persistenceControl(const string& action, const CPersisten
     return answer;
 }
 
-std::filesystem::path Settings::effectivePskFile()
+namespace {
+
+/// The key bytes of one entry of the shared table: the same hex the file holds, so a device's key
+/// looks the same whichever source it came from.
+std::string decodePskHex(const String& hexKey, const String& identity)
 {
-    String configuredFile;
-    String source;
+    const std::string text(hexKey.c_str());
+    if (text.empty() || text.size() % 2 != 0)
+    {
+        throw Exception("The pre-shared key stored for '" + identity + "' is not an even number of hexadecimal digits");
+    }
+
+    std::string key;
+    key.reserve(text.size() / 2);
+    for (size_t i = 0; i < text.size(); i += 2)
+    {
+        const auto digit = [](const char c) -> int
+        {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const auto high = digit(text[i]);
+        const auto low = digit(text[i + 1]);
+        if (high < 0 || low < 0)
+        {
+            throw Exception("The pre-shared key stored for '" + identity + "' is not hexadecimal");
+        }
+        key.push_back(static_cast<char>((high << 4) | low));
+    }
+    return key;
+}
+
+/// How long a removed device stays in the table as a tombstone. A node that has been away longer
+/// reads the table whole instead, which is why this can expire without breaking anything.
+constexpr int pskTombstoneRetentionDays = 7;
+
+} // namespace
+
+Settings::PskKeys Settings::effectivePskKeys()
+{
+    PskKeys  result;
+    String   source;
+    String   configuredFile;
     {
         const ReadLock lock(m_mutex);
-        configuredFile = m_connections.m_ssl_keys.m_psk_file.asString();
         source = m_connections.m_ssl_keys.m_psk_source.asString();
+        configuredFile = m_connections.m_ssl_keys.m_psk_file.asString();
+        m_pskIdentities.clear();
+        m_pskCursor = 0;
     }
 
     if (source.empty() || source == "file")
     {
-        return configuredFile.c_str();
+        result.m_file = configuredFile.c_str();
+        return result;
     }
 
     if (source != "database" && source != "both")
@@ -2265,68 +2310,112 @@ std::filesystem::path Settings::effectivePskFile()
         throw Exception("psk_source is '" + source + "', but this node has no accounts database to read pre-shared keys from");
     }
 
-    // What the file holds, if this node also serves one. Read as text rather than parsed: the
-    // merged file is the same format, so a line that is not ours is carried through untouched.
-    vector<String> lines;
+    // The file's keys first, when this node serves one: a database row then replaces a line with
+    // the same identity, and says so, because two records of one device that disagree is what an
+    // operator has to know about.
+    std::map<std::string, std::string> identities;
     if (source == "both" && !configuredFile.empty())
     {
-        Buffer content;
-        content.loadFromFile(std::filesystem::path(configuredFile.c_str()));
-        istringstream stream(string(content.c_str(), content.bytes()));
-        string        line;
-        while (getline(stream, line))
-        {
-            lines.emplace_back(line);
-        }
+        identities = SSLKeys::readPskIdentities(std::filesystem::path(configuredFile.c_str()));
     }
 
     ClusterStore store(pool);
-    const auto   identities = store.pskIdentities();
-    if (identities.empty() && lines.empty())
+    store.prunePskTombstones(pskTombstoneRetentionDays);
+    for (const auto& key: store.pskIdentities())
     {
-        return {};
-    }
-
-    // A database row replaces a file line for the same identity, and says so: two records of one
-    // device that disagree is the case an operator has to know about.
-    for (const auto& identity: identities)
-    {
-        const String prefix = identity.m_identity + ":";
-        const auto   existing = std::find_if(lines.begin(), lines.end(),
-                                            [&prefix](const String& line)
-                                            {
-                                                return line.starts_with(prefix);
-                                            });
-        if (existing != lines.end())
+        if (identities.contains(key.m_identity.c_str()))
         {
-            CERR("Pre-shared key '" << identity.m_identity.c_str()
+            CERR("Pre-shared key '" << key.m_identity.c_str()
                  << "' is configured both in the key file and in the shared database; the database is used.");
-            lines.erase(existing);
         }
-        lines.push_back(identity.m_identity + ":" + identity.m_keyHex);
+        identities[key.m_identity.c_str()] = decodePskHex(key.m_keyHex, key.m_identity);
     }
 
-    String merged;
-    for (const auto& line: lines)
     {
-        merged += line;
-        merged += "\n";
+        const WriteLock lock(m_mutex);
+        m_pskIdentities = identities;
+        m_pskCursor = store.pskCursor();
     }
 
-    // Restricted to this account as soon as it is written: the file is the credential itself.
-    // saveToFile() creates it with the process umask, which is not something to rely on, so the
-    // permissions are set explicitly rather than inherited.
-    const auto path = DirectoryNames::certsDirectory() / "psk.merge.conf";
-    std::error_code error;
-    std::filesystem::create_directories(path.parent_path(), error);
+    result.m_identities = std::move(identities);
+    return result;
+}
 
-    const Buffer content(merged);
-    content.saveToFile(path);
-    std::filesystem::permissions(path,
-                                 std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-                                 std::filesystem::perm_options::replace, error);
+bool Settings::applyPskChanges()
+{
+    String  source;
+    int64_t cursor = 0;
+    {
+        const ReadLock lock(m_mutex);
+        source = m_connections.m_ssl_keys.m_psk_source.asString();
+        cursor = m_pskCursor;
+    }
 
-    return path;
+    // A node serving a file, or nothing, has nothing to follow.
+    if (source.empty() || source == "file")
+    {
+        return false;
+    }
+
+    const auto pool = accountsPool();
+    if (!pool)
+    {
+        return false;
+    }
+
+    ClusterStore store(pool);
+    const auto   nextCursor = store.pskCursor();
+
+    // No cursor means this set was never read - a fresh start - and one older than the retention
+    // means the tombstones that would describe the changes are gone. Both read the table whole.
+    const auto   retentionCutoff = nextCursor - static_cast<int64_t>(pskTombstoneRetentionDays) * 24 * 60 * 60 * 1000;
+    const auto   wholeTable = cursor == 0 || cursor < retentionCutoff;
+
+    auto changes = wholeTable ? store.pskIdentities() : store.pskChangesSince(cursor);
+    if (changes.empty() && !wholeTable)
+    {
+        const WriteLock lock(m_mutex);
+        m_pskCursor = nextCursor;
+        return false;
+    }
+
+    const WriteLock lock(m_mutex);
+    auto            changed = false;
+
+    if (wholeTable)
+    {
+        std::map<std::string, std::string> fresh;
+        for (const auto& key: changes)
+        {
+            fresh[key.m_identity.c_str()] = decodePskHex(key.m_keyHex, key.m_identity);
+        }
+        changed = fresh != m_pskIdentities;
+        m_pskIdentities = std::move(fresh);
+    }
+    else
+    {
+        for (const auto& change: changes)
+        {
+            const auto identity = change.m_identity.c_str();
+            if (change.m_deleted || !change.m_enabled)
+            {
+                changed = m_pskIdentities.erase(identity) > 0 || changed;
+            }
+            else
+            {
+                auto& slot = m_pskIdentities[identity];
+                const auto key = decodePskHex(change.m_keyHex, change.m_identity);
+                if (slot != key)
+                {
+                    slot = key;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    m_pskCursor = nextCursor;
+    return changed;
 }
 
 CSSLKeys Settings::sslKeysControl(const string& action, const CSSLKeys& sslKeys)

@@ -127,6 +127,10 @@ public:
         sptk::String m_identity;   ///< The name the client presents in the handshake.
         sptk::String m_keyHex;     ///< The key in hex, exactly as the file holds it.
         bool         m_enabled {true};
+        /// Tombstone: the device was removed, and a node that has not read this yet has to drop it
+        /// rather than never hearing about it. A row is deleted for real only after a retention
+        /// period, and a node absent longer than that reads the table whole.
+        bool         m_deleted {false};
     };
 
     explicit ClusterStore(std::shared_ptr<sptk::DatabaseConnectionPool> database);
@@ -175,15 +179,37 @@ public:
     /// there is no row. The states that come from Redis - Clustered, Offline - are not here.
     [[nodiscard]] std::pair<sptk::String, sptk::String> stateOf(const sptk::String& nodeId);
 
-    /// The pre-shared keys held in the shared table, enabled ones only: what a node with
-    /// psk_source naming the database has to admit. Empty when there are none, and on a database
+    /// Every live pre-shared key in the shared table. Empty when there are none, and on a database
     /// that has no such table yet - a node configured for file keys must not need one.
     [[nodiscard]] std::vector<PskIdentity> pskIdentities();
+
+    /**
+     * @brief The changes since a cursor, tombstones included.
+     *
+     * The cursor is a millisecond stamp taken from the database's own clock, so every writer agrees
+     * on it whatever the nodes' clocks say. The query starts a little before the cursor - see
+     * pskCursor() - because CURRENT_TIMESTAMP is the transaction's start, and a transaction that
+     * began earlier can commit later; the overlap makes that row visible to the next read, and
+     * applying it twice costs nothing.
+     *
+     * @param cursor            Where to read from, from pskCursor() on the previous read.
+     * @return the rows at or after the cursor, in no particular order.
+     */
+    [[nodiscard]] std::vector<PskIdentity> pskChangesSince(int64_t cursor);
+
+    /// The cursor to hand to pskChangesSince(): the database's now, less a window wide enough to
+    /// cover a write that started before an already-read one and committed after it.
+    [[nodiscard]] int64_t pskCursor() const;
+
+    /// Drops tombstones older than the retention period. A node that has been away longer than that
+    /// reads the table whole instead, which is why this is safe to run at any time.
+    void prunePskTombstones(int retentionDays);
 
     /// Adds or replaces one pre-shared key, keyed by its identity.
     void setPskIdentity(const PskIdentity& identity);
 
-    /// Removes one pre-shared key. Absent is not an error.
+    /// Removes one pre-shared key: recorded as a tombstone, so a node that has not read the
+    /// change yet learns that the device is gone. Absent is not an error.
     void removePskIdentity(const sptk::String& identity);
 
     /// True when the driver is PostgreSQL or MySQL - what a cluster configuration needs.
@@ -195,6 +221,10 @@ public:
 
 private:
     [[nodiscard]] sptk::String tableSuffix() const;
+
+    /// The database's own clock, in milliseconds. Taken from the database rather than from this
+    /// process, because the cursor is compared against stamps the database writes.
+    [[nodiscard]] int64_t databaseNowMs() const;
     [[nodiscard]] bool          tableExists(const sptk::String& tableName);
     void                        executeStatement(const sptk::String& sql);
 

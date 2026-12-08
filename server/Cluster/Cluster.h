@@ -253,6 +253,10 @@ public:
      */
     void notifyAllNodes(Command clusterCommand, const std::string& content = {}) const;
     void notifyAccountsChanged() const;
+
+    /// Tells the other nodes that the shared pre-shared key table changed, carrying the database
+    /// clock of the change so a node already at that stamp can skip the read.
+    void notifyPskKeysChanged(const std::string& cursor) const;
     void notifyUserChanged(char action, int64_t id, const std::string& username, const std::string& timestamp) const;
 
     /**

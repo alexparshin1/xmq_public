@@ -38,9 +38,13 @@ Requires SPTK 5.6.24.
   `xmq_psk_identity` table instead of a file on each node: one row per device, added and removed on
   the SSL Keys page, listed there without their keys. `connections.ssl_keys.psk_source` chooses
   `file` (the default), `database`, or `both`, where the table wins for a repeated identity and the
-  collision is logged. A node reads the table at start and at once when a key changes on that node;
-  a key added on another node reaches it at its next start. A malformed key is refused when it is
-  stored, so the table cannot hold a row the handshake would reject.
+  collision is logged. A change reaches the other nodes as a cluster message, and each node reads
+  only what changed since its last look - a cursor taken from the database's own clock, less a
+  window wide enough to cover a write that commits late - so a large table costs the size of the
+  change rather than the size of the table. Removed devices stay as tombstones for a week; a node
+  away longer, or a link re-attached after an outage, reads the table whole and catches up. The
+  keys themselves never travel between nodes: the message only says the table moved on. A key
+  proved at a handshake already accepted is not withdrawn by a later change.
 
 - **TLS pre-shared keys.** A client that cannot carry an X.509 certificate can prove itself with
   a key both ends hold: `connections.ssl_keys.psk_file` names a file of `identity:hex-key` lines,

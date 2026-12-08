@@ -2673,10 +2673,15 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
                 store.setPskIdentity(key);
             }
 
-            // Applied here at once, for the node the change was made on: the keys are loaded from
-            // the table at start, and this is the same load without waiting for one. Other nodes
-            // read the table when they next start.
+            // Applied here at once, for the node the change was made on, and announced to the
+            // others: each of them reads the table itself, so the message can only be an invitation
+            // to look. A node that is away hears nothing, which is why attaching a link reloads.
             reloadPskKeys(settings);
+            if (const auto runningServer = server())
+            {
+                ClusterStore cursorStore(pool);
+                runningServer->cluster()->notifyPskKeysChanged(to_string(cursorStore.pskCursor()).c_str());
+            }
         }
 
         // Separate from the broker's keys, and reached by the same action: the screen holds both,
@@ -2836,14 +2841,19 @@ void ControlService::reloadPskKeys(Settings& settings)
     try
     {
         const auto keys = settings.sslKeysControl("get", CSSLKeys {});
-        const auto pskFile = settings.effectivePskFile();
+        const auto psk = settings.effectivePskKeys();
         const auto verifyDepth = keys.m_verify_depth.asInteger();
         const auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
 
-        runningServer->setSSLKeys(make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(),
-                                                       keys.m_certfile.asString(),
-                                                       "", keys.m_cafile.asString(),
-                                                       verifyMode, verifyDepth, pskFile));
+        auto sslKeys = make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(),
+                                            keys.m_certfile.asString(),
+                                            "", keys.m_cafile.asString(),
+                                            verifyMode, verifyDepth, psk.m_file);
+        if (!psk.m_identities.empty())
+        {
+            sslKeys->setPskIdentities(psk.m_identities);
+        }
+        runningServer->setSSLKeys(sslKeys);
     }
     catch (const Exception& e)
     {

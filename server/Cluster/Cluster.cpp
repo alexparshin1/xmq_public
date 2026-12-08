@@ -1015,6 +1015,9 @@ void Cluster::notifyAllNodes(const Command clusterCommand, const string& content
             case AccountsChanged:
                 node->publish(make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(AccountsChanged), string_view(content)));
                 break;
+            case PskKeysChanged:
+                node->publish(make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(PskKeysChanged), string_view(content)));
+                break;
             default:
                 break;
         }
@@ -1024,6 +1027,13 @@ void Cluster::notifyAllNodes(const Command clusterCommand, const string& content
 void Cluster::notifyAccountsChanged() const
 {
     notifyAllNodes(Command::AccountsChanged);
+}
+
+void Cluster::notifyPskKeysChanged(const string& cursor) const
+{
+    // The cursor, not the keys: every node reads the shared table itself, so what travels here is
+    // which change to look for. A node already at that stamp does nothing.
+    notifyAllNodes(Command::PskKeysChanged, cursor);
 }
 
 void Cluster::notifyUserChanged(const char action, const int64_t id, const string& username, const string& timestamp) const
@@ -1102,6 +1112,11 @@ void Cluster::onAttachNodeRequest(const SPublishMessage& message)
 
     m_thisNode->setState(ServerNodeState::ConnectedToCluster);
     m_connectedNodes.storeNodeRecord(m_thisNode);
+
+    // A node that was away missed every invitation while it was gone. This is where it catches up:
+    // the read is a delta from the cursor it stopped at, so joining costs the changes rather than
+    // the table.
+    m_server->pskKeysChanged();
 }
 
 void Cluster::onAttachNodeResponse(const SPublishMessage& message)
@@ -1667,6 +1682,12 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
                                return format("Damaged retained messages from node '{}'.", sender);
                            });
             }
+            break;
+        case PskKeysChanged:
+            // The keys themselves never travel: each node reads the shared table, so a message is
+            // an invitation to look rather than the change. A reload that finds nothing different
+            // leaves the TLS contexts alone, which is why this is safe to repeat.
+            m_server->pskKeysChanged();
             break;
         case AccountsChanged:
             // An empty message covers group or anonymous-access changes. A user event carries

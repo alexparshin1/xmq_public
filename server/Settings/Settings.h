@@ -362,6 +362,11 @@ private:
     bool                          m_accountsInDatabase {false};
     /// The accounts database pool, kept so the cluster configuration reads through the same one,
     /// and why it could not be opened, if it could not.
+    /// Pre-shared keys read from the shared table, by identity. Guarded by m_mutex, like the rest
+    /// of the configuration: applyPskChanges() replaces entries, and a reload is what reads them.
+    std::map<std::string, std::string> m_pskIdentities;
+    /// Where applyPskChanges() reads from: the database's clock at the last read, less the window.
+    int64_t                            m_pskCursor {0};
     std::shared_ptr<sptk::DatabaseConnectionPool> m_accountsPool;
     sptk::String                  m_accountsError;
     /// Why the shared configuration could not be read, when it could not. The server refuses to
@@ -553,19 +558,41 @@ public:
     /// The accounts database pool, when it opened; the cluster configuration reads through it.
     [[nodiscard]] std::shared_ptr<sptk::DatabaseConnectionPool> accountsPool() const;
 
+    /// What this node answers pre-shared key handshakes with.
+    struct PskKeys
+    {
+        /// The configured key file, when the source serves one; empty otherwise.
+        std::filesystem::path m_file;
+        /// The keys themselves, merged from the file and the shared table, as identity to raw key.
+        std::map<std::string, std::string> m_identities;
+    };
+
     /**
-     * @brief The file of pre-shared keys this node serves, after the configured source is applied.
+     * @brief The pre-shared keys this node serves, after the configured source is applied.
      *
-     * "file" returns the configured path untouched. "database" and "both" read the shared
-     * xmq_psk_identity table - one row per device for the whole cluster - and write the merged set
-     * to a file beside the certificates, readable only by this account, because SPTK loads keys
-     * from a file and the keys in it are the credentials themselves. In "both" a database row wins
-     * over a file line for the same identity, and the collision is logged: the shared table is the
-     * record someone edited, and the file is what was there before.
+     * "file" hands back the configured path untouched, and no identities: SPTK reads the file.
+     * "database" and "both" read the shared xmq_psk_identity table - one row per device for the
+     * whole cluster - into memory, so nothing is written to disk on the way. In "both" a database
+     * row wins over a file line for the same identity and the collision is logged: the table is
+     * the record someone edited, and the file is what was there before.
      *
-     * @return the path SPTK should load, or empty when no keys are configured at all.
+     * Also records the cursor the next applyPskChanges() reads from.
+     *
+     * @return the keys to serve; both members empty when none are configured.
      */
-    [[nodiscard]] std::filesystem::path effectivePskFile();
+    [[nodiscard]] PskKeys effectivePskKeys();
+
+    /**
+     * @brief Reads the changes made since the last call and merges them into the served set.
+     *
+     * The cursor is the database's own clock, minus a window wide enough to cover a write that
+     * started before one already read and committed after it; the overlap re-reads a few rows,
+     * which is harmless because applying a row is idempotent. A node that has no cursor - it has
+     * just started - or one older than the tombstone retention reads the table whole instead.
+     *
+     * @return true when the set changed, so the caller has to reload the TLS keys.
+     */
+    bool applyPskChanges();
 
     /// This node's GUID, as kept in `xmq_node.id` beside the configuration file; empty when the
     /// configuration came from no file and there is nowhere to keep one.
