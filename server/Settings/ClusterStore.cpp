@@ -32,8 +32,10 @@ constexpr string_view nodeColumns =
     " cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
     " queue_max_size, queue_max_inflight, queue_max_bytes, logging_json,"
     " limits_send_threads, limits_receive_threads, limits_delivery_threads,"
-    " limits_max_topic_alias, limits_max_packet_size, listeners_json,"
-    " web_listener_port, web_encrypted, web_whitelist,"
+    " limits_max_topic_alias, limits_max_packet_size,"
+    " limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
+    " listeners_json,"
+    " web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
     " persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections, persist_max_queued_writes,"
     " bridges_json";
 
@@ -65,10 +67,13 @@ ClusterStore::Node readNode(Query& query)
     if (!query["limits_delivery_threads"].isNull()) node.m_deliveryThreads = static_cast<int>(query["limits_delivery_threads"].asInteger());
     if (!query["limits_max_topic_alias"].isNull()) node.m_maxTopicAlias = static_cast<int>(query["limits_max_topic_alias"].asInteger());
     if (!query["limits_max_packet_size"].isNull()) node.m_maxPacketSize = query["limits_max_packet_size"].asInteger();
+    if (!query["limits_allow_duplicate_messages"].isNull()) node.m_allowDuplicateMessages = query["limits_allow_duplicate_messages"].asInteger() != 0;
+    if (!query["limits_allow_duplicate_clientids"].isNull()) node.m_allowDuplicateClientIds = query["limits_allow_duplicate_clientids"].asInteger() != 0;
     if (!query["listeners_json"].isNull()) node.m_listeners = query["listeners_json"].asString();
     if (!query["web_listener_port"].isNull()) node.m_webPort = static_cast<int>(query["web_listener_port"].asInteger());
     if (!query["web_encrypted"].isNull()) node.m_webEncrypted = query["web_encrypted"].asInteger() != 0;
     if (!query["web_whitelist"].isNull()) node.m_webWhitelist = query["web_whitelist"].asString();
+    if (!query["web_settings_json"].isNull()) node.m_webSettings = query["web_settings_json"].asString();
     if (!query["persist_enabled"].isNull()) node.m_persistEnabled = query["persist_enabled"].asInteger() != 0;
     if (!query["persist_ack_after_store"].isNull()) node.m_persistAckAfterStore = query["persist_ack_after_store"].asInteger() != 0;
     if (!query["persist_clean_start"].isNull()) node.m_persistCleanStart = query["persist_clean_start"].asInteger() != 0;
@@ -115,6 +120,14 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     if (node.m_maxPacketSize) packet = static_cast<int64_t>(*node.m_maxPacketSize);
     else packet.setNull(VariantDataType::VAR_INT64);
 
+    auto& duplicateMessages = query.param("limits_allow_duplicate_messages");
+    if (node.m_allowDuplicateMessages) duplicateMessages = *node.m_allowDuplicateMessages ? 1 : 0;
+    else duplicateMessages.setNull(VariantDataType::VAR_INT);
+
+    auto& duplicateClientIds = query.param("limits_allow_duplicate_clientids");
+    if (node.m_allowDuplicateClientIds) duplicateClientIds = *node.m_allowDuplicateClientIds ? 1 : 0;
+    else duplicateClientIds.setNull(VariantDataType::VAR_INT);
+
     auto& listeners = query.param("listeners_json");
     if (node.m_listeners) listeners = *node.m_listeners;
     else listeners.setNull(VariantDataType::VAR_TEXT);
@@ -130,6 +143,10 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     auto& webWhitelist = query.param("web_whitelist");
     if (node.m_webWhitelist) webWhitelist = *node.m_webWhitelist;
     else webWhitelist.setNull(VariantDataType::VAR_TEXT);
+
+    auto& webSettings = query.param("web_settings_json");
+    if (node.m_webSettings) webSettings = *node.m_webSettings;
+    else webSettings.setNull(VariantDataType::VAR_TEXT);
 
     const auto bindBool = [&query](const char* name, const std::optional<bool>& value) {
         auto& parameter = query.param(name);
@@ -254,10 +271,13 @@ void ClusterStore::createSchema()
             "  limits_delivery_threads int,"
             "  limits_max_topic_alias int,"
             "  limits_max_packet_size bigint,"
+            "  limits_allow_duplicate_messages int,"
+            "  limits_allow_duplicate_clientids int,"
             "  listeners_json        TEXT,"
             "  web_listener_port     int,"
             "  web_encrypted         int,"
             "  web_whitelist         TEXT,"
+            "  web_settings_json     TEXT,"
             "  persist_enabled       int,"
             "  persist_ack_after_store int,"
             "  persist_clean_start   int,"
@@ -288,8 +308,10 @@ void ClusterStore::createSchema()
                                     "limits_send_threads int", "limits_receive_threads int",
                                     "limits_delivery_threads int", "limits_max_topic_alias int",
                                     "limits_max_packet_size bigint",
+                                    "limits_allow_duplicate_messages int", "limits_allow_duplicate_clientids int",
                                     "listeners_json text",
                                     "web_listener_port int", "web_encrypted int", "web_whitelist text",
+                                    "web_settings_json text",
                                     "persist_enabled int", "persist_ack_after_store int", "persist_clean_start int",
                                     "persist_max_redis_connections int", "persist_max_queued_writes int",
                                     "bridges_json text"})
@@ -393,16 +415,20 @@ void ClusterStore::insertNode(const Node& node)
                  "  cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
                  "  queue_max_size, queue_max_inflight, queue_max_bytes, logging_json,"
                  "  limits_send_threads, limits_receive_threads, limits_delivery_threads,"
-                 "  limits_max_topic_alias, limits_max_packet_size, listeners_json,"
-                 "  web_listener_port, web_encrypted, web_whitelist,"
+                 "  limits_max_topic_alias, limits_max_packet_size,"
+                 "  limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
+                 "  listeners_json,"
+                 "  web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
                  "  persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections,"
                  "  persist_max_queued_writes, bridges_json, updated_at)"
                  " VALUES (:node_id, :name, :host_port, :state, :last_error, :redis_uri, :database_uri,"
                  "  :cluster_enabled, :cluster_lease_seconds, :cluster_links, :certificate,"
                  "  :queue_max_size, :queue_max_inflight, :queue_max_bytes, :logging_json,"
                  "  :limits_send_threads, :limits_receive_threads, :limits_delivery_threads,"
-                 "  :limits_max_topic_alias, :limits_max_packet_size, :listeners_json,"
-                 "  :web_listener_port, :web_encrypted, :web_whitelist,"
+                 "  :limits_max_topic_alias, :limits_max_packet_size,"
+                 "  :limits_allow_duplicate_messages, :limits_allow_duplicate_clientids,"
+                 "  :listeners_json,"
+                 "  :web_listener_port, :web_encrypted, :web_whitelist, :web_settings_json,"
                  "  :persist_enabled, :persist_ack_after_store, :persist_clean_start, :persist_max_redis_connections,"
                  "  :persist_max_queued_writes, :bridges_json, :updated_at)");
 
@@ -441,10 +467,13 @@ void ClusterStore::updateNode(const Node& node)
                  "  limits_delivery_threads = :limits_delivery_threads,"
                  "  limits_max_topic_alias = :limits_max_topic_alias,"
                  "  limits_max_packet_size = :limits_max_packet_size,"
+                 "  limits_allow_duplicate_messages = :limits_allow_duplicate_messages,"
+                 "  limits_allow_duplicate_clientids = :limits_allow_duplicate_clientids,"
                  "  listeners_json = :listeners_json,"
                  "  web_listener_port = :web_listener_port,"
                  "  web_encrypted = :web_encrypted,"
                  "  web_whitelist = :web_whitelist,"
+                 "  web_settings_json = :web_settings_json,"
                  "  persist_enabled = :persist_enabled,"
                  "  persist_ack_after_store = :persist_ack_after_store,"
                  "  persist_clean_start = :persist_clean_start,"

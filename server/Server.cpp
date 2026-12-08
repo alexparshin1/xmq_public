@@ -1943,8 +1943,8 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
     const auto  protocolVersion = connectMessageParameters->m_protocolVersion;
     const auto& clientId = connectMessageParameters->getClientId();
 
-    // The extension/Redis reply can outlive the socket carrying CONNECT. Refuse
-    // that late completion before authenticate() can disconnect a live incumbent.
+    // The extension/Redis reply can outlive the socket carrying CONNECT. Refuse that late
+    // completion before anything can disconnect a live incumbent.
     const auto pendingConnection = newClientSession->getConnection();
     const auto unavailable = protocolVersion == ProtocolVersion::MqttV5
                                  ? ReasonCode::ServerUnavailable
@@ -2067,7 +2067,7 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         // naming a cluster link's client id would come away with a session that skips the topic
         // rules and may publish to $CLUSTER, and the link would be closed under its node. The
         // other way round, a node would close an ordinary client and inherit its session. Checked
-        // before authentication, because a successful authentication closes the existing session.
+        // before authentication, and before anything is closed for this connection.
         reasonCode = ReasonCode::ErrorNotAuthorized;
     }
 
@@ -2083,10 +2083,46 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                                   connectMessage->getPassword(),
                                   remoteAddress,
                                   connectMessageParameters->m_protocolVersion,
-                                  existingClientSession,
                                   extensionDecision,
                                   security,
                                   listenerPort);
+    }
+
+    // A live session under this client id is either taken over or refused, and only now that the
+    // client has been authenticated: a refusal says whether an id is in use, which is not something
+    // to tell a caller that never proved who it is.
+    //
+    // True is today's behaviour - the newcomer takes the session over. False refuses the duplicate,
+    // leaving the running session alone: the operator asked for the clash to be loud, so it is
+    // logged and answered with "identifier rejected" rather than a quiet eviction. Cluster links
+    // keep their own rule - a link opening again is how a node reconnects to its peer, and it must
+    // not be refused. A session with no live connection is not a duplicate either: it is a client
+    // reconnecting after a dropped link, and the takeover it would have had is what it is asking
+    // for.
+    if (reasonCode == ReasonCode::Success && existingClientSession && existingClientSession->isConnected())
+    {
+        const auto clusterLink = connectMessage->getUsername() == "cluster";
+        if (!clusterLink && !getSettings()->m_server_limits.m_allow_duplicate_clientids.asBool())
+        {
+            logMessage(LogSubject::ServerConnections, LogPriority::Warning,
+                       format("Client '{}': refused, a live connection with this client id is already running.",
+                              clientId));
+            reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                             ? ReasonCode::IdentifierRejected
+                             : ReasonCode::ErrorIdentifierRejected;
+        }
+        else
+        {
+            closeSession(existingClientSession, true);
+            if (loggerHas(LogPriority::Debug))
+            {
+                logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                           [&clientId]
+                           {
+                               return clientId + " is taking over the existing session.";
+                           });
+            }
+        }
     }
 
     auto existingSessionIsClean = true;
@@ -2438,7 +2474,6 @@ ReasonCode Server::authenticate(const string& clientId,
                                 const string& /*password*/,
                                 const string&                     remoteAddress,
                                 const ProtocolVersion             protocolVersion,
-                                const shared_ptr<ClientSession>&  existingClientSession,
                                 const ExtensionHost::AuthDecision extensionDecision,
                                 const ListenerSecurity&           listenerSecurity,
                                 const uint16_t                    listenerPort)
@@ -2570,19 +2605,10 @@ ReasonCode Server::authenticate(const string& clientId,
                    });
     }
 
-    if (existingClientSession && existingClientSession->isConnected())
-    {
-        closeSession(existingClientSession, true);
-        if (logDebugMessages)
-        {
-            logMessage(LogSubject::ServerConnections, LogPriority::Debug,
-                       [&clientId]
-                       {
-                           return clientId + " is taking over the existing session.";
-                       });
-        }
-    }
-
+    // The takeover of a live incumbent is not done here any more: it is the first thing a successful
+    // authentication used to do, which meant a policy decided before it - the duplicate client id
+    // rule - could not refuse without having to undo it. completeConnectMessage() now closes the
+    // incumbent once every policy has had its say, so a refusal leaves the running session alone.
     return ReasonCode::Success;
 }
 

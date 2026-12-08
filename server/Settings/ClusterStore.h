@@ -74,6 +74,12 @@ public:
         /// Null when the row has none, and the file decides - the same rule as the port.
         std::optional<sptk::String> m_webWhitelist;
 
+        // The web interface settings as one JSON object, the way the file holds them. Null when the
+        // row predates the section or holds none, and the file decides. The three fields above stay
+        // for nodes that have no web service: a port of 0 is a listener that is off, not a setting
+        // to be forgotten.
+        std::optional<sptk::String> m_webSettings;
+
         // The rest of persistence. The storage URI is m_redisUri; these are the switches and the
         // pool sizes beside it.
         std::optional<bool> m_persistEnabled;
@@ -107,6 +113,12 @@ public:
         std::optional<int>          m_deliveryThreads;
         std::optional<int>          m_maxTopicAlias;
         std::optional<int64_t>      m_maxPacketSize;
+        /// Duplicate-message policy. True keeps retransmissions; false refuses them. Null when
+        /// the row predates the column, and the file decides for it, like the rest.
+        std::optional<bool>         m_allowDuplicateMessages;
+        /// Duplicate client id policy. True takes over an existing session; false refuses the
+        /// duplicate CONNECT. Null when the row predates the column.
+        std::optional<bool>         m_allowDuplicateClientIds;
     };
 
     explicit ClusterStore(std::shared_ptr<sptk::DatabaseConnectionPool> database);

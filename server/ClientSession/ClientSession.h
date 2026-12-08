@@ -333,6 +333,23 @@ public:
     bool beginQos2Receive(const MessageId& messageId);
 
     /**
+     * @brief Recognise an inbound publish as a retransmission of one already handled.
+     *
+     * Called when server_limits.allow_duplicate_messages is false. A client that did not see its
+     * acknowledgement sends the same publication again; delivering the retry again would deliver
+     * the message twice, so it is recognised here and not passed on. The acknowledgement is still
+     * sent, because the client's retry protocol expects one, and nothing else happens.
+     *
+     * The DUP flag is the signal for QoS 1 and for a QoS 2 publish that names its own flag. A QoS 2
+     * publish repeating while it awaits its PUBREL need not set the flag, so its packet id is
+     * checked against the ids already delivered and not yet released.
+     *
+     * @param publishMessage    The inbound publish.
+     * @return True if the publish is a retransmission to refuse.
+     */
+    bool isRetransmittedPublish(const PublishMessage& publishMessage) const;
+
+    /**
      * @brief Forget an inbound QoS 2 packet id once its PUBREL has been handled.
      * @param messageId         Packet id from the client's PUBREL.
      */

@@ -642,6 +642,34 @@ const ParameterHelp = {
         max: 10000000
     },
 
+    "server_limits.allow_duplicate_messages": {
+        title: "Allow duplicate messages",
+        text: [
+            "Whether a retransmitted QoS 1 or QoS 2 publication is delivered to subscribers again.",
+            "On, which is the default and what every release before 1.2.2 did, a client that did " +
+            "not see its acknowledgement sends the message again and subscribers receive it twice.",
+            "Off, the retransmission is acknowledged as usual but not passed on: the publisher stops " +
+            "retrying, and the other subscribers see the message once."
+        ],
+        suggested: "on"
+    },
+
+    "server_limits.allow_duplicate_clientids": {
+        title: "Allow duplicate client ids",
+        text: [
+            "Whether a second connection carrying a client id that is already connected takes its " +
+            "session over.",
+            "On, which is the default and what every release before 1.2.2 did, the newer connection " +
+            "wins and the older one is disconnected without an error - the operator learns about the " +
+            "clash, if at all, from a client that stopped receiving.",
+            "Off, the second connection is refused with 'identifier rejected' and the running session " +
+            "keeps its connection, so the clash shows up in the log instead.",
+            "A client whose connection dropped and comes back on the same id is reconnecting, not " +
+            "duplicating, and is admitted either way. Cluster links are exempt."
+        ],
+        suggested: "on"
+    },
+
     "queue_limits.max_inflight_messages": {
         title: "Max inflight messages",
         text: [

@@ -547,7 +547,8 @@ In this order - each step leaves the system working:
   Left: listeners and bridges still come from the file. Queue limits, logging and server limits have
   moved: `queue_max_size`, `queue_max_inflight`, `queue_max_bytes`, `logging_json`,
   `limits_send_threads`, `limits_receive_threads`, `limits_delivery_threads`,
-  `limits_max_topic_alias` and `limits_max_packet_size` are columns of the node's row, written from
+  `limits_max_topic_alias`, `limits_max_packet_size`, `limits_allow_duplicate_messages` and
+  `limits_allow_duplicate_clientids` are columns of the node's row, written from
   the configuration on the first start and read in place of it afterwards, including when the
   interface changes them. Logging is one JSON column rather than one column per subject, so a new
   subject is not a schema change. The thread counts are read when the broker builds its pools, so
@@ -557,8 +558,11 @@ In this order - each step leaves the system working:
   `persistence`, and `authentication.database_uri` - and the loader accepts either shape. The
   listeners themselves (`connections.listener`, one JSON column, `listeners_json`) moved with them,
   because their ports are what the interface changes and what the next start has to read. So did the
-  web interface's port and scheme (`web_listener_port`, `web_encrypted`); its certificate and key
-  paths stay in the file. So did persistence (`persist_enabled`, `persist_clean_start`,
+  whole web interface section (`web_settings_json`): its port, scheme, whitelist and its certificate
+  and key file names, because they are what the interface edits and what the next start reads; the
+  three columns it used before (`web_listener_port`, `web_encrypted`, `web_whitelist`) stay for rows
+  written before it, and are migrated into the JSON once. So did persistence
+  (`persist_enabled`, `persist_clean_start`,
   `persist_max_redis_connections`, `persist_max_queued_writes`, and the storage URI that was already
   there) and the bridges (`bridges_json`). Because of this,
   `xmq_server --reset-configuration` retires the node's row before it replaces the file: a row left

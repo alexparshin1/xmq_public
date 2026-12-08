@@ -906,6 +906,53 @@ bridge_protocol_version mqttv50`}</pre>
                 the per-listener threads together rather than each on its own. Adding threads past
                 that buys contention, not throughput.
             </p>
+
+            <p>
+                Two booleans on the same page control duplicates, and both default to on:
+            </p>
+
+            <table className="userManualTable">
+                <thead>
+                <tr>
+                    <th>Field</th>
+                    <th>Meaning</th>
+                    <th>When off</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr>
+                    <td><code>allow_duplicate_messages</code></td>
+                    <td>Whether a retransmission is delivered again.</td>
+                    <td>A QoS 1 or QoS 2 publication carrying the DUP flag, or a packet id still
+                        awaiting its PUBREL, is not passed on to subscribers. It is acknowledged as
+                        usual - QoS 1 with a PUBACK, QoS 2 with a PUBREC - so the client stops
+                        retrying and the other subscribers see the message once.</td>
+                </tr>
+                <tr>
+                    <td><code>allow_duplicate_clientids</code></td>
+                    <td>Whether a second connection for a live client id takes its session over.</td>
+                    <td>The second connection is refused with <i>identifier rejected</i> and the
+                        running session keeps its connection, so the operator sees the clash in the
+                        log instead of a client silently losing its session. The refusal is given
+                        only to a client that has authenticated: a caller that never proved who it
+                        is hears the authentication refusal instead, so live client ids cannot be
+                        enumerated from outside.</td>
+                </tr>
+                </tbody>
+            </table>
+
+            <p>
+                Neither refusal applies to a session with no live connection: a client whose link
+                dropped and reconnects on the same id is reconnecting, not duplicating, and is
+                admitted either way. Cluster links are exempt from both rules - they are how nodes
+                find each other, their ids are equal across the cluster by design, and their own
+                state traffic is QoS 1 between nodes, where a lost acknowledgement must never turn
+                a retransmission into a lost retained update. Both settings take effect on the next
+                message and the next CONNECT, without a restart. They are kept with the node's other
+                limits, in its settings row when the configuration lives in a database, and each
+                node has a row of its own: a change made here applies to this node, and the other
+                nodes apply theirs.
+            </p>
             </section>
     </DocumentationPage>;
 }

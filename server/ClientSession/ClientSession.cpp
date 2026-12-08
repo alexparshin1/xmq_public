@@ -1512,6 +1512,33 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
 
                 string     refusal;
                 const auto rc = Server::grantPublish(shared(), publishMessage->destination(), &refusal);
+                // Cluster links keep their own rule, as they do for the client id policy: everything a
+                // node sends another passes over QoS 1 there, and a link that lost a PUBACK would
+                // otherwise see its retransmission refused - a retained update or subscription
+                // snapshot silently never arriving. The policy is about client publishers; what runs
+                // between nodes of one broker is the broker's own bookkeeping.
+                if (rc == ReasonCode::Success && !isClusterSession() &&
+                    !server().getSettings()->m_server_limits.m_allow_duplicate_messages.asBool() &&
+                    isRetransmittedPublish(*publishMessage))
+                {
+                    // Refused out loud, like every other publish refusal: on MQTT 5 the reason
+                    // code rides the PUBACK/PUBREC, on MQTT 3 the client is told nothing and the
+                    // log is the only record that this publisher's retry went nowhere. Info, the
+                    // level the other publish refusals are logged at: a client stuck on retry is
+                    // one line a retry, and a policy the operator turned on is not an emergency.
+                    const string topic(publishMessage->destination()->fullName());
+                    const string publisher =
+                        getUsername().empty() ? string(getClientId()) : string(getUsername());
+                    server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                        [publisher, topic]
+                                        {
+                                            return publisher + ": publish to '" + topic +
+                                                   "' refused: allow_duplicate_messages is off and this is a "
+                                                   "retransmission.";
+                                        });
+                    ackPublishMessage(msg, ReasonCode::Success);
+                    break;
+                }
                 if (rc == ReasonCode::Success)
                 {
                     if (const auto* policies = server().publishSchemaPolicies(); policies &&
@@ -1958,6 +1985,37 @@ void ClientSession::restoreQos2ReceiveIds(const vector<MessageId>& messageIds)
 {
     const unique_lock lock(m_mutex);
     m_unreleasedQos2Ids.insert(messageIds.begin(), messageIds.end());
+}
+
+bool ClientSession::isRetransmittedPublish(const PublishMessage& publishMessage) const
+{
+    if (publishMessage.getQos() == Qos::Qos0)
+    {
+        // A QoS 0 publish carries no packet identifier: there is nothing to retransmit against,
+        // and the DUP flag on a QoS 0 packet is meaningless, so nothing here can tell a
+        // retransmission from a first send. The default setting allows duplicates anyway.
+        return false;
+    }
+
+    // The DUP flag is the client's own word that this is a retry, and it is the only signal the
+    // protocol gives for QoS 1: the packet identifier cannot serve as one, because a client is
+    // free to reuse an identifier for a new message once its PUBACK has arrived. A broker that
+    // remembered acknowledged identifiers would then refuse a first send.
+    if (publishMessage.isDuplicate())
+    {
+        return true;
+    }
+
+    if (publishMessage.getQos() == Qos::Qos2)
+    {
+        // A QoS 2 publish repeats while it waits for its PUBREL, and that repeat need not carry the
+        // DUP flag. The id is already on record from the first delivery, and the PUBREC the caller
+        // sends is the whole answer.
+        const shared_lock lock(m_mutex);
+        return m_unreleasedQos2Ids.contains(publishMessage.getId());
+    }
+
+    return false;
 }
 
 string ClientSession::qos2ReceiveKey() const

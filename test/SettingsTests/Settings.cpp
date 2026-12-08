@@ -1275,6 +1275,40 @@ TEST(XMQ_Settings, theEventsBlockOverridesTheDefaults)
     EXPECT_TRUE(settings.eventEnabled(LogSubject::Disconnect));
 }
 
+TEST(XMQ_Settings, duplicatePoliciesDefaultOnAndSurviveTheInterface)
+{
+    // A configuration written before the options existed says nothing about them. It has to come up
+    // with both policies on - the behaviour every release before 1.2.2 had - not with them enforced
+    // because an absent boolean reads as false.
+    Settings settings;
+    settings.loadConfiguration(Buffer(g_testConfig));
+    EXPECT_TRUE(settings.m_server_limits.m_allow_duplicate_messages.asBool());
+    EXPECT_TRUE(settings.m_server_limits.m_allow_duplicate_clientids.asBool());
+
+    // Switched off by the interface, they stay off. The screen that sets limits sends the section
+    // it read back, so this is the shape of a real change.
+    CServerLimits limits = settings.m_server_limits;
+    limits.m_allow_duplicate_messages = false;
+    limits.m_allow_duplicate_clientids = false;
+    CQueueLimits queues = settings.m_queue_limits;
+    settings.limitsControl("set", limits, queues);
+    EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_messages.asBool());
+    EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_clientids.asBool());
+
+    // And a caller that sends limits without these two fields is not taken to mean "off": a field
+    // left out is a field unchanged.
+    CServerLimits partial;
+    partial.m_max_topic_alias = settings.m_server_limits.m_max_topic_alias;
+    partial.m_send_threads = settings.m_server_limits.m_send_threads;
+    partial.m_receive_threads = settings.m_server_limits.m_receive_threads;
+    partial.m_delivery_threads = settings.m_server_limits.m_delivery_threads;
+    partial.m_max_packet_size = settings.m_server_limits.m_max_packet_size;
+    settings.limitsControl("set", partial, queues);
+    EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_messages.asBool())
+        << "an absent field must not turn the policy back on";
+    EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_clientids.asBool());
+}
+
 TEST(XMQ_Settings, configurationDirectoryFollowsTheSelectedFile)
 {
     struct RestoreDirectory

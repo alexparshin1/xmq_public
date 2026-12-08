@@ -70,6 +70,24 @@ Requires SPTK 5.6.24.
 
 ### Changed
 
+- **Duplicate control: `allow_duplicate_messages` and `allow_duplicate_clientids`.** Two booleans
+  in `server_limits`, both defaulting to on, so an existing configuration behaves exactly as
+  before. With `allow_duplicate_messages` off, a retransmitted QoS 1 or QoS 2 publication - the
+  DUP flag set, or a packet id still awaiting its PUBREL - is acknowledged but not delivered to
+  subscribers again: the publisher stops retrying and the message arrives once. With
+  `allow_duplicate_clientids` off, a second connection carrying a client id that is already
+  connected is refused with *identifier rejected* instead of silently taking the session over, so
+  the clash is logged rather than discovered from a client that stopped receiving. The refusal is
+  decided after authentication, so a caller that never proved who it is hears the authentication
+  failure and live client ids cannot be enumerated from outside. Neither
+  refusal applies to a session with no live connection - that is a reconnect - and cluster links
+  are exempt from both rules: they are how nodes find each other, and their own state traffic is
+  QoS 1 between nodes, where a lost acknowledgement must not turn a retransmission into a lost
+  retained update. Both are read per CONNECT and per publish, so they take effect without a
+  restart, and they are kept with the node's other limits in its settings row when the
+  configuration lives in a database. Each node has a row of its own, so a change made here
+  applies to this node.
+
 - **`ProxyProtocol::parse()` and `read()` require an explicit version.** The previous
   default `Version::None` meant "guess the version", which contradicted the class's
   documented "never guesses" policy. A listener now names the version it expects, and a

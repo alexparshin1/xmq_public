@@ -21,6 +21,8 @@ export default class ServerLimitsScreen extends BasicScreen {
         delivery_threads: "auto",
         max_topic_alias: 128,
         max_packet_size: 256 * 1024 * 1024,
+        allow_duplicate_messages: true,
+        allow_duplicate_clientids: true,
         max_size: 16384,
         max_inflight_messages: 128,
         max_bytes: 0
@@ -38,6 +40,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                     delivery_threads: result.server_limits.delivery_threads,
                     max_topic_alias: result.server_limits.max_topic_alias,
                     max_packet_size: result.server_limits.max_packet_size,
+                    allow_duplicate_messages: result.server_limits.allow_duplicate_messages ?? true,
+                    allow_duplicate_clientids: result.server_limits.allow_duplicate_clientids ?? true,
                     max_size: result.queue_limits.max_size,
                     max_inflight_messages: result.queue_limits.max_inflight_messages,
                     max_bytes: result.queue_limits.max_bytes ?? 0
@@ -85,6 +89,14 @@ export default class ServerLimitsScreen extends BasicScreen {
                                   "queue_limits.max_bytes", "130px")}
             </fieldset>
 
+            <fieldset>
+                <legend>Duplicate Control</legend>
+                {this.renderCheckBox("Allow duplicate messages", "allow_duplicate_messages",
+                                     "server_limits.allow_duplicate_messages")}
+                {this.renderCheckBox("Allow duplicate client ids", "allow_duplicate_clientids",
+                                     "server_limits.allow_duplicate_clientids")}
+            </fieldset>
+
             <div className="inputScreenRow">
                 <label className="inputScreenLabel"/>
                 <button className="inputScreenSaveButton" onClick={e => this.saveLimits()}>
@@ -103,7 +115,9 @@ export default class ServerLimitsScreen extends BasicScreen {
                     receive_threads: parseInt(this.state.receive_threads),
                     delivery_threads: ServerLimitsScreen.threadCount(this.state.delivery_threads),
                     max_topic_alias: parseInt(this.state.max_topic_alias),
-                    max_packet_size: parseInt(this.state.max_packet_size)
+                    max_packet_size: parseInt(this.state.max_packet_size),
+                    allow_duplicate_messages: this.state.allow_duplicate_messages,
+                    allow_duplicate_clientids: this.state.allow_duplicate_clientids
                 },
                 queue_limits: {
                     max_size: parseInt(this.state.max_size),
@@ -121,7 +135,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                 errorWindow("Can't change the server limits: " + error);
                 return false;
             }
-            warningWindow("Server limits changed, please restart XMQ to take effect");
+            warningWindow("Server limits changed. Thread counts take effect at the next start; the other limits apply from the next connection.");
             return true;
         });
     }

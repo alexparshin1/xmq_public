@@ -187,7 +187,9 @@ const char* defaultConfigurationText()
   "server_limits": {
     "send_threads": "auto",
     "receive_threads": "auto",
-    "max_topic_alias": 128
+    "max_topic_alias": 128,
+    "allow_duplicate_messages": true,
+    "allow_duplicate_clientids": true
   },
   "authentication": {
     "allow_anonymous": false
@@ -362,6 +364,31 @@ void applyListenersJson(const String& text, CConnections& connections)
     CConnections loaded;
     loaded.load(document.root());
     connections.m_listener = loaded.m_listener;
+}
+
+/// Writes the web service section as JSON: the port, TLS, the whitelist, and the certificate and
+/// key file names. The file paths are the names of files on this machine, so they are stored as
+/// text like the rest - the row is what a cluster node starts from, and it has to carry what the
+/// node would have read from its own file.
+String webServiceJson(const CServerConfiguration& configuration)
+{
+    xdoc::Document document;
+    document.load(String("{}"));
+    configuration.m_web_service.exportTo(document.root(), "web_service");
+    Buffer buffer;
+    document.exportTo(xdoc::DataFormat::JSON, buffer, false);
+    return String(buffer.c_str(), buffer.bytes());
+}
+
+/// Reads that JSON back: the web service section, and nothing else - see webServiceJson().
+void applyWebServiceJson(const String& text, CWebService& webService)
+{
+    xdoc::Document document;
+    document.load(text);
+    if (const auto node = document.root()->findFirst("web_service"))
+    {
+        webService.load(node);
+    }
 }
 
 /**
@@ -1269,6 +1296,8 @@ void Settings::applyClusterConfigurationUnlocked()
             if (row->m_deliveryThreads) m_server_limits.m_delivery_threads = to_string(*row->m_deliveryThreads);
             if (row->m_maxTopicAlias) m_server_limits.m_max_topic_alias = *row->m_maxTopicAlias;
             if (row->m_maxPacketSize) m_server_limits.m_max_packet_size = *row->m_maxPacketSize;
+            if (row->m_allowDuplicateMessages) m_server_limits.m_allow_duplicate_messages = *row->m_allowDuplicateMessages;
+            if (row->m_allowDuplicateClientIds) m_server_limits.m_allow_duplicate_clientids = *row->m_allowDuplicateClientIds;
 
             // The logging section, stored whole: a column per log subject would be a schema change
             // every time a subject is added. Parsed through the same loader the file goes through,
@@ -1287,12 +1316,20 @@ void Settings::applyClusterConfigurationUnlocked()
             {
                 m_web_service.m_whitelist = *row->m_webWhitelist;
             }
-            if (!row->m_webPort || !row->m_webEncrypted || !row->m_webWhitelist.has_value())
+            // The whole section, stored as JSON - the listener port, TLS, the whitelist, and the
+            // certificate and key paths that name files on this machine. A row written before the
+            // section has it in pieces, and those pieces are taken once and migrated into the JSON.
+            if (row->m_webSettings)
+            {
+                applyWebServiceJson(*row->m_webSettings, m_web_service);
+            }
+            if (!row->m_webPort || !row->m_webEncrypted || !row->m_webWhitelist.has_value() || !row->m_webSettings)
             {
                 auto updated = *row;
                 if (!updated.m_webPort) updated.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
                 if (!updated.m_webEncrypted) updated.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
                 if (!updated.m_webWhitelist.has_value()) updated.m_webWhitelist = m_web_service.m_whitelist.asString();
+                if (!updated.m_webSettings) updated.m_webSettings = webServiceJson(*this);
                 store.updateNode(updated);
             }
 
@@ -1399,6 +1436,10 @@ void Settings::applyClusterConfigurationUnlocked()
             if (!updated.m_deliveryThreads) updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
             if (!updated.m_maxTopicAlias) updated.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
             if (!updated.m_maxPacketSize) updated.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+            if (!updated.m_allowDuplicateMessages) updated.m_allowDuplicateMessages =
+                m_server_limits.m_allow_duplicate_messages.isNull() || m_server_limits.m_allow_duplicate_messages.asBool();
+            if (!updated.m_allowDuplicateClientIds) updated.m_allowDuplicateClientIds =
+                m_server_limits.m_allow_duplicate_clientids.isNull() || m_server_limits.m_allow_duplicate_clientids.asBool();
             {
                 const auto configuredCertificate = m_connections.m_ssl_keys.m_certfile.asString();
                 const auto certFile = configuredCertificate.empty() ? nodeKeyFiles().first : filesystem::path(configuredCertificate.c_str());
@@ -1449,6 +1490,7 @@ void Settings::applyClusterConfigurationUnlocked()
         row.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
         row.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
         row.m_webWhitelist = m_web_service.m_whitelist.asString();
+        row.m_webSettings = webServiceJson(*this);
         row.m_persistEnabled = m_persistence.m_enabled.asBool();
         row.m_persistAckAfterStore = m_persistence.m_ack_after_store.asBool();
         row.m_persistCleanStart = m_persistence.m_clean_start.asBool();
@@ -1461,6 +1503,12 @@ void Settings::applyClusterConfigurationUnlocked()
         row.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
         row.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
         row.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+        row.m_allowDuplicateMessages =
+            m_server_limits.m_allow_duplicate_messages.isNull() ||
+            m_server_limits.m_allow_duplicate_messages.asBool();
+        row.m_allowDuplicateClientIds =
+            m_server_limits.m_allow_duplicate_clientids.isNull() ||
+            m_server_limits.m_allow_duplicate_clientids.asBool();
         {
             const auto configuredCertificate = m_connections.m_ssl_keys.m_certfile.asString();
             const auto certFile = configuredCertificate.empty() ? nodeKeyFiles().first : filesystem::path(configuredCertificate.c_str());
@@ -1920,6 +1968,20 @@ void Settings::initialize()
         m_server_limits.m_max_packet_size = 256 * 1024 * 1024;
     }
 
+    // Duplicate control and duplicate client ids stay on unless the configuration turns them off,
+    // including when it says nothing at all: a file written before the options existed would
+    // otherwise come back up with both policies enforced, which is a behaviour change nobody asked
+    // for. Filled in here rather than at each read, so the saved configuration carries them and a
+    // later start does not have to guess again.
+    if (m_server_limits.m_allow_duplicate_messages.isNull())
+    {
+        m_server_limits.m_allow_duplicate_messages = true;
+    }
+    if (m_server_limits.m_allow_duplicate_clientids.isNull())
+    {
+        m_server_limits.m_allow_duplicate_clientids = true;
+    }
+
     // Encrypted unless the configuration says otherwise, including when it says nothing: a
     // configuration written before the interface had TLS should come back up with it, not without.
     if (m_web_service.m_encrypted.isNull())
@@ -2056,6 +2118,7 @@ void Settings::saveWebServiceToNodeRow()
     updated.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
     updated.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
     updated.m_webWhitelist = m_web_service.m_whitelist.asString();
+    updated.m_webSettings = webServiceJson(*this);
     store.updateNode(updated);
 }
 
@@ -2213,6 +2276,23 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
         const bool applyServerLimits = !m_server_limits.isNull();
         const bool applyQueueLimits = !m_queue_limits.isNull();
 
+        // A field the caller left out is not a change, and must not become one. The two duplicate
+        // policies are read as booleans, so an absent value would read as "off" and silently turn
+        // both policies on - in memory, and, through the row below, on every later start. Filled
+        // from what this node has before anything is written, so the row and the running state
+        // cannot disagree.
+        if (applyServerLimits)
+        {
+            if (serverLimits.m_allow_duplicate_messages.isNull())
+            {
+                serverLimits.m_allow_duplicate_messages = m_server_limits.m_allow_duplicate_messages;
+            }
+            if (serverLimits.m_allow_duplicate_clientids.isNull())
+            {
+                serverLimits.m_allow_duplicate_clientids = m_server_limits.m_allow_duplicate_clientids;
+            }
+        }
+
         // The row first, and the configuration only if it was written: a database that refuses the
         // change must leave the running node on the limits it had, not on a memory state the next
         // start will not reproduce.
@@ -2283,6 +2363,12 @@ void Settings::saveLimitsToNodeRow(const CServerLimits* serverLimits, const CQue
         updated.m_deliveryThreads = threadCountFrom(serverLimits->m_delivery_threads.asString());
         updated.m_maxTopicAlias = static_cast<int>(serverLimits->m_max_topic_alias.asInteger());
         updated.m_maxPacketSize = static_cast<int64_t>(serverLimits->m_max_packet_size.isNull() ? 0 : serverLimits->m_max_packet_size.asInteger());
+        updated.m_allowDuplicateMessages =
+            serverLimits->m_allow_duplicate_messages.isNull() ||
+            serverLimits->m_allow_duplicate_messages.asBool();
+        updated.m_allowDuplicateClientIds =
+            serverLimits->m_allow_duplicate_clientids.isNull() ||
+            serverLimits->m_allow_duplicate_clientids.asBool();
     }
 
     store.updateNode(updated);
@@ -3571,6 +3657,7 @@ std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)
             updated.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
             updated.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
             updated.m_webWhitelist = m_web_service.m_whitelist.asString();
+            updated.m_webSettings = webServiceJson(*this);
             updated.m_persistEnabled = m_persistence.m_enabled.asBool();
             updated.m_persistAckAfterStore = m_persistence.m_ack_after_store.asBool();
             updated.m_persistCleanStart = m_persistence.m_clean_start.asBool();

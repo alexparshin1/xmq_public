@@ -258,7 +258,6 @@ public:
      */
     ReasonCode authenticate(const std::string& clientId, const std::string& username, const std::string& password,
                             const std::string& remoteAddress, ProtocolVersion protocolVersion,
-                            const std::shared_ptr<ClientSession>& existingClientSession,
                             ExtensionHost::AuthDecision           extensionDecision,
                             const ListenerSecurity&               listenerSecurity,
                             std::uint16_t                         listenerPort);

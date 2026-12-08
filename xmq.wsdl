@@ -139,6 +139,20 @@
                         </xsd:simpleType>
                     </xsd:element>
                     <xsd:element name="max_packet_size" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Duplicate-message control. True (the default) keeps today's behaviour:
+                         a retransmitted publish is delivered again, as MQTT requires for QoS 1
+                         and 2. False refuses the retransmission instead - a QoS 1 publisher gets
+                         a PUBACK and nothing further, a QoS 2 one only a PUBREC - and the
+                         message is not delivered to anyone. Retransmission is recognised by the
+                         DUP flag, and for QoS 2 by a packet id still awaiting its PUBREL.
+                         Cluster links are exempt: their own state traffic is QoS 1 between
+                         nodes, and a refused retransmission there would lose it. -->
+                    <xsd:element name="allow_duplicate_messages" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Duplicate client id policy. True (the default) keeps today's behaviour:
+                         a second connection for a client id silently takes over the existing
+                         session. False refuses the duplicate CONNECT with "Identifier rejected"
+                         and leaves the running session untouched. -->
+                    <xsd:element name="allow_duplicate_clientids" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
