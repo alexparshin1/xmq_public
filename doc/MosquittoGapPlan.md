@@ -7,14 +7,15 @@ how large the work is.
 Excluded on purpose: BSD/kqueue (already done), traffic modification via plugins (not planned),
 Sparkplug, TLS key logging, a libmosquitto-style C client library, pluggable persistence backends.
 
-Release mapping (internal, this document): the plan targets **XMQ 1.2.2 and 1.2.3**, two releases
-of roughly 2–3 weeks each. The items are ordered by value, not by release; 1.2.2 takes the items
-that are independent and highest-value, 1.2.3 the ones that depend on 1.2.2 plus the parity items.
+Release mapping (internal, this document): the plan is delivered in **one release, XMQ 1.2.2**.
+The separate 1.2.3 was dropped: the four items that were planned for it are small enough to land
+with the rest, and shipping one complete release is worth more than two partial ones. The order
+below is by value still, not by release: the last four build on the first four, so they come after
+them in the work, not in a later version.
 
 - **1.2.2** — PROXY protocol, listener-level security options, systemd watchdog, duplicate-message
-  control and zero-length client IDs.
-- **1.2.3** — TLS-PSK (depends on listener scoping from 1.2.2), will delay interval, bridge options
-  parity, `xmq_rr`.
+  control and zero-length client IDs, TLS-PSK, will delay interval, bridge options parity,
+  `xmq_rr`.
 
 ---
 
@@ -137,7 +138,7 @@ ticket.
 
 ---
 
-## 5. TLS-PSK — 1.2.3
+## 5. TLS-PSK — 1.2.2
 
 **Mosquitto:** `psk_file` with `identity:key` lines and `use_identity_as_username`.
 
@@ -154,7 +155,7 @@ interaction, and the mapping of PSK identity onto the XMQ account/ACL model. Est
 
 ---
 
-## 6. Will Delay Interval — 1.2.3
+## 6. Will Delay Interval — 1.2.2
 
 **Mosquitto:** `will_delay_interval` — publish the will later instead of immediately, which lets
 a cleanly-disconnecting client's will not fire, and lets a broker survive a brief disconnect.
@@ -173,7 +174,7 @@ behaviour, not the broken one).
 
 ---
 
-## 7. Bridge options parity — 1.2.3
+## 7. Bridge options parity — 1.2.2
 
 **Mosquitto:** `bridge_receive_maximum`, `bridge_session_expiry_interval`,
 `bridge_tls_use_os_certs`, improved reconnection backoff.
@@ -189,7 +190,7 @@ care with session state.
 
 ---
 
-## 8. Client tools — 1.2.3
+## 8. Client tools — 1.2.2
 
 **Mosquitto:** `mosquitto_rr` (request/response), `mosquitto_passwd`, `mosquitto_ctrl` (dynamic
 management), `mosquitto_sub --message-rate/--latency`.
@@ -207,23 +208,18 @@ highest-value piece; a `xmq_passwd`-like tool is optional given the web interfac
 
 ## Suggested order
 
-1. **PROXY protocol** (1.2.2) — blocks real deployments behind load balancers; security-relevant parsing.
-2. **Listener-level security** (1.2.2) — unblocks multi-tenant / trusted-vs-edge listener setups.
-3. **Systemd watchdog** (1.2.2) — cheapest, and directly improves package quality on Linux.
-4. **Duplicate-message control + zero-length client ID handling** (1.2.2) — small, high support value.
-5. **TLS-PSK** (1.2.3) — depends on 2 (listener scoping) landing first.
-6. **Will Delay Interval** and **bridge options** (1.2.3) — parity items.
-7. **`xmq_rr`** (1.2.3) — nice-to-have tooling.
+1. **PROXY protocol** (done) — blocks real deployments behind load balancers; security-relevant parsing.
+2. **Listener-level security** (done) — unblocks multi-tenant / trusted-vs-edge listener setups.
+3. **Systemd watchdog** (done) — cheapest, and directly improves package quality on Linux.
+4. **Duplicate-message control + zero-length client ID handling** (done) — small, high support value.
+5. **TLS-PSK** (next) — needs the listener scoping from item 2, which is in place.
+6. **Will Delay Interval** and **bridge options** — parity items.
+7. **`xmq_rr`** — nice-to-have tooling.
 
 Items 1–3 are independent and can start in parallel; item 5 should wait for item 2.
 
 ## Release split
 
-**1.2.2** — PROXY protocol, listener-level security, systemd watchdog, duplicate-message control
-and zero-length client IDs. All four are independent of each other, so they can start in
-parallel. This is the release that unblocks load-balancer deployments and trusted-vs-edge
-listener setups.
-
-**1.2.3** — TLS-PSK, will delay interval, bridge options parity, `xmq_rr`. TLS-PSK lands after
-listener-level security from 1.2.2 because it needs per-listener PSK enablement; the rest are
-parity items scheduled as capacity allows.
+Everything above ships as **1.2.2**. There is no 1.2.3: the four later items are small enough to
+land with the rest, and one complete release is worth more than two partial ones. TLS-PSK still
+comes after listener-level security in the work, because it needs per-listener enablement.
