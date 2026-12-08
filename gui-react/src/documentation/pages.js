@@ -101,6 +101,11 @@ export const documentationPages = [
         menu: "Command Line Utilities",
         title: "xmq_sub",
         description: "Command-line MQTT client for subscribing to topics and receiving messages.",
+        anchors: []},
+    {id: "cli_rr", label: "xmq_rr", path: "/xmq_doc_cli_rr",
+        menu: "Command Line Utilities",
+        title: "xmq_rr",
+        description: "Command-line MQTT 5 request/response client.",
         anchors: []}
 ];
 

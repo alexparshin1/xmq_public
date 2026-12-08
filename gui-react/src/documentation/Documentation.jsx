@@ -20,6 +20,7 @@ import SizingDocumentation from "./SizingDocumentation";
 import CommandLineUtilitiesDocumentation from "./CommandLineUtilitiesDocumentation";
 import XmqConDocumentation from "./XmqConDocumentation";
 import XmqPubDocumentation from "./XmqPubDocumentation";
+import XmqRrDocumentation from "./XmqRrDocumentation";
 import XmqSubDocumentation from "./XmqSubDocumentation";
 
 const screens = {
@@ -44,6 +45,7 @@ const screens = {
     "command-line-utilities": CommandLineUtilitiesDocumentation,
     cli_con: XmqConDocumentation,
     cli_pub: XmqPubDocumentation,
+    cli_rr: XmqRrDocumentation,
     cli_sub: XmqSubDocumentation
 };
 

@@ -7,7 +7,9 @@ ADD_LIBRARY(xmq_utils
         ExecuteParallel.cpp ExecuteParallel.h
         Reporter.cpp Reporter.h
         Scenario.cpp Scenario.h
-        ScenarioCommandLine.cpp ScenarioCommandLine.h)
+        ScenarioCommandLine.cpp ScenarioCommandLine.h
+        ResponseRequest.cpp ResponseRequest.h
+        ResponseRequestCommandLine.cpp ResponseRequestCommandLine.h)
 
 ADD_EXECUTABLE(xmq_pub
         Publisher.cpp Publisher.h
@@ -16,6 +18,11 @@ ADD_EXECUTABLE(xmq_pub
 ADD_EXECUTABLE(xmq_sub
         Subscriber.cpp Subscriber.h
         SubscriberCommandLine.cpp SubscriberCommandLine.h)
+
+# The logic lives in xmq_utils so a test can drive a real exchange through it; only the entry
+# point is here.
+ADD_EXECUTABLE(xmq_rr
+        ResponseRequestMain.cpp)
 
 ADD_EXECUTABLE(xmq_con
         Connections.cpp Connections.h
@@ -32,6 +39,7 @@ ADD_EXECUTABLE(xmq_scn_cluster
 
 TARGET_LINK_LIBRARIES(xmq_pub xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_sub xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
+TARGET_LINK_LIBRARIES(xmq_rr xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_con xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 # The shared worker already carries the engine, client, service and common code. Linking those
 # archives into the executable as well would give every static (Session::keepAliveTimer, for one)

@@ -6,7 +6,7 @@ export default function CommandLineUtilitiesDocumentation() {
     return <DocumentationPage page="command-line-utilities">
         <p>
             XMQ provides several command-line utilities for testing and interacting with the MQTT broker.
-            These three are the MQTT clients; the load-test tools - <code>xmq_scn</code>,
+            These four are the MQTT clients; the load-test tools - <code>xmq_scn</code>,
             <code>xmq_scn_cluster</code> and <code>xmq_runner</code> - are described under{" "}
             <Link to="/xmq_doc_testing">Testing</Link>.
         </p>
@@ -44,6 +44,15 @@ xmq_pub -h broker.example.com -t demo -m "hello"`}</pre>
             </p>
             <p>
                 <Link to="/xmq_doc_cli_sub">View details</Link>
+            </p>
+        </section>
+        <section>
+            <h2 id="cli-rr">xmq_rr</h2>
+            <p>
+                A request/response client: it asks one MQTT 5 service and prints what comes back.
+            </p>
+            <p>
+                <Link to="/xmq_doc_cli_rr">View details</Link>
             </p>
         </section>
     </DocumentationPage>;
