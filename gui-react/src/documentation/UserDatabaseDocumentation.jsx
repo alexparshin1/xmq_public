@@ -239,18 +239,29 @@ export default function UserDatabaseDocumentation() {
                         made by another node sharing this database. Only PostgreSQL and MySQL;
                         SQLite is local and is not polled. <code>0</code> disables polling.</td>
                 </tr>
+                <tr>
+                    <td><code>password_expiration</code></td>
+                    <td><code>60</code></td>
+                    <td>How long, in seconds, a verified password is remembered before the account
+                        is read from the database again. Every connection inside that window is
+                        answered from memory, so a burst of clients costs one database read instead
+                        of one each. It is also the longest an account changed by another node can
+                        keep working here. <code>0</code> reads the account for every connection.</td>
+                </tr>
                 </tbody>
             </table>
         </section>
 
         <section>
-            <h4 id="user-database-cache">The one-minute cache</h4>
+            <h4 id="user-database-cache">The password cache</h4>
 
             <p>
                 Verifying a password costs an HMAC and a key derivation - about a millisecond - and
                 the broker hands every connection to an authenticator over a small pool of threads.
                 A scenario run, or a reconnect storm after a restart, arrives far faster than that.
-                So the answer is remembered for up to 60 seconds.
+                So the answer is remembered, for the <code>password_expiration</code> interval: a
+                minute by default, because that is the longest an account changed elsewhere can go
+                unnoticed here.
             </p>
 
             <p>
@@ -267,10 +278,11 @@ export default function UserDatabaseDocumentation() {
                 The cache is 4096 entries, direct-mapped: a collision overwrites and a miss is not a
                 failure, it falls through to a real verification. It is dropped when the interface
                 saves a change to accounts or groups on this node, and when the version poll sees
-                another node's change. <b>There is no way to shorten the lifetime itself</b>, so a
-                password changed through a path the broker is not told about, or an account revoked
-                elsewhere while polling is off, can keep working for up to a minute. Restarting the
-                broker clears it immediately.
+                another node's change. A password changed through a path the broker is not told
+                about, or an account revoked elsewhere while polling is off, can keep working for up
+                to <code>password_expiration</code> seconds; shorten that setting when the window
+                matters more than the database reads, and set it to 0 to read the account for every
+                connection. Restarting the broker clears the cache immediately.
             </p>
         </section>
 

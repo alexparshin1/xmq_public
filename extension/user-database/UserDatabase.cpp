@@ -97,6 +97,15 @@ constexpr std::string_view algorithmName = "pbkdf2-sha256";
 /// place to discover that a database has a connection limit.
 constexpr size_t connections = 4;
 
+/// How long a borrower waits for one of them before the pool gives up and the client is refused.
+/// Short, because the wait happens on the CONNECT path: a database that is not answering must cost
+/// a refused connection, not a minute in which every connection is refused.
+constexpr auto connectionTimeout = std::chrono::seconds(5);
+
+/// Seconds a verified password is remembered when the settings name no expiry. An account is read
+/// from the database at most once per this interval, so a burst of connections costs one read.
+constexpr int passwordExpirationDefaultSeconds = 60;
+
 /// Hex to bytes, refusing anything that is not hex rather than reading it as zero - a verifier with
 /// a damaged salt must fail to verify, not verify against the wrong salt.
 bool fromHex(const std::string_view text, std::vector<unsigned char>& bytes)
@@ -405,11 +414,12 @@ std::string tableSuffix(const std::string& driver)
  * Direct-mapped and fixed in size: a collision overwrites, and a miss is not a failure - it falls
  * through to a real verification, which is correct and merely slower.
  *
- * **An entry lives 60 seconds and there is nothing that can cut it short.** The broker's own cache
- * has the same lifetime but also forgets everything the moment an account changes; an extension is
- * not told when the Users screen edits one. So a password changed or an account disabled there
- * keeps working here for up to a minute. That is the cost of the cache, and it is why the lifetime
- * is a minute rather than an hour.
+ * **An entry lives as long as the configured password expiration, a minute by default, and there
+ * is nothing that can cut it short.** The broker's own cache has a lifetime of its own but also
+ * forgets everything the moment an account changes; an extension is not told when the Users screen
+ * edits one. So a password changed or an account disabled there keeps working here until the entry
+ * expires. That is the cost of the cache, and it is why the lifetime defaults to a minute rather
+ * than an hour: it is the longest an answer can be wrong.
  */
 class VerificationCache
 {
@@ -422,6 +432,18 @@ public:
             // verification is done properly. Slower, never wrong.
             m_usable = false;
         }
+    }
+
+    /**
+     * @brief How long an entry is kept, from the password expiration setting.
+     *
+     * Zero turns the cache off: every authentication then reads the account, which is what an
+     * operator asking for no expiration window means. Entries already stored keep the lifetime they
+     * were stored with and expire on their own.
+     */
+    void lifetime(const std::chrono::milliseconds value)
+    {
+        m_lifetimeMs.store(value.count(), std::memory_order_relaxed);
     }
 
     enum class Answer
@@ -471,7 +493,7 @@ public:
         auto& slot = m_slots[index(digest)];
         slot.m_digest = digest;
         slot.m_allowed = allowed;
-        slot.m_expiresAtMs = nowMs() + lifetimeMs;
+        slot.m_expiresAtMs = nowMs() + m_lifetimeMs.load(std::memory_order_relaxed);
     }
 
     /// Everything, because the store itself has been replaced.
@@ -533,7 +555,8 @@ private:
     }
 
     static constexpr size_t  slotCount = 4096;
-    static constexpr int64_t lifetimeMs = 60000;
+    /// How long an entry is kept, in milliseconds. Changed by lifetime(), read by remember().
+    std::atomic<int64_t>     m_lifetimeMs {60000};
 
     mutable std::shared_mutex        m_mutex;
     uint64_t                         m_generation{0};
@@ -595,7 +618,9 @@ public:
         std::shared_ptr<sptk::DatabaseConnectionPool> pool;
         try
         {
-            pool = std::make_shared<sptk::DatabaseConnectionPool>(connection.toString(true), static_cast<unsigned>(connections));
+            pool = std::make_shared<sptk::DatabaseConnectionPool>(connection.toString(true),
+                                                                  static_cast<unsigned>(connections),
+                                                                  connectionTimeout);
         }
         catch (const std::exception& exception)
         {
@@ -842,6 +867,7 @@ public:
         }
 
         m_unknownIsDenied.store(setting("unknown_user") != "abstain");
+        m_cache.lifetime(passwordExpiration());
         {
             const std::scoped_lock lock(m_databaseLock);
             m_database = std::move(pool);
@@ -916,6 +942,7 @@ public:
         // Only the choice of what to answer for an unknown name can change without a database
         // behind it, and it changes with the rest or not at all.
         m_unknownIsDenied.store(setting("unknown_user") != "abstain");
+        m_cache.lifetime(passwordExpiration());
         {
             const std::scoped_lock lock(m_databaseLock);
             m_database = std::move(pool);
@@ -1013,9 +1040,18 @@ public:
         }
         catch (const std::exception& exception)
         {
-            // The database, not the password. Said every time rather than once: an outage that
-            // leaves one line in a log an hour ago is an outage nobody connects to the symptom.
-            log(XMQ_LOG_ERROR, std::string("user database unreachable: ") + exception.what());
+            // Two failures arrive here looking alike and needing different repairs: a database that
+            // cannot be reached, and a pool with no connection left to lend. The pool knows its own
+            // size, so it is asked instead of the message being guessed at - "Failed to create
+            // database connection" sent more than one person looking at a server that was healthy.
+            // Said every time rather than once: an outage that leaves one line in a log an hour ago
+            // is an outage nobody connects to the symptom.
+            const auto available = database->availableConnections();
+            const auto total = database->totalConnections();
+            log(XMQ_LOG_ERROR, std::string("user database unreachable: ") + exception.what() +
+                                   " (" + std::to_string(available) + " of " + std::to_string(total) +
+                                   " pooled connection(s) free; " + std::to_string(connections) +
+                                   " is the pool size)");
             return XMQ_AUTH_SUBSYSTEM_ERROR;
         }
 
@@ -1048,6 +1084,12 @@ public:
         const auto interval = std::chrono::seconds(std::max(1, pollInterval()));
         const auto dbUri = std::string(effectiveDatabaseUri());
 
+        // One connection, kept between polls. Opening a pool for every poll meant a full PostgreSQL
+        // handshake every few seconds - a new backend each time on the server, twelve a minute, for
+        // a check that reads one integer. It is dropped and reopened only when a poll fails, so a
+        // server restart costs one reconnection rather than one per interval.
+        std::shared_ptr<sptk::DatabaseConnectionPool> pollPool;
+
         while (!m_stopPolling.load(std::memory_order_acquire))
         {
             std::unique_lock lock(m_pollingMutex);
@@ -1060,11 +1102,14 @@ public:
             }
             lock.unlock();
 
-            // One read, on a connection that lives just long enough for it.
+            // One read, on the connection the poller keeps.
             try
             {
-                sptk::DatabaseConnectionPool pool(dbUri, 1);
-                const sptk::AutoDatabaseConnection held(pool);
+                if (!pollPool)
+                {
+                    pollPool = std::make_shared<sptk::DatabaseConnectionPool>(dbUri, 1, connectionTimeout);
+                }
+                const sptk::AutoDatabaseConnection held(*pollPool);
                 sptk::Query query(held.connection(), "SELECT version FROM xmq_store_version");
                 query.open();
                 const auto version = query.eof() ? 0 : query[uint32_t {0}].asInt64();
@@ -1081,9 +1126,11 @@ public:
             }
             catch (const std::exception& exception)
             {
-                // Lost connectivity or a database that has no version table yet. Either
-                // way, there is nothing to poll and no cached answer to distrust - the
-                // next authentication will find out by itself.
+                // Lost connectivity or a database that has no version table yet. Either way, there
+                // is nothing to poll and no cached answer to distrust - the next authentication
+                // will find out by itself. The pool goes with the failure: a connection the server
+                // has closed would fail every poll from now on.
+                pollPool.reset();
                 log(XMQ_LOG_DEBUG, std::string("version poll skipped: ") + exception.what());
             }
         }
@@ -1098,6 +1145,17 @@ public:
             return 5;
         }
         return std::max(1, std::atoi(value.c_str()));
+    }
+
+    /// @brief How long a verified password is remembered, from the password expiration setting.
+    ///
+    /// This is what keeps a burst of connections from becoming a burst of database reads: an
+    /// account is loaded at most once per interval. Zero means no caching at all.
+    std::chrono::milliseconds passwordExpiration() const
+    {
+        const auto value = setting("password_expiration");
+        const auto seconds = value.empty() ? passwordExpirationDefaultSeconds : std::atoi(value.c_str());
+        return std::chrono::seconds(std::max(0, seconds));
     }
 
     /// @brief Whether the configured database URI names a shared database.
@@ -1230,6 +1288,19 @@ const xmq_setting userDatabaseSettings[] {
                     "Default 5; set to 0 to disable polling entirely.",
      .type = XMQ_SETTING_INTEGER,
      .default_value = "5",
+     .choices = nullptr,
+     .required = 0},
+
+    {.name = "password_expiration",
+     .label = "Password expiration (seconds)",
+     .description = "How long a verified password is remembered before the account is read from "
+                    "the database again. Every connection inside that window is answered from "
+                    "memory, so a burst of clients costs one database read and not one each. It is "
+                    "also the longest an account changed in the database can keep working here: "
+                    "the broker is not told about edits made by another node until this expires. "
+                    "Default 60; set to 0 to read the account for every connection.",
+     .type = XMQ_SETTING_INTEGER,
+     .default_value = "60",
      .choices = nullptr,
      .required = 0}};
 

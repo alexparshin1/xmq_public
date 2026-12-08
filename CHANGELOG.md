@@ -47,6 +47,17 @@ Requires SPTK 5.6.24.
   property; MQTT 3.1 always requires a non-empty id. The feature is opt-in, so the default
   refusal of an empty client id is preserved.
 
+- **`password_expiration` for the user-database extension.** How long, in seconds, a verified
+  password is remembered before the account is read from the database again - the account cache
+  lifetime, which was a fixed 60 seconds. Every connection inside the window is answered from
+  memory, so a burst of clients costs one database read instead of one each; `0` reads the
+  account for every connection. It is also the longest an account changed by another node can
+  keep working here.
+
+- **The user-database version poll keeps one connection.** It used to open a connection to the
+  shared database for every poll - twelve a minute, each a full PostgreSQL handshake - for a
+  check that reads one integer. It now holds one and reopens it only after a failure.
+
 ### Changed
 
 - **`ProxyProtocol::parse()` and `read()` require an explicit version.** The previous
@@ -92,6 +103,19 @@ Requires SPTK 5.6.24.
 
 - **New page `doc/ProxyProtocol.md`.** The listener setting, the allow-list semantics behind a
   proxy and the limits are documented in the manual and on the website's Setup page.
+
+### Fixed
+
+- **A busy connection pool stalled authentication for a minute.** `DatabaseConnectionPoolCore`
+  waited for a free connection while holding the mutex that returning a connection needed, so
+  once the number of concurrent borrowers passed the number of pooled connections nothing could
+  make progress until the acquire timed out. In the broker that showed as every connection being
+  refused for a minute at each expiry of the user-database cache - 185 000 refusals in one run -
+  with `Failed to create database connection` logged while PostgreSQL was healthy and answering
+  in microseconds, and as connection setup taking 1.8 ms instead of 0.4 ms throughout. The wait
+  now happens outside the lock, signalled by the release, and a connection is created without it
+  (SPTK 5.6.24). The extension also reports the pool's state when it does fail, so the log no
+  longer blames a database that was never asked.
 
 ### Limitations
 
