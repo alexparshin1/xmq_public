@@ -1,0 +1,38 @@
+Server:   XMQ
+Version:  1.2.2
+Host:     thinker11; bench profile bench-1.2.2; MQTT1883
+Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.2
+Started:  2026-12-08 20:02:19 AEDT
+Total execution time: 00:29:03
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Fan-Out-5-1000-5-250K-5min
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           7499000     1819us       249966     1768us     2608us     2784us     3136us      55 Mb    431%
+30000ms       7500000     1785us       250000     1760us     2592us     2768us     3024us      55 Mb    432%
+60000ms       7500000     1797us       250000     1760us     2592us     2768us     3056us      55 Mb    431%
+90000ms       7500000     1791us       250000     1768us     2608us     2768us     3040us      55 Mb    431%
+120000ms      7500000     1785us       250000     1760us     2592us     2752us     3008us      55 Mb    431%
+150000ms      7500000     1805us       250000     1768us     2608us     2784us     3072us      55 Mb    432%
+180000ms      7500000     1783us       250000     1760us     2592us     2768us     3040us      55 Mb    432%
+210000ms      7500000     1789us       250000     1760us     2592us     2768us     3024us      55 Mb    432%
+240000ms      7500000     1782us       250000     1752us     2592us     2752us     3008us      56 Mb    432%
+270000ms      7500000     1789us       250000     1760us     2592us     2768us     3056us      56 Mb    432%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        74999000                                                                          55 Mb    432%
+Average                   1792us       249996     1760us     2592us     2768us     3040us      55 Mb    432%
+
+Percentiles
+p50    1760us
+p90    2592us
+p95    2768us
+p99    3040us
+p99.9  6080us
+max    26752us
+  interval p50 1760us over 10 samples (as xmq_scn reports it), range 1782-1819us
+  server CPU   mean 431%, peak 441%
+  server RSS   56 Mb peak
+  WARNING: client NIC enp87s0 dropped 2153 received and 0 sent packet(s) during this run - part of this latency is the client's own
