@@ -141,14 +141,14 @@ Two further traps worth keeping:
 - **The filesystem decides SQLite's number.** The first runs wrote the database under `/tmp`, which
   is tmpfs here: a run there reported 790 000 records/s with `synchronous = FULL`, an fsync to
   memory. Every SQLite figure above is on the NVMe filesystem under `/home`.
-- **`BulkQuery` and RETURNING do not work together in SPTK 5.6.24.** Asking `insertRows` for the
-  inserted ids makes it append `RETURNING <key>`; with a reused `BulkQuery` only the first batch is
-  actually inserted and the rest are silently lost (400 rows inserted, 100 in the table), and on
-  SQLite the commit fails outright with "cannot commit transaction - SQL statements in progress".
-  Building a fresh `BulkQuery` per batch fixes the loss and costs an order of magnitude of
-  throughput. The tool therefore assigns `record_id` itself and inserts it explicitly: the index a
-  serial key maintains is the same index, and what is missing is one sequence call per row. A SQL
-  backend that needs the id back has to solve this first, not inherit it.
+- **A `BulkQuery` that names the key and is not asked for the ids lost every batch but the first
+  in SPTK 5.6.24.** It appends `RETURNING <key>` either way and only read that result set when ids
+  were wanted; the pending rows then swallowed the following inserts on that connection without an
+  error (400 rows reported written, 100 in the table), and on SQLite the commit failed with "cannot
+  commit transaction - SQL statements in progress". Fixed in SPTK `91f8aeac`, which reads the rows
+  to the end always; that fix is not in a release yet. The tool still assigns `record_id` itself,
+  which is both a workaround for a SPTK that does not have it and a measurement choice: the index a
+  serial key maintains is the same index, and only the sequence call per row is missing.
 
 ## Method notes
 

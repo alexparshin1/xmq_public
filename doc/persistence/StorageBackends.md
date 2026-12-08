@@ -142,12 +142,11 @@ the layer:
 - **The schema needs a surrogate key and a session index**, not a composite key over the session's
   own fields: an acknowledgement names the row it removes, and restoring a node reads a session's
   queue. A table without them is 1.8 times faster to write and not a table the broker could run.
-- **`BulkQuery::insertRows` cannot be asked for the inserted ids on SPTK 5.6.24.** It appends
-  `RETURNING <key>`, and with a reused query object only the first batch is inserted while the
-  rest are silently lost; on SQLite the commit then fails with "SQL statements in progress".
-  Building a fresh `BulkQuery` per batch fixes the loss and costs an order of magnitude. A SQL
-  backend either assigns the key itself, as the measurement tool does, or needs this fixed in
-  SPTK first - it must not inherit it.
+- **`BulkQuery` used to lose every batch but the first when the key was named and the ids were
+  not asked for** (SPTK 5.6.24): the `RETURNING` result set was left unread and swallowed the
+  following inserts on the connection, silently on PostgreSQL and as a failed commit on SQLite.
+  Fixed in SPTK `91f8aeac`, not yet in a release; the SQL backend can rely on it once the pinned
+  SPTK carries it, and until then must assign the key itself, as the measurement tool does.
 
 ## Configuration
 

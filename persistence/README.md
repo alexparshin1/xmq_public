@@ -75,11 +75,11 @@ A batch is one commit:
 - **SQL** - one explicit transaction around the statements `BulkQuery` emits. `BulkQuery` builds a
   multi-row insert out of `UNION ALL` terms; SQLite refuses more than 500 of them, so a batch is
   split across statements of 400 rows (5 000 on PostgreSQL) inside the one transaction. The record
-  id is assigned by the tool and inserted explicitly: asking `BulkQuery` for the inserted ids
-  makes it append `RETURNING`, and with a reused query object every batch but the first is
-  silently lost (on SQLite the commit fails). A fresh `BulkQuery` per batch fixes that and costs
-  an order of magnitude, so the id comes from a counter instead - the index a serial key maintains
-  is the same index, and only the sequence call per row is missing.
+  id is assigned by the tool and inserted explicitly. Asking `BulkQuery` for the inserted ids makes
+  it append `RETURNING`, and in SPTK 5.6.24 a batch that named the key without asking for the ids
+  lost every batch but the first on that connection (fixed in SPTK `91f8aeac`, not yet released).
+  Assigning the id here is both a workaround and a measurement choice: the index a serial key
+  maintains is the same index, and only the sequence call per row is missing.
 
 Runs start from an empty store and delete what they wrote unless `--keep` is given. The tables and
 keys are named by the tool, so a run never touches a broker's own state in the same database: the
