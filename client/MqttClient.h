@@ -125,8 +125,10 @@ public:
      * @brief Disconnect client.
      * Sends the Disconnect message to the server and waits for response and/or
      * connection termination.
+     * @param reasonCode    Reason carried in the DISCONNECT. MQTT 5 only; 0x04 asks the server to
+     *                      publish this client's will despite an orderly goodbye.
      */
-    void disconnect() const;
+    void disconnect(ReasonCode reasonCode = ReasonCode::Success) const;
 
     /**
      * @brief Terminates connection to the server.

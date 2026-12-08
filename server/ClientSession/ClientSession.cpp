@@ -18,6 +18,7 @@
 #include "base/LatencyTrace.h"
 #include "base/ProtocolException.h"
 #include "base/ReasonCode.h"
+#include "common/DisconnectMessage.h"
 #include "common/SubscribeAckMessage.h"
 #include "common/mqtt/FixedHeader.h"
 #include "common/mqtt/FrameTypeTests.h"
@@ -192,6 +193,8 @@ void ClientSession::clearSession(const SConnectMessage& connectMessage)
 
     applyConnectParametersUnlocked(connectMessage->getParameters());
     setConnectPropertiesUnlocked(connectMessage->getProperties());
+    // The client is back, so any will left by the connection that ended is not due any more.
+    cancelPendingWillUnlocked();
 }
 
 void ClientSession::clearSession()
@@ -259,6 +262,9 @@ bool ClientSession::initializeSessionContinuation(const SConnectMessage& connect
 
     applyConnectParametersUnlocked(connectMessage->getParameters());
     setConnectPropertiesUnlocked(connectMessage->getProperties());
+    // A will waiting out its delay belongs to the connection that ended; this client came back
+    // before it was due, which is what the delay is for.
+    cancelPendingWillUnlocked();
 
     return isCleanSession();
 }
@@ -519,16 +525,20 @@ DateTime::time_point ClientSession::armingDeadlineUnlocked() const
     // the queue is not a state and does not belong in the switch above. It shares the event because
     // one event costs less than two, and because a session that has nothing queued that can expire
     // - which is nearly all of them - never notices the difference.
-    const auto state = deadlineForStateUnlocked();
-    if (state == noDeadline)
+    // Three clocks share the one event: what the session state waits for, what the queue waits
+    // for, and a last will waiting out its delay. The earliest of them is when the event is due.
+    auto earliest = deadlineForStateUnlocked();
+    const auto takeEarlier = [&earliest](const DateTime::time_point deadline)
     {
-        return m_messageExpirationDeadline;
-    }
-    if (m_messageExpirationDeadline == noDeadline)
-    {
-        return state;
-    }
-    return std::min(state, m_messageExpirationDeadline);
+        if (deadline == noDeadline)
+        {
+            return;
+        }
+        earliest = earliest == noDeadline ? deadline : std::min(earliest, deadline);
+    };
+    takeEarlier(m_messageExpirationDeadline);
+    takeEarlier(m_willDeadline);
+    return earliest;
 }
 
 void ClientSession::setSessionStateUnlocked(const SessionState newState)
@@ -596,6 +606,7 @@ void ClientSession::onSessionTimerEvent()
     bool keepAliveTimedOut = false;
     bool sessionExpired = false;
     bool messagesExpired = false;
+    bool willDue = false;
 
     {
         const unique_lock lock(m_mutex);
@@ -641,7 +652,15 @@ void ClientSession::onSessionTimerEvent()
         // Outside the switch, because the queue's clock runs whatever the session is doing.
         messagesExpired = passed(m_messageExpirationDeadline);
 
-        if (!connectTimedOut && !keepAliveTimedOut && !sessionExpired && !messagesExpired)
+        // A delayed will is due now unless the session ended first - which the expiry below handles
+        // by publishing it there, because MQTT asks for the earlier of the two.
+        willDue = passed(m_willDeadline);
+        if (willDue)
+        {
+            m_willDeadline = noDeadline;
+        }
+
+        if (!connectTimedOut && !keepAliveTimedOut && !sessionExpired && !messagesExpired && !willDue)
         {
             // Either what this state waits for has not happened yet, or it stopped mattering while
             // the event was on its way here - a CONNECT that arrived in time, a client that came
@@ -666,6 +685,15 @@ void ClientSession::onSessionTimerEvent()
 
     // Outside the lock from here: each of these takes locks of its own, and the first three end the
     // session, which takes every lock there is.
+    //
+    // The will goes out before the session is removed: a session that expires with a delayed will
+    // still owed publishes it at that moment, which is what MQTT asks when the session ends sooner
+    // than the delay. publishLastWill() forgets the will, so the two paths cannot both deliver it.
+    if (willDue || sessionExpired)
+    {
+        publishLastWill();
+    }
+
     if (connectTimedOut)
     {
         const auto   connection = getConnection();
@@ -1660,7 +1688,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
     }
 }
 
-void ClientSession::handleConnectionHangup() const
+void ClientSession::handleConnectionHangup()
 {
     server().logMessage(LogSubject::ServerConnections, LogPriority::Debug,
                         [this]
@@ -1668,18 +1696,64 @@ void ClientSession::handleConnectionHangup() const
                             return prefix() + getClientId() + " hangup.";
                         });
 
-    if (const auto lwtMessage = getLastWillMessage(server().getTopicManager()))
+    // MQTT 5 lets the client ask for its will to wait: a device that loses its link for a moment
+    // and reconnects has not failed, and announcing it as failed is noise the delay exists to
+    // prevent. The session timer publishes it when the delay passes - or when the session ends
+    // first, since the will is due at whichever comes earlier. A client that comes back in the
+    // meantime cancels it.
+    int64_t delaySeconds = 0;
+    if (const auto connectProperties = getConnectProperties(); connectProperties)
     {
-        if (lwtMessage)
-        {
-            server().logMessage(LogSubject::ServerConnections, LogPriority::Debug,
-                                [prefix = prefix(), lwtMessage]
-                                {
-                                    return prefix + "last will message: " + lwtMessage->toString() + ".";
-                                });
-            server().getSubscriptionManager()->publishMessage(lwtMessage);
-        }
+        (void) connectProperties->getProperty(Property::WillDelayInterval, delaySeconds);
     }
+
+    if (delaySeconds <= 0)
+    {
+        publishLastWill();
+        return;
+    }
+
+    {
+        const unique_lock lock(m_mutex);
+        m_willDeadline = DateTime::clock::now() + chrono::seconds(delaySeconds);
+        armSessionTimerUnlocked();
+    }
+
+    server().logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                        [this, delaySeconds]
+                        {
+                            return prefix() + getClientId() + ": last will delayed by " +
+                                   to_string(delaySeconds) + " second(s).";
+                        });
+}
+
+void ClientSession::publishLastWill()
+{
+    const auto lwtMessage = getLastWillMessage(server().getTopicManager());
+    if (!lwtMessage)
+    {
+        return;
+    }
+
+    server().logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                        [prefix = prefix(), lwtMessage]
+                        {
+                            return prefix + "last will message: " + lwtMessage->toString() + ".";
+                        });
+    server().getSubscriptionManager()->publishMessage(lwtMessage);
+
+    // Forgotten once published: the delay path and the session-expiry path both lead here, and the
+    // will must be announced once rather than once per path that noticed it was due.
+    discardLastWill();
+
+    const unique_lock lock(m_mutex);
+    m_willDeadline = noDeadline;
+}
+
+void ClientSession::cancelPendingWillUnlocked()
+{
+    m_willDeadline = noDeadline;
+    armSessionTimerUnlocked();
 }
 
 void ClientSession::handleConnectMessage(const SMessage& message)
@@ -2073,8 +2147,21 @@ void ClientSession::handleDisconnect(const Message* message)
     // Clearing the will as well as the hangup flag, rather than relying on the flag alone,
     // because the two are read separately and a close reported after this point would find the
     // flag set again.
+    // MQTT 5 reason 0x04, "disconnect with will message": the client is leaving on purpose and
+    // still wants the will published. It is the one orderly goodbye that does not discard it, and
+    // 0x04 shares its number with the 3.x authentication failure, so the check names the packet
+    // it is looking at rather than the code alone.
+    constexpr auto disconnectWithWill = 0x04;
+    const auto     disconnectMessage = dynamic_cast<const DisconnectMessage*>(message);
+    const auto     publishesWill =
+        getProtocolVersion() == ProtocolVersion::MqttV5 && disconnectMessage != nullptr &&
+        static_cast<uint8_t>(disconnectMessage->getReasonCode()) == disconnectWithWill;
+
     setHangup(false);
-    discardLastWill();
+    if (!publishesWill)
+    {
+        discardLastWill();
+    }
 
     server().logMessage(LogSubject::Disconnect, LogPriority::Debug,
                         [prefix = prefix(), message]
@@ -2094,6 +2181,12 @@ void ClientSession::handleDisconnect(const Message* message)
 
     noteCloseSite(3);
     server().closeSession(shared(), false, disconnectConnection);
+
+    // After the connection is closed, which is when the protocol says the will goes out.
+    if (publishesWill)
+    {
+        publishLastWill();
+    }
 }
 
 void ClientSession::handlePingReq(const Message* message)

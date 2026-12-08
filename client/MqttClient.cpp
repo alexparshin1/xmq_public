@@ -244,14 +244,14 @@ const string& MqttClient::getClientId() const
     return emptyString;
 }
 
-void MqttClient::disconnect() const
+void MqttClient::disconnect(const ReasonCode reasonCode) const
 {
     // Said here, where the caller is the one disconnecting: a disconnection from anywhere else is
     // one to bring the client back from, when it was asked to come back.
     m_disconnectRequested.store(true);
     if (const auto session = m_session.load(); session && session->isConnected())
     {
-        const auto disconnectMessage = make_shared<DisconnectMessage>(ReasonCode::Success, Qos::Qos1);
+        const auto disconnectMessage = make_shared<DisconnectMessage>(reasonCode, Qos::Qos1);
         session->postMessage(disconnectMessage, false);
         session->waitForDisconnectSent(100ms);
         session->onMessage({});

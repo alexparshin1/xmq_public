@@ -14,6 +14,14 @@ Requires SPTK 5.6.24.
 
 ### Added
 
+- **Will Delay Interval.** An MQTT 5 client can ask for its last will to wait: the interval it sets
+  in CONNECT is honoured, and the will is published only when it passes. A client that loses its
+  link and reconnects within the interval cancels the will, which is the point - a device that was
+  away for a moment has not failed. A session that ends before the interval publishes the will
+  then, because MQTT asks for the earlier of the two. A DISCONNECT carrying reason 0x04 (*disconnect
+  with will message*) publishes it at once, and an ordinary DISCONNECT still discards it. The delay
+  belongs to the connection that ended: a new CONNECT replaces the will with the one it carries.
+
 - **TLS pre-shared keys.** A client that cannot carry an X.509 certificate can prove itself with
   a key both ends hold: `connections.ssl_keys.psk_file` names a file of `identity:hex-key` lines,
   the shape Mosquitto's `psk_file` has, so a file already in use is uploaded unchanged. A TLS

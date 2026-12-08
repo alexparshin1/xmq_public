@@ -620,6 +620,10 @@ private:
     sptk::DateTime::time_point              m_sessionTimerTime;           ///< Time m_sessionTimerEvent is armed at; default when nothing is armed.
     sptk::DateTime::time_point              m_connectDeadline;     ///< When the CONNECT message stops being waited for; default once it has arrived.
     sptk::DateTime::time_point              m_sessionExpirationDeadline;  ///< When a session with no client is removed; default when it does not expire.
+    /// When the last will is due, when the CONNECT asked for a delay; default when none is waiting.
+    /// The session timer takes the earlier of this and the session expiry deadline, because MQTT
+    /// publishes the will when either passes first.
+    sptk::DateTime::time_point              m_willDeadline {};
     sptk::DateTime::time_point              m_messageExpirationDeadline;  ///< When the next queued message expires; default when nothing queued expires.
     std::chrono::milliseconds               m_waitForConnectTimeout {0};  ///< The timeout the CONNECT deadline was made from, for the message logged when it passes.
     std::unordered_set<MessageId>           m_unreleasedQos2Ids;          ///< Inbound QoS 2 packet ids delivered but awaiting PUBREL.
@@ -648,7 +652,25 @@ private:
     bool                                    m_logPublishMessages;         ///< Is logging of Publish messages enabled?
     static ClientSessionSerial              m_serial;                     ///< Session serial.
 
-    void handleConnectionHangup() const;
+    void handleConnectionHangup();
+
+    /**
+     * @brief Publish the last will, once, and forget it.
+     *
+     * Called when it is due: immediately on an abnormal disconnect that asked for no delay, or later
+     * by the session timer. Forgotten after publishing, so the same will cannot be delivered twice -
+     * the delay path and the session-expiry path both lead here.
+     */
+    void publishLastWill();
+
+    /**
+     * @brief Drop a will that is waiting for its delay, because the client came back.
+     *
+     * A delayed will belongs to the connection that ended. A client that reconnects before the
+     * delay passes was not gone, and the will it left behind must not be announced - which is the
+     * whole point of the delay. Called wherever a session is resumed or reset by a CONNECT.
+     */
+    void cancelPendingWillUnlocked();
     /**
      * @brief Send every retained message matching one subscription, honouring its retain handling.
      *
