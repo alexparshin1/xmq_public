@@ -2239,6 +2239,96 @@ CPersistence Settings::persistenceControl(const string& action, const CPersisten
     return answer;
 }
 
+std::filesystem::path Settings::effectivePskFile()
+{
+    String configuredFile;
+    String source;
+    {
+        const ReadLock lock(m_mutex);
+        configuredFile = m_connections.m_ssl_keys.m_psk_file.asString();
+        source = m_connections.m_ssl_keys.m_psk_source.asString();
+    }
+
+    if (source.empty() || source == "file")
+    {
+        return configuredFile.c_str();
+    }
+
+    if (source != "database" && source != "both")
+    {
+        throw Exception("Unknown psk_source '" + source + "': expected file, database or both");
+    }
+
+    const auto pool = accountsPool();
+    if (!pool)
+    {
+        throw Exception("psk_source is '" + source + "', but this node has no accounts database to read pre-shared keys from");
+    }
+
+    // What the file holds, if this node also serves one. Read as text rather than parsed: the
+    // merged file is the same format, so a line that is not ours is carried through untouched.
+    vector<String> lines;
+    if (source == "both" && !configuredFile.empty())
+    {
+        Buffer content;
+        content.loadFromFile(std::filesystem::path(configuredFile.c_str()));
+        istringstream stream(string(content.c_str(), content.bytes()));
+        string        line;
+        while (getline(stream, line))
+        {
+            lines.emplace_back(line);
+        }
+    }
+
+    ClusterStore store(pool);
+    const auto   identities = store.pskIdentities();
+    if (identities.empty() && lines.empty())
+    {
+        return {};
+    }
+
+    // A database row replaces a file line for the same identity, and says so: two records of one
+    // device that disagree is the case an operator has to know about.
+    for (const auto& identity: identities)
+    {
+        const String prefix = identity.m_identity + ":";
+        const auto   existing = std::find_if(lines.begin(), lines.end(),
+                                            [&prefix](const String& line)
+                                            {
+                                                return line.starts_with(prefix);
+                                            });
+        if (existing != lines.end())
+        {
+            CERR("Pre-shared key '" << identity.m_identity.c_str()
+                 << "' is configured both in the key file and in the shared database; the database is used.");
+            lines.erase(existing);
+        }
+        lines.push_back(identity.m_identity + ":" + identity.m_keyHex);
+    }
+
+    String merged;
+    for (const auto& line: lines)
+    {
+        merged += line;
+        merged += "\n";
+    }
+
+    // Restricted to this account as soon as it is written: the file is the credential itself.
+    // saveToFile() creates it with the process umask, which is not something to rely on, so the
+    // permissions are set explicitly rather than inherited.
+    const auto path = DirectoryNames::certsDirectory() / "psk.merge.conf";
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+
+    const Buffer content(merged);
+    content.saveToFile(path);
+    std::filesystem::permissions(path,
+                                 std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::replace, error);
+
+    return path;
+}
+
 CSSLKeys Settings::sslKeysControl(const string& action, const CSSLKeys& sslKeys)
 {
     if (action != "set")

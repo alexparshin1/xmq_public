@@ -235,6 +235,35 @@ const ParameterHelp = {
         ]
     },
 
+    "ssl_keys.psk_source": {
+        title: "Pre-shared keys from",
+        text: [
+            "Where the keys the broker answers PSK handshakes with are kept.",
+            "The key file is the Mosquitto-shaped file above: one copy per node, and it works with " +
+            "no database at all. The shared database holds them in a table instead - one row per " +
+            "device for the whole cluster, so a sensor is added once and every node that reads the " +
+            "table admits it after its next start. Both serves the file and the table together, " +
+            "with the table winning where the same identity appears in each.",
+            "A node reads the table when it starts, and again at once when a key is added or removed " +
+            "on this node. A key added on another node is picked up here at the next start."
+        ],
+        suggested: "the file for a single node, the database for a cluster"
+    },
+
+    "ssl_keys.psk_database": {
+        title: "Devices in the shared table",
+        text: [
+            "Add a device by its identity and its key in hexadecimal, the same key the device " +
+            "holds. Adding an identity that already exists replaces its key, which is how a key is " +
+            "rotated.",
+            "The list shows names only. A key is a credential, and it is never sent back to the " +
+            "browser once stored.",
+            "Removing a device refuses its next handshake; a connection it already holds stays " +
+            "until it ends, because the key was proved when that connection was made."
+        ],
+        suggested: "one row per device"
+    },
+
     "web_service.encrypted": {
         title: "Serve over HTTPS",
         text: [

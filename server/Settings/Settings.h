@@ -553,6 +553,20 @@ public:
     /// The accounts database pool, when it opened; the cluster configuration reads through it.
     [[nodiscard]] std::shared_ptr<sptk::DatabaseConnectionPool> accountsPool() const;
 
+    /**
+     * @brief The file of pre-shared keys this node serves, after the configured source is applied.
+     *
+     * "file" returns the configured path untouched. "database" and "both" read the shared
+     * xmq_psk_identity table - one row per device for the whole cluster - and write the merged set
+     * to a file beside the certificates, readable only by this account, because SPTK loads keys
+     * from a file and the keys in it are the credentials themselves. In "both" a database row wins
+     * over a file line for the same identity, and the collision is logged: the shared table is the
+     * record someone edited, and the file is what was there before.
+     *
+     * @return the path SPTK should load, or empty when no keys are configured at all.
+     */
+    [[nodiscard]] std::filesystem::path effectivePskFile();
+
     /// This node's GUID, as kept in `xmq_node.id` beside the configuration file; empty when the
     /// configuration came from no file and there is nowhere to keep one.
     [[nodiscard]] sptk::String nodeIdentity() const;

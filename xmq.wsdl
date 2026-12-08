@@ -465,6 +465,11 @@
                          stay optional in that case, and a listener may serve both kinds of client.
                          Absent, TLS is certificate-only, as it always was. -->
                     <xsd:element name="psk_file" type="xsd:string" minOccurs="0"/>
+                    <!-- Where the pre-shared keys come from: "file" (the one above), "database"
+                         (the shared xmq_psk_identity table, one row per device for the whole
+                         cluster), or "both". Absent means the file, so an installation that only
+                         ever had a key file behaves exactly as it did. -->
+                    <xsd:element name="psk_source" type="xsd:string" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -1224,6 +1229,16 @@
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
+            <!-- One pre-shared key held in the shared table. The key itself is never reported back
+                 to the interface: it is a credential, and the page only has to show which devices
+                 are admitted. -->
+            <xsd:complexType name="PskIdentity">
+                <xsd:sequence>
+                    <xsd:element name="identity" type="xsd:string"/>
+                    <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
             <xsd:element name="SSLKeysControl">
                 <xsd:complexType>
                     <xsd:sequence>
@@ -1242,6 +1257,12 @@
                                          name. -->
                                     <xsd:enumeration value="trust-peer"></xsd:enumeration>
                                     <xsd:enumeration value="distrust-peer"></xsd:enumeration>
+                                    <!-- Pre-shared keys in the shared table, one row per device
+                                         for the whole cluster: list them, add or replace one,
+                                         remove one. The key is supplied, never reported. -->
+                                    <xsd:enumeration value="psk-list"></xsd:enumeration>
+                                    <xsd:enumeration value="psk-set"></xsd:enumeration>
+                                    <xsd:enumeration value="psk-remove"></xsd:enumeration>
                                 </xsd:restriction>
                             </xsd:simpleType>
                         </xsd:element>
@@ -1256,6 +1277,16 @@
                         <!-- The peer being trusted or distrusted. Only for those two actions. -->
                         <xsd:element name="peer"
                                      type="tns:PeerCertificate" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                        <!-- The device whose key is being added or replaced. Only for psk-set and
+                             psk-remove; the key travels in the identity element of the key set
+                             below, so there is one description of a key rather than two. -->
+                        <xsd:element name="psk_identity"
+                                     type="tns:PskIdentity" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                        <!-- The key itself, in hex: only for psk-set. Separate from the element
+                             above so that listing identities cannot leak it back. -->
+                        <xsd:element name="psk_key" type="xsd:string" maxOccurs="1" minOccurs="0">
                         </xsd:element>
                     </xsd:sequence>
                 </xsd:complexType>
@@ -1280,6 +1311,12 @@
                              need a shell on this machine. -->
                         <xsd:element name="node_certificate" type="xsd:string"
                                      maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                        <!-- The devices admitted by the shared table, reported whatever the action
+                             was, without their keys. Empty when the node reads its keys from a
+                             file only. -->
+                        <xsd:element name="psk_identities" type="tns:PskIdentity"
+                                     maxOccurs="unbounded" minOccurs="0">
                         </xsd:element>
                     </xsd:sequence>
                 </xsd:complexType>

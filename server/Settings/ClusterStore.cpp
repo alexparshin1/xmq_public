@@ -26,6 +26,7 @@ namespace xmq {
 namespace {
 
 const char* const nodeTable = "xmq_node";
+const char* const pskTable = "xmq_psk_identity";
 
 constexpr string_view nodeColumns =
     "node_id, name, host_port, state, last_error, redis_uri, database_uri,"
@@ -289,6 +290,17 @@ void ClusterStore::createSchema()
             "  CONSTRAINT uq_xmq_node_name UNIQUE (name))" + tableSuffix());
     }
 
+    // Pre-shared keys shared by the cluster, so a device is added once rather than copied into a
+    // file on every node. Their own table rather than a column of the node row: they are not a
+    // node's setting but the cluster's, and one device is one row for all of them.
+    executeStatement("CREATE TABLE IF NOT EXISTS " + String(pskTable) +
+                     " ("
+                     "  identity   varchar(255) NOT NULL,"
+                     "  key_hex    TEXT,"
+                     "  enabled    int,"
+                     "  updated_at varchar(40),"
+                     "  CONSTRAINT pk_xmq_psk_identity PRIMARY KEY (identity))" + tableSuffix());
+
     // Added in XMQ 1.1: each node stores its PEM certificate so other nodes can trust it
     // without a manual upload. A column that already exists makes the ALTER TABLE throw, and
     // the exception is caught here -- the schema is already current.
@@ -504,6 +516,62 @@ void ClusterStore::removeNode(const String& nodeId)
     const AutoDatabaseConnection connection(*m_database);
     Query                        remove(connection.connection(), "DELETE FROM " + String(nodeTable) + " WHERE node_id = :node_id");
     remove.param("node_id") = nodeId;
+    remove.exec();
+}
+
+std::vector<ClusterStore::PskIdentity> ClusterStore::pskIdentities()
+{
+    std::vector<PskIdentity> identities;
+    if (!tableExists(String(pskTable)))
+    {
+        return identities;
+    }
+
+    const AutoDatabaseConnection connection(*m_database);
+    Query query(connection.connection(),
+                "SELECT identity, key_hex FROM " + String(pskTable) + " WHERE enabled <> 0 ORDER BY identity");
+    query.open();
+    while (!query.eof())
+    {
+        PskIdentity identity;
+        identity.m_identity = query["identity"].asString();
+        identity.m_keyHex = query["key_hex"].asString();
+        identity.m_enabled = true;
+        identities.push_back(std::move(identity));
+        query.next();
+    }
+    query.close();
+    return identities;
+}
+
+void ClusterStore::setPskIdentity(const PskIdentity& identity)
+{
+    // Deleted first: an upsert would need a per-dialect statement, and one device is one row, so
+    // the delete is what makes the write idempotent on SQLite, PostgreSQL and MySQL alike.
+    removePskIdentity(identity.m_identity);
+
+    const AutoDatabaseConnection connection(*m_database);
+    Query insert(connection.connection(),
+                 "INSERT INTO " + String(pskTable) + " (identity, key_hex, enabled, updated_at)"
+                 " VALUES (:identity, :key_hex, :enabled, :updated_at)");
+    insert.param("identity") = identity.m_identity;
+    insert.param("key_hex") = identity.m_keyHex;
+    insert.param("enabled") = identity.m_enabled ? 1 : 0;
+    insert.param("updated_at") = nowUtc();
+    insert.exec();
+}
+
+void ClusterStore::removePskIdentity(const String& identity)
+{
+    if (!tableExists(String(pskTable)))
+    {
+        return;
+    }
+
+    const AutoDatabaseConnection connection(*m_database);
+    Query remove(connection.connection(),
+                 "DELETE FROM " + String(pskTable) + " WHERE identity = :identity");
+    remove.param("identity") = identity;
     remove.exec();
 }
 

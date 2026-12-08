@@ -121,6 +121,14 @@ public:
         std::optional<bool>         m_allowDuplicateClientIds;
     };
 
+    /// A pre-shared key an operator added to the shared table, rather than to a file on a node.
+    struct PskIdentity
+    {
+        sptk::String m_identity;   ///< The name the client presents in the handshake.
+        sptk::String m_keyHex;     ///< The key in hex, exactly as the file holds it.
+        bool         m_enabled {true};
+    };
+
     explicit ClusterStore(std::shared_ptr<sptk::DatabaseConnectionPool> database);
 
     /**
@@ -166,6 +174,17 @@ public:
     /// The node's stored state only, with the error text of its last attempt; both empty when
     /// there is no row. The states that come from Redis - Clustered, Offline - are not here.
     [[nodiscard]] std::pair<sptk::String, sptk::String> stateOf(const sptk::String& nodeId);
+
+    /// The pre-shared keys held in the shared table, enabled ones only: what a node with
+    /// psk_source naming the database has to admit. Empty when there are none, and on a database
+    /// that has no such table yet - a node configured for file keys must not need one.
+    [[nodiscard]] std::vector<PskIdentity> pskIdentities();
+
+    /// Adds or replaces one pre-shared key, keyed by its identity.
+    void setPskIdentity(const PskIdentity& identity);
+
+    /// Removes one pre-shared key. Absent is not an error.
+    void removePskIdentity(const sptk::String& identity);
 
     /// True when the driver is PostgreSQL or MySQL - what a cluster configuration needs.
     [[nodiscard]] bool isClusterDatabase() const;

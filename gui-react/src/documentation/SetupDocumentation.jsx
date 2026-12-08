@@ -462,6 +462,25 @@ sensor-02:ffeeddccbbaa99887766554433221100`}</pre>
                 certificate clients.
             </p>
 
+            <p>
+                In a cluster the key file is the wrong shape: one copy per node, and a device added
+                to one of them is missing on the others. Choose <b>Pre-shared keys from: shared
+                database</b> instead. The keys then live in the <code>xmq_psk_identity</code> table
+                of the accounts database - one row per device, for every node - and are added on
+                the <b>SSL Keys</b> page: an identity and its key in hex. The page lists the
+                devices it admits and never sends a key back, because the key is the credential.
+                Adding an identity that already exists replaces its key, which is how a key is
+                rotated. <b>Both</b> serves the file and the table together, the table winning where
+                the same identity appears in each and the collision is written to the log.
+            </p>
+
+            <p>
+                A node reads the table when it starts, and immediately when a key is added or
+                removed on that node; a key added on another node reaches this one at its next
+                start. Removing a device refuses its next handshake, while a connection it already
+                holds stays until it ends - the key was proved when that connection was made.
+            </p>
+
             <h5>Logging</h5>
 
             <p>

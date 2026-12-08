@@ -60,6 +60,7 @@ SET (xmq_files
   service/CPrometheusControl.cpp service/CPrometheusControl.h
   service/CPrometheusControlResponse.cpp service/CPrometheusControlResponse.h
   service/CPrometheusSettings.cpp service/CPrometheusSettings.h
+  service/CPskIdentity.cpp service/CPskIdentity.h
   service/CQueueLimits.cpp service/CQueueLimits.h
   service/CRedisStatistics.cpp service/CRedisStatistics.h
   service/CResult.cpp service/CResult.h

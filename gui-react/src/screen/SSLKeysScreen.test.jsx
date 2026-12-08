@@ -36,7 +36,7 @@ test("can change identity policy without uploading server keys again", async () 
     fireEvent.click(screen.getByRole("button", {name: "Apply", exact: true}));
     await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("SSLKeysControl", {
         action: "set",
-        keys: {cafile: "", keyfile: "", certfile: "", crlfile: "", psk_file: "", verify_depth: "3", identity_field: "cn"}
+        keys: {cafile: "", keyfile: "", certfile: "", crlfile: "", psk_file: "", verify_depth: "3", identity_field: "cn", psk_source: "file"}
     }));
     expect(errorWindow).not.toHaveBeenCalled();
 });

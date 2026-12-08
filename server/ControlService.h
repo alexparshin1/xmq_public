@@ -145,6 +145,15 @@ private:
      */
     static void reportPeerCertificates(CSSLKeysControlResponse& output);
 
+    /// Lists the devices the shared table admits, without their keys; nothing on a node that reads
+    /// its keys from a file only.
+    static void reportPskIdentities(Settings& settings, CSSLKeysControlResponse& output);
+
+    /// Loads the pre-shared keys again after the shared table changed, so the change applies to
+    /// this node without a restart. A failure is reported rather than thrown: the table already
+    /// holds the new row, and the next start will read it.
+    void reloadPskKeys(Settings& settings);
+
     IServerController* m_controller;
     JWTManager m_jwtManager;
 

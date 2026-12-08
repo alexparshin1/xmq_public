@@ -35,6 +35,12 @@ export default class SSLKeysScreen extends React.Component {
         chosenNames: {},
         verify_depth: 0,
         identity_field: "off",
+        // Where the pre-shared keys come from, and the devices the shared table admits. The keys
+        // themselves are never reported back: the list is names only.
+        psk_source: "file",
+        pskIdentities: [],
+        newPskIdentity: "",
+        newPskKey: "",
 
         // The same three things for the interface's own certificate, plus what that certificate
         // says about itself - subject, expiry and fingerprint, as the server reads them.
@@ -96,9 +102,12 @@ export default class SSLKeysScreen extends React.Component {
                     psk_file: keys.psk_file || ""
                 },
                 verify_depth: keys.verify_depth ? keys.verify_depth : 0,
-                identity_field: keys.identity_field || "off"
+                identity_field: keys.identity_field || "off",
+                psk_source: keys.psk_source || "file"
             });
         }
+
+        this.setState({pskIdentities: result.psk_identities ? result.psk_identities : []});
 
         this.setState({
             peers: result.peers ? result.peers : [],
@@ -117,6 +126,58 @@ export default class SSLKeysScreen extends React.Component {
         }
     }
 
+    /**
+     * Adds or replaces one device in the shared table. The key is sent once and never read back;
+     * the list refreshes from what the server reports, so a row added on another node appears
+     * after the next load of this page.
+     */
+    addPskIdentity() {
+        const identity = this.state.newPskIdentity.trim();
+        const key = this.state.newPskKey.trim();
+        if (!identity || !key) {
+            errorWindow("An identity and a key are both needed.");
+            return;
+        }
+
+        ControlAPI.asyncMakeAPICall("SSLKeysControl", {
+            action: "psk-set",
+            psk_identity: {identity: identity, enabled: true},
+            psk_key: key
+        }).then(result => {
+            if (result === null) {
+                return;
+            }
+            const error = ControlAPI.apiError(result);
+            if (error) {
+                errorWindow("Can't add the key: " + error);
+                return;
+            }
+            this.setState({newPskIdentity: "", newPskKey: ""});
+            this.applyResult(result);
+        });
+    }
+
+    removePskIdentity(identity) {
+        if (!confirmationWindow("Remove the key for '" + identity + "'?")) {
+            return;
+        }
+
+        ControlAPI.asyncMakeAPICall("SSLKeysControl", {
+            action: "psk-remove",
+            psk_identity: {identity: identity}
+        }).then(result => {
+            if (result === null) {
+                return;
+            }
+            const error = ControlAPI.apiError(result);
+            if (error) {
+                errorWindow("Can't remove the key: " + error);
+                return;
+            }
+            this.applyResult(result);
+        });
+    }
+
     installKeys() {
         const uploaded = this.state.uploaded;
         ControlAPI.asyncMakeAPICall("SSLKeysControl", {
@@ -129,7 +190,8 @@ export default class SSLKeysScreen extends React.Component {
                 verify_depth: String(this.state.verify_depth),
                 identity_field: this.state.identity_field,
                 crlfile: uploaded.crlfile || "",
-                psk_file: uploaded.psk_file || ""
+                psk_file: uploaded.psk_file || "",
+                psk_source: this.state.psk_source
             }
         }).then(result => {
             if (result === null) {
@@ -306,6 +368,50 @@ export default class SSLKeysScreen extends React.Component {
         </div>
     }
 
+    /**
+     * The devices the shared table admits. Names only: a key is shown when it is typed and never
+     * returned, so a page left open in a browser is not a list of credentials.
+     */
+    renderPskIdentities() {
+        return <fieldset>
+            <legend>Devices admitted by the shared table</legend>
+            {this.state.pskIdentities.length === 0 &&
+                <p className="inputScreenNote">No devices yet.</p>}
+            {this.state.pskIdentities.length > 0 &&
+                <table className="userManualTable">
+                    <thead>
+                    <tr>
+                        <th>Identity</th>
+                        <th>Enabled</th>
+                        <th/>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {this.state.pskIdentities.map(entry =>
+                        <tr key={entry.identity}>
+                            <td><code>{entry.identity}</code></td>
+                            <td>{entry.enabled === false ? "no" : "yes"}</td>
+                            <td>
+                                <button onClick={() => this.removePskIdentity(entry.identity)}>Remove</button>
+                            </td>
+                        </tr>)}
+                    </tbody>
+                </table>}
+            <div className="inputScreenRow">
+                <label htmlFor="new_psk_identity" className="inputScreenLabel">New identity:</label>
+                <input name="new_psk_identity" style={{width: '180px'}}
+                       value={this.state.newPskIdentity}
+                       onChange={e => this.setState({newPskIdentity: e.target.value})}/>
+                <label htmlFor="new_psk_key" className="inputScreenLabel">Key (hex):</label>
+                <input name="new_psk_key" style={{width: '320px'}}
+                       value={this.state.newPskKey}
+                       onChange={e => this.setState({newPskKey: e.target.value})}/>
+                <button onClick={() => this.addPskIdentity()}>Add key</button>
+                <HelpButton helpKey="ssl_keys.psk_database"/>
+            </div>
+        </fieldset>
+    }
+
     render() {
         return <div>
             <PageTitle>SSL Keys</PageTitle>
@@ -339,6 +445,19 @@ export default class SSLKeysScreen extends React.Component {
                 </select>
                 <HelpButton helpKey="ssl_keys.identity_field"/>
             </div>
+
+            <div className="inputScreenRow">
+                <label htmlFor="psk_source" className="inputScreenLabel">Pre-shared keys from:</label>
+                <select id="psk_source" value={this.state.psk_source}
+                        onChange={e => this.setState({psk_source: e.target.value})}>
+                    <option value="file">Key file only</option>
+                    <option value="database">Shared database only</option>
+                    <option value="both">Both</option>
+                </select>
+                <HelpButton helpKey="ssl_keys.psk_source"/>
+            </div>
+
+            {this.state.psk_source !== "file" && this.renderPskIdentities()}
 
             <div className="inputScreenRow">
                 <label htmlFor="verify_depth" className="inputScreenLabel">Verify depth:</label>

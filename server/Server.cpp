@@ -572,8 +572,13 @@ bool Server::loadSslKeys(const shared_ptr<Settings>& settings)
         return "Initializing SSL keys..";
     });
     auto sslKeysLoaded = false;
-    if (const auto settingsKeys = settings->m_connections.m_ssl_keys;
-        !settingsKeys.m_certfile.asString().empty() || !settingsKeys.m_psk_file.asString().empty())
+    const auto& settingsKeys = settings->m_connections.m_ssl_keys;
+    // Keys can come from a file, from the shared table, or both; a node that names the table has
+    // pre-shared keys to load even when it names no file at all.
+    const auto pskSource = settingsKeys.m_psk_source.asString();
+    if (const auto pskConfigured = !settingsKeys.m_psk_file.asString().empty() ||
+                                  (!pskSource.empty() && pskSource != "file");
+        !settingsKeys.m_certfile.asString().empty() || pskConfigured)
     {
         auto verifyDepth = settingsKeys.m_verify_depth.asInteger();
         auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
@@ -598,10 +603,15 @@ bool Server::loadSslKeys(const shared_ptr<Settings>& settings)
                 }
             }
 
+            // The source the configuration names: the file, the shared database, or both merged
+            // into one file. Asked here, once, because reading the table is work a node should do
+            // at start rather than per handshake.
+            const auto pskFile = settings->effectivePskFile();
+
             m_keys = make_shared<SSLKeys>(settingsKeys.m_keyfile.asString().c_str(),
                                           settingsKeys.m_certfile.asString().c_str(), "",
                                           settingsKeys.m_cafile.asString().c_str(), verifyMode, verifyDepth,
-                                          settingsKeys.m_psk_file.asString().c_str());
+                                          pskFile);
             if (m_keys)
             {
                 setSSLKeys(m_keys);

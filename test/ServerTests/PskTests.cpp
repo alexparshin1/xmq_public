@@ -16,6 +16,7 @@
 #include "test/ServerTests/ServerTests.h"
 
 #include "common/DirectoryNames.h"
+#include "server/Settings/ClusterStore.h"
 
 #include <sptk5/cnet>
 #include <openssl/ssl.h>
@@ -241,6 +242,34 @@ protected:
         Test::TearDown();
     }
 
+    /// A broker whose keys come from the shared table rather than a file: the shape a cluster
+    /// uses, where one row admits a device on every node.
+    SServer startPskServerFromDatabase(const bool useIdentityAsUsername)
+    {
+        return createServer(TestTcpPortNumber, TestSslPortNumber, 0, true, "psk-db", "user", "secret",
+                            LogPriority::Info, false, false,
+                            [useIdentityAsUsername](Settings& settings)
+                            {
+                                settings.m_connections.m_ssl_keys.m_certfile = "";
+                                settings.m_connections.m_ssl_keys.m_keyfile = "";
+                                settings.m_connections.m_ssl_keys.m_psk_file = "";
+                                settings.m_connections.m_ssl_keys.m_psk_source = "database";
+                                settings.m_connections.m_listener[1].m_protocol = "MQTT+SSL";
+                                settings.m_connections.m_listener[1].m_port = PskPort;
+                                settings.m_connections.m_listener[1].m_enable = true;
+                                settings.m_connections.m_listener[1].m_use_identity_as_username =
+                                    useIdentityAsUsername;
+
+                                ClusterStore store(settings.accountsPool());
+                                store.createSchema();
+                                ClusterStore::PskIdentity key;
+                                key.m_identity = PskIdentity;
+                                key.m_keyHex = PskKeyHex;
+                                key.m_enabled = true;
+                                store.setPskIdentity(key);
+                            });
+    }
+
     /// A broker whose TLS listener has no certificate at all: the key file is the only credential.
     SServer startPskServer(const bool useIdentityAsUsername)
     {
@@ -304,6 +333,51 @@ TEST_F(PskTests, IdentityOverridesASuppliedUsername)
     ASSERT_TRUE(client.handshake()) << "the pre-shared key handshake did not complete";
     EXPECT_EQ(client.connect("psk-supplied", "user", "wrong"),
               static_cast<uint8_t>(ReasonCode::Success));
+}
+
+TEST_F(PskTests, KeysCanComeFromTheSharedTable)
+{
+    // The cluster shape: one row in the shared table instead of a file on each node. The client
+    // and the key are the same; only where the server read them differs.
+    startPskServerFromDatabase(true);
+
+    PskClient client;
+    ASSERT_TRUE(client.handshake()) << "the pre-shared key from the database was not accepted";
+    EXPECT_EQ(client.connect("psk-db-anonymous", ""), static_cast<uint8_t>(ReasonCode::Success));
+}
+
+TEST_F(PskTests, ADatabaseKeyThatIsNotThereIsRefused)
+{
+    // The table holds one identity; a client presenting another must fail the handshake, which is
+    // how "the row is missing" looks from outside - the same as in the file case.
+    startPskServerFromDatabase(true);
+
+    SSL_CTX* context = SSL_CTX_new(TLS_method());
+    ASSERT_NE(nullptr, context);
+    SSL_CTX_set_cipher_list(context, "PSK:HIGH:!aNULL:!kRSA:!SRP:!MD5:!RC4");
+
+    TCPSocket socket;
+    socket.open(Host("localhost", PskPort), Socket::OpenMode::CONNECT, true, 3000ms);
+
+    SSL* ssl = SSL_new(context);
+    SSL_set_fd(ssl, static_cast<int>(socket.fd()));
+    SSL_set_psk_client_callback(ssl,
+        [](SSL*, const char*, char* identity, unsigned int maxIdentityLength, unsigned char* psk, unsigned int maxPskLength) -> unsigned int
+        {
+            format_to_n(identity, maxIdentityLength, "not-in-the-table");
+            identity[maxIdentityLength - 1] = '\0';
+            if (maxPskLength < 1)
+            {
+                return 0;
+            }
+            psk[0] = 0x42;
+            return 1;
+        });
+
+    EXPECT_NE(SSL_connect(ssl), 1) << "a device the table does not name was admitted";
+
+    SSL_free(ssl);
+    SSL_CTX_free(context);
 }
 
 TEST_F(PskTests, AnUnknownIdentityCannotCompleteTheHandshake)

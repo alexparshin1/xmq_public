@@ -34,6 +34,14 @@ Requires SPTK 5.6.24.
   with will message*) publishes it at once, and an ordinary DISCONNECT still discards it. The delay
   belongs to the connection that ended: a new CONNECT replaces the will with the one it carries.
 
+- **Pre-shared keys in the shared database.** A cluster can keep its keys in the
+  `xmq_psk_identity` table instead of a file on each node: one row per device, added and removed on
+  the SSL Keys page, listed there without their keys. `connections.ssl_keys.psk_source` chooses
+  `file` (the default), `database`, or `both`, where the table wins for a repeated identity and the
+  collision is logged. A node reads the table at start and at once when a key changes on that node;
+  a key added on another node reaches it at its next start. A malformed key is refused when it is
+  stored, so the table cannot hold a row the handshake would reject.
+
 - **TLS pre-shared keys.** A client that cannot carry an X.509 certificate can prove itself with
   a key both ends hold: `connections.ssl_keys.psk_file` names a file of `identity:hex-key` lines,
   the shape Mosquitto's `psk_file` has, so a file already in use is uploaded unchanged. A TLS

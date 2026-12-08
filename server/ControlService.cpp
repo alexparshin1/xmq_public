@@ -2637,6 +2637,48 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
             }
         }
 
+        // Pre-shared keys in the shared table: one row per device for the whole cluster, so a
+        // sensor is added once instead of being copied into a file on every node. The key is
+        // supplied and never reported back - the page shows which devices are admitted, not their
+        // secrets.
+        if (action == "psk-set" || action == "psk-remove")
+        {
+            const auto pool = settings.accountsPool();
+            if (!pool)
+            {
+                throw Exception("This node has no accounts database, so there is no shared table to keep pre-shared keys in");
+            }
+
+            ClusterStore store(pool);
+            const auto&  identity = input.m_psk_identity;
+            if (identity.isNull() || identity.m_identity.asString().empty())
+            {
+                throw Exception("No pre-shared key identity was given");
+            }
+
+            if (action == "psk-remove")
+            {
+                store.removePskIdentity(identity.m_identity.asString());
+            }
+            else
+            {
+                ClusterStore::PskIdentity key;
+                key.m_identity = identity.m_identity.asString();
+                key.m_keyHex = input.m_psk_key.asString();
+                key.m_enabled = identity.m_enabled.isNull() || identity.m_enabled.asBool();
+                if (key.m_keyHex.empty())
+                {
+                    throw Exception("No pre-shared key was given for '" + key.m_identity + "'");
+                }
+                store.setPskIdentity(key);
+            }
+
+            // Applied here at once, for the node the change was made on: the keys are loaded from
+            // the table at start, and this is the same load without waiting for one. Other nodes
+            // read the table when they next start.
+            reloadPskKeys(settings);
+        }
+
         // Separate from the broker's keys, and reached by the same action: the screen holds both,
         // and either can be saved without disturbing the other.
         if (action == "set" && !input.m_web_service_keys.isNull())
@@ -2648,6 +2690,7 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
         // shows what is now in place without asking again.
         reportWebServiceKeys(settings, output.m_web_service_keys);
         reportPeerCertificates(output);
+        reportPskIdentities(settings, output);
 
         output.m_result.m_success = true;
     }
@@ -2762,6 +2805,51 @@ void ControlService::distrustPeerCertificate(const CPeerCertificate& peer)
 
     filesystem::remove(certificateFile);
     (void) Settings::buildPeerCertificateBundle();
+}
+
+void ControlService::reportPskIdentities(Settings& settings, CSSLKeysControlResponse& output)
+{
+    const auto pool = settings.accountsPool();
+    if (!pool)
+    {
+        return;
+    }
+
+    ClusterStore store(pool);
+    for (const auto& key: store.pskIdentities())
+    {
+        CPskIdentity entry;
+        entry.m_identity = key.m_identity;
+        entry.m_enabled = key.m_enabled;
+        output.m_psk_identities.push_back(entry);
+    }
+}
+
+void ControlService::reloadPskKeys(Settings& settings)
+{
+    const auto runningServer = server();
+    if (!runningServer)
+    {
+        return;
+    }
+
+    try
+    {
+        const auto keys = settings.sslKeysControl("get", CSSLKeys {});
+        const auto pskFile = settings.effectivePskFile();
+        const auto verifyDepth = keys.m_verify_depth.asInteger();
+        const auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
+
+        runningServer->setSSLKeys(make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(),
+                                                       keys.m_certfile.asString(),
+                                                       "", keys.m_cafile.asString(),
+                                                       verifyMode, verifyDepth, pskFile));
+    }
+    catch (const Exception& e)
+    {
+        runningServer->logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                                  string("The pre-shared keys were stored but could not be loaded: ") + e.message());
+    }
 }
 
 void ControlService::reportPeerCertificates(CSSLKeysControlResponse& output)
