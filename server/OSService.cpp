@@ -15,6 +15,7 @@
 #include "OSService.h"
 #include "ControlService.h"
 #include "Settings/ClusterStore.h"
+#include "SystemdNotifier.h"
 #include <mutex>
 #include <vector>
 #include <csignal>
@@ -337,6 +338,26 @@ int OSService::execute()
     else
     {
         m_controlledServer->startService();
+
+        // The service manager is waiting for READY before it calls the service started. Sent here
+        // rather than deeper in the startup path because this is the point where everything that
+        // can start has: the broker either runs or has been reported as unable to, and the
+        // configuration interface is up either way.
+        const bool mqttServing = m_controlledServer->getServer() != nullptr;
+        SystemdNotifier::ready(mqttServing
+                                   ? "MQTT broker is serving"
+                                   : "MQTT broker did not start; the configuration interface is up");
+
+        // The pings that follow are what turns a hung broker into a restart. They are withheld only
+        // while the broker's scan falls behind; a broker that is not running at all - or was stopped
+        // on purpose to repair its configuration - is still supervised, because the interface the
+        // operator repairs it with must not be taken away.
+        SystemdNotifier::startWatchdog([this](const std::string& message) { m_logger.warning(message); });
+        if (const auto interval = SystemdNotifier::watchdogInterval(); interval.count() > 0)
+        {
+            m_logger.info("Service watchdog: notifying every " + to_string(interval.count()) + " ms.");
+        }
+
         while (!terminationRequested() && !restartRequested() && !m_controlledServer->isStopped(chrono::seconds(1)))
         {
             // SIGHUP: re-read extension configuration and rotate the log, the way a daemon
@@ -364,6 +385,10 @@ int OSService::execute()
         {
             m_logger.info("Received " + signalName(signal) + " (" + to_string(signal) + "), stopping the server.");
         }
+        // Said before the shutdown, and it disables the manager's watchdog: closing hundreds of
+        // thousands of sessions takes minutes, and a stop that long must not be read as a hang.
+        SystemdNotifier::stopping("Stopping");
+        SystemdNotifier::stopWatchdog();
         m_controlledServer->stopService();
     }
 

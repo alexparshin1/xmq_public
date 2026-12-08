@@ -13,6 +13,7 @@
 #include "ServerController.h"
 #include "JsonLogEngine.h"
 #include "OSService.h"
+#include "SystemdNotifier.h"
 
 #include "SelfSignedCertificate.h"
 #include "common/DirectoryNames.h"
@@ -597,6 +598,14 @@ bool ServerController::startServing(string& reason, const std::optional<bool> cl
     {
         m_xmqServer = make_unique<Server>(m_settings, m_logEngine, sptk::LogPriority::Info, cleanStart);
 
+        // From here a scan is expected to complete every second, and the service watchdog holds the
+        // broker to it. Set after the server exists, so the first expectation cannot outlive it.
+        ServiceHeartbeat::expected(true);
+        if (SystemdNotifier::available())
+        {
+            SystemdNotifier::status("MQTT broker is serving");
+        }
+
         // The configuration just ran, so it is the one a later start may fall back to. Written
         // after the server is up rather than before: a configuration that failed to start must
         // never replace the copy that worked.
@@ -645,6 +654,14 @@ bool ServerController::startServing(string& reason, const std::optional<bool> cl
 void ServerController::stopServing(const std::optional<bool> cleanState)
 {
     unique_ptr<Server> stopping;
+
+    // Before the server goes: with no scan to wait on, the watchdog must stop expecting one, or it
+    // would read the silence of a broker stopped on purpose as a hang and restart the process.
+    ServiceHeartbeat::expected(false);
+    if (SystemdNotifier::available())
+    {
+        SystemdNotifier::status("MQTT broker stopped; the configuration interface is up");
+    }
 
     {
         const scoped_lock lock(m_mutex);

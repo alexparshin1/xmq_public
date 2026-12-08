@@ -58,6 +58,16 @@ Requires SPTK 5.6.24.
   shared database for every poll - twelve a minute, each a full PostgreSQL handshake - for a
   check that reads one integer. It now holds one and reopens it only after a failure.
 
+- **Systemd watchdog.** The packaged unit now starts the broker with `Type=notify`: the broker
+  reports `READY=1` when it is serving, so `systemctl start` waits for a broker that can be
+  connected to, and `systemctl status` shows what state it is in. The same notification channel
+  carries a `WatchdogSec=30` heartbeat, sent only while the broker's one-second scan keeps
+  advancing - a hung broker stops answering, systemd aborts it, and `Restart=always` brings it
+  back with the reason in the journal. The broker reports `STOPPING=1` before shutting down, so
+  a slow stop is not mistaken for a hang. Outside systemd nothing changes: there is no
+  notification socket and no watchdog, and no configuration setting was added - the interval is
+  the unit's.
+
 ### Changed
 
 - **`ProxyProtocol::parse()` and `read()` require an explicit version.** The previous

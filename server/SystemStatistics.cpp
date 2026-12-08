@@ -14,6 +14,7 @@
 
 #include "SystemStatistics.h"
 
+#include "SystemdNotifier.h"
 #include "common/mqtt/PublishMessage.h"
 
 #include <cmath>
@@ -329,6 +330,11 @@ void SystemStatistics::scanMetricsThreadFunction()
         auto& brokerTimeMetric = m_metrics[static_cast<int>(BrokerTime)];
         messagePtr = new mqtt::PublishMessage(brokerTimeMetric.topic(), string_view(DateTime::Now().isoDateTimeString(DateTime::PrintAccuracy::MILLISECONDS)), 0, true);
         m_subscriptionManager->publishMessage(shared_ptr<mqtt::PublishMessage>(messagePtr), MessageDomain::Server);
+
+        // One beat per completed scan, at the end of it: the service watchdog tells the supervisor
+        // the broker is alive only while this advances, so it has to mean "the scan finished its
+        // work", not "the thread was scheduled".
+        ServiceHeartbeat::beat();
     }
 }
 

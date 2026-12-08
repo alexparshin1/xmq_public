@@ -13,9 +13,22 @@ User=xmq
 # then systemd (Type=simple) saw the process it started exit within milliseconds, concluded the
 # service had died and, with Restart=always, started it again - a restart loop. It is still a
 # background service; systemd is what puts it there.
-Type=simple
+#
+# Type=notify: the broker sends READY=1 once it is serving, so `systemctl start` returns when the
+# service can be connected to rather than when the process exists. A broker that could not open its
+# MQTT listeners stays up with the configuration interface and reports that state in STATUS=.
+Type=notify
+NotifyAccess=main
 ExecStart=/usr/local/bin/xmq_server
 Restart=always
+
+# Watchdog: while the broker is serving, it pings this interval from its own thread, and only while
+# its one-second scan thread keeps advancing. A hung broker - deadlock, stuck storage write,
+# starved thread - stops the pings, systemd sends SIGABRT (its default watchdog signal, which leaves
+# an abort in the journal and a core if they are enabled), and Restart=always starts it again.
+# On shutdown the broker sends STOPPING=1, which disables the watchdog, so the slow part of a stop
+# is bounded by TimeoutStopSec below and not by this value.
+WatchdogSec=30
 
 # Don't hot-loop when the server fails at startup (bad config, port already bound).
 RestartSec=5

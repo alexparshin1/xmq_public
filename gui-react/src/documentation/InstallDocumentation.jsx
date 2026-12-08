@@ -151,6 +151,21 @@ sudo systemctl status xmq_server
 sudo journalctl -u xmq_server -f`}</pre>
 
             <p>
+                The unit starts the broker with <code>Type=notify</code>, so <code>systemctl start</code>
+                returns once the broker is serving rather than once the process exists: the broker
+                reports <code>READY=1</code> itself, and one that could not open its MQTT listeners
+                stays up with the configuration interface and says so in the status line. The same
+                channel carries the <code>WatchdogSec=30</code> heartbeat, and it is sent only while
+                the broker&apos;s one-second internal scan keeps advancing. A hung broker - a
+                deadlock, a stuck storage write, a starved thread - stops answering, systemd aborts
+                it, and <code>Restart=always</code> brings it back with the reason in the journal.
+                On shutdown the broker reports <code>STOPPING=1</code> first, so a slow stop bounded
+                by <code>TimeoutStopSec</code> is not taken for a hang. Started outside systemd - by
+                hand, from an init script, in a container - the broker is unchanged: there is no
+                notification socket, and nothing is sent.
+            </p>
+
+            <p>
                 On FreeBSD the package installs an <code>rc.d</code> script instead:
             </p>
             <pre className="userManualCode">{`sudo sysrc xmq_server_enable=YES
