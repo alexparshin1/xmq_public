@@ -168,6 +168,13 @@ TEST_F(SystemdNotifierTests, NothingIsSentWithoutANotificationSocket)
 
 TEST_F(SystemdNotifierTests, AbstractNamespaceAddressIsAccepted)
 {
+#if !defined(__linux__)
+    // The abstract namespace is a Linux feature: elsewhere a sun_path starting with a NUL is a
+    // path of zero length, and bind() refuses it. FreeBSD has no systemd to pass such a name in the
+    // first place, so there is nothing to check here - the manager that would do it does not exist.
+    GTEST_SKIP() << "The abstract namespace is Linux-only, and so is systemd";
+#endif
+
     // systemd can pass the socket as an abstract name, '@name'. Rebind this test's receiver there
     // and point the notifier at it the same way.
     ::close(m_receiver);

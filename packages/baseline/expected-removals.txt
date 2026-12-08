@@ -25,3 +25,12 @@ usr/lib/.build-id/d1/30803e3ed21eba51e5a054c76fe2a0e0344988
 usr/lib/.build-id/d5/93f93f2a8db1a89b61fce0f77946e596368b8c
 usr/lib/.build-id/eb/cf905b14fdad31ae8ca368fcf2ee64ef21e80b
 usr/lib/.build-id/f7/f4103b12ba2269ee7647eafb1a9408c4aab78a
+
+# Diagnostic scenario files removed from the repository before 1.2.2 (commit "Remove Diag-P2P
+# scenario JSON files"). They were installed by 1.2.1 and are gone on purpose, not by accident:
+# the runner ships its own scenarios and these were one-off measurements.
+usr/local/share/xmq/xmq_runner/Diag-P2P-100K-180s.json
+usr/local/share/xmq/xmq_runner/Diag-P2P-50K-180s.json
+usr/local/share/xmq/xmq_runner/Diag-P2P-Few100K-180s.json
+usr/local/share/xmq/xmq_runner/Diag-P2P-Scale10K-180s.json
+usr/local/share/xmq/xmq_runner/Diag-P2P-Scale1K-180s.json
