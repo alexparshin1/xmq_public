@@ -791,6 +791,7 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
     }
 
     rebuildListenerWhitelists();
+    rebuildListenerProxyProtocols();
 }
 
 void Server::rebuildListenerWhitelists()
@@ -826,11 +827,150 @@ void Server::rebuildListenerWhitelists()
     m_listenerWhitelists = std::move(rebuilt);
 }
 
-bool Server::allowConnection(const sockaddr_in* peer, const sptk::Host& listenerHost)
+void Server::rebuildListenerProxyProtocols()
+{
+    const auto settings = getSettings();
+    std::unordered_map<std::uint16_t, ProxyProtocol::Version> rebuilt;
+    if (settings)
+    {
+        for (const auto& listener: settings->m_connections.m_listener)
+        {
+            if (listener.m_port.asInteger() <= 0 || listener.m_proxy_protocol.isNull())
+            {
+                continue;
+            }
+            // The value is validated case-insensitively when the settings are read, so it is
+            // matched the same way here: a configuration that says "V2" reads a header.
+            const auto text = listener.m_proxy_protocol.asString().toLowerCase();
+            if (text == "v1")
+            {
+                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
+                                ProxyProtocol::Version::V1);
+            }
+            else if (text == "v2")
+            {
+                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
+                                ProxyProtocol::Version::V2);
+            }
+            else if (text == "none")
+            {
+                // Explicitly off; no entry is the same as none, but this says so in the map too.
+                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
+                                ProxyProtocol::Version::None);
+            }
+            else
+            {
+                logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                           std::string("Listener ") + listener.m_name.asString() +
+                           " has an invalid proxy_protocol value '" + text +
+                           "' (expected none, v1 or v2), so it reads no header.");
+            }
+        }
+    }
+    std::unique_lock lock(m_listenerProxyProtocolsMutex);
+    m_listenerProxyProtocols = std::move(rebuilt);
+}
+
+ProxyHeader Server::readProxyHeader(const SocketType connectionSocket,
+                                    const ProxyProtocol::Version expect) const
+{
+    if (expect == ProxyProtocol::Version::None)
+    {
+        throw Exception("A listener that reads no PROXY protocol header cannot have one read.");
+    }
+
+    // A header is read off the raw socket before it is wrapped in TLS, so the proxy's bytes are
+    // never handed to the handshake. The socket object is detached on every path out of this
+    // function: the session attaches the descriptor afterwards, and a destructor that closed it
+    // here would close a number the accept path then closes a second time.
+    TCPSocket socket;
+    socket.attach(connectionSocket, false);
+
+    ProxyHeader header;
+    try
+    {
+        // The protocol recommends a receiver allow at least 3 seconds for a header to arrive: a
+        // slow path or a distant proxy must not hang the accept loop, but a healthy client is not
+        // rushed. The wait is for the whole header, so a trickling client cannot extend it.
+        ProxyProtocol::read(socket, header, expect, std::chrono::milliseconds(3000));
+    }
+    catch (...)
+    {
+        socket.detach();
+        throw;
+    }
+    socket.detach();
+    return header;
+}
+
+bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
+                             const SocketType connectionSocket)
 {
     if (!peer)
     {
         return false;
+    }
+
+    // A PROXY header is read here, on the raw accepted socket, before anything else looks at the
+    // connection: the allow list below must see the client's real address, not the proxy's, and a
+    // listener that expects a header must never let an MQTT or TLS handshake start over the header
+    // bytes. A header that cannot be read refuses the connection right here.
+    std::optional<ProxyHeader> proxy;
+    {
+        std::shared_lock lock(m_listenerProxyProtocolsMutex);
+        const auto       iterator = m_listenerProxyProtocols.find(listenerHost.port());
+        const ProxyProtocol::Version version = iterator != m_listenerProxyProtocols.end()
+                                               ? iterator->second
+                                               : ProxyProtocol::Version::None;
+        if (version != ProxyProtocol::Version::None)
+        {
+            try
+            {
+                proxy = readProxyHeader(connectionSocket, version);
+            }
+            catch (const Exception& e)
+            {
+                logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                           std::string("A PROXY protocol header was refused: ") + e.what() +
+                           ". The connection was closed.");
+                return false;
+            }
+        }
+    }
+
+    if (proxy && !proxy->useLocalAddresses())
+    {
+        // The proxy advertised a client. The address replaces the socket's own in peer itself,
+        // which is the copy the caller owns: the allow list below, the log lines and the session
+        // built later read it from there. v2 LOCAL and UNKNOWN keep the socket's own peer: the
+        // proxy says it knows nothing about the client, and its own address is the only one there
+        // is.
+        const auto address = proxy->sourceIPv4();
+        if (!address)
+        {
+            // The advertised client is not IPv4. A sockaddr_in cannot carry it, and the allow list
+            // cannot judge it, so the connection is refused rather than admitted under the proxy's
+            // address as though it were the client's.
+            logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                       std::string("A PROXY protocol header advertised '") +
+                       proxy->sourceAddress() + "', which is not an IPv4 address; this listener "
+                       "is IPv4 only, so the connection was refused.");
+            return false;
+        }
+
+        const auto [proxyAddress, proxyPort] = ServerConnection::parseAddress(peer);
+        *peer = sockaddr_in {};
+        peer->sin_family = AF_INET;
+        peer->sin_addr.s_addr = *address;
+        peer->sin_port = htons(proxy->sourcePort());
+
+        logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                   [proxyAddress, proxyPort, clientAddress = proxy->sourceAddress(),
+                    clientPort = proxy->sourcePort()]
+                   {
+                       return format("PROXY protocol: connection from {}:{} claims client {}:{}.",
+                                     proxyAddress, proxyPort, clientAddress, clientPort);
+                   });
     }
 
     std::shared_lock lock(m_listenerWhitelistsMutex);
@@ -840,6 +980,8 @@ bool Server::allowConnection(const sockaddr_in* peer, const sptk::Host& listener
         // No allow list for this port: anyone may connect.
         return true;
     }
+    // Peer is the client's own address by now on a listener behind a proxy, and the socket's
+    // otherwise: the list judges the device whose connection it is, not the proxy that relayed it.
     return iterator->second.allows(peer->sin_addr.s_addr);
 }
 
@@ -1007,6 +1149,8 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
 {
     try
     {
+        // The peer is what the accept path decided the connection's address is: the socket's own,
+        // or the client a PROXY header advertised, already in place when allowConnection() saw it.
         logMessage(LogSubject::ServerConnections, LogPriority::Debug,
                    [peer]
                    {

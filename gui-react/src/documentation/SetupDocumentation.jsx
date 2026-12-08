@@ -262,6 +262,24 @@ xmq_server --reset-configuration`}</pre>
                 closes its port.
             </p>
 
+            <h5 id="listener-behind-proxy">Listening behind a proxy</h5>
+
+            <p>
+                Behind a TCP proxy &mdash; HAProxy, nginx&apos;s stream module, Envoy, a cloud load
+                balancer &mdash; every connection appears to come from the proxy. Set the
+                listener&apos;s <b>Proxy protocol</b> field to <code>v1</code> or <code>v2</code> and
+                the broker reads the header the proxy prepends and uses the client&apos;s real
+                address: in the allow list, the log lines, topic permissions and statistics. The
+                version must match what the proxy sends, and the header must arrive within three
+                seconds; otherwise the connection is closed rather than guessed at. The allow list
+                then filters the clients, not the proxy, so the port must be reachable by the proxy
+                alone.
+            </p>
+            <p>
+                The <Link to="/xmq_doc_proxy_protocol">PROXY Protocol</Link> page covers the wire
+                formats, the security rule and the limits.
+            </p>
+
             <p>
                 The Web interface port can be changed on <b>Settings</b> or the <b>Service</b>
                 page. Settings applies it with the MQTT restart; the interface follows the new

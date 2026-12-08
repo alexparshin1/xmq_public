@@ -941,6 +941,15 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
             throw invalid_argument("The configuration key '" + prefix + ".whitelist' should be an empty or "
                                    "comma-separated list of IPv4 addresses, each with an optional prefix length.");
         }
+        if (!listener.m_proxy_protocol.isNull())
+        {
+            const auto proxyProtocol = listener.m_proxy_protocol.asString().toLowerCase();
+            if (proxyProtocol != "none" && proxyProtocol != "v1" && proxyProtocol != "v2")
+            {
+                throw invalid_argument("The configuration key '" + prefix +
+                                       ".proxy_protocol' should be none, v1 or v2.");
+            }
+        }
     }
 
     checkPort(configuration.m_web_service.m_listener_port, "web_service.listener_port", true);

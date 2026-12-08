@@ -22,6 +22,8 @@
 #include "server/SelfSignedCertificate.h"
 #include "server/Cluster/NodeIdentity.h"
 
+#include <sptk5/xdoc/Document.h>
+
 #include <gtest/gtest.h>
 #include <set>
 #include <openssl/pem.h>
@@ -181,6 +183,9 @@ TEST(XMQ_Settings, load)
     EXPECT_EQ(settings.m_connections.m_listener[0].m_port.asInteger(), 1880);
     EXPECT_STREQ(settings.m_connections.m_listener[0].m_bind_ip.asString().c_str(), "0.0.0.0");
     EXPECT_EQ(settings.m_connections.m_listener[0].m_threads.asInteger(), 16);
+    // The shipped configuration does not name a proxy protocol; absent stays absent, and none
+    // is what a listener without the key reads.
+    EXPECT_TRUE(settings.m_connections.m_listener[0].m_proxy_protocol.isNull());
 
     EXPECT_EQ(settings.m_queue_limits.m_max_size.asInteger(), 16384);
     EXPECT_EQ(settings.m_queue_limits.m_max_inflight_messages.asInteger(), 128);
@@ -200,6 +205,43 @@ TEST(XMQ_Settings, subjectLogLevels)
 
     settings.setLogSubjectsPriority({LogSubject::ClusterEvents, LogSubject::ClusterConnections}, LogPriority::Info);
     EXPECT_FALSE(settings.logSubjectEnabled(LogSubject::ClusterEvents, LogPriority::Debug));
+}
+
+TEST(XMQ_Settings, proxyProtocolSurvivesLoadAndSave)
+{
+    // The listener carries the setting in the configuration file, through the node row and back:
+    // what a person saved has to be what the next start reads.
+    const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+                                                       "\"protocol\": \"MQTT\", \"proxy_protocol\": \"v2\","));
+    Settings     settings;
+    settings.loadConfiguration(config);
+    ASSERT_EQ(settings.m_connections.m_listener.size(), 2);
+    EXPECT_EQ(settings.m_connections.m_listener[0].m_proxy_protocol.asString(), "v2");
+
+    // The listener round-trips through the JSON: written as the connections section the row
+    // holds, read back the same way the row is read, the setting is unchanged.
+    CConnections stored;
+    stored.m_listener = settings.m_connections.m_listener;
+    stored.m_ssl_keys = settings.m_connections.m_ssl_keys;
+    xdoc::Document document;
+    stored.unload(document.root());
+    Buffer buffer;
+    document.exportTo(xdoc::DataFormat::JSON, buffer, false);
+
+    CConnections roundTrip;
+    xdoc::Document loaded;
+    loaded.load(String(buffer.c_str(), buffer.bytes()));
+    roundTrip.load(loaded.root());
+    ASSERT_EQ(roundTrip.m_listener.size(), 2);
+    EXPECT_EQ(roundTrip.m_listener[0].m_proxy_protocol.asString(), "v2");
+}
+
+TEST(XMQ_Settings, refusesAnUnknownProxyProtocolVersion)
+{
+    const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+                                                       "\"protocol\": \"MQTT\", \"proxy_protocol\": \"v3\","));
+    Settings settings;
+    EXPECT_THROW(settings.loadConfiguration(config), invalid_argument);
 }
 
 namespace {

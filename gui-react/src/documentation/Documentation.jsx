@@ -15,6 +15,7 @@ import MosquittoImportDocumentation from "./MosquittoImportDocumentation";
 import PrometheusDocumentation from "./PrometheusDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
+import ProxyProtocolDocumentation from "./ProxyProtocolDocumentation";
 import SizingDocumentation from "./SizingDocumentation";
 import CommandLineUtilitiesDocumentation from "./CommandLineUtilitiesDocumentation";
 import XmqConDocumentation from "./XmqConDocumentation";
@@ -39,6 +40,7 @@ const screens = {
     cluster: ClusterDocumentation,
     sizing: SizingDocumentation,
     "load-balancer": LoadBalancerDocumentation,
+    "proxy-protocol": ProxyProtocolDocumentation,
     "command-line-utilities": CommandLineUtilitiesDocumentation,
     cli_con: XmqConDocumentation,
     cli_pub: XmqPubDocumentation,

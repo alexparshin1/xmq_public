@@ -1037,6 +1037,7 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
                     runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
                 }
                 runningServer->rebuildListenerWhitelists();
+                runningServer->rebuildListenerProxyProtocols();
             }
         }
         else if (action == "remove")
@@ -1046,6 +1047,7 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
             {
                 runningServer->removeListener({bindIp, port});
                 runningServer->rebuildListenerWhitelists();
+                runningServer->rebuildListenerProxyProtocols();
             }
         }
         else if (action == "list")

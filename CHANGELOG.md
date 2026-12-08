@@ -12,6 +12,81 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.24.
 
+### Added
+
+- **PROXY protocol v1/v2 support.** A listener can be marked as sitting behind a load
+  balancer with the `proxy_protocol` option (`none`, `v1`, or `v2`). When set, the server
+  reads a PROXY header from the connection before the MQTT/TLS handshake begins, and uses
+  the real client address from that header for whitelists, ACL-by-IP, session statistics,
+  and logs. The header is parsed as untrusted input: truncated, oversized, duplicate, or
+  hostile headers are refused and the connection is closed. The MQTT handshake (including
+  TLS) starts only after the header is consumed, so a proxy that pipelines the header with
+  the first application packet in one segment does not lose data.
+
+- **`Socket::peek()` in SPTK.** A new method that reads bytes without removing them from
+  the stream (MSG_PEEK), used by the PROXY protocol parser to determine the header size
+  before consuming it. This prevents application data that follows the header in the same
+  TCP segment from being swallowed.
+
+- **PROXY header timeout.** The parser accepts a timeout parameter; XMQ passes 3 seconds
+  (the protocol's recommended minimum). A silent client cannot hang the accept loop.
+
+### Changed
+
+- **`ProxyProtocol::parse()` and `read()` require an explicit version.** The previous
+  default `Version::None` meant "guess the version", which contradicted the class's
+  documented "never guesses" policy. A listener now names the version it expects, and a
+  header of a different version is refused rather than silently parsed.
+
+- **PROXY protocol v2 length field semantics corrected.** The `len` field (bytes 14–15)
+  counts the bytes after the 16-byte fixed header — addresses and TLVs together. The
+  parser now reads exactly `16 + len` bytes and no more, so pipelined application data
+  after the header is untouched.
+
+- **`useLocal()` converts ports to host order.** Previously it returned the socket's
+  `sin_port` without `ntohs()`, producing swapped byte order for ports.
+
+- **`"PROXY UNKNOWN"` returns the actual line length.** Previously it returned a hard-coded
+  15 bytes, which broke on lines with trailing whitespace.
+
+- **AF_UNIX headers are accepted.** The receiver reads a v2 header of at most 232 bytes — 16
+  plus the largest address block the protocol defines (AF_UNIX, 216 bytes) — instead of the
+  215-byte cap that refused a valid AF_UNIX header before it could be skipped. A longer header,
+  which means TLVs this release does not expose, is refused with an error that says so.
+
+- **A v1 line is recognised inside a larger buffer.** The CRLF search looks only at the first
+  107 bytes, so a header the proxy pipelined with a TLS ClientHello is not mistaken for an
+  over-long line.
+
+- **Wire integer reads use `memcpy` instead of `reinterpret_cast`.** The previous code
+  cast unaligned pointers to `uint32_t*` and `uint16_t*`, which is undefined behavior
+  under strict aliasing. Now uses safe copies with `ntohs()`.
+
+- **`MaxV1LineLength` is actually used.** The constant was declared (107 bytes) but
+  `findLineEnd()` used a separate local constant; they now agree.
+
+- **The advertised client replaces the connection's address, with no side table.**
+  `FastTCPServer::allowConnection()` now receives a mutable `sockaddr_in` and the accepted
+  socket, and an override may rewrite the address in place; the allow list, the log lines and
+  the session then read the client the header named. XMQ previously parked the parsed header in
+  a map keyed by the accepted socket handle, which leaked an entry for a connection that timed
+  out before it was built and could hand that address to whichever connection got the handle
+  next. The descriptor is now detached on every path of the read, including a failed one, so it
+  is closed once.
+
+- **New page `doc/ProxyProtocol.md`.** The listener setting, the allow-list semantics behind a
+  proxy and the limits are documented in the manual and on the website's Setup page.
+
+### Limitations
+
+- **A PROXY-protocol listener is IPv4 only.** The listeners and their allow lists are IPv4, and
+  a `sockaddr_in` cannot carry an IPv6 client. A header that names an IPv6 client is refused
+  with a logged error rather than admitted under the proxy's own address.
+
+- **The listener must be reachable by the proxy alone.** With `proxy_protocol` set, the allow
+  list filters the address the header names; the proxy's own address is not checked. Firewall
+  the port to the proxy, or bind it to the proxy's interface.
+
 ## 1.2.1 — 2026-12-07
 
 Requires SPTK 5.6.23.

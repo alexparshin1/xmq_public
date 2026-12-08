@@ -341,9 +341,30 @@ const ParameterHelp = {
             "one of its entries matches, and refuses the rest before the connection is set up. " +
             "The check applies to new connections only: one already open is served to the end.",
             "Behind a load balancer or a proxy, every connection appears to come from the " +
-            "balancer's address, so this list is about the balancer rather than the clients."
+            "balancer's address, so this list is about the balancer rather than the clients. " +
+            "Set the listener's PROXY protocol to v1 or v2 and the clients behind the proxy " +
+            "are checked instead."
         ],
         suggested: "empty, unless the port is reachable from networks that should not connect"
+    },
+
+    "listener.proxy_protocol": {
+        title: "PROXY protocol",
+        text: [
+            "Whether the proxy in front of this listener sends a PROXY protocol header before " +
+            "every MQTT connection, and of which version.",
+            "none reads no header: the connection starts with its own MQTT or TLS bytes. v1 reads " +
+            "one ASCII line, v2 the binary header; a header of the other version is refused and " +
+            "the connection is closed.",
+            "A header is read before the TLS handshake, so the proxy's bytes never reach it. The " +
+            "address it advertises becomes the connection's address: the session log, ACL " +
+            "decisions by IP and statistics all see the client rather than the proxy.",
+            "The server waits up to 3 seconds for the header to arrive. A client that sends " +
+            "nothing in that time is disconnected.",
+            "Turn it on only when a proxy actually sends a header. A listener with none reads " +
+            "MQTT bytes as a header and refuses the first connection."
+        ],
+        suggested: "none, unless the port is behind a proxy that sends headers"
     },
 
     "bridge.mode": {

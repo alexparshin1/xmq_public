@@ -43,6 +43,11 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'text'}
             },
             {
+                headerName: "Proxy protocol", field: "proxy_protocol", width: 150,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'select', options: ["none", "v1", "v2"]}
+            },
+            {
                 headerName: "Threads", field: "threads", type: 'numericColumn', width: 120,
                 context: {inputType: 'integer', required: false}
             },
@@ -88,9 +93,11 @@ export default class ListenersScreen extends React.Component {
                     <HelpButton helpKey="listener.threads"/>
                     and bind addresses
                     <HelpButton helpKey="listener.bind_ip"/>
-                    are explained by the buttons here, and the IP white list
+                    are explained by the buttons here, the IP white list
                     <HelpButton helpKey="listener.whitelist"/>
-                    by its own.
+                    and the PROXY protocol
+                    <HelpButton helpKey="listener.proxy_protocol"/>
+                    by their own.
                 </p>
             </div>
 

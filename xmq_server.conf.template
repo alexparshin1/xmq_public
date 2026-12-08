@@ -8,6 +8,7 @@
         "port": 1883,
         "threads": 4,
         "protocol": "MQTT",
+        "proxy_protocol": "none",
         "enable": true
       },
       {

@@ -42,6 +42,16 @@ uint64_t ListenerManager::control(const string& action, const CListener& listene
             throw invalid_argument("The IP white list is not valid. Enter comma-separated IPv4 addresses, "
                                    "each with an optional /prefix, or leave it empty to allow anyone.");
         }
+        if (!listener.m_proxy_protocol.isNull())
+        {
+            const auto proxyProtocol = listener.m_proxy_protocol.asString().toLowerCase();
+            if (proxyProtocol != "none" && proxyProtocol != "v1" && proxyProtocol != "v2")
+            {
+                throw invalid_argument("The PROXY protocol is not valid. It is none, v1 or v2: "
+                                       "none reads no header, v1 or v2 read one of each before the "
+                                       "MQTT protocol starts.");
+            }
+        }
     }
 
     auto&      listeners = m_settings->m_connections.m_listener;

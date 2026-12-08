@@ -21,6 +21,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <sptk5/net/ProxyProtocol.h>
 #include <sptk5/threads/SynchronizedQueue.h>
 #include "ServerData.h"
 #include "common/AtomicSharedPtr.h"
@@ -496,7 +497,11 @@ protected:
     void socketEventCallback(const std::shared_ptr<sptk::ServerConnection>& session, sptk::SocketEventType eventType) override; ///< Socket events callback
 
     /// Applies a listener's IP allow list before a connection is built, in the accept path.
-    bool allowConnection(const sockaddr_in* peer, const sptk::Host& listenerHost) override;
+    /// On a listener behind a proxy, reads the PROXY header first and replaces peer with the
+    /// client the proxy advertised, so the list, the log lines and the session all read the
+    /// client's own address; a header that cannot be read refuses the connection here.
+    bool allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
+                         const SocketType connectionSocket) override;
 
 private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
@@ -519,6 +524,10 @@ private:
     /// A listener's IP allow list, keyed by its port. Read in the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
     std::unordered_map<std::uint16_t, IpWhitelist>    m_listenerWhitelists;
+    /// A listener's PROXY protocol requirement, keyed by its port. Same life cycle as the allow
+    /// lists: rebuilt whenever the listener list is, read before a header is taken off a connection.
+    mutable std::shared_mutex                         m_listenerProxyProtocolsMutex;
+    std::unordered_map<std::uint16_t, sptk::ProxyProtocol::Version> m_listenerProxyProtocols;
 
     static const sptk::String         Version;                                                   ///< Server version.
     std::chrono::milliseconds         m_waitForConnectMessageTimeout {std::chrono::seconds(30)}; ///< Wait for first CONNECT message timeout.
@@ -634,6 +643,35 @@ public:
      * can look an allow list up by the listener's port without parsing it per connection.
      */
     void rebuildListenerWhitelists();
+
+    /**
+     * @brief Rebuilds the per-listener PROXY protocol requirements from the current configuration.
+     *
+     * Same life cycle as the allow lists: rebuilt whenever the listener list is, read before a
+     * header is taken off a connection on a listener that expects one.
+     */
+    void rebuildListenerProxyProtocols();
+
+    /**
+     * @brief Read the PROXY protocol header a listener expects.
+     *
+     * Reads exactly one header from the connection before the TLS handshake or the MQTT protocol
+     * starts, and returns the addresses the proxy advertised for the client. A header that does
+     * not parse, or one of a version the listener did not ask for, is an error: the connection is
+     * refused rather than let through with an address it cannot be trusted to carry.
+     *
+     * The descriptor stays open on every path, including a failed read: the caller closes it once,
+     * and the MQTT session attaches it afterwards. A socket object left to close it here would
+     * close a number the accept path then closes a second time, which on Linux is a number another
+     * connection may have been given in between.
+     *
+     * @param connectionSocket  The accepted socket, before it is wrapped in TLS.
+     * @param expect            Which version the listener expects; must not be None.
+     * @return the parsed header.
+     * @throws sptk::Exception for a header that is malformed, of the wrong version, or too slow.
+     */
+    sptk::ProxyHeader readProxyHeader(const SocketType connectionSocket,
+                                      sptk::ProxyProtocol::Version expect) const;
 
 private:
     void registerNodeTask(const sptk::SRedisConnect& redis);

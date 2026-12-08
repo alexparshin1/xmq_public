@@ -325,9 +325,11 @@ void ControlServiceListener::setWhitelist(const std::string& whitelist)
     m_whitelist.assign(whitelist);
 }
 
-bool ControlServiceListener::allowConnection(const sockaddr_in* peer, const sptk::Host& listenerHost)
+bool ControlServiceListener::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
+                                              SocketType connectionSocket)
 {
     (void) listenerHost;
+    (void) connectionSocket;
     if (!peer)
     {
         return false;

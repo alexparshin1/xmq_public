@@ -374,6 +374,20 @@
                          A non-empty list admits only an address one of its entries matches. -->
                     <xsd:element name="whitelist" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
+                    <!-- Whether a load balancer in front of this listener speaks the PROXY
+                         protocol: the first bytes of every connection are a PROXY header (v1 or v2),
+                         from which the real client address is taken and the listener's socket address
+                         is replaced everywhere it is used. "none" (the default) reads no header at
+                         all. A PROXY header that does not parse closes the connection. -->
+                    <xsd:element name="proxy_protocol" type="xsd:string" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:enumeration value="none"></xsd:enumeration>
+                                <xsd:enumeration value="v1"></xsd:enumeration>
+                                <xsd:enumeration value="v2"></xsd:enumeration>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 

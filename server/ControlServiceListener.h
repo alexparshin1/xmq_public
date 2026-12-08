@@ -138,7 +138,8 @@ protected:
                                                              const sockaddr_in*           peer) override;
 
     /// Applies the interface's IP allow list before a connection is built.
-    bool allowConnection(const sockaddr_in* peer, const sptk::Host& listenerHost) override;
+    bool allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
+                         SocketType connectionSocket) override;
 
 private:
     /**
