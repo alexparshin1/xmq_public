@@ -1,0 +1,42 @@
+{
+  "name": "Backlog 300x45 (storage ceiling)",
+  "type": "Point-To-Point",
+  "comments": [
+    "Publishers only, on purpose: the subscriptions that must store these messages belong to",
+    "200 offline persistent sessions created beforehand with xmq_sub -c -t bulk/test.",
+    "300 publishers at 1 msg/s each = 300 publishes/s, and every one of them is stored once",
+    "per matching offline subscription: 60,000 message records/s, sustained for 45 s.",
+    "45 s keeps each session's queue at 13,500 records, under queue_limits.max_size 16384,",
+    "so nothing is dropped for a full queue and every publish reaches the store."
+  ],
+  "publishers": {
+    "id_prefix": "bulk-publisher-",
+    "protocol_version": 5,
+    "client_count": 200,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "bulk/test"
+  },
+  "subscribers": {
+    "id_prefix": "bulk-subscriber-",
+    "protocol_version": 5,
+    "client_count": 0,
+    "qos": 1,
+    "clean_session": false,
+    "topics": "bulk/test"
+  },
+  "server": {
+    "hostname": "127.0.0.1",
+    "port": 1883,
+    "username": "",
+    "password": ""
+  },
+  "parameters": {
+    "connection_rate": 5000,
+    "duration_sec": 45,
+    "payload_size": 16,
+    "publish_rate": 1,
+    "keep_alive_sec": 300,
+    "max_inflight_messages": 1024
+  }
+}
