@@ -367,6 +367,80 @@ const ParameterHelp = {
         suggested: "none, unless the port is behind a proxy that sends headers"
     },
 
+    "listener.allow_anonymous": {
+        title: "Allow anonymous",
+        text: [
+            "Whether clients that send no username may connect on this listener.",
+            "inherit follows the global allow_anonymous setting on the Settings page. true admits " +
+            "anonymous clients on this port regardless of the global setting; false refuses them " +
+            "here even when the global setting allows them.",
+            "A named client is unaffected: it is authenticated by an extension as usual. This only " +
+            "decides the clients that present no name at all.",
+            "The refusal is sent as an MQTT reason code (bad username or password), and the log " +
+            "names the listener port."
+        ],
+        suggested: "inherit, unless this port should differ from the global setting"
+    },
+
+    "listener.protocol_versions": {
+        title: "Protocol versions",
+        text: [
+            "Which MQTT protocol versions this listener accepts.",
+            "A comma-separated list of 3, 4 and 5 without repeats, for example 4,5. Empty accepts " +
+            "every version, which is the default.",
+            "A client whose CONNECT names a version not in the list is refused with the reason code " +
+            "its own protocol understands (unacceptable protocol version for 3.x, unsupported " +
+            "protocol version for 5), and the connection is closed after the CONNACK so the client " +
+            "sees why.",
+            "Cluster links connect over MQTT 5. Narrowing this on a listener that carries cluster " +
+            "traffic to exclude 5 will cut the cluster off."
+        ],
+        suggested: "empty (every version), unless the port serves only known clients"
+    },
+
+    "listener.clientid_prefixes": {
+        title: "Client ID prefixes",
+        text: [
+            "Which client id prefixes this listener admits.",
+            "A comma-separated list of prefixes, for example dev-,test-. A client whose id starts " +
+            "with none of them is refused with the identifier-rejected reason code. Empty places no " +
+            "restriction on the client id, which is the default.",
+            "The check applies to the id the client sends. A name the broker generates for an empty " +
+            "id is not judged against it, and an empty id is handled by the zero-length option below.",
+            "Prefixes must be non-empty and contain no spaces."
+        ],
+        suggested: "empty, unless the port should admit only a known family of devices"
+    },
+
+    "listener.allow_zero_length_clientid": {
+        title: "Allow zero-length client ID",
+        text: [
+            "Whether this listener accepts a client that sends an empty client id.",
+            "inherit (the default) refuses an empty id, which is the behaviour before this option " +
+            "existed. true accepts it with a clean session and generates a name for it, using the " +
+            "auto ID prefix below.",
+            "For MQTT 5 the generated name is returned in the CONNACK as an Assigned Client " +
+            "Identifier, so the client knows what to use next time. An empty id with Clean Start=0 " +
+            "is always refused: there is no session to resume without a name. For MQTT 3.1.1 the " +
+            "generated name lives in the session only, as 3.1.1 has no CONNACK properties. MQTT 3.1 " +
+            "requires a non-empty id and is always refused."
+        ],
+        suggested: "inherit (refuse), unless the port serves devices that cannot choose a name"
+    },
+
+    "listener.auto_id_prefix": {
+        title: "Auto ID prefix",
+        text: [
+            "The prefix for the client id the broker generates when it accepts an empty one.",
+            "The generated id is this prefix followed by 16 hexadecimal characters from a " +
+            "cryptographically secure source. Empty uses the default prefix auto-.",
+            "Only used when allow_zero_length_clientid is true. The prefix is a convenience for " +
+            "recognising broker-assigned names in logs and the session list; it is not a security " +
+            "boundary."
+        ],
+        suggested: "auto-"
+    },
+
     "bridge.mode": {
         title: "Bridge mode",
         text: [

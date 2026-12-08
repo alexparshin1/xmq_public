@@ -20,6 +20,85 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
+namespace xmq {
+
+void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix)
+{
+    // protocol_versions: empty accepts every version; otherwise a comma-separated list of the
+    // MQTT versions 3, 4 and 5, each once. Split the way the IP white list is, so a trailing or
+    // doubled comma is an empty entry and refused rather than silently dropped.
+    if (!listener.m_protocol_versions.isNull())
+    {
+        const string text = listener.m_protocol_versions.asString();
+        if (!text.empty())
+        {
+            bool seen[6] = {};
+            size_t begin = 0;
+            while (begin <= text.size())
+            {
+                const auto comma = text.find(',', begin);
+                const auto token = text.substr(begin, comma == string::npos ? string::npos : comma - begin);
+                if (token != "3" && token != "4" && token != "5")
+                {
+                    throw invalid_argument("The configuration key '" + keyPrefix + ".protocol_versions' should be "
+                                           "empty or a comma-separated list of the MQTT versions 3, 4 and 5, "
+                                           "without repeats, for example \"4,5\".");
+                }
+                const auto version = static_cast<size_t>(token[0] - '0');
+                if (seen[version])
+                {
+                    throw invalid_argument("The configuration key '" + keyPrefix + ".protocol_versions' repeats "
+                                           "version " + token + ".");
+                }
+                seen[version] = true;
+                if (comma == string::npos)
+                {
+                    break;
+                }
+                begin = comma + 1;
+            }
+        }
+    }
+
+    // clientid_prefixes: empty places no restriction; otherwise non-empty prefixes without spaces.
+    // Spaces around an entry are ignored, as in the white list, but a space inside a prefix is not
+    // a prefix a client id can be matched against unambiguously.
+    if (!listener.m_clientid_prefixes.isNull())
+    {
+        const string text = listener.m_clientid_prefixes.asString();
+        if (!text.empty())
+        {
+            size_t begin = 0;
+            while (begin <= text.size())
+            {
+                const auto comma = text.find(',', begin);
+                auto token = text.substr(begin, comma == string::npos ? string::npos : comma - begin);
+                const auto first = token.find_first_not_of(" \t\r\n");
+                const auto last = token.find_last_not_of(" \t\r\n");
+                token = first == string::npos ? string() : token.substr(first, last - first + 1);
+                if (token.empty())
+                {
+                    throw invalid_argument("The configuration key '" + keyPrefix + ".clientid_prefixes' has an empty "
+                                           "prefix. Enter comma-separated client id prefixes, for example \"dev-,test-\", "
+                                           "or leave it empty to accept any client id.");
+                }
+                if (token.find_first_of(" \t\r\n") != string::npos)
+                {
+                    throw invalid_argument("The configuration key '" + keyPrefix + ".clientid_prefixes' prefix '" +
+                                           token + "' contains a space.");
+                }
+                if (comma == string::npos)
+                {
+                    break;
+                }
+                begin = comma + 1;
+            }
+        }
+    }
+}
+
+} // namespace xmq
+
 ListenerManager::ListenerManager(Settings* settings, const OnChangeEvent& onChange)
     : m_settings(settings)
     , m_onChange(onChange)
@@ -52,6 +131,7 @@ uint64_t ListenerManager::control(const string& action, const CListener& listene
                                        "MQTT protocol starts.");
             }
         }
+        validateListenerSecurityFields(listener, "listener");
     }
 
     auto&      listeners = m_settings->m_connections.m_listener;

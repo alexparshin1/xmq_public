@@ -950,6 +950,7 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                                        ".proxy_protocol' should be none, v1 or v2.");
             }
         }
+        validateListenerSecurityFields(listener, prefix);
     }
 
     checkPort(configuration.m_web_service.m_listener_port, "web_service.listener_port", true);

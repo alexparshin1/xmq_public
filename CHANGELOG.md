@@ -31,6 +31,22 @@ Requires SPTK 5.6.24.
 - **PROXY header timeout.** The parser accepts a timeout parameter; XMQ passes 3 seconds
   (the protocol's recommended minimum). A silent client cannot hang the accept loop.
 
+- **Per-listener security options.** A listener can now carry its own `allow_anonymous`,
+  `protocol_versions`, `clientid_prefixes`, `allow_zero_length_clientid` and `auto_id_prefix`,
+  so an internal trusted port and an edge port for untrusted devices can behave differently on
+  the same broker. Every field is optional: absent means the listener inherits the global
+  setting, so existing configurations are unchanged. A refusal is sent as an MQTT reason code
+  and logged with the listener port. The policy is resolved once per CONNECT by the accepting
+  listener's port and adds nothing to the message path.
+
+- **MQTT 5 Assigned Client Identifier.** With `allow_zero_length_clientid` on, a client that
+  sends an empty client id with Clean Start=1 is accepted and given a generated name
+  (`auto_id_prefix` plus 16 secure hexadecimal characters), returned in the CONNACK as the
+  Assigned Client Identifier property (0x12). An empty id with Clean Start=0 is refused
+  (0x85). MQTT 3.1.1 takes a generated name with the option and a clean session but carries no
+  property; MQTT 3.1 always requires a non-empty id. The feature is opt-in, so the default
+  refusal of an empty client id is preserved.
+
 ### Changed
 
 - **`ProxyProtocol::parse()` and `read()` require an explicit version.** The previous

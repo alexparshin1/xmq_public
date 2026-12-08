@@ -21,6 +21,20 @@ namespace xmq {
 
 class Settings;
 
+/**
+ * @brief Refuse per-listener security values the broker cannot honour.
+ *
+ * Shared by the control API and the configuration loader so both reject the same values with the
+ * same words. Only the fields that carry a choice are checked here: protocol_versions must be a
+ * comma-separated subset of 3, 4, 5 without repeats, and clientid_prefixes must be non-empty
+ * prefixes without spaces. The booleans and auto_id_prefix accept anything their type allows.
+ *
+ * @param listener          The listener whose fields are checked.
+ * @param keyPrefix         What the message names the field by, e.g. "connections.listener[0]".
+ * @throws std::invalid_argument naming the field and the value that was refused.
+ */
+XMQ_EXPORT void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix);
+
 class XMQ_EXPORT ListenerManager final : SerialId
 {
 public:

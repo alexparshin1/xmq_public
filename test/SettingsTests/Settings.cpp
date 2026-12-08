@@ -244,6 +244,103 @@ TEST(XMQ_Settings, refusesAnUnknownProxyProtocolVersion)
     EXPECT_THROW(settings.loadConfiguration(config), invalid_argument);
 }
 
+TEST(XMQ_Settings, listenerSecurityDefaultsAreAbsent)
+{
+    // A configuration written before the per-listener security fields existed carries none of them,
+    // and each stays absent so the listener inherits the global policy. This is the migration promise:
+    // no field, no change.
+    const Buffer config(g_testConfig);
+    Settings     settings;
+    settings.loadConfiguration(config);
+    const auto& listener = settings.m_connections.m_listener[0];
+    EXPECT_TRUE(listener.m_allow_anonymous.isNull());
+    EXPECT_TRUE(listener.m_protocol_versions.isNull());
+    EXPECT_TRUE(listener.m_clientid_prefixes.isNull());
+    EXPECT_TRUE(listener.m_allow_zero_length_clientid.isNull());
+    EXPECT_TRUE(listener.m_auto_id_prefix.isNull());
+    // The global setting still loads as it always did, untouched by the absent listener fields.
+    EXPECT_FALSE(settings.userManager().isAllowAnonymous());
+}
+
+TEST(XMQ_Settings, listenerSecuritySurvivesLoadAndSave)
+{
+    // Every field travels in the configuration file, through the node row and back, like proxy_protocol.
+    const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+        "\"protocol\": \"MQTT\", \"allow_anonymous\": true, \"protocol_versions\": \"4,5\", "
+        "\"clientid_prefixes\": \"dev-,test-\", \"allow_zero_length_clientid\": true, \"auto_id_prefix\": \"gen-\","));
+    Settings     settings;
+    settings.loadConfiguration(config);
+    ASSERT_EQ(settings.m_connections.m_listener.size(), 2);
+    const auto& listener = settings.m_connections.m_listener[0];
+    EXPECT_TRUE(listener.m_allow_anonymous.asBool());
+    EXPECT_EQ(listener.m_protocol_versions.asString(), "4,5");
+    EXPECT_EQ(listener.m_clientid_prefixes.asString(), "dev-,test-");
+    EXPECT_TRUE(listener.m_allow_zero_length_clientid.asBool());
+    EXPECT_EQ(listener.m_auto_id_prefix.asString(), "gen-");
+    // The second listener set nothing, so it still inherits.
+    EXPECT_TRUE(settings.m_connections.m_listener[1].m_allow_anonymous.isNull());
+
+    // The listener round-trips through the JSON the database row holds: written as the connections
+    // section, read back the same way, every field unchanged.
+    CConnections stored;
+    stored.m_listener = settings.m_connections.m_listener;
+    stored.m_ssl_keys = settings.m_connections.m_ssl_keys;
+    xdoc::Document document;
+    stored.unload(document.root());
+    Buffer buffer;
+    document.exportTo(xdoc::DataFormat::JSON, buffer, false);
+
+    CConnections roundTrip;
+    xdoc::Document loaded;
+    loaded.load(String(buffer.c_str(), buffer.bytes()));
+    roundTrip.load(loaded.root());
+    ASSERT_EQ(roundTrip.m_listener.size(), 2);
+    const auto& restored = roundTrip.m_listener[0];
+    EXPECT_TRUE(restored.m_allow_anonymous.asBool());
+    EXPECT_EQ(restored.m_protocol_versions.asString(), "4,5");
+    EXPECT_EQ(restored.m_clientid_prefixes.asString(), "dev-,test-");
+    EXPECT_TRUE(restored.m_allow_zero_length_clientid.asBool());
+    EXPECT_EQ(restored.m_auto_id_prefix.asString(), "gen-");
+}
+
+TEST(XMQ_Settings, refusesBadProtocolVersions)
+{
+    // Only 3, 4 and 5, each once. A version outside that set, or a repeat, is refused with a message
+    // naming the field, the same way an unknown proxy_protocol is.
+    for (const auto* bad: {"2", "3,3", "3,4,6", "3,,4", "4,"})
+    {
+        const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+            string("\"protocol\": \"MQTT\", \"protocol_versions\": \"") + bad + "\","));
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(config), invalid_argument) << "protocol_versions='" << bad << "'";
+    }
+    // Empty and the full set load fine.
+    for (const auto* good: {"", "3", "4,5", "3,4,5"})
+    {
+        const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+            string("\"protocol\": \"MQTT\", \"protocol_versions\": \"") + good + "\","));
+        Settings settings;
+        EXPECT_NO_THROW(settings.loadConfiguration(config)) << "protocol_versions='" << good << "'";
+    }
+}
+
+TEST(XMQ_Settings, refusesEmptyClientIdPrefix)
+{
+    // A comma-separated prefix list with an empty entry is refused: an empty prefix would match every
+    // client id and silently turn the restriction off.
+    for (const auto* bad: {"dev-,,test-", "dev-,", ",test-", "de v-,test-"})
+    {
+        const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+            string("\"protocol\": \"MQTT\", \"clientid_prefixes\": \"") + bad + "\","));
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(config), invalid_argument) << "clientid_prefixes='" << bad << "'";
+    }
+    const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+        "\"protocol\": \"MQTT\", \"clientid_prefixes\": \"dev-,test-\","));
+    Settings settings;
+    EXPECT_NO_THROW(settings.loadConfiguration(config));
+}
+
 namespace {
 
 /**

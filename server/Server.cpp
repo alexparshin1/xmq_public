@@ -49,8 +49,10 @@
 #include <sys/types.h>
 #endif
 
+#include <array>
 #include <fstream>
 #include <optional>
+#include <random>
 
 using namespace std;
 using namespace sptk;
@@ -792,6 +794,7 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
 
     rebuildListenerWhitelists();
     rebuildListenerProxyProtocols();
+    rebuildListenerSecurity();
 }
 
 void Server::rebuildListenerWhitelists()
@@ -869,6 +872,105 @@ void Server::rebuildListenerProxyProtocols()
     }
     std::unique_lock lock(m_listenerProxyProtocolsMutex);
     m_listenerProxyProtocols = std::move(rebuilt);
+}
+
+void Server::rebuildListenerSecurity()
+{
+    const auto settings = getSettings();
+    std::unordered_map<std::uint16_t, ListenerSecurity> rebuilt;
+    if (settings)
+    {
+        for (const auto& listener: settings->m_connections.m_listener)
+        {
+            if (listener.m_port.asInteger() <= 0)
+            {
+                continue;
+            }
+            ListenerSecurity policy;
+            try
+            {
+                if (!listener.m_allow_anonymous.isNull())
+                {
+                    policy.allowAnonymous = listener.m_allow_anonymous.asBool();
+                }
+                if (!listener.m_protocol_versions.isNull())
+                {
+                    const string text = listener.m_protocol_versions.asString();
+                    size_t       begin = 0;
+                    while (begin <= text.size())
+                    {
+                        const auto comma = text.find(',', begin);
+                        const auto token = text.substr(begin, comma == string::npos ? string::npos : comma - begin);
+                        if (!token.empty())
+                        {
+                            policy.protocolVersions.set(static_cast<size_t>(stoul(token)));
+                        }
+                        if (comma == string::npos)
+                        {
+                            break;
+                        }
+                        begin = comma + 1;
+                    }
+                }
+                if (!listener.m_clientid_prefixes.isNull())
+                {
+                    const string text = listener.m_clientid_prefixes.asString();
+                    size_t       begin = 0;
+                    while (begin <= text.size())
+                    {
+                        const auto comma = text.find(',', begin);
+                        auto       token = text.substr(begin, comma == string::npos ? string::npos : comma - begin);
+                        const auto first = token.find_first_not_of(" \t\r\n");
+                        const auto last = token.find_last_not_of(" \t\r\n");
+                        token = first == string::npos ? string() : token.substr(first, last - first + 1);
+                        if (!token.empty())
+                        {
+                            policy.clientIdPrefixes.push_back(token);
+                        }
+                        if (comma == string::npos)
+                        {
+                            break;
+                        }
+                        begin = comma + 1;
+                    }
+                }
+                if (!listener.m_allow_zero_length_clientid.isNull())
+                {
+                    policy.allowZeroLengthClientId = listener.m_allow_zero_length_clientid.asBool();
+                }
+                if (!listener.m_auto_id_prefix.isNull())
+                {
+                    policy.autoIdPrefix = listener.m_auto_id_prefix.asString();
+                }
+            }
+            catch (const std::exception& e)
+            {
+                // A hand-edited file or a row written by another release may carry a value the
+                // interface would refuse. Rather than stop the broker over it, or guess at a
+                // restriction, the listener inherits the global policy and the error is logged.
+                logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                           std::string("Listener ") + listener.m_name.asString() +
+                           " has an invalid security setting, so it inherits the global policy: " + e.what() + ".");
+                policy = ListenerSecurity {};
+            }
+            rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()), std::move(policy));
+        }
+    }
+    std::unique_lock lock(m_listenerSecurityMutex);
+    m_listenerSecurity = std::move(rebuilt);
+}
+
+ListenerSecurity Server::listenerSecurityFor(const std::uint16_t port) const
+{
+    std::shared_lock lock(m_listenerSecurityMutex);
+    const auto       entry = m_listenerSecurity.find(port);
+    if (entry != m_listenerSecurity.end())
+    {
+        return entry->second;
+    }
+    // No entry: a listener that sets nothing, or a connection that came from no listener at all.
+    // The default inherits everything, which is the behaviour before per-listener security existed.
+    return {};
 }
 
 ProxyHeader Server::readProxyHeader(const SocketType connectionSocket,
@@ -973,16 +1075,25 @@ bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
                    });
     }
 
-    std::shared_lock lock(m_listenerWhitelistsMutex);
-    const auto       iterator = m_listenerWhitelists.find(listenerHost.port());
-    if (iterator == m_listenerWhitelists.end())
+    bool allowed;
     {
-        // No allow list for this port: anyone may connect.
-        return true;
+        std::shared_lock lock(m_listenerWhitelistsMutex);
+        const auto       iterator = m_listenerWhitelists.find(listenerHost.port());
+        // No allow list for this port: anyone may connect. Peer is the client's own address by now
+        // on a listener behind a proxy, and the socket's otherwise: the list judges the device whose
+        // connection it is, not the proxy that relayed it.
+        allowed = iterator == m_listenerWhitelists.end() || iterator->second.allows(peer->sin_addr.s_addr);
     }
-    // Peer is the client's own address by now on a listener behind a proxy, and the socket's
-    // otherwise: the list judges the device whose connection it is, not the proxy that relayed it.
-    return iterator->second.allows(peer->sin_addr.s_addr);
+    if (allowed)
+    {
+        // The accept path is the only place that knows which listener accepted this socket.
+        // createConnection() takes the port from here and hands it to the session, which resolves
+        // the listener's security policy at CONNECT. Recorded only for an accepted connection: a
+        // refused one is closed by the caller and never reaches createConnection().
+        std::lock_guard guard(m_connectionListenersMutex);
+        m_connectionListeners[connectionSocket] = listenerHost.port();
+    }
+    return allowed;
 }
 
 Server::~Server()
@@ -1149,6 +1260,21 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
 {
     try
     {
+        // Take the listener port the accept path recorded for this socket, whether or not the
+        // connection is built: erasing here means a failed build (a refused TLS handshake, say)
+        // does not leave the entry behind. A socket with no entry came from no listener, and its
+        // session resolves the global policy.
+        std::uint16_t listenerPort = 0;
+        {
+            std::lock_guard guard(m_connectionListenersMutex);
+            const auto      entry = m_connectionListeners.find(connectionSocket);
+            if (entry != m_connectionListeners.end())
+            {
+                listenerPort = entry->second;
+                m_connectionListeners.erase(entry);
+            }
+        }
+
         // The peer is what the accept path decided the connection's address is: the socket's own,
         // or the client a PROXY header advertised, already in place when allowConnection() saw it.
         logMessage(LogSubject::ServerConnections, LogPriority::Debug,
@@ -1161,6 +1287,7 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
         const STCPSocket socket = createConnectionSocket(connectionType, connectionSocket);
 
         auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
+        connection->setListenerPort(listenerPort);
         connection->setSocket(socket);
 
         const auto newSession = ClientSession::factory(this);
@@ -1436,6 +1563,30 @@ SMessageProperties connectAckProperties(const Settings& settings)
     return properties;
 }
 
+/**
+ * @brief A client id for a client that sent none: the listener's prefix plus 16 hex characters.
+ *
+ * The suffix comes from std::random_device, the same cryptographically secure source the node
+ * identity uses (SPTK 5.6.24 ships no Guid/RandomGenerator of its own). 8 random bytes rendered as
+ * 16 hex characters keep the generated id short enough to be a client id and unlikely to collide.
+ */
+std::string generateClientId(const std::string& prefix)
+{
+    std::random_device                      device;
+    std::uniform_int_distribution<uint32_t> byte(0, 255);
+    std::array<uint8_t, 8>                  bytes {};
+    for (auto& value: bytes)
+    {
+        value = static_cast<uint8_t>(byte(device));
+    }
+    std::string id = prefix;
+    for (const auto value: bytes)
+    {
+        id += format("{:02x}", value);
+    }
+    return id;
+}
+
 } // namespace
 
 Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession) const
@@ -1448,6 +1599,15 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
     {
         // Per-connection copy: CONNACK properties must never be shared between clients.
         ackProperties = connectAckProperties(*getSettings());
+
+        // The broker generated this client's id because it sent an empty one with Clean Start=1.
+        // MQTT 5 requires the assigned name back in the CONNACK so the client knows what to use on
+        // its next connect; the marker tells a generated id from one the client supplied itself.
+        if (connectMessage->getParameters()->m_clientIdAssigned)
+        {
+            ackProperties->setProperty(Property::AssignedClientIdentifier, connectMessage->getClientId());
+        }
+
         handleMqtt5ConnectProperties(clientSession, connectMessage, reasonCode);
 
         const auto connectProperties = connectMessage->getProperties();
@@ -1800,6 +1960,71 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
     }
 
     auto reasonCode = connectMessage->getReasonCode();
+
+    // Resolve the accepting listener's security policy once, by the port the accept path recorded on
+    // the connection. A connection with no listener (port 0) inherits the global policy, which is
+    // exactly the behaviour before per-listener security existed. This runs once per CONNECT, never
+    // on a message path.
+    const auto listenerPort = pendingConnection->listenerPort();
+    const auto security = listenerSecurityFor(listenerPort);
+
+    // protocol_versions: refuse a version this listener does not accept. The CONNACK carries the
+    // reason code the client's own protocol understands, and the connection is closed after it goes
+    // out (below), so the client sees why rather than a silent drop.
+    if (reasonCode == ReasonCode::Success && security.protocolVersions.any() &&
+        !security.protocolVersions.test(static_cast<uint8_t>(protocolVersion)))
+    {
+        logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                   format("Listener port {}: MQTT protocol version {} is not accepted here.",
+                          listenerPort, static_cast<unsigned>(protocolVersion)));
+        reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                         ? ReasonCode::UnsupportedProtocolVersion
+                         : ReasonCode::ErrorInvalidProtocol;
+    }
+
+    // clientid_prefixes: a named client must carry one of the listener's prefixes. Checked on the id
+    // the client sent, before any generation, so a broker-assigned id is not judged against it and an
+    // empty id is left to the zero-length rule below.
+    if (reasonCode == ReasonCode::Success && !clientId.empty() && !security.clientIdPrefixes.empty())
+    {
+        bool matches = false;
+        for (const auto& prefix: security.clientIdPrefixes)
+        {
+            if (clientId.starts_with(prefix))
+            {
+                matches = true;
+                break;
+            }
+        }
+        if (!matches)
+        {
+            logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                       format("Listener port {}: client id '{}' does not match the listener's prefixes.",
+                              listenerPort, clientId));
+            reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                             ? ReasonCode::IdentifierRejected
+                             : ReasonCode::ErrorIdentifierRejected;
+        }
+    }
+
+    // Empty client id: when the listener allows zero-length ids and the session is clean, generate a
+    // name here, before the session lookup and authenticate(), so the session registers under it. The
+    // marker tells the CONNACK writer to return it as an Assigned Client Identifier (MQTT 5). MQTT 3.1
+    // always requires a non-empty id, and Clean Start=0 has no session to resume without a name; an
+    // empty id that is not generated here is left for authenticate() to refuse, exactly as before,
+    // with the same reason code and in the same order relative to the cluster checks.
+    if (reasonCode == ReasonCode::Success && clientId.empty() &&
+        security.allowZeroLengthClientId && connectMessageParameters->m_cleanSession != 0 &&
+        protocolVersion != ProtocolVersion::MqttV31)
+    {
+        const auto generated = generateClientId(security.autoIdPrefix);
+        connectMessageParameters->setClientId(generated);
+        connectMessageParameters->m_clientIdAssigned = true;
+        logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                   format("Listener port {}: assigned client id '{}' to a connection that sent none.",
+                          listenerPort, generated));
+    }
+
     auto existingClientSession = getClientSession(clientId);
 
     if (reasonCode == ReasonCode::Success && connectMessage->getUsername() == "cluster")
@@ -1859,7 +2084,9 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                                   remoteAddress,
                                   connectMessageParameters->m_protocolVersion,
                                   existingClientSession,
-                                  extensionDecision);
+                                  extensionDecision,
+                                  security,
+                                  listenerPort);
     }
 
     auto existingSessionIsClean = true;
@@ -2212,19 +2439,17 @@ ReasonCode Server::authenticate(const string& clientId,
                                 const string&                     remoteAddress,
                                 const ProtocolVersion             protocolVersion,
                                 const shared_ptr<ClientSession>&  existingClientSession,
-                                const ExtensionHost::AuthDecision extensionDecision)
+                                const ExtensionHost::AuthDecision extensionDecision,
+                                const ListenerSecurity&           listenerSecurity,
+                                const uint16_t                    listenerPort)
 {
     if (constexpr auto maxClientIdLength = 255;
         clientId.empty() || clientId.size() > maxClientIdLength)
     {
         logMessage(LogSubject::ServerConnections, LogPriority::Error,
-                   [&clientId]
-                   {
-                       auto error = clientId.empty()
-                                        ? "Empty client identifier."
-                                        : "Invalid client identifier: '" + clientId + "'.";
-                       return error;
-                   });
+                   format("Listener port {}: {}", listenerPort,
+                          clientId.empty() ? "Empty client identifier."
+                                           : "Invalid client identifier: '" + clientId + "'."));
         m_extensions.publishError(LogSubject::Connect, "invalid_client_id",
                                   clientId.empty()
                                       ? "Empty client identifier"
@@ -2293,16 +2518,17 @@ ReasonCode Server::authenticate(const string& clientId,
             //
             // A client with no name is different. Whether anonymous access is allowed is the
             // broker's policy, written in its configuration, and an extension abstains on an empty
-            // username precisely so that this is decided in one place.
+            // username precisely so that this is decided in one place. The listener may override the
+            // global setting for its own port; absent, it inherits it.
             if (username.empty())
             {
-                if (!getSettings()->userManager().isAllowAnonymous())
+                const bool allowAnonymous = listenerSecurity.allowAnonymous.value_or(
+                    getSettings()->userManager().isAllowAnonymous());
+                if (!allowAnonymous)
                 {
                     logMessage(LogSubject::ServerConnections, LogPriority::Error,
-                               [&clientId]
-                               {
-                                   return clientId + ": anonymous connections are not allowed.";
-                               });
+                               format("Listener port {}: {}: anonymous connections are not allowed.",
+                                      listenerPort, clientId));
                     m_extensions.publishError(
                         LogSubject::Connect, "anonymous_refused", "Anonymous connections are not allowed",
                         clientId, username, {{ExtensionHost::remoteAddressAttribute, remoteAddress}});

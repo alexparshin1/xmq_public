@@ -8,6 +8,44 @@ import "./InputScreen.css";
 import PageTitle from "../components/PageTitle";
 
 /**
+ * The protocol versions a listener accepts: empty means every version, otherwise a comma-separated
+ * subset of 3, 4 and 5 without repeats. The same rule the server's ListenerManager enforces.
+ */
+function isValidProtocolVersions(text) {
+    if (!text) {
+        return true;
+    }
+    const seen = {};
+    for (const token of text.split(",")) {
+        if (token !== "3" && token !== "4" && token !== "5") {
+            return false;
+        }
+        if (seen[token]) {
+            return false;
+        }
+        seen[token] = true;
+    }
+    return true;
+}
+
+/**
+ * The client id prefixes a listener admits: empty means any id, otherwise non-empty prefixes without
+ * spaces. Spaces around an entry are ignored, as in the IP white list.
+ */
+function isValidClientIdPrefixes(text) {
+    if (!text) {
+        return true;
+    }
+    for (let token of text.split(",")) {
+        token = token.trim();
+        if (!token || /\s/.test(token)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * Listeners screen.
  * The fields match the Listener type in xmq.wsdl, that is the "connections.listener"
  * section of the server configuration.
@@ -48,6 +86,31 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'select', options: ["none", "v1", "v2"]}
             },
             {
+                headerName: "Allow anonymous", field: "allow_anonymous", width: 150,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'select', options: ["inherit", "true", "false"]}
+            },
+            {
+                headerName: "Protocol versions", field: "protocol_versions", width: 150,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text'}
+            },
+            {
+                headerName: "Client ID prefixes", field: "clientid_prefixes", width: 180,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text'}
+            },
+            {
+                headerName: "Allow zero-length client ID", field: "allow_zero_length_clientid", width: 190,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'select', options: ["inherit", "true", "false"]}
+            },
+            {
+                headerName: "Auto ID prefix", field: "auto_id_prefix", width: 140,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text'}
+            },
+            {
                 headerName: "Threads", field: "threads", type: 'numericColumn', width: 120,
                 context: {inputType: 'integer', required: false}
             },
@@ -67,11 +130,20 @@ export default class ListenersScreen extends React.Component {
                     return;
                 }
                 // The editor's selects work in strings, while the server sends and expects
-                // a boolean, so the flag is converted on the way in and on the way out.
+                // a boolean, so the flag is converted on the way in and on the way out. The
+                // security booleans are three-state: an absent field is "inherit", which follows
+                // the global setting, and is left out of the request again on the way out.
                 this.setState({
                     rows: data.list.map(listener => ({
                         ...listener,
-                        enable: String(listener.enable === true)
+                        enable: String(listener.enable === true),
+                        allow_anonymous: listener.allow_anonymous == null
+                            ? "inherit" : String(listener.allow_anonymous === true),
+                        allow_zero_length_clientid: listener.allow_zero_length_clientid == null
+                            ? "inherit" : String(listener.allow_zero_length_clientid === true),
+                        protocol_versions: listener.protocol_versions || "",
+                        clientid_prefixes: listener.clientid_prefixes || "",
+                        auto_id_prefix: listener.auto_id_prefix || ""
                     }))
                 });
             });
@@ -99,6 +171,20 @@ export default class ListenersScreen extends React.Component {
                     <HelpButton helpKey="listener.proxy_protocol"/>
                     by their own.
                 </p>
+                <p>
+                    A listener can also carry its own security policy: whether anonymous clients
+                    may connect
+                    <HelpButton helpKey="listener.allow_anonymous"/>,
+                    which MQTT versions it accepts
+                    <HelpButton helpKey="listener.protocol_versions"/>,
+                    which client id prefixes it admits
+                    <HelpButton helpKey="listener.clientid_prefixes"/>,
+                    whether it accepts an empty client id
+                    <HelpButton helpKey="listener.allow_zero_length_clientid"/>
+                    and the prefix for a name it generates
+                    <HelpButton helpKey="listener.auto_id_prefix"/>.
+                    Each is optional: left unset, the listener inherits the global setting.
+                </p>
             </div>
 
             <DataTable objectName="Listener" paging={false} headers={this.state.headers}
@@ -115,6 +201,17 @@ export default class ListenersScreen extends React.Component {
                 + "Leave it empty to allow any IP address.");
             return;
         }
+        if ((action === "add" || action === "modify") && !isValidProtocolVersions(data.protocol_versions)) {
+            errorWindow("The protocol versions are not valid.\n\nEnter a comma-separated list of the MQTT "
+                + "versions 3, 4 and 5, without repeats, for example: 4,5\n"
+                + "Leave it empty to accept every version.");
+            return;
+        }
+        if ((action === "add" || action === "modify") && !isValidClientIdPrefixes(data.clientid_prefixes)) {
+            errorWindow("The client ID prefixes are not valid.\n\nEnter comma-separated prefixes without "
+                + "spaces, for example: dev-,test-\nLeave it empty to accept any client ID.");
+            return;
+        }
 
         const listener = {
             ...data,
@@ -124,6 +221,30 @@ export default class ListenersScreen extends React.Component {
             ...(data.threads === "" || data.threads == null ? {} : {threads: parseInt(data.threads)}),
             enable: String(data.enable) === "true"
         };
+
+        // The security booleans are three-state. "inherit" (or an unset field) leaves the key out so
+        // the listener follows the global setting; otherwise it is sent as a real boolean.
+        if (data.allow_anonymous == null || data.allow_anonymous === "inherit") {
+            delete listener.allow_anonymous;
+        } else {
+            listener.allow_anonymous = data.allow_anonymous === "true";
+        }
+        if (data.allow_zero_length_clientid == null || data.allow_zero_length_clientid === "inherit") {
+            delete listener.allow_zero_length_clientid;
+        } else {
+            listener.allow_zero_length_clientid = data.allow_zero_length_clientid === "true";
+        }
+        // An empty text field is left out, which is the inherit/default case for each: every version,
+        // any client id, and the "auto-" prefix for a generated name.
+        if (!data.protocol_versions) {
+            delete listener.protocol_versions;
+        }
+        if (!data.clientid_prefixes) {
+            delete listener.clientid_prefixes;
+        }
+        if (!data.auto_id_prefix) {
+            delete listener.auto_id_prefix;
+        }
 
         ControlAPI.asyncMakeAPICall("ListenerControl", {action: action, listener: listener})
             .then(result => {

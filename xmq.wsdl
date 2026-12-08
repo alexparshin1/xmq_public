@@ -388,6 +388,31 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
+                    <!-- Per-listener security. Every field is optional: absent means the listener
+                         inherits the global setting, so a configuration written before these fields
+                         existed behaves exactly as it did. They are plain strings/booleans rather
+                         than WSDL restrictions because the broker validates them in Settings and
+                         ListenerManager, which refuse a bad value with a message naming the field. -->
+                    <!-- Whether clients with no username may connect on this port. Absent inherits
+                         the global authentication.allow_anonymous. -->
+                    <xsd:element name="allow_anonymous" type="xsd:boolean" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Which MQTT versions this port accepts: a comma-separated list of 3, 4 and 5
+                         without repeats, e.g. "4,5". Empty or absent accepts every version. -->
+                    <xsd:element name="protocol_versions" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Client id prefixes this port admits, comma-separated, e.g. "dev-,test-".
+                         Empty or absent places no restriction on the client id. -->
+                    <xsd:element name="clientid_prefixes" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Whether an empty client id is accepted on this port. Absent means false,
+                         which is today's behaviour: an empty id is refused. -->
+                    <xsd:element name="allow_zero_length_clientid" type="xsd:boolean" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Prefix for the client id the broker generates when it accepts an empty one.
+                         Absent means "auto-". -->
+                    <xsd:element name="auto_id_prefix" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 

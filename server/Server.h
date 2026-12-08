@@ -15,7 +15,9 @@
 
 #include "PublishSchemaPolicies.h"
 #include <atomic>
+#include <bitset>
 #include <functional>
+#include <optional>
 #include <shared_mutex>
 #include <thread>
 #include <unordered_map>
@@ -48,6 +50,29 @@ class RedisStorage;
 class ReliableMessageStore;
 
 class Bridge;
+
+/**
+ * @brief One listener's security policy, resolved from its configuration.
+ *
+ * Built once when the listener list changes and read once per CONNECT by the listener's port, so
+ * nothing is parsed on a message path. Every field defaults to "inherit": an absent allow_anonymous
+ * follows the global setting, an empty version set accepts every version, an empty prefix list
+ * places no restriction, and zero-length client ids are refused. A listener that sets none of the
+ * new fields therefore behaves exactly as it did before they existed.
+ */
+struct ListenerSecurity
+{
+    /// nullopt inherits the global authentication.allow_anonymous; a value overrides it for this port.
+    std::optional<bool>      allowAnonymous;
+    /// Bit N set accepts MQTT version N. None set accepts every version (the absent/empty case).
+    std::bitset<8>           protocolVersions;
+    /// Client id prefixes this port admits; empty admits any id.
+    std::vector<std::string> clientIdPrefixes;
+    /// Whether an empty client id is accepted (and a name generated for it). False is today's behaviour.
+    bool                     allowZeroLengthClientId {false};
+    /// Prefix for a generated client id; the broker appends 16 hex characters from a secure source.
+    std::string              autoIdPrefix {"auto-"};
+};
 
 /**
  * @brief XMQ server class.
@@ -227,11 +252,16 @@ public:
     /**
      * @brief Decide whether a client may connect, and take over its existing session if it may.
      * @param extensionDecision  What the extensions said, or NotHandled when none was asked.
+     * @param listenerSecurity   The accepting listener's policy; an absent allow_anonymous inherits
+     *                           the global setting.
+     * @param listenerPort       The accepting listener's port, for the refusal log; 0 when unknown.
      */
     ReasonCode authenticate(const std::string& clientId, const std::string& username, const std::string& password,
                             const std::string& remoteAddress, ProtocolVersion protocolVersion,
                             const std::shared_ptr<ClientSession>& existingClientSession,
-                            ExtensionHost::AuthDecision           extensionDecision);
+                            ExtensionHost::AuthDecision           extensionDecision,
+                            const ListenerSecurity&               listenerSecurity,
+                            std::uint16_t                         listenerPort);
 
     /**
      * @brief Get cluster password.
@@ -528,6 +558,15 @@ private:
     /// lists: rebuilt whenever the listener list is, read before a header is taken off a connection.
     mutable std::shared_mutex                         m_listenerProxyProtocolsMutex;
     std::unordered_map<std::uint16_t, sptk::ProxyProtocol::Version> m_listenerProxyProtocols;
+    /// A listener's security policy, keyed by its port. Same life cycle as the allow lists: rebuilt
+    /// whenever the listener list is, read once at CONNECT. Absent ports resolve to the global policy.
+    mutable std::shared_mutex                         m_listenerSecurityMutex;
+    std::unordered_map<std::uint16_t, ListenerSecurity> m_listenerSecurity;
+    /// The listener port of each accepted socket, recorded in allowConnection() and consumed in
+    /// createConnection(). The accept path knows the listener; createConnection() does not, and the
+    /// session needs the port to resolve its policy at CONNECT. Keyed by descriptor, erased on use.
+    std::mutex                                        m_connectionListenersMutex;
+    std::unordered_map<SocketType, std::uint16_t>     m_connectionListeners;
 
     static const sptk::String         Version;                                                   ///< Server version.
     std::chrono::milliseconds         m_waitForConnectMessageTimeout {std::chrono::seconds(30)}; ///< Wait for first CONNECT message timeout.
@@ -651,6 +690,23 @@ public:
      * header is taken off a connection on a listener that expects one.
      */
     void rebuildListenerProxyProtocols();
+
+    /**
+     * @brief Rebuilds the per-listener security policies from the current configuration.
+     *
+     * Same life cycle as the allow lists: rebuilt whenever the listener list is, read once at
+     * CONNECT by the accepting listener's port. A listener that sets none of the security fields
+     * gets a policy that inherits everything, which is the behaviour before they existed.
+     */
+    void rebuildListenerSecurity();
+
+    /**
+     * @brief The security policy for a listener port, or the inherit-everything default.
+     *
+     * A port with no entry - a listener that sets nothing, or a connection that came from no
+     * listener at all - resolves to the default, which is exactly the global behaviour.
+     */
+    [[nodiscard]] ListenerSecurity listenerSecurityFor(std::uint16_t port) const;
 
     /**
      * @brief Read the PROXY protocol header a listener expects.

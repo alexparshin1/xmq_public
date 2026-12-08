@@ -280,6 +280,85 @@ xmq_server --reset-configuration`}</pre>
                 formats, the security rule and the limits.
             </p>
 
+            <h5 id="listener-security">Per-listener security</h5>
+
+            <p>
+                By default every listener shares one global authentication policy. A listener can
+                also carry its own security fields, so an internal trusted port and an edge port for
+                untrusted devices can behave differently on the same broker. Each field is optional:
+                left unset, the listener inherits the global setting, so a configuration written
+                before these fields existed behaves exactly as it did. The fields are edited on the
+                <b>Listeners</b> page and stored with the listener.
+            </p>
+
+            <table className="userManualTable">
+                <thead>
+                <tr>
+                    <th>Field</th>
+                    <th>Meaning</th>
+                    <th>When unset</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr>
+                    <td><code>allow_anonymous</code></td>
+                    <td>Whether clients with no username may connect on this port.</td>
+                    <td>Inherits the global <code>allow_anonymous</code>.</td>
+                </tr>
+                <tr>
+                    <td><code>protocol_versions</code></td>
+                    <td>Which MQTT versions are accepted: a comma-separated list of 3, 4 and 5
+                        without repeats, e.g. <code>4,5</code>.</td>
+                    <td>Every version is accepted.</td>
+                </tr>
+                <tr>
+                    <td><code>clientid_prefixes</code></td>
+                    <td>Client id prefixes admitted, comma-separated, e.g. <code>dev-,test-</code>.
+                        A named client whose id matches none is refused.</td>
+                    <td>Any client id is admitted.</td>
+                </tr>
+                <tr>
+                    <td><code>allow_zero_length_clientid</code></td>
+                    <td>Whether an empty client id is accepted (with a clean session) and a name
+                        generated for it.</td>
+                    <td>An empty id is refused.</td>
+                </tr>
+                <tr>
+                    <td><code>auto_id_prefix</code></td>
+                    <td>Prefix for a generated client id; 16 secure hexadecimal characters are
+                        appended.</td>
+                    <td>The prefix <code>auto-</code>.</td>
+                </tr>
+                </tbody>
+            </table>
+
+            <p>
+                A refusal is sent to the client as an MQTT reason code, not a silent drop, and the
+                log names the listener port and the reason. A version the listener does not accept
+                is refused with the code the client&apos;s own protocol understands; a client id
+                that matches no prefix, or an empty id the listener does not allow, is refused with
+                the identifier-rejected code; an anonymous client the listener forbids is refused
+                with the bad-username-or-password code.
+            </p>
+
+            <p>
+                When <code>allow_zero_length_clientid</code> is on and a client sends an empty id
+                with a clean session, the broker generates a name from <code>auto_id_prefix</code>.
+                For MQTT 5 the name is returned in the CONNACK as an <i>Assigned Client
+                Identifier</i>, so the client knows what to use on its next connect; an empty id
+                with Clean Start=0 is refused, because there is no session to resume without a name.
+                For MQTT 3.1.1 the generated name lives in the session only, as 3.1.1 has no CONNACK
+                properties. MQTT 3.1 requires a non-empty id and is always refused.
+            </p>
+
+            <p>
+                Two things to keep in mind. The policy belongs to the connection, not to a stored
+                session: a client that reconnects on a different listener is judged by that
+                listener&apos;s policy. And cluster links connect over MQTT 5, so narrowing
+                <code>protocol_versions</code> on a listener that carries cluster traffic to exclude
+                5 will cut the cluster off; leave the internal TLS listeners inheriting.
+            </p>
+
             <p>
                 The Web interface port can be changed on <b>Settings</b> or the <b>Service</b>
                 page. Settings applies it with the MQTT restart; the interface follows the new

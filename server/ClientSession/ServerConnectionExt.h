@@ -102,6 +102,24 @@ public:
     }
 
     /**
+     * @brief The port of the listener that accepted this connection, or 0 when unknown.
+     *
+     * Recorded in the accept path, where the listener is known, and read once at CONNECT to resolve
+     * the listener's security policy. It belongs to the connection rather than the session: a
+     * reconnect onto another listener is judged by that listener's policy, not the one the session
+     * was first established on. A connection with no listener (a test socket) leaves it 0, which
+     * resolves to the global policy - exactly the behaviour before per-listener security existed.
+     */
+    [[nodiscard]] std::uint16_t listenerPort() const
+    {
+        return m_listenerPort;
+    }
+    void setListenerPort(const std::uint16_t port)
+    {
+        m_listenerPort = port;
+    }
+
+    /**
      * @brief Record that this connection ended abnormally.
      *
      * Held per connection rather than per session. A session that is not clean outlives its
@@ -152,5 +170,6 @@ private:
     std::shared_ptr<WebSocketTransport> m_webSocket;
     std::atomic_bool               m_isHangup {false}; ///< True if this connection hung up.
     std::atomic_bool               m_closing {false};  ///< Set by whichever thread claims the teardown.
+    std::uint16_t                  m_listenerPort {0}; ///< Listener port from the accept path; 0 when unknown.
 };
 } // namespace xmq

@@ -14,6 +14,7 @@
 
 #include "common/GenericProtocols.h"
 #include "common/SubscribeAckMessage.h"
+#include "common/mqtt/VariableLength.h"
 #include <base/AckMessage.h>
 #include <common/ConnectMessage.h>
 #include <common/mqtt/MessageReader.h>
@@ -181,4 +182,41 @@ TEST(XMQ_Message, MessageWriter_MQTT5)
             ++messageTypeIndex;
         }
     }
+}
+
+TEST(XMQ_Message, ConnectAckAssignedClientIdentifierRoundTrip)
+{
+    // The broker assigns a client id to an MQTT 5 client that sent an empty one, and returns it in
+    // the CONNACK as property 0x12. This checks the writer encodes it and the property reader decodes
+    // it back unchanged - the wire round trip the assigned-id feature depends on.
+    auto             topicManager = make_shared<TopicManager>();
+    GenericProtocols genericProtocols(topicManager);
+    const auto&      mqtt5 = genericProtocols.getProtocol(ProtocolVersion::MqttV5);
+    const auto&      messageWriter = mqtt5.messageWriter();
+
+    constexpr string_view assignedId = "auto-0123456789abcdef";
+    auto                  properties = make_shared<MessageProperties>();
+    properties->setProperty(Property::AssignedClientIdentifier, assignedId);
+
+    Buffer buffer;
+    messageWriter->appendConnectAckToBuffer(buffer, properties, ReasonCode::Success, false);
+
+    // Fixed header: the CONNACK type, then the remaining length as a variable-length integer.
+    ASSERT_GE(buffer.bytes(), 2u);
+    EXPECT_EQ(buffer.data()[0], 0x20);
+    uint8_t*   cursor = buffer.data() + 1;
+    const auto remaining = static_cast<size_t>(mqtt::VariableLength::read(cursor, static_cast<int>(buffer.bytes() - 1)));
+    ASSERT_GE(remaining, 2u);
+    EXPECT_EQ(cursor[0], 0x00); // Session present: false.
+    EXPECT_EQ(cursor[1], 0x00); // Reason code: success.
+
+    // The properties block follows the two acknowledgement bytes, behind its own length.
+    cursor += 2;
+    const auto propertiesLength = static_cast<size_t>(mqtt::VariableLength::read(cursor, static_cast<int>(remaining - 2)));
+    ASSERT_GT(propertiesLength, 0u);
+    MessageProperties decoded;
+    decoded.read(cursor, propertiesLength);
+    string_view value;
+    ASSERT_TRUE(decoded.getProperty(Property::AssignedClientIdentifier, value));
+    EXPECT_EQ(value, assignedId);
 }
