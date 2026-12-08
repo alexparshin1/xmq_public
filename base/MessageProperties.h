@@ -77,6 +77,15 @@ public:
     ~MessageProperties() override = default;
 
     /**
+     * @brief Copy these properties into a new object.
+     * @return an independent copy of the same type.
+     */
+    [[nodiscard]] std::shared_ptr<IMessageProperties> clone() const override
+    {
+        return std::make_shared<MessageProperties>(*this);
+    }
+
+    /**
      * @brief Get property value (integral types only).
      * @param property          Property id.
      * @param value             Output value.

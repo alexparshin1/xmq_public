@@ -14,6 +14,18 @@ Requires SPTK 5.6.24.
 
 ### Added
 
+- **Bridge options parity.** Three settings the Mosquitto bridge has and XMQ did not.
+  `receive_maximum` is the MQTT 5 window this bridge announces to the remote - how many
+  unacknowledged publications it will take at once - so a slow link cannot push an unbounded queue
+  into this node; left unset, the client default applies and the remote caps it at its own limit
+  anyway. `session_expiry_interval` tells the remote how long the bridge's session there outlives
+  a dropped link, so a bridge that is down for a while resumes where it stopped instead of finding
+  its queue discarded; unset sends nothing, which is the behaviour every earlier release had.
+  `tls_use_os_certs` verifies the remote against this machine's own trust store instead of a CA
+  file or the imported peer certificates, for a remote whose certificate comes from a public
+  authority. The MQTT 5 client now announces its own Receive Maximum at CONNECT, which it never
+  did before - a client that said nothing was silently given the broker's limit.
+
 - **Will Delay Interval.** An MQTT 5 client can ask for its last will to wait: the interval it sets
   in CONNECT is honoured, and the will is published only when it passes. A client that loses its
   link and reconnects within the interval cancels the will, which is the point - a device that was

@@ -34,6 +34,9 @@ const NewBridge = {
     certfile: "",
     keyfile: "",
     verify_depth: 0,
+    receive_maximum: 0,
+    session_expiry_interval: 0,
+    tls_use_os_certs: false,
     topics: []
 };
 
@@ -120,6 +123,9 @@ export default class BridgesScreen extends BasicScreen {
             certfile: sslKeys.certfile ? sslKeys.certfile : "",
             keyfile: sslKeys.keyfile ? sslKeys.keyfile : "",
             verify_depth: sslKeys.verify_depth ? sslKeys.verify_depth : 0,
+            receive_maximum: bridge.receive_maximum ? bridge.receive_maximum : 0,
+            session_expiry_interval: bridge.session_expiry_interval ? bridge.session_expiry_interval : 0,
+            tls_use_os_certs: bridge.tls_use_os_certs === true,
             // The topics table needs a row id to tell an added row from an edited one.
             topics: topics.map((topic, index) => ({
                 id: index + 1,
@@ -158,6 +164,18 @@ export default class BridgesScreen extends BasicScreen {
 
         if (selected.id) {
             bridge.id = selected.id;
+        }
+
+        // MQTT 5 tuning, left out when not set so the broker keeps what it had: an empty field is
+        // "not sent", not zero, and zero is a real value for both.
+        if (selected.receive_maximum) {
+            bridge.receive_maximum = parseInt(selected.receive_maximum);
+        }
+        if (selected.session_expiry_interval) {
+            bridge.session_expiry_interval = parseInt(selected.session_expiry_interval);
+        }
+        if (selected.tls_use_os_certs) {
+            bridge.tls_use_os_certs = true;
         }
 
         if (selected.encrypted) {
@@ -370,6 +388,25 @@ export default class BridgesScreen extends BasicScreen {
                 {this.renderCheckField("Clean session", "clean_session", "bridge.clean_session")}
                 {this.renderCheckField("Encrypted", "encrypted", "bridge.encrypted")}
                 {this.renderSslKeys()}
+                <div className="inputScreenRow">
+                    <label htmlFor="receive_maximum" className="inputScreenLabel">Receive maximum:</label>
+                    <input name="receive_maximum" type="number" style={{width: '90px'}}
+                           min={0} max={65535}
+                           value={selected.receive_maximum}
+                           onChange={(e) => this.setField("receive_maximum", e.target.value)}/>
+                    <HelpButton helpKey="bridge.receive_maximum"/>
+                    <span className="inputScreenNote">0 uses the client default</span>
+                </div>
+                <div className="inputScreenRow">
+                    <label htmlFor="session_expiry_interval" className="inputScreenLabel">Session expiry (s):</label>
+                    <input name="session_expiry_interval" type="number" style={{width: '110px'}}
+                           min={0}
+                           value={selected.session_expiry_interval}
+                           onChange={(e) => this.setField("session_expiry_interval", e.target.value)}/>
+                    <HelpButton helpKey="bridge.session_expiry_interval"/>
+                    <span className="inputScreenNote">0 leaves it to the remote broker</span>
+                </div>
+                {this.renderCheckField("Use OS certificates", "tls_use_os_certs", "bridge.tls_use_os_certs")}
             </fieldset>
 
             <fieldset>

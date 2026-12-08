@@ -474,6 +474,41 @@ const ParameterHelp = {
         suggested: "off, unless clients hold keys and nothing else"
     },
 
+    "bridge.receive_maximum": {
+        title: "Receive maximum",
+        text: [
+            "How many unacknowledged publishes this bridge accepts from the remote broker at once.",
+            "Zero leaves the client's default, which the remote caps at its own inflight limit " +
+            "anyway. A lower value bounds how much a slow link can push into this node before the " +
+            "remote has to wait for acknowledgements."
+        ],
+        suggested: "0, unless the link is slow and memory is tight"
+    },
+
+    "bridge.session_expiry_interval": {
+        title: "Session expiry",
+        text: [
+            "How long, in seconds, this bridge's session on the remote broker outlives a dropped " +
+            "link.",
+            "Told to the remote rather than left to its default, so a bridge that is down for a " +
+            "while resumes where it stopped instead of finding its queue discarded. Zero sends " +
+            "nothing, which is what every earlier release did."
+        ],
+        suggested: "0, unless messages must survive a long outage"
+    },
+
+    "bridge.tls_use_os_certs": {
+        title: "Use OS certificates",
+        text: [
+            "Verify the remote broker against this machine's own trust store instead of the CA " +
+            "file or the certificates imported for that peer.",
+            "Useful where the remote's certificate comes from a public authority and there is no " +
+            "bundle here to keep up to date. Off, the current rule applies: the configured CA, or " +
+            "the peer certificates imported on the SSL Keys page."
+        ],
+        suggested: "off, unless the remote uses a public certificate authority"
+    },
+
     "bridge.mode": {
         title: "Bridge mode",
         text: [

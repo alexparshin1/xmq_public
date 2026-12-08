@@ -615,7 +615,19 @@ sensor-02:ffeeddccbbaa99887766554433221100`}</pre>
                 <li>
                     <b>Encrypted bridges</b> use key files already present on the XMQ host, given by
                     path. That is the opposite of the SSL Keys page, which uploads content. The
-                    remote broker must be listening on its TLS port.
+                    remote broker must be listening on its TLS port. A bridge can instead verify
+                    the remote against this machine's own trust store, for a remote whose
+                    certificate comes from a public authority and needs no bundle here.
+                </li>
+                <li>
+                    <b>MQTT 5 tuning.</b> A bridge tells the remote two things about the session it
+                    opens there. <b>Receive maximum</b> bounds how many unacknowledged publications
+                    it will take at once, which is what keeps a slow link from pushing a queue into
+                    this node; left at 0 it uses the client default, and the remote caps it at its
+                    own limit regardless. <b>Session expiry</b> says how long that session outlives
+                    a dropped link, so a bridge that is down for a while resumes instead of finding
+                    its queue discarded; left at 0 nothing is sent and the remote's own default
+                    applies, as it did before.
                 </li>
             </ul>
 

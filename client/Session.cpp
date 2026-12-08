@@ -286,7 +286,21 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
     ConnectMessage connectMessage(credentials, connectParameters.m_lastWillInfo, connectParameters.m_cleanSession,
                                   protocolVersion, static_cast<uint16_t>(connectParameters.m_keepAliveInterval.count()));
 
-    connectMessage.setProperties(connectMessageProperties);
+    // How many unacknowledged publications this client will take from the broker. Told in the
+    // CONNECT rather than kept to itself: the broker has to know the window before it sizes one,
+    // and a client that says nothing is given the broker's own limit. The caller's properties are
+    // shared with the caller - the latency marks are written into them - so they are copied rather
+    // than added to.
+    auto connectProperties = connectMessageProperties;
+    if (connectParameters.m_maxInflightMessages > 0)
+    {
+        // A copy, not the caller's object: it is shared with the caller, and the latency marks are
+        // written into it.
+        connectProperties = connectProperties ? connectProperties->clone() : make_shared<MessageProperties>();
+        connectProperties->setProperty(Property::ReceiveMaximum, connectParameters.m_maxInflightMessages);
+    }
+
+    connectMessage.setProperties(connectProperties);
     if (connectMessageProperties)
     {
         Latency::SET_LATENCY(connectMessageProperties, LatencyPhase::ClientConnected, clientConnectedTs);

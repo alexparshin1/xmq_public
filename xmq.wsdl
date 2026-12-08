@@ -1740,6 +1740,22 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
+                    <!-- MQTT 5 Receive Maximum this bridge announces to the remote broker: how many
+                         unacknowledged publishes it will accept from it. Absent leaves it to the
+                         client's default, which the remote caps at its own inflight limit anyway.
+                         Lowering it bounds how much a slow remote link can push into this node. -->
+                    <xsd:element name="receive_maximum" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- MQTT 5 Session Expiry Interval this bridge asks the remote broker for, in
+                         seconds: how long its session on the remote outlives a dropped link.
+                         Absent sends nothing, which is the behaviour every earlier release had:
+                         the remote then applies its own default to the session. -->
+                    <xsd:element name="session_expiry_interval" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Verify the remote broker against this machine's own trust store instead of
+                         the CA file or the imported peer certificates. Useful where the remote's
+                         certificate comes from a public authority and there is no bundle to keep
+                         up to date. Absent or false keeps the current rule: the configured CA, or
+                         the certificates imported for the peer. -->
+                    <xsd:element name="tls_use_os_certs" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

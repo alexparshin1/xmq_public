@@ -62,6 +62,17 @@ public:
     virtual ~IMessageProperties() = default;
 
     /**
+     * @brief Copy these properties into a new object of the same type.
+     *
+     * The properties are held and passed as a pointer to this interface, so a caller that needs to
+     * change a copy - keeping the window it announces to itself, rather than in the object the
+     * caller owns - cannot use the compiler's copy constructor.
+     *
+     * @return an independent copy.
+     */
+    [[nodiscard]] virtual std::shared_ptr<IMessageProperties> clone() const = 0;
+
+    /**
      * @brief Read message properties from the data buffer.
      * @param data Data buffer.
      * @param length Data size.

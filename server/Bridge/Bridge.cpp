@@ -234,10 +234,33 @@ bool Bridge::connectAndSubscribe()
     client::ConnectParameters connectParameters;
     connectParameters.m_cleanSession = m_settings.m_clean_session.isNull() || m_settings.m_clean_session.asBool();
 
+    // How many unacknowledged publishes this bridge will take from the remote: its Receive Maximum.
+    // Absent leaves the client's default, which the remote caps at its own limit anyway.
+    if (!m_settings.m_receive_maximum.isNull())
+    {
+        const auto receiveMaximum = m_settings.m_receive_maximum.asInteger();
+        if (receiveMaximum > 0 && receiveMaximum <= 65535)
+        {
+            connectParameters.m_maxInflightMessages = static_cast<uint16_t>(receiveMaximum);
+        }
+    }
+
     // Tells the remote that this connection is a bridge from this node. It marks the session as a
     // bridge origin, which is what stops it echoing back messages that originated elsewhere.
     const auto messageProperties = make_shared<MessageProperties>();
     messageProperties->setUserProperty("origin-node", m_server->getNodeName());
+
+    // How long this bridge's session on the remote outlives a dropped link. Told rather than left
+    // to the remote's default, so a bridge that is down for a while resumes where it stopped
+    // instead of finding its queue discarded - which is what the setting is for.
+    if (!m_settings.m_session_expiry_interval.isNull())
+    {
+        const auto expiry = m_settings.m_session_expiry_interval.asInteger();
+        if (expiry >= 0)
+        {
+            messageProperties->setProperty(Property::SessionExpiryInterval, expiry);
+        }
+    }
 
     shared_ptr<SSLKeys> sslKeys;
     if (!m_settings.m_encrypted.isNull() && m_settings.m_encrypted.asBool())
@@ -258,8 +281,13 @@ bool Bridge::connectAndSubscribe()
         // The certificates of the nodes this one trusts, when the bridge names no authority of
         // its own. Between brokers there is usually no certificate authority at all: each side
         // holds the other's certificate, and a self-signed certificate vouches for itself.
+        // This machine's own trust store, when the bridge asks for it: the remote's certificate
+        // comes from a public authority, and there is no bundle here to keep up to date. Empty
+        // paths are what SPTK reads as the system store, so nothing else has to be arranged.
+        const auto useOsCerts = !m_settings.m_tls_use_os_certs.isNull() && m_settings.m_tls_use_os_certs.asBool();
+
         auto authorityFile = keysData.m_cafile.asString();
-        if (authorityFile.empty())
+        if (authorityFile.empty() && !useOsCerts)
         {
             authorityFile = Settings::buildPeerCertificateBundle().string();
         }
@@ -270,7 +298,7 @@ bool Bridge::connectAndSubscribe()
         // unverified, as this was regardless of configuration, the link is protected against
         // listening and not at all against something answering in the remote broker's place.
         auto verifyDepth = keysData.m_verify_depth.asInteger();
-        if (verifyDepth == 0 && !authorityFile.empty() && keysData.m_cafile.asString().empty())
+        if (verifyDepth == 0 && (useOsCerts || (!authorityFile.empty() && keysData.m_cafile.asString().empty())))
         {
             verifyDepth = 1;
         }
