@@ -2846,8 +2846,8 @@ void ControlService::reloadPskKeys(Settings& settings)
         const auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
 
         auto sslKeys = make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(),
-                                            keys.m_certfile.asString(),
-                                            "", keys.m_cafile.asString(),
+                                            keys.m_certfile.asString().c_str(),
+                                            "", keys.m_cafile.asString().c_str(),
                                             verifyMode, verifyDepth, psk.m_file);
         if (!psk.m_identities.empty())
         {

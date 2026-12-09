@@ -2896,8 +2896,12 @@ void Server::pskKeysChanged()
         const auto verifyDepth = keys.m_verify_depth.asInteger();
         const auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
 
-        auto sslKeys = make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(), keys.m_certfile.asString(), "",
-                                            keys.m_cafile.asString(), verifyMode, verifyDepth, psk.m_file);
+        // The paths are given as C strings, the way the other constructions here give them: MSVC
+        // will not convert sptk::String to std::filesystem::path, and the difference does not show
+        // on Linux, where the build compiles either way.
+        auto sslKeys = make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(),
+                                            keys.m_certfile.asString().c_str(), "",
+                                            keys.m_cafile.asString().c_str(), verifyMode, verifyDepth, psk.m_file);
         if (!psk.m_identities.empty())
         {
             sslKeys->setPskIdentities(psk.m_identities);
