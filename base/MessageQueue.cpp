@@ -22,8 +22,10 @@ using namespace sptk;
 
 using namespace xmq;
 
-MessageQueue::MessageQueue(const uint16_t maxInflightMessages, ForwardMessage forwardMessage)
+MessageQueue::MessageQueue(const uint16_t maxInflightMessages, ForwardMessage forwardMessage,
+                           std::shared_ptr<BrokerMemory> brokerMemory)
     : m_maxInflightMessages(maxInflightMessages > 0 ? maxInflightMessages : 32768)
+    , m_brokerMemory(std::move(brokerMemory))
     , m_forwardMessage(std::move(forwardMessage))
 {
     if (m_forwardMessage == nullptr)
@@ -53,9 +55,36 @@ uint64_t messageBytes(const SMessageDispatch& messageDispatch)
 }
 } // namespace
 
+/// What one queue holds, in the session's counter and in the broker's: both move together so the
+/// two cannot disagree. The broker counter's `remove()` saturates; this one clamps to zero the way
+/// it did before the broker counter existed.
+void MessageQueue::addQueuedBytes(const uint64_t bytes)
+{
+    m_queuedBytes += bytes;
+    if (m_brokerMemory)
+    {
+        m_brokerMemory->add(bytes);
+    }
+}
+
+void MessageQueue::removeQueuedBytes(const uint64_t bytes)
+{
+    m_queuedBytes -= std::min(m_queuedBytes, bytes);
+    if (m_brokerMemory)
+    {
+        m_brokerMemory->remove(bytes);
+    }
+}
+
 MessageQueue::~MessageQueue()
 {
     const scoped_lock lock(m_mutex);
+    if (m_brokerMemory)
+    {
+        // Whatever is still held leaves with the queue: the broker counter must not keep bytes
+        // for a session that no longer exists.
+        m_brokerMemory->remove(m_queuedBytes);
+    }
     m_waitingMessages.reset();
     m_inflightMessages.clear();
 }
@@ -207,14 +236,14 @@ MessageId MessageQueue::queueMessageUnlocked(const SMessageDispatch& messageDisp
     if (m_maxInflightMessages > 0 && m_inflightMessages.size() >= m_maxInflightMessages)
     {
         waitingMessages().push_back(messageDispatch);
-        m_queuedBytes += bytes;
+        addQueuedBytes(bytes);
         return messageId;
     }
 
     m_forwardMessage(messageDispatch);
 
     m_inflightMessages[messageId] = messageDispatch;
-    m_queuedBytes += bytes;
+    addQueuedBytes(bytes);
 
     return messageId;
 }
@@ -243,7 +272,7 @@ MessageId MessageQueue::restoreMessageUnlocked(SMessageDispatch& messageDispatch
     // Captured before the move: reading through messageDispatch afterwards is undefined.
     const auto messageId = messageDispatch->m_deliveryId;
 
-    m_queuedBytes += messageBytes(messageDispatch);
+    addQueuedBytes(messageBytes(messageDispatch));
     waitingMessages().push_back(std::move(messageDispatch));
 
     return messageId;
@@ -293,7 +322,7 @@ void MessageQueue::receiveAck(MessageId messageId, Message::Type ackType)
     }
 
     // Acknowledged: the session no longer holds it, so it leaves the byte count as well as the map.
-    m_queuedBytes -= std::min(m_queuedBytes, messageBytes(inflightIt->second));
+    removeQueuedBytes(messageBytes(inflightIt->second));
     m_inflightMessages.erase(inflightIt);
 
     if (waitingCount() != 0)
@@ -313,9 +342,11 @@ void MessageQueue::clear()
 {
     const scoped_lock lock(m_mutex);
 
+    const auto held = m_queuedBytes;
     m_inflightMessages.clear();
     m_waitingMessages.reset();
-    m_queuedBytes = 0;
+    // Through the helper, so the session counter and the broker counter leave together.
+    removeQueuedBytes(held);
 }
 
 void MessageQueue::rescheduleMessagesWaitingForAck()
@@ -350,7 +381,7 @@ void MessageQueue::sendWaitingMessages(const ForwardMessage& forwardMessage)
         // Re-queued without the limits: these were accepted under the limits as they stood then,
         // and a reconnect sends what it was promised. The byte count is taken off and put back by
         // queueMessageUnlocked() - the message never left the session.
-        m_queuedBytes -= std::min(m_queuedBytes, messageBytes(messageDispatch));
+        removeQueuedBytes(messageBytes(messageDispatch));
         queueMessageUnlocked(messageDispatch, false);
     }
 
@@ -435,7 +466,7 @@ size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration,
         {
             if (isExpired(messageDispatch))
             {
-                m_queuedBytes -= std::min(m_queuedBytes, messageBytes(messageDispatch));
+                removeQueuedBytes(messageBytes(messageDispatch));
             }
         }
         erase_if(*m_waitingMessages, isExpired);
@@ -447,7 +478,7 @@ size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration,
         {
             if (isExpired(it->second))
             {
-                m_queuedBytes -= std::min(m_queuedBytes, messageBytes(it->second));
+                removeQueuedBytes(messageBytes(it->second));
                 it = m_inflightMessages.erase(it);
             }
             else

@@ -113,6 +113,15 @@ public:
         std::optional<int>          m_deliveryThreads;
         std::optional<int>          m_maxTopicAlias;
         std::optional<int64_t>      m_maxPacketSize;
+        /// The broker-wide ceiling on message bytes held in session queues; 0 means no limit.
+        /// Null when the row predates the column, and the file decides for it, like the rest.
+        std::optional<int64_t>      m_memoryLimit;
+        /// Process-wide client, connection and keep-alive ceilings. Same rule: 0 is the setting's
+        /// own "off"/default, and a row that predates the columns stores no opinion.
+        std::optional<int64_t>      m_globalMaxClients;
+        std::optional<int64_t>      m_globalMaxConnections;
+        std::optional<int64_t>      m_persistentClientExpiration;
+        std::optional<int64_t>      m_maxKeepAlive;
         /// Duplicate-message policy. True keeps retransmissions; false refuses them. Null when
         /// the row predates the column, and the file decides for it, like the rest.
         std::optional<bool>         m_allowDuplicateMessages;

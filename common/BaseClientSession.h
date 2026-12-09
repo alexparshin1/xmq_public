@@ -224,8 +224,26 @@ public:
         return m_sessionType;
     }
 
+    /// The broker-wide byte counter this session's queue reports to. Set by the owner of the
+    /// session - a ClientSession hands it the server's instance - and null for a session with no
+    /// broker behind it.
+    void setBrokerMemory(std::shared_ptr<BrokerMemory> brokerMemory)
+    {
+        m_brokerMemory = std::move(brokerMemory);
+    }
+
+    [[nodiscard]] std::shared_ptr<BrokerMemory> brokerMemory() const
+    {
+        return m_brokerMemory;
+    }
+
 protected:
     mutable std::shared_mutex m_mutex;
+
+    /// The broker-wide byte counter the queue reports to. Protected rather than reached through
+    /// the getter: the enforcement site in ClientSession::postMessage reads it inline with the
+    /// ceiling check, and the session that owns it is the only writer.
+    std::shared_ptr<BrokerMemory>           m_brokerMemory;                    ///< The broker-wide byte counter the queue reports to; null without a broker.
 
     virtual void autoAck(const Message* message) = 0;
     /**

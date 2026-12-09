@@ -189,8 +189,13 @@ const char* defaultConfigurationText()
     "send_threads": "auto",
     "receive_threads": "auto",
     "max_topic_alias": 128,
+    "memory_limit": 0,
     "allow_duplicate_messages": true,
-    "allow_duplicate_clientids": true
+    "allow_duplicate_clientids": true,
+    "global_max_clients": 0,
+    "global_max_connections": 0,
+    "persistent_client_expiration": 0,
+    "max_keepalive": 0
   },
   "authentication": {
     "allow_anonymous": false
@@ -1009,9 +1014,43 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     {
         throw invalid_argument("The configuration key 'cluster.lease_seconds' should not be negative.");
     }
+
+    // The same goes for the new limits: zero means "no limit" (or, for the expiration, "never"),
+    // so only a negative number is a mistake.
+    if (!configuration.m_server_limits.m_global_max_clients.isNull() &&
+        configuration.m_server_limits.m_global_max_clients.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'server_limits.global_max_clients' should not be negative.");
+    }
+
+    if (!configuration.m_server_limits.m_global_max_connections.isNull() &&
+        configuration.m_server_limits.m_global_max_connections.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'server_limits.global_max_connections' should not be negative.");
+    }
+
+    if (!configuration.m_server_limits.m_persistent_client_expiration.isNull() &&
+        configuration.m_server_limits.m_persistent_client_expiration.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'server_limits.persistent_client_expiration' should not be negative.");
+    }
+
+    // The keep alive cap is a second value inside one field: a negative number is not a cap at all,
+    // and the WSDL already bounds it at 65535, which is what the keep alive field holds.
+    if (!configuration.m_server_limits.m_max_keepalive.isNull() &&
+        (configuration.m_server_limits.m_max_keepalive.asInteger() < 0 ||
+         configuration.m_server_limits.m_max_keepalive.asInteger() > 65535))
+    {
+        throw invalid_argument("The configuration key 'server_limits.max_keepalive' must be between 0 and 65535.");
+    }
     if (!configuration.m_cluster.m_links.isNull() && configuration.m_cluster.m_links.asInteger() < 0)
     {
         warnings.push_back("The configuration key 'cluster.links' is negative; a node will open no links.");
+    }
+    if (!configuration.m_server_limits.m_memory_limit.isNull() &&
+        configuration.m_server_limits.m_memory_limit.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'server_limits.memory_limit' should not be negative.");
     }
 }
 
@@ -1297,6 +1336,11 @@ void Settings::applyClusterConfigurationUnlocked()
             if (row->m_deliveryThreads) m_server_limits.m_delivery_threads = to_string(*row->m_deliveryThreads);
             if (row->m_maxTopicAlias) m_server_limits.m_max_topic_alias = *row->m_maxTopicAlias;
             if (row->m_maxPacketSize) m_server_limits.m_max_packet_size = *row->m_maxPacketSize;
+            if (row->m_memoryLimit) m_server_limits.m_memory_limit = *row->m_memoryLimit;
+            if (row->m_globalMaxClients) m_server_limits.m_global_max_clients = *row->m_globalMaxClients;
+            if (row->m_globalMaxConnections) m_server_limits.m_global_max_connections = *row->m_globalMaxConnections;
+            if (row->m_persistentClientExpiration) m_server_limits.m_persistent_client_expiration = *row->m_persistentClientExpiration;
+            if (row->m_maxKeepAlive) m_server_limits.m_max_keepalive = *row->m_maxKeepAlive;
             if (row->m_allowDuplicateMessages) m_server_limits.m_allow_duplicate_messages = *row->m_allowDuplicateMessages;
             if (row->m_allowDuplicateClientIds) m_server_limits.m_allow_duplicate_clientids = *row->m_allowDuplicateClientIds;
 
@@ -1437,6 +1481,11 @@ void Settings::applyClusterConfigurationUnlocked()
             if (!updated.m_deliveryThreads) updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
             if (!updated.m_maxTopicAlias) updated.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
             if (!updated.m_maxPacketSize) updated.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+            if (!updated.m_memoryLimit) updated.m_memoryLimit = static_cast<int64_t>(m_server_limits.m_memory_limit.isNull() ? 0 : m_server_limits.m_memory_limit.asInteger());
+            if (!updated.m_globalMaxClients) updated.m_globalMaxClients = static_cast<int64_t>(m_server_limits.m_global_max_clients.isNull() ? 0 : m_server_limits.m_global_max_clients.asInteger());
+            if (!updated.m_globalMaxConnections) updated.m_globalMaxConnections = static_cast<int64_t>(m_server_limits.m_global_max_connections.isNull() ? 0 : m_server_limits.m_global_max_connections.asInteger());
+            if (!updated.m_persistentClientExpiration) updated.m_persistentClientExpiration = static_cast<int64_t>(m_server_limits.m_persistent_client_expiration.isNull() ? 0 : m_server_limits.m_persistent_client_expiration.asInteger());
+            if (!updated.m_maxKeepAlive) updated.m_maxKeepAlive = static_cast<int64_t>(m_server_limits.m_max_keepalive.isNull() ? 0 : m_server_limits.m_max_keepalive.asInteger());
             if (!updated.m_allowDuplicateMessages) updated.m_allowDuplicateMessages =
                 m_server_limits.m_allow_duplicate_messages.isNull() || m_server_limits.m_allow_duplicate_messages.asBool();
             if (!updated.m_allowDuplicateClientIds) updated.m_allowDuplicateClientIds =
@@ -1504,6 +1553,11 @@ void Settings::applyClusterConfigurationUnlocked()
         row.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
         row.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
         row.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+        row.m_memoryLimit = static_cast<int64_t>(m_server_limits.m_memory_limit.isNull() ? 0 : m_server_limits.m_memory_limit.asInteger());
+        row.m_globalMaxClients = static_cast<int64_t>(m_server_limits.m_global_max_clients.isNull() ? 0 : m_server_limits.m_global_max_clients.asInteger());
+        row.m_globalMaxConnections = static_cast<int64_t>(m_server_limits.m_global_max_connections.isNull() ? 0 : m_server_limits.m_global_max_connections.asInteger());
+        row.m_persistentClientExpiration = static_cast<int64_t>(m_server_limits.m_persistent_client_expiration.isNull() ? 0 : m_server_limits.m_persistent_client_expiration.asInteger());
+        row.m_maxKeepAlive = static_cast<int64_t>(m_server_limits.m_max_keepalive.isNull() ? 0 : m_server_limits.m_max_keepalive.asInteger());
         row.m_allowDuplicateMessages =
             m_server_limits.m_allow_duplicate_messages.isNull() ||
             m_server_limits.m_allow_duplicate_messages.asBool();
@@ -1967,6 +2021,28 @@ void Settings::initialize()
     if (m_server_limits.m_max_packet_size.asInteger() < 1)
     {
         m_server_limits.m_max_packet_size = 256 * 1024 * 1024;
+    }
+    // A configuration written before the limit existed says nothing about it, and a limit of
+    // nothing is no limit at all: the counter keeps the broker's behaviour until a value is set.
+    if (m_server_limits.m_memory_limit.isNull())
+    {
+        m_server_limits.m_memory_limit = 0;
+    }
+    if (m_server_limits.m_global_max_clients.isNull())
+    {
+        m_server_limits.m_global_max_clients = 0;
+    }
+    if (m_server_limits.m_global_max_connections.isNull())
+    {
+        m_server_limits.m_global_max_connections = 0;
+    }
+    if (m_server_limits.m_persistent_client_expiration.isNull())
+    {
+        m_server_limits.m_persistent_client_expiration = 0;
+    }
+    if (m_server_limits.m_max_keepalive.isNull())
+    {
+        m_server_limits.m_max_keepalive = 0;
     }
 
     // Duplicate control and duplicate client ids stay on unless the configuration turns them off,
@@ -2470,6 +2546,26 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             {
                 serverLimits.m_allow_duplicate_clientids = m_server_limits.m_allow_duplicate_clientids;
             }
+            if (serverLimits.m_memory_limit.isNull())
+            {
+                serverLimits.m_memory_limit = m_server_limits.m_memory_limit;
+            }
+            if (serverLimits.m_global_max_clients.isNull())
+            {
+                serverLimits.m_global_max_clients = m_server_limits.m_global_max_clients;
+            }
+            if (serverLimits.m_global_max_connections.isNull())
+            {
+                serverLimits.m_global_max_connections = m_server_limits.m_global_max_connections;
+            }
+            if (serverLimits.m_persistent_client_expiration.isNull())
+            {
+                serverLimits.m_persistent_client_expiration = m_server_limits.m_persistent_client_expiration;
+            }
+            if (serverLimits.m_max_keepalive.isNull())
+            {
+                serverLimits.m_max_keepalive = m_server_limits.m_max_keepalive;
+            }
         }
 
         // The row first, and the configuration only if it was written: a database that refuses the
@@ -2542,6 +2638,11 @@ void Settings::saveLimitsToNodeRow(const CServerLimits* serverLimits, const CQue
         updated.m_deliveryThreads = threadCountFrom(serverLimits->m_delivery_threads.asString());
         updated.m_maxTopicAlias = static_cast<int>(serverLimits->m_max_topic_alias.asInteger());
         updated.m_maxPacketSize = static_cast<int64_t>(serverLimits->m_max_packet_size.isNull() ? 0 : serverLimits->m_max_packet_size.asInteger());
+        updated.m_memoryLimit = static_cast<int64_t>(serverLimits->m_memory_limit.isNull() ? 0 : serverLimits->m_memory_limit.asInteger());
+        updated.m_globalMaxClients = static_cast<int64_t>(serverLimits->m_global_max_clients.isNull() ? 0 : serverLimits->m_global_max_clients.asInteger());
+        updated.m_globalMaxConnections = static_cast<int64_t>(serverLimits->m_global_max_connections.isNull() ? 0 : serverLimits->m_global_max_connections.asInteger());
+        updated.m_persistentClientExpiration = static_cast<int64_t>(serverLimits->m_persistent_client_expiration.isNull() ? 0 : serverLimits->m_persistent_client_expiration.asInteger());
+        updated.m_maxKeepAlive = static_cast<int64_t>(serverLimits->m_max_keepalive.isNull() ? 0 : serverLimits->m_max_keepalive.asInteger());
         updated.m_allowDuplicateMessages =
             serverLimits->m_allow_duplicate_messages.isNull() ||
             serverLimits->m_allow_duplicate_messages.asBool();
@@ -3858,6 +3959,11 @@ std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)
                 updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
                 updated.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
                 updated.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+                updated.m_memoryLimit = static_cast<int64_t>(m_server_limits.m_memory_limit.isNull() ? 0 : m_server_limits.m_memory_limit.asInteger());
+                updated.m_globalMaxClients = static_cast<int64_t>(m_server_limits.m_global_max_clients.isNull() ? 0 : m_server_limits.m_global_max_clients.asInteger());
+                updated.m_globalMaxConnections = static_cast<int64_t>(m_server_limits.m_global_max_connections.isNull() ? 0 : m_server_limits.m_global_max_connections.asInteger());
+                updated.m_persistentClientExpiration = static_cast<int64_t>(m_server_limits.m_persistent_client_expiration.isNull() ? 0 : m_server_limits.m_persistent_client_expiration.asInteger());
+                updated.m_maxKeepAlive = static_cast<int64_t>(m_server_limits.m_max_keepalive.isNull() ? 0 : m_server_limits.m_max_keepalive.asInteger());
             }
             if (previous) store.updateNode(updated); else store.insertNode(updated);
         }

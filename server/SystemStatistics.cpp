@@ -137,6 +137,7 @@ void SystemStatistics::registerConnectedClient(const bool existingSessionIsConne
     auto& clientsTotal = metric(BrokerClientsTotal);
 
     clientsConnected += 1;
+    m_connectedClients.fetch_add(1, memory_order_relaxed);
     if (clientsConnected.getValue() > clientsMaximum.getValue())
     {
         clientsMaximum.setValue(clientsConnected.getValue());
@@ -155,7 +156,13 @@ void SystemStatistics::registerDisconnectedClient(const bool isCleanSession)
         clientsDisconnected += 1;
     }
     clientsConnected -= 1;
+    m_connectedClients.fetch_sub(1, memory_order_relaxed);
     metric(BrokerClientsTotal) = clientsConnected.getValue() + clientsDisconnected.getValue();
+}
+
+uint64_t SystemStatistics::connectedClients() const
+{
+    return m_connectedClients.load(memory_order_relaxed);
 }
 
 SendReceiveResult SystemStatistics::receivedCounters()

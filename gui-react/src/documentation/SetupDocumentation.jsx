@@ -1046,6 +1046,86 @@ bridge_protocol_version mqttv50`}</pre>
                 node has a row of its own: a change made here applies to this node, and the other
                 nodes apply theirs.
             </p>
+
+            <p>
+                Three further numbers, under <b>Process Limits</b> on the same page, cap the
+                broker as a whole rather than any one session. All three default to 0, which
+                means no limit - the behaviour every release before 1.2.2 had:
+            </p>
+
+            <table className="userManualTable">
+                <thead>
+                <tr>
+                    <th>Field</th>
+                    <th>Meaning</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr>
+                    <td><code>global_max_clients</code></td>
+                    <td>The most client sessions the broker holds at once, live or detached: a
+                        session counts while its link is up, and a persistent session that has
+                        lost its link still counts until it expires. A new client beyond this
+                        count is refused with <i>server busy</i> (MQTT 5) or <i>server not
+                        available</i> (MQTT 3.1.1), and the refusal is logged with the client id,
+                        the limit and the current count.</td>
+                </tr>
+                <tr>
+                    <td><code>global_max_connections</code></td>
+                    <td>The most clients connected at once, for the same refusal. A client
+                        reconnecting on an id that still has a live connection takes that
+                        connection over instead of adding to the count, so a reconnect is never
+                        refused by this limit.</td>
+                </tr>
+                <tr>
+                    <td><code>persistent_client_expiration</code></td>
+                    <td>Seconds a detached persistent session waits for its client to return
+                        before the broker removes it, with its subscriptions and its queued
+                        messages. A client that states its own Session Expiry Interval keeps that
+                        value, even a zero that discards the session at once; this default applies
+                        only to sessions that ask for nothing, which covers every MQTT 3.1.1
+                        persistent session. 0 keeps the session until the broker stops.</td>
+                </tr>
+                </tbody>
+            </table>
+
+            <p>
+                Bridges and cluster links are exempt from both maxima - a broker that refused its
+                own node links would partition rather than merely stay full - and so are
+                reconnects and takeovers of sessions that already count. Both maxima take effect
+                on the next CONNECT; the expiration default on the next session detach. Neither
+                needs a restart.
+            </p>
+
+            <p>
+                The same page holds <code>memory_limit</code>, a broker-wide ceiling on the message
+                bytes held in session queues. The per-session bounds on that page bound one client;
+                many slow consumers, or one large retained set fanned out to many sessions, still
+                grow the broker as a whole. <code>memory_limit</code> is the ceiling on the total:
+                payload and topic bytes of messages held in session queues, across every session,
+                and when a publication would take the total over it the message is dropped and
+                counted in <code>$SYS/broker/messages/publish/dropped</code>. Zero means no limit,
+                which is the default.
+            </p>
+
+            <p>
+                <b>What it does not bound is process memory.</b> It counts broker-managed message
+                bytes in session queues - not process RSS, not TLS buffers, and not the retained
+                message store. Set it below what a session's own limit would allow anyway and the
+                two bounds simply stack; set it above and it never bites. The setting takes effect
+                on the next message, without a restart.
+            </p>
+
+            <p>
+                The page also holds <code>max_keepalive</code>, the longest keep alive, in
+                seconds, an MQTT 5 client may ask for. A client asking for more is told the
+                enforced value in the Server Keep Alive CONNACK property, and the session is
+                stored with that value; the server drops a session that sends nothing within
+                1.5x the effective keep alive, so the ceiling is what bounds how long an idle
+                client may hold its connection. Zero means no limit, which is the default, and
+                MQTT 3.1/3.1.1 keep alives are never shortened. The setting takes effect on the
+                next CONNECT, without a restart.
+            </p>
             </section>
     </DocumentationPage>;
 }

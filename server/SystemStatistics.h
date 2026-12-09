@@ -183,6 +183,16 @@ public:
     void registerConnectedClient(bool existingSessionIsConnected, bool existingSessionIsClean);
     void registerDisconnectedClient(bool isCleanSession);
 
+    /**
+     * @brief Live connections right now, from an atomic rather than a Metric.
+     *
+     * The connect path must not read the Metric values (they are guarded by m_mutex and meant for
+     * the $SYS scan), so the same increment and decrement that move BrokerClientsConnected also
+     * move this counter: registerConnectedClient() and registerDisconnectedClient() must move
+     * together, or the connection limit counts the wrong number.
+     */
+    [[nodiscard]] uint64_t connectedClients() const;
+
     SendReceiveResult receivedCounters();
     SendReceiveResult sentCounters();
 
@@ -221,6 +231,8 @@ private:
     /// getValue(), so an operator asking the control API gets the count as it stands rather than
     /// the value of the last one-second scan.
     std::atomic<uint64_t>        m_publishDropped{0};
+    /// Live connections, moved in lockstep with BrokerClientsConnected; see connectedClients().
+    std::atomic<uint64_t>        m_connectedClients{0};
     std::function<QueueDepths()> m_queueDepthProvider; ///< Supplied by the broker; see setQueueDepthProvider().
     std::vector<Metric>          m_metrics;
     STopicManager                m_topicManager;

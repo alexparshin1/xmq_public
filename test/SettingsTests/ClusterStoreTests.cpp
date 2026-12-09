@@ -139,6 +139,10 @@ ClusterStore::Node sampleNode(const String& nodeId)
     node.m_queueMaxSize = 1024;
     node.m_queueMaxInflight = 128;
     node.m_queueMaxBytes = 1'048'576;
+    node.m_globalMaxClients = 7;
+    node.m_globalMaxConnections = 21;
+    node.m_persistentClientExpiration = 42;
+    node.m_maxKeepAlive = 900;
     node.m_logging = R"({"log_to":"xmq_server.log","min_log_level":"DEBUG","log_level":{"publish":"DEBUG"}})";
     return node;
 }
@@ -192,6 +196,14 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(128, *stored->m_queueMaxInflight) << name;
         ASSERT_TRUE(stored->m_queueMaxBytes.has_value()) << name;
         EXPECT_EQ(1'048'576, *stored->m_queueMaxBytes) << name;
+        ASSERT_TRUE(stored->m_globalMaxClients.has_value()) << name;
+        EXPECT_EQ(7, *stored->m_globalMaxClients) << name;
+        ASSERT_TRUE(stored->m_globalMaxConnections.has_value()) << name;
+        EXPECT_EQ(21, *stored->m_globalMaxConnections) << name;
+        ASSERT_TRUE(stored->m_persistentClientExpiration.has_value()) << name;
+        EXPECT_EQ(42, *stored->m_persistentClientExpiration) << name;
+        ASSERT_TRUE(stored->m_maxKeepAlive.has_value()) << name;
+        EXPECT_EQ(900, *stored->m_maxKeepAlive) << name;
         ASSERT_TRUE(stored->m_logging.has_value()) << name;
         EXPECT_NE(String::npos, stored->m_logging->find("DEBUG")) << name << ": the logging section was not stored";
 
@@ -202,6 +214,7 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         changed.m_clusterEnabled = false;
         changed.m_persistAckAfterStore = false;
         changed.m_queueMaxSize = 64;
+        changed.m_globalMaxClients = 9;
         store.updateNode(changed);
 
         const auto reread = store.node(nodeId);
@@ -217,6 +230,14 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         // tool harmless.
         ASSERT_TRUE(reread->m_queueMaxBytes.has_value()) << name;
         EXPECT_EQ(1'048'576, *reread->m_queueMaxBytes) << name;
+        ASSERT_TRUE(reread->m_globalMaxClients.has_value()) << name;
+        EXPECT_EQ(9, *reread->m_globalMaxClients) << name << ": the edited limit was not written back";
+        ASSERT_TRUE(reread->m_globalMaxConnections.has_value()) << name;
+        EXPECT_EQ(21, *reread->m_globalMaxConnections) << name << ": an untouched field lost its value";
+        ASSERT_TRUE(reread->m_persistentClientExpiration.has_value()) << name;
+        EXPECT_EQ(42, *reread->m_persistentClientExpiration) << name << ": an untouched field lost its value";
+        ASSERT_TRUE(reread->m_maxKeepAlive.has_value()) << name;
+        EXPECT_EQ(900, *reread->m_maxKeepAlive) << name << ": an untouched field lost its value";
 
         // One row per node, one node per name: the second declaration of a name is refused by the
         // database, which is the only place that can decide it for every node at once.
@@ -250,6 +271,14 @@ TEST_F(XMQ_ClusterStoreTests, aRowSurvivesBeingReadAndWrittenBackUnchanged)
         EXPECT_EQ(*inserted.m_logging, *read->m_logging) << name << ": the section changed on the way out";
 
         EXPECT_EQ(inserted.m_certificate, read->m_certificate) << name << ": the certificate was truncated";
+        ASSERT_TRUE(read->m_globalMaxClients.has_value()) << name << ": global_max_clients did not come back";
+        EXPECT_EQ(7, *read->m_globalMaxClients) << name;
+        ASSERT_TRUE(read->m_globalMaxConnections.has_value()) << name << ": global_max_connections did not come back";
+        EXPECT_EQ(21, *read->m_globalMaxConnections) << name;
+        ASSERT_TRUE(read->m_persistentClientExpiration.has_value()) << name << ": persistent_client_expiration did not come back";
+        EXPECT_EQ(42, *read->m_persistentClientExpiration) << name;
+        ASSERT_TRUE(read->m_maxKeepAlive.has_value()) << name << ": max_keepalive did not come back";
+        EXPECT_EQ(900, *read->m_maxKeepAlive) << name;
 
         store.updateNode(*read);
 
@@ -258,6 +287,14 @@ TEST_F(XMQ_ClusterStoreTests, aRowSurvivesBeingReadAndWrittenBackUnchanged)
         ASSERT_TRUE(again->m_logging.has_value()) << name;
         EXPECT_EQ(*inserted.m_logging, *again->m_logging) << name << ": writing the row back changed it";
         EXPECT_EQ(inserted.m_certificate, again->m_certificate) << name << ": the certificate changed";
+        ASSERT_TRUE(again->m_globalMaxClients.has_value()) << name << ": global_max_clients did not survive";
+        EXPECT_EQ(7, *again->m_globalMaxClients) << name;
+        ASSERT_TRUE(again->m_globalMaxConnections.has_value()) << name << ": global_max_connections did not survive";
+        EXPECT_EQ(21, *again->m_globalMaxConnections) << name;
+        ASSERT_TRUE(again->m_persistentClientExpiration.has_value()) << name << ": persistent_client_expiration did not survive";
+        EXPECT_EQ(42, *again->m_persistentClientExpiration) << name;
+        ASSERT_TRUE(again->m_maxKeepAlive.has_value()) << name << ": max_keepalive did not survive";
+        EXPECT_EQ(900, *again->m_maxKeepAlive) << name;
     }
 }
 

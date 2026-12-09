@@ -14,6 +14,7 @@
 #pragma once
 
 #include "MessageDispatch.h"
+#include "base/BrokerMemory.h"
 #include "base/Message.h"
 
 namespace xmq {
@@ -34,8 +35,11 @@ public:
      *
      * @param maxInflightMessages The maximum number of QOS 1 or 2 messages that can be in-flight at any given time.
      * @param forwardMessage A callable function or functor responsible for forwarding dispatched messages.
+     * @param brokerMemory   The broker-wide byte counter this queue's held messages are reported to,
+     *                       or null for a queue with no broker (bridge and test clients).
      */
-    MessageQueue(uint16_t maxInflightMessages, ForwardMessage forwardMessage);
+    MessageQueue(uint16_t maxInflightMessages, ForwardMessage forwardMessage,
+                 std::shared_ptr<BrokerMemory> brokerMemory = {});
 
     /**
      * @brief Destructor.
@@ -144,6 +148,7 @@ private:
     std::atomic_uint32_t             m_maxQueuedMessages {0};
     std::atomic_uint64_t             m_maxQueuedBytes {0};
     uint64_t                         m_queuedBytes {0};         ///< Sum of what this queue holds, in flight and waiting, under m_mutex.
+    std::shared_ptr<BrokerMemory>    m_brokerMemory;            ///< The broker-wide counter this queue's held bytes are reported to; null when the queue has no broker.
     size_t                           m_reservedMessages {0};
     uint64_t                         m_reservedBytes {0};
     std::atomic_uint64_t             m_droppedMessages {0};
@@ -165,6 +170,11 @@ private:
 
     /// The number of waiting messages, without creating the queue.
     size_t waitingCount() const;
+
+    /// What this queue holds: the session's own byte count and the broker-wide counter move together,
+    /// so the two cannot disagree. The only way `m_queuedBytes` is ever written.
+    void addQueuedBytes(uint64_t bytes);
+    void removeQueuedBytes(uint64_t bytes);
 
     MessageId nextDeliveryIdUnlocked();
 

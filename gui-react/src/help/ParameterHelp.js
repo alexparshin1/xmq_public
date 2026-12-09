@@ -721,6 +721,41 @@ const ParameterHelp = {
         max: 268435456
     },
 
+    "server_limits.memory_limit": {
+        title: "Memory limit",
+        text: [
+            "Broker-wide ceiling on the payload and topic bytes held in session queues. When a " +
+            "publication would take the total over the limit, it is dropped and counted in " +
+            "$SYS/broker/messages/publish/dropped. Zero means no limit.",
+            "This bounds broker-managed message bytes in session queues, not process RSS and not " +
+            "the retained message store: TLS buffers, connections and persistence hold memory too. " +
+            "The per-session bounds still apply, so a slow consumer is caught by its own session " +
+            "limit as well.",
+            "This is the bound that keeps many slow consumers, or one large retained set fanned " +
+            "out to many sessions, from growing the broker until the host's OOM killer acts."
+        ],
+        range: "0 .. 1073741824",
+        suggested: "1048576",
+        min: 0,
+        max: 1073741824
+    },
+
+    "server_limits.max_keepalive": {
+        title: "Max keep alive",
+        text: [
+            "Longest MQTT keep alive, in seconds, the broker accepts from an MQTT 5 client. A client " +
+            "asking for more is told the enforced value in the Server Keep Alive CONNACK property. " +
+            "Zero means no limit.",
+            "The server drops a session that sends nothing within 1.5x the effective keep alive, so " +
+            "the ceiling is what bounds how long an idle client may hold its connection. MQTT " +
+            "3.1/3.1.1 keep alives are never shortened."
+        ],
+        range: "0 .. 65535",
+        suggested: "0",
+        min: 0,
+        max: 65535
+    },
+
     "queue_limits.max_size": {
         title: "Max queue size",
         text: [
@@ -765,6 +800,62 @@ const ParameterHelp = {
             "duplicating, and is admitted either way. Cluster links are exempt."
         ],
         suggested: "on"
+    },
+
+    "server_limits.global_max_clients": {
+        title: "Max client sessions",
+        text: [
+            "Most client sessions the broker holds across the whole process: a session counts " +
+            "whether its connection is live or the session is detached and kept - clean start " +
+            "false, or MQTT 5 with a session expiry interval that has not run out.",
+            "A new CONNECT beyond this many sessions is refused with 'server busy' (MQTT 5) or " +
+            "'server not available' (MQTT 3.1.1), and the refusal is logged with the client id, " +
+            "the limit and the current count.",
+            "Zero, the default, means no limit, which is what every release before 1.2.2 did.",
+            "Bridge sessions and cluster links are exempt: a broker that refused its own node " +
+            "links would partition rather than merely stay full. A reconnect to a session that " +
+            "already counts, and a takeover, are not new sessions and are never refused."
+        ],
+        range: "0 .. 2147483647, 0 for unlimited",
+        suggested: "0",
+        min: 0,
+        max: 2147483647
+    },
+
+    "server_limits.global_max_connections": {
+        title: "Max connected clients",
+        text: [
+            "Most currently connected clients the broker carries across the whole process. A " +
+            "connection beyond this many is refused with 'server busy' (MQTT 5) or 'server not " +
+            "available' (MQTT 3.1.1), and the refusal is logged with the client id, the limit " +
+            "and the current count.",
+            "Zero, the default, means no limit, which is what every release before 1.2.2 did.",
+            "Bridge sessions and cluster links are exempt. A client reconnecting on an id that " +
+            "still has a live connection takes that connection over rather than adding to the " +
+            "count, so it is not refused."
+        ],
+        range: "0 .. 2147483647, 0 for unlimited",
+        suggested: "0",
+        min: 0,
+        max: 2147483647
+    },
+
+    "server_limits.persistent_client_expiration": {
+        title: "Persistent session expiration (seconds)",
+        text: [
+            "Broker-wide default lifetime for a detached persistent session: how long it waits " +
+            "for its client to come back before the broker removes it, with its subscriptions " +
+            "and its queued messages.",
+            "A client that states its own Session Expiry Interval keeps that value, even a zero " +
+            "that discards the session at once. This default applies only to the sessions that " +
+            "ask for nothing, which covers every MQTT 3.1.1 persistent session.",
+            "Zero, the default, keeps the session until the broker stops, which is what every " +
+            "release before 1.2.2 did."
+        ],
+        range: "0 .. 4294967295, 0 to keep forever",
+        suggested: "0",
+        min: 0,
+        max: 4294967295
     },
 
     "queue_limits.max_inflight_messages": {

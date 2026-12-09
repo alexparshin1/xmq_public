@@ -101,7 +101,8 @@ const SMessageQueue& BaseClientSession::inflightQueueUnlocked() const
                                                     [self](const SMessageDispatch& messageDispatch)
                                                     {
                                                         self->forwardMessage(messageDispatch);
-                                                    });
+                                                    },
+                                                    m_brokerMemory);
         m_inflightQueue->setQueueLimits(m_maxQueuedMessages.load(std::memory_order_relaxed),
                                         m_maxQueuedBytes.load(std::memory_order_relaxed));
     }

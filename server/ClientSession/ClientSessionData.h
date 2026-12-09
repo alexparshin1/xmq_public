@@ -125,8 +125,14 @@ public:
      * username it already owns copies of; and the password it does not need at all, so holding the
      * object would keep the credentials in memory for the life of the session. The caller must hold
      * the session lock.
+     *
+     * @param maxKeepAlive  The server's ceiling on the keep alive, seconds; 0 for no ceiling. An
+     *                      MQTT 5 client that asks for more is stored with this value instead, and
+     *                      the CONNACK says so in the Server Keep Alive property. MQTT 3.1/3.1.1
+     *                      is not shortened, so callers pass 0 for it.
      */
-    void applyConnectParametersUnlocked(const SConnectMessageParameters& connectMessageParameters);
+    void applyConnectParametersUnlocked(const SConnectMessageParameters& connectMessageParameters,
+                                        uint16_t                         maxKeepAlive);
 
     /**
      * @return The last will, or nothing when there is none or it has been discarded.

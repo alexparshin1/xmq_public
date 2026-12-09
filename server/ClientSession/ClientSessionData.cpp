@@ -32,7 +32,7 @@ ClientSessionData::ClientSessionData(Server*                   server,
     , m_connectProperties(std::move(connectMessageProperties))
     , m_nodeName(SharedStringTable::instance().intern(server->getNodeName()))
 {
-    applyConnectParametersUnlocked(connectMessageParameters);
+    applyConnectParametersUnlocked(connectMessageParameters, 0);
 }
 
 ClientSessionData::~ClientSessionData() noexcept
@@ -75,7 +75,8 @@ string_view ClientSessionData::getClientIdUnlocked() const
     return m_clientId;
 }
 
-void ClientSessionData::applyConnectParametersUnlocked(const SConnectMessageParameters& connectMessageParameters)
+void ClientSessionData::applyConnectParametersUnlocked(const SConnectMessageParameters& connectMessageParameters,
+                                                       uint16_t                         maxKeepAlive)
 {
     if (!connectMessageParameters)
     {
@@ -98,7 +99,27 @@ void ClientSessionData::applyConnectParametersUnlocked(const SConnectMessagePara
 
     m_protocolVersion.store(connectMessageParameters->m_protocolVersion, std::memory_order_relaxed);
     m_cleanSession.store(connectMessageParameters->m_cleanSession != 0, std::memory_order_relaxed);
-    m_keepAliveSeconds.store(connectMessageParameters->m_keepAliveSec, std::memory_order_relaxed);
+
+    // The keep alive is stored clamped, so getKeepAliveSeconds() is the single source of truth for
+    // the timer, the statistics and the CONNACK alike. A requested 0 is MQTT's "no keep alive",
+    // which the server's ceiling then takes over; the cap applies to MQTT 5 only - a v3 client's
+    // keep alive must be tolerated at 1.5x what it stated, not shortened, and the callers pass 0
+    // for it.
+    const auto keepAliveSeconds = connectMessageParameters->m_keepAliveSec;
+    uint16_t effectiveKeepAliveSeconds = keepAliveSeconds;
+    if (connectMessageParameters->m_protocolVersion == ProtocolVersion::MqttV5 && maxKeepAlive > 0)
+    {
+        if (keepAliveSeconds == 0)
+        {
+            effectiveKeepAliveSeconds = maxKeepAlive;
+        }
+        else if (keepAliveSeconds > maxKeepAlive)
+        {
+            effectiveKeepAliveSeconds = maxKeepAlive;
+        }
+    }
+    m_keepAliveSeconds.store(effectiveKeepAliveSeconds, std::memory_order_relaxed);
+
     m_lastWill.store(connectMessageParameters->m_lastWill, std::memory_order_release);
 
     // And the password is not taken anywhere: it is read once, on the way in, to authenticate. The

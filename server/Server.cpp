@@ -1635,6 +1635,27 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
 
         handleMqtt5ConnectProperties(clientSession, connectMessage, reasonCode);
 
+        // The server's ceiling on the keep alive, MQTT 5 only (section 3.2.2.3.4): a client that
+        // asked for more is told the value the broker will enforce, and the session is stored with
+        // it. Said after the other properties, so the order stays compatible with the tests that
+        // read the block. The value is what the session ended up keeping, so the client is told
+        // the truth whatever the cap decided.
+        const auto maxKeepAlive = static_cast<uint16_t>(getSettings()->m_server_limits.m_max_keepalive.asInteger());
+        if (maxKeepAlive > 0)
+        {
+            const auto requestedKeepAlive = connectMessage->getParameters()->m_keepAliveSec;
+            const auto effectiveKeepAlive = clientSession->getKeepAliveSeconds();
+            // A requested 0 is MQTT's "no keep alive", which the ceiling overrides: the client
+            // cannot know that without the property, so it is announced there too. Announcing
+            // only when the cap is below the request would leave that client believing it owes
+            // no traffic while the broker closes it at 1.5 x the cap.
+            if (effectiveKeepAlive > 0 &&
+                (requestedKeepAlive == 0 || effectiveKeepAlive < requestedKeepAlive))
+            {
+                ackProperties->setProperty(Property::ServerKeepAlive, effectiveKeepAlive);
+            }
+        }
+
         const auto connectProperties = connectMessage->getProperties();
         Latency::SNAP_LATENCY(connectProperties, LatencyPhase::ServerWireOut);
         Latency::COPY_LATENCY(connectProperties, ackProperties);
@@ -2143,6 +2164,56 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         // other way round, a node would close an ordinary client and inherit its session. Checked
         // before authentication, and before anything is closed for this connection.
         reasonCode = ReasonCode::ErrorNotAuthorized;
+    }
+
+    if (reasonCode == ReasonCode::Success)
+    {
+        // The process-wide limits. Two exemptions, both about reconnection rather than scale: a
+        // bridge session (a CONNECT carrying the origin-node user property) and a cluster link
+        // (username "cluster") must be able to come back however full the broker is - a refused
+        // bridge or node link strands the sessions behind it. And a connection that replaces one
+        // already counted is not a new one: a takeover or a reconnect of an existing session
+        // swaps connections, it does not add to the count.
+        const bool clusterLink = connectMessage->getUsername() == "cluster";
+        const bool bridgeSession = connectMessage->getProperties() &&
+                                   !connectMessage->getProperties()->getUserProperty("origin-node").empty();
+
+        if (!clusterLink && !bridgeSession)
+        {
+            const auto* limits = &getSettings()->m_server_limits;
+            const bool newLiveConnection = !existingClientSession || !existingClientSession->isConnected();
+
+            if (newLiveConnection && limits->m_global_max_connections.asInteger() > 0 &&
+                systemStatistics()->connectedClients() >=
+                    static_cast<uint64_t>(limits->m_global_max_connections.asInteger()))
+            {
+                logMessage(LogSubject::Connect, LogPriority::Warning,
+                           format("Client '{}': refused, server_limits.global_max_connections is {} "
+                                  "and {} connections are already live.",
+                                  clientId, limits->m_global_max_connections.asInteger(),
+                                  systemStatistics()->connectedClients()));
+                reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                                 ? ReasonCode::ServerBusy
+                                 : ReasonCode::ErrorServerNotAvailable;
+            }
+            else if (!existingClientSession && limits->m_global_max_clients.asInteger() > 0 &&
+                     getClientSessionManager()->clientCount() >=
+                         static_cast<uint64_t>(limits->m_global_max_clients.asInteger()))
+            {
+                // Sessions, not connections: a session with no live connection still holds its
+                // subscriptions and queue, so it counts against the client limit. A session
+                // under this client id already exists and is counted already, so reconnecting
+                // to it adds no client and is not refused.
+                logMessage(LogSubject::Connect, LogPriority::Warning,
+                           format("Client '{}': refused, server_limits.global_max_clients is {} "
+                                  "and {} client sessions are already held.",
+                                  clientId, limits->m_global_max_clients.asInteger(),
+                                  getClientSessionManager()->clientCount()));
+                reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                                 ? ReasonCode::ServerBusy
+                                 : ReasonCode::ErrorServerNotAvailable;
+            }
+        }
     }
 
     if (reasonCode == ReasonCode::Success)

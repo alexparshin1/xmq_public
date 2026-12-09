@@ -120,11 +120,20 @@ public:
     [[nodiscard]] cluster::ServerNodeState getNodeState() const;
     void                                   setNodeState(cluster::ServerNodeState state);
 
+    /**
+     * @brief The broker-wide byte counter every session queue reports to.
+     */
+    std::shared_ptr<BrokerMemory> getBrokerMemory() const
+    {
+        return m_brokerMemory;
+    }
+
 private:
     mutable std::shared_mutex             m_mutex;
     std::shared_ptr<sptk::LogEngine>      m_logEngine;                                     ///< External log engine.
     std::shared_ptr<sptk::Logger>         m_logger;                                        ///< Logger.
     std::shared_ptr<Settings>             m_settings;                                      ///< Server getSettings.
+    std::shared_ptr<BrokerMemory>         m_brokerMemory;                                  ///< Broker-wide byte counter.
     std::function<void(LogSubject, sptk::LogPriority, std::string_view)> m_logSink;         ///< Second destination, if any.
     STopicManager                         m_topicManager;                                  ///< Topic manager.
     SGenericProtocols                     m_genericProtocols;                              ///< Generic protocols.

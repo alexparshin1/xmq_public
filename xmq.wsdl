@@ -153,6 +153,58 @@
                          session. False refuses the duplicate CONNECT with "Identifier rejected"
                          and leaves the running session untouched. -->
                     <xsd:element name="allow_duplicate_clientids" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Process-wide client limit. A new CONNECT beyond this many sessions is
+                         refused with a server-busy reason. Bridge sessions (CONNECT carrying the
+                         origin-node user property) and cluster links (username "cluster") are
+                         exempt: a dropped bridge or node link must be able to reconnect. Zero
+                         (the default) means no limit. -->
+                    <xsd:element name="global_max_clients" type="xsd:int" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Process-wide connection limit, counted on live connections. Zero (the
+                         default) means no limit. Bridges and cluster links are exempt, as above. -->
+                    <xsd:element name="global_max_connections" type="xsd:int" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Default Session Expiry Interval for sessions that do not ask for one, in
+                         seconds; zero (the default) keeps the session until the broker stops.
+                         A client-supplied Session Expiry Interval always wins. -->
+                    <xsd:element name="persistent_client_expiration" type="xsd:int" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <xsd:element name="memory_limit" minOccurs="0">
+                        <xsd:annotation>
+                            <xsd:documentation>Broker-managed message bytes held in session queues. Zero means no limit.</xsd:documentation>
+                        </xsd:annotation>
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <xsd:element name="max_keepalive" minOccurs="0">
+                        <xsd:annotation>
+                            <xsd:documentation>Server cap on the MQTT 5 keep alive. A CONNECT asking for more is stored with this value instead, and the CONNACK says so in the Server Keep Alive property. Zero means no cap.</xsd:documentation>
+                        </xsd:annotation>
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                                <xsd:maxInclusive value="65535"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 

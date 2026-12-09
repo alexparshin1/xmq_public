@@ -33,7 +33,9 @@ constexpr string_view nodeColumns =
     " cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
     " queue_max_size, queue_max_inflight, queue_max_bytes, logging_json,"
     " limits_send_threads, limits_receive_threads, limits_delivery_threads,"
-    " limits_max_topic_alias, limits_max_packet_size,"
+    " limits_max_topic_alias, limits_max_packet_size, limits_memory_limit,"
+    " limits_global_max_clients, limits_global_max_connections,"
+    " limits_persistent_client_expiration, limits_max_keepalive,"
     " limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
     " listeners_json,"
     " web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
@@ -89,6 +91,11 @@ ClusterStore::Node readNode(Query& query)
     if (!query["limits_delivery_threads"].isNull()) node.m_deliveryThreads = static_cast<int>(query["limits_delivery_threads"].asInteger());
     if (!query["limits_max_topic_alias"].isNull()) node.m_maxTopicAlias = static_cast<int>(query["limits_max_topic_alias"].asInteger());
     if (!query["limits_max_packet_size"].isNull()) node.m_maxPacketSize = query["limits_max_packet_size"].asInteger();
+    if (!query["limits_memory_limit"].isNull()) node.m_memoryLimit = query["limits_memory_limit"].asInteger();
+    if (!query["limits_global_max_clients"].isNull()) node.m_globalMaxClients = query["limits_global_max_clients"].asInteger();
+    if (!query["limits_global_max_connections"].isNull()) node.m_globalMaxConnections = query["limits_global_max_connections"].asInteger();
+    if (!query["limits_persistent_client_expiration"].isNull()) node.m_persistentClientExpiration = query["limits_persistent_client_expiration"].asInteger();
+    if (!query["limits_max_keepalive"].isNull()) node.m_maxKeepAlive = query["limits_max_keepalive"].asInteger();
     if (!query["limits_allow_duplicate_messages"].isNull()) node.m_allowDuplicateMessages = query["limits_allow_duplicate_messages"].asInteger() != 0;
     if (!query["limits_allow_duplicate_clientids"].isNull()) node.m_allowDuplicateClientIds = query["limits_allow_duplicate_clientids"].asInteger() != 0;
     if (!query["listeners_json"].isNull()) node.m_listeners = query["listeners_json"].asString();
@@ -141,6 +148,20 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     auto& packet = query.param("limits_max_packet_size");
     if (node.m_maxPacketSize) packet = static_cast<int64_t>(*node.m_maxPacketSize);
     else packet.setNull(VariantDataType::VAR_INT64);
+
+    auto& memoryLimit = query.param("limits_memory_limit");
+    if (node.m_memoryLimit) memoryLimit = static_cast<int64_t>(*node.m_memoryLimit);
+    else memoryLimit.setNull(VariantDataType::VAR_INT64);
+
+    const auto bindLimit = [&query](const char* name, const std::optional<int64_t>& value) {
+        auto& parameter = query.param(name);
+        if (value) parameter = static_cast<int32_t>(*value);
+        else parameter.setNull(VariantDataType::VAR_INT);
+    };
+    bindLimit("limits_global_max_clients", node.m_globalMaxClients);
+    bindLimit("limits_global_max_connections", node.m_globalMaxConnections);
+    bindLimit("limits_persistent_client_expiration", node.m_persistentClientExpiration);
+    bindLimit("limits_max_keepalive", node.m_maxKeepAlive);
 
     auto& duplicateMessages = query.param("limits_allow_duplicate_messages");
     if (node.m_allowDuplicateMessages) duplicateMessages = *node.m_allowDuplicateMessages ? 1 : 0;
@@ -293,6 +314,11 @@ void ClusterStore::createSchema()
             "  limits_delivery_threads int,"
             "  limits_max_topic_alias int,"
             "  limits_max_packet_size bigint,"
+            "  limits_memory_limit bigint,"
+            "  limits_global_max_clients int,"
+            "  limits_global_max_connections int,"
+            "  limits_persistent_client_expiration int,"
+            "  limits_max_keepalive int,"
             "  limits_allow_duplicate_messages int,"
             "  limits_allow_duplicate_clientids int,"
             "  listeners_json        TEXT,"
@@ -342,6 +368,9 @@ void ClusterStore::createSchema()
                                     "limits_send_threads int", "limits_receive_threads int",
                                     "limits_delivery_threads int", "limits_max_topic_alias int",
                                     "limits_max_packet_size bigint",
+                                    "limits_memory_limit bigint",
+                                    "limits_global_max_clients int", "limits_global_max_connections int",
+                                    "limits_persistent_client_expiration int", "limits_max_keepalive int",
                                     "limits_allow_duplicate_messages int", "limits_allow_duplicate_clientids int",
                                     "listeners_json text",
                                     "web_listener_port int", "web_encrypted int", "web_whitelist text",
@@ -449,7 +478,9 @@ void ClusterStore::insertNode(const Node& node)
                  "  cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
                  "  queue_max_size, queue_max_inflight, queue_max_bytes, logging_json,"
                  "  limits_send_threads, limits_receive_threads, limits_delivery_threads,"
-                 "  limits_max_topic_alias, limits_max_packet_size,"
+                 "  limits_max_topic_alias, limits_max_packet_size, limits_memory_limit,"
+                 "  limits_global_max_clients, limits_global_max_connections,"
+                 "  limits_persistent_client_expiration, limits_max_keepalive,"
                  "  limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
                  "  listeners_json,"
                  "  web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
@@ -459,7 +490,9 @@ void ClusterStore::insertNode(const Node& node)
                  "  :cluster_enabled, :cluster_lease_seconds, :cluster_links, :certificate,"
                  "  :queue_max_size, :queue_max_inflight, :queue_max_bytes, :logging_json,"
                  "  :limits_send_threads, :limits_receive_threads, :limits_delivery_threads,"
-                 "  :limits_max_topic_alias, :limits_max_packet_size,"
+                 "  :limits_max_topic_alias, :limits_max_packet_size, :limits_memory_limit,"
+                 "  :limits_global_max_clients, :limits_global_max_connections,"
+                 "  :limits_persistent_client_expiration, :limits_max_keepalive,"
                  "  :limits_allow_duplicate_messages, :limits_allow_duplicate_clientids,"
                  "  :listeners_json,"
                  "  :web_listener_port, :web_encrypted, :web_whitelist, :web_settings_json,"
@@ -501,6 +534,11 @@ void ClusterStore::updateNode(const Node& node)
                  "  limits_delivery_threads = :limits_delivery_threads,"
                  "  limits_max_topic_alias = :limits_max_topic_alias,"
                  "  limits_max_packet_size = :limits_max_packet_size,"
+                 "  limits_memory_limit = :limits_memory_limit,"
+                 "  limits_global_max_clients = :limits_global_max_clients,"
+                 "  limits_global_max_connections = :limits_global_max_connections,"
+                 "  limits_persistent_client_expiration = :limits_persistent_client_expiration,"
+                 "  limits_max_keepalive = :limits_max_keepalive,"
                  "  limits_allow_duplicate_messages = :limits_allow_duplicate_messages,"
                  "  limits_allow_duplicate_clientids = :limits_allow_duplicate_clientids,"
                  "  listeners_json = :listeners_json,"

@@ -115,6 +115,10 @@ ClientSession::ClientSession(Server*                          server,
     }
     setInflightLimit(static_cast<uint16_t>(maxInflightMessages));
 
+    // The broker-wide byte counter this session's queue reports to, so the limit the server
+    // enforces sees every byte every session holds.
+    setBrokerMemory(server->getBrokerMemory());
+
     // And the queue behind that window, which had no bound at all.
     const auto& queueLimits = settings->m_queue_limits;
     setQueueLimits(static_cast<uint32_t>(queueLimits.m_max_size.asInteger()),
@@ -191,7 +195,13 @@ void ClientSession::clearSession(const SConnectMessage& connectMessage)
 
     clearSessionUnlocked();
 
-    applyConnectParametersUnlocked(connectMessage->getParameters());
+    // MQTT 5 only: a v3 keep alive is tolerated at 1.5x what the client stated, never shortened,
+    // so v3 callers pass 0 for the ceiling.
+    const auto& settings = serverUnlocked().getSettings();
+    const auto  maxKeepAlive = connectMessage->getParameters()->m_protocolVersion == ProtocolVersion::MqttV5
+        ? static_cast<uint16_t>(settings->m_server_limits.m_max_keepalive.asInteger())
+        : 0;
+    applyConnectParametersUnlocked(connectMessage->getParameters(), maxKeepAlive);
     setConnectPropertiesUnlocked(connectMessage->getProperties());
     // The client is back, so any will left by the connection that ended is not due any more.
     cancelPendingWillUnlocked();
@@ -260,7 +270,13 @@ bool ClientSession::initializeSessionContinuation(const SConnectMessage& connect
     // The client is back, so the session no longer expires.
     m_sessionExpirationDeadline = noDeadline;
 
-    applyConnectParametersUnlocked(connectMessage->getParameters());
+    // MQTT 5 only: a v3 keep alive is tolerated at 1.5x what the client stated, never shortened,
+    // so v3 callers pass 0 for the ceiling.
+    const auto& settings = serverUnlocked().getSettings();
+    const auto  maxKeepAlive = connectMessage->getParameters()->m_protocolVersion == ProtocolVersion::MqttV5
+        ? static_cast<uint16_t>(settings->m_server_limits.m_max_keepalive.asInteger())
+        : 0;
+    applyConnectParametersUnlocked(connectMessage->getParameters(), maxKeepAlive);
     setConnectPropertiesUnlocked(connectMessage->getProperties());
     // A will waiting out its delay belongs to the connection that ended; this client came back
     // before it was due, which is what the delay is for.
@@ -767,6 +783,10 @@ void ClientSession::scheduleExpiration()
 {
     if (!isCleanSession())
     {
+        // A client-supplied Session Expiry Interval always wins, even a zero that means "discard
+        // the session at once". server_limits.persistent_client_expiration is only the default
+        // for the sessions that do not ask for one, and zero there means the session waits for
+        // nobody and is kept until the broker stops.
         int64_t seconds = 0;
         if (const auto& connectProperties = getConnectPropertiesUnlocked();
             connectProperties && connectProperties->getProperty(Property::SessionExpiryInterval, seconds) && seconds > 0)
@@ -774,6 +794,12 @@ void ClientSession::scheduleExpiration()
             // Only the deadline: the caller moves the session to the state that waits for it, and
             // that is what arms the timer.
             m_sessionExpirationDeadline = DateTime::clock::now() + chrono::seconds(seconds);
+        }
+        else if (const auto limit = serverUnlocked().getSettings()->m_server_limits
+                                                        .m_persistent_client_expiration.asInteger();
+                 limit > 0)
+        {
+            m_sessionExpirationDeadline = DateTime::clock::now() + chrono::seconds(limit);
         }
     }
 }
@@ -1020,6 +1046,15 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
     if (qos != Qos::Qos0)
     {
         if (const auto& queue = inflightQueueUnlocked(); queue && !queue->canAccept(publishedBytes(message)))
+        {
+            countDroppedPublish();
+            return 0;
+        }
+
+        // The broker-wide ceiling on message bytes held in session queues. 0 (the default)
+        // means unlimited; per-session queue_limits still bound each queue individually.
+        const auto limit = server().getSettings()->m_server_limits.m_memory_limit.asInteger();
+        if (limit > 0 && m_brokerMemory && m_brokerMemory->bytes() + publishedBytes(message) > static_cast<uint64_t>(limit))
         {
             countDroppedPublish();
             return 0;

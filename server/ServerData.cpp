@@ -36,6 +36,7 @@ ServerData::ServerData(const shared_ptr<Settings>& settings, const shared_ptr<Lo
     , m_logEngine(logEngine)
     , m_logger(make_shared<Logger>(*logEngine, makeLogPrefix(settings->m_cluster.m_this_node.m_node_name)))
     , m_settings(settings)
+    , m_brokerMemory(make_shared<BrokerMemory>())
     , m_topicManager(make_shared<TopicManager>())
     , m_genericProtocols(make_shared<GenericProtocols>(m_topicManager))
     , m_clientSessionManager(make_shared<ClientSessionManager>(reinterpret_cast<Server*>(this)))

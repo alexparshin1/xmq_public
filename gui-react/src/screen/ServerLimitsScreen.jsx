@@ -21,8 +21,13 @@ export default class ServerLimitsScreen extends BasicScreen {
         delivery_threads: "auto",
         max_topic_alias: 128,
         max_packet_size: 256 * 1024 * 1024,
+        memory_limit: 0,
+        max_keepalive: 0,
         allow_duplicate_messages: true,
         allow_duplicate_clientids: true,
+        global_max_clients: 0,
+        global_max_connections: 0,
+        persistent_client_expiration: 0,
         max_size: 16384,
         max_inflight_messages: 128,
         max_bytes: 0
@@ -40,8 +45,13 @@ export default class ServerLimitsScreen extends BasicScreen {
                     delivery_threads: result.server_limits.delivery_threads,
                     max_topic_alias: result.server_limits.max_topic_alias,
                     max_packet_size: result.server_limits.max_packet_size,
+                    memory_limit: result.server_limits.memory_limit ?? 0,
+                    max_keepalive: result.server_limits.max_keepalive ?? 0,
                     allow_duplicate_messages: result.server_limits.allow_duplicate_messages ?? true,
                     allow_duplicate_clientids: result.server_limits.allow_duplicate_clientids ?? true,
+                    global_max_clients: result.server_limits.global_max_clients ?? 0,
+                    global_max_connections: result.server_limits.global_max_connections ?? 0,
+                    persistent_client_expiration: result.server_limits.persistent_client_expiration ?? 0,
                     max_size: result.queue_limits.max_size,
                     max_inflight_messages: result.queue_limits.max_inflight_messages,
                     max_bytes: result.queue_limits.max_bytes ?? 0
@@ -83,6 +93,10 @@ export default class ServerLimitsScreen extends BasicScreen {
                                   "queue_limits.max_size", "110px")}
                 {this.renderInput("Max packet size", "max_packet_size",
                                   "server_limits.max_packet_size", "130px")}
+                {this.renderInput("Memory limit", "memory_limit",
+                                  "server_limits.memory_limit", "130px")}
+                {this.renderInput("Max keep alive, seconds", "max_keepalive",
+                                  "server_limits.max_keepalive", "130px")}
                 {this.renderInput("Max inflight messages", "max_inflight_messages",
                                   "queue_limits.max_inflight_messages", "110px")}
                 {this.renderInput("Max queued bytes", "max_bytes",
@@ -95,6 +109,20 @@ export default class ServerLimitsScreen extends BasicScreen {
                                      "server_limits.allow_duplicate_messages")}
                 {this.renderCheckBox("Allow duplicate client ids", "allow_duplicate_clientids",
                                      "server_limits.allow_duplicate_clientids")}
+            </fieldset>
+
+            <fieldset>
+                <legend>Process Limits</legend>
+                <p>
+                    0 means no limit. Bridges and cluster links are exempt from both maxima,
+                    so a broker under load can still reconnect its own node links.
+                </p>
+                {this.renderInput("Max client sessions", "global_max_clients",
+                                  "server_limits.global_max_clients", "130px")}
+                {this.renderInput("Max connected clients", "global_max_connections",
+                                  "server_limits.global_max_connections", "130px")}
+                {this.renderInput("Persistent session expiration, seconds", "persistent_client_expiration",
+                                  "server_limits.persistent_client_expiration", "130px")}
             </fieldset>
 
             <div className="inputScreenRow">
@@ -116,8 +144,13 @@ export default class ServerLimitsScreen extends BasicScreen {
                     delivery_threads: ServerLimitsScreen.threadCount(this.state.delivery_threads),
                     max_topic_alias: parseInt(this.state.max_topic_alias),
                     max_packet_size: parseInt(this.state.max_packet_size),
+                    memory_limit: parseInt(this.state.memory_limit),
+                    max_keepalive: parseInt(this.state.max_keepalive),
                     allow_duplicate_messages: this.state.allow_duplicate_messages,
-                    allow_duplicate_clientids: this.state.allow_duplicate_clientids
+                    allow_duplicate_clientids: this.state.allow_duplicate_clientids,
+                    global_max_clients: parseInt(this.state.global_max_clients),
+                    global_max_connections: parseInt(this.state.global_max_connections),
+                    persistent_client_expiration: parseInt(this.state.persistent_client_expiration)
                 },
                 queue_limits: {
                     max_size: parseInt(this.state.max_size),
