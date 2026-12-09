@@ -618,7 +618,7 @@ IF (UNIX AND NOT APPLE)
     IF (GCC_LIBSTDCXX_DIR)
         SET(XMQ_INSTALL_RPATH "${XMQ_INSTALL_RPATH}:${GCC_LIBSTDCXX_DIR}")
     ENDIF ()
-    SET_TARGET_PROPERTIES(xmq_server xmq_pub xmq_sub xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker xmq_unit_tests
+    SET_TARGET_PROPERTIES(xmq_server xmq_pub xmq_sub xmq_rr xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker xmq_unit_tests
             PROPERTIES INSTALL_RPATH "${XMQ_INSTALL_RPATH}")
 ENDIF ()
 
