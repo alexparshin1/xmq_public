@@ -174,6 +174,67 @@ TEST(ScenarioUtilityTests, KeepAliveOverrideAppliesToScenarioParameters)
 }
 
 /**
+ * max_inflight_messages is a window the client must announce in CONNECT: the client library
+ * sends the property only when it is told one, and a client that says nothing is given the
+ * broker's own limit - HiveMQ CE enforces that and drops the connection of a client that
+ * exceeds it. So xmq_scn must always end up with a concrete value, never a null one.
+ */
+TEST(ScenarioUtilityTests, MaxInflightGetsAValueEvenWithoutCommandLineOrScenarioFile)
+{
+    // "--disable-clean-session" is a no-op override that prevents the single-argument "--help"
+    // substitution in PreprocessCommandLine from firing and exiting the test process.
+    const Scenario scenario({"xmq_scn", "--disable-clean-session"});
+
+    auto testScenario = presetScenario();
+    EXPECT_TRUE(testScenario.m_parameters.m_max_inflight_messages.isNull());
+
+    scenario.overrideScenarioParameters(testScenario);
+
+    // Neither the option nor the scenario file named a window: the utility default applies.
+    EXPECT_EQ(testScenario.m_parameters.m_max_inflight_messages.asInteger(), 128);
+    EXPECT_FALSE(testScenario.m_parameters.m_max_inflight_messages.isNull());
+}
+
+/**
+ * An explicit --max-inflight wins over the scenario file. Zero is not a request for silence:
+ * like leaving the option out, it means the default, because the client announces the window
+ * in CONNECT only when it is told one.
+ */
+TEST(ScenarioUtilityTests, MaxInflightOverrideWinsAndZeroMeansTheDefault)
+{
+    auto testScenario = presetScenario();
+    testScenario.m_parameters.m_max_inflight_messages = 999;
+
+    {
+        const Scenario scenario({"xmq_scn", "--max-inflight", "777"});
+        scenario.overrideScenarioParameters(testScenario);
+        EXPECT_EQ(testScenario.m_parameters.m_max_inflight_messages.asInteger(), 777);
+    }
+
+    {
+        const Scenario scenario({"xmq_scn", "--max-inflight", "0"});
+        testScenario.m_parameters.m_max_inflight_messages = 999;
+        scenario.overrideScenarioParameters(testScenario);
+        EXPECT_EQ(testScenario.m_parameters.m_max_inflight_messages.asInteger(), 128);
+    }
+}
+
+/**
+ * A scenario file that names a window keeps it: the command line overrides only when typed.
+ */
+TEST(ScenarioUtilityTests, MaxInflightFromScenarioFileSurvivesWithoutCommandLineOverride)
+{
+    const Scenario scenario({"xmq_scn", "--disable-clean-session"});
+
+    auto testScenario = presetScenario();
+    testScenario.m_parameters.m_max_inflight_messages = 42;
+
+    scenario.overrideScenarioParameters(testScenario);
+
+    EXPECT_EQ(testScenario.m_parameters.m_max_inflight_messages.asInteger(), 42);
+}
+
+/**
  * --qos overrides both publishers and subscribers QoS together.
  */
 TEST(ScenarioUtilityTests, QosOverrideAppliesToPublishersAndSubscribers)

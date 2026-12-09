@@ -56,6 +56,13 @@ using xmq::scn::ScenarioRunner;
 
 namespace {
 
+/// The un-acked QoS 1/2 window this utility holds when neither the command line nor the scenario
+/// file names one. The client library announces the window in CONNECT only when it is told one, so
+/// this is what the broker is told a client that would otherwise say nothing. The same 128 is the
+/// server's own default for queue_limits.max_inflight_messages, so a client and a broker that
+/// both took the default agree without either side guessing.
+constexpr int defaultMaxInflightMessages = 128;
+
 filesystem::path executableDirectory(const filesystem::path& argv0)
 {
 #ifdef _WIN32
@@ -624,7 +631,20 @@ void Scenario::overrideScenarioParameters(CTestScenario& scenario) const
     }
     if (arguments.optionSpecified("max-inflight"))
     {
-        scenario.m_parameters.m_max_inflight_messages = arguments.getOptionValue("max-inflight").toInt();
+        // An explicit --max-inflight wins over the scenario file, and a positive number is the
+        // window the client will hold. Zero is not a request for silence - it means the default,
+        // like leaving the option out: the client library announces the window in CONNECT only
+        // when it is told one, and a client that says nothing is given the broker's own limit.
+        // A broker that enforces a smaller one has to throw the client out - HiveMQ CE does, and
+        // did so to every publisher of a load test before the window was announced.
+        const auto asked = arguments.getOptionValue("max-inflight").toInt();
+        scenario.m_parameters.m_max_inflight_messages = asked > 0 ? asked : defaultMaxInflightMessages;
+    }
+    else if (scenario.m_parameters.m_max_inflight_messages.isNull())
+    {
+        // Neither the option nor the scenario file named a window: say the utility's default
+        // anyway, for the same reason as above.
+        scenario.m_parameters.m_max_inflight_messages = defaultMaxInflightMessages;
     }
     if (arguments.optionSpecified("qos"))
     {

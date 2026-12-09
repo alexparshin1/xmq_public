@@ -1,4 +1,5 @@
 import React from "react";
+import {Link} from "react-router-dom";
 import DocumentationPage from "./DocumentationPage";
 
 export default function TestingDocumentation() {
@@ -7,13 +8,17 @@ export default function TestingDocumentation() {
             <h4 id="testing-suite">MQTT testing suite</h4>
 
             <p>
-                <code>xmq_scn</code> runs load-test scenarios described by JSON files. It is
-                broker-neutral: it speaks plain MQTT and can be pointed at Mosquitto, EMQX, NanoMQ
-                or anything else, which is what makes its numbers comparable across brokers.
+                <Link to="/xmq_doc_cli_scn"><code>xmq_scn</code></Link> runs load-test scenarios
+                described by JSON files. It is broker-neutral: it speaks plain MQTT and can be
+                pointed at Mosquitto, EMQX, NanoMQ or anything else, which is what makes its numbers
+                comparable across brokers.
             </p>
 
             <p>
-                Scenarios ship in <code>/usr/local/share/xmq</code>. List them with:
+                Scenarios ship in the installed scenario directory - <code>/usr/local/share/xmq</code>
+                for a system install, <code>~/.local/share/xmq</code> for a home one - grouped in
+                sub-directories, and a relative <code>-s</code> path is resolved against that
+                directory without searching it recursively. List them with:
             </p>
 
             <pre className="userManualCode">{`xmq_scn --list-scenarios`}</pre>
@@ -80,14 +85,20 @@ export default function TestingDocumentation() {
             </p>
 
             <p>
+                A cluster is tested with <Link to="/xmq_doc_cli_scn_cluster"><code>xmq_scn_cluster</code></Link>:
+                it runs the same scenario against a cluster while a timeline takes nodes away and
+                brings them back, then checks what the cluster did about it.
+            </p>
+
+            <p>
                 A scenario file names the client groups, their counts, the topics, and the pacing.
                 The shipped set covers connection ramps, fan-in, fan-out, and point-to-point, at
                 sizes from 10,000 to 1,000,000 connections. Writing a new one is a matter of copying
                 the closest and changing the numbers.
             </p>
 
-            <pre className="userManualCode">{`xmq_scn -s Point-To-Point-50K-50K-50K-50K.json --progress
-xmq_scn -s 1M-Connections-5K-rate.json -h broker -p 1883`}</pre>
+            <pre className="userManualCode">{`xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json --progress
+xmq_scn -s Enterprise/1M-Connections-5K-rate.json -h broker -p 1883`}</pre>
 
             <table className="userManualTable">
                 <thead>
@@ -121,8 +132,11 @@ xmq_scn -s 1M-Connections-5K-rate.json -h broker -p 1883`}</pre>
                 </tr>
                 <tr>
                     <td><code>--max-inflight</code></td>
-                    <td>Cap on a publisher's un-acknowledged QoS 1 backlog, so it throttles against
-                        its own round-trip time rather than publishing blindly at the configured rate
+                    <td>Cap on a publisher's un-acknowledged QoS 1/2 backlog, so it throttles against
+                        its own round-trip time rather than publishing blindly at the configured rate.
+                        The value is announced to the broker at CONNECT; the default is 128. A
+                        scenario file's <code>max_inflight_messages</code> is overridden only when
+                        this option is typed; 0 also means the default, not "stay silent"
                     </td>
                 </tr>
                 <tr>

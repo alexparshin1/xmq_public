@@ -32,7 +32,7 @@ ClusterTestCommandLine::ClusterTestCommandLine(const vector<string>& args)
     defineParameter("scenario", "s", "file", "", alwaysVisible, "",
                     "Cluster test JSON file: the nodes, what happens to them and when, the load scenario "
                     "to run, and the checks. A relative path is looked up in the current directory "
-                    "first. Examples live in LoadCluster.local.");
+                    "first. Examples live in LoadTest/Cluster of the source tree.");
     defineParameter("load-scenario", "", "file", "", alwaysVisible, "",
                     "Run this scenario instead of the one the test file names, with the same cluster and "
                     "the same timeline. For trying a different load against a test cluster that is already "

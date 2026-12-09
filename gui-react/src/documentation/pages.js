@@ -82,11 +82,6 @@ export const documentationPages = [
         description: "Reading the real client address from a load balancer: PROXY protocol v1 and v2, configuration, and security.",
         anchors: ["proxy-protocol", "proxy-protocol-v1", "proxy-protocol-v2", "proxy-protocol-config",
                   "proxy-protocol-security", "proxy-protocol-troubleshooting"]},
-    {id: "command-line-utilities", label: "Command Line Utilities", path: "/xmq_doc_command_line_utilities",
-        menu: "Command Line Utilities",
-        title: "Command Line Utilities",
-        description: "xmq_con, xmq_pub and xmq_sub: command-line MQTT clients for testing connections, publishing and subscribing.",
-        anchors: ["cli-con", "cli-pub", "cli-sub"]},
     {id: "cli_con", label: "xmq_con", path: "/xmq_doc_cli_con",
         menu: "Command Line Utilities",
         title: "xmq_con",
@@ -106,6 +101,16 @@ export const documentationPages = [
         menu: "Command Line Utilities",
         title: "xmq_rr",
         description: "Command-line MQTT 5 request/response client.",
+        anchors: []},
+    {id: "cli_scn", label: "xmq_scn", path: "/xmq_doc_cli_scn",
+        menu: "Command Line Utilities",
+        title: "xmq_scn",
+        description: "Scenario engine for MQTT load testing: connection ramps, fan-in, fan-out and point-to-point at scale.",
+        anchors: []},
+    {id: "cli_scn_cluster", label: "xmq_scn_cluster", path: "/xmq_doc_cli_scn_cluster",
+        menu: "Command Line Utilities",
+        title: "xmq_scn_cluster",
+        description: "Cluster test orchestrator: runs a load against a cluster while its nodes are taken away and brought back, then checks what the cluster did about it.",
         anchors: []}
 ];
 

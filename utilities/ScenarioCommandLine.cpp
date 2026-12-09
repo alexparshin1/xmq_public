@@ -59,10 +59,12 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
                     "Either a comma-separated IP address list, e.g. 10.1.1.24,10.1.1.100, "
                     "or a mask selecting matching local interfaces, e.g. 10.1.1.1/8. "
                     "Use it to create more than 64K clients.");
-    defineParameter("max-inflight", "", "number", R"(^\d+$)", alwaysVisible, "0",
+    defineParameter("max-inflight", "", "number", R"(^\d+$)", alwaysVisible, "128",
                     "Maximum un-acked QoS1/2 messages in flight per client before further sends queue "
-                    "locally instead of going out immediately. 0 (the default) uses the client "
-                    "library's own default (32768, effectively unbounded for typical publish rates). "
+                    "locally instead of going out immediately. The value is announced to the broker "
+                    "at CONNECT, so a broker that enforces its own limit can size its window from "
+                    "what the client says. The scenario file's max_inflight_messages applies unless "
+                    "this option is typed, and 0 means the default rather than staying silent. "
                     "Lower this to have each publisher throttle against its own ack round-trip time "
                     "instead of sending at publish-rate regardless of whether the broker keeps up.");
     defineParameter("subscribe-rate", "", "per second", R"(^\d+$)", alwaysVisible, "0",

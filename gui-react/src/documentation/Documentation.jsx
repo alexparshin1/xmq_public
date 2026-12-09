@@ -17,11 +17,12 @@ import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
 import ProxyProtocolDocumentation from "./ProxyProtocolDocumentation";
 import SizingDocumentation from "./SizingDocumentation";
-import CommandLineUtilitiesDocumentation from "./CommandLineUtilitiesDocumentation";
 import XmqConDocumentation from "./XmqConDocumentation";
 import XmqPubDocumentation from "./XmqPubDocumentation";
 import XmqRrDocumentation from "./XmqRrDocumentation";
 import XmqSubDocumentation from "./XmqSubDocumentation";
+import XmqScnDocumentation from "./XmqScnDocumentation";
+import XmqScnClusterDocumentation from "./XmqScnClusterDocumentation";
 
 const screens = {
     index: DocumentationIndex,
@@ -42,11 +43,12 @@ const screens = {
     sizing: SizingDocumentation,
     "load-balancer": LoadBalancerDocumentation,
     "proxy-protocol": ProxyProtocolDocumentation,
-    "command-line-utilities": CommandLineUtilitiesDocumentation,
     cli_con: XmqConDocumentation,
     cli_pub: XmqPubDocumentation,
     cli_rr: XmqRrDocumentation,
-    cli_sub: XmqSubDocumentation
+    cli_sub: XmqSubDocumentation,
+    cli_scn: XmqScnDocumentation,
+    cli_scn_cluster: XmqScnClusterDocumentation
 };
 
 export default function Documentation({page = "index"}) {

@@ -54,7 +54,8 @@ PublisherCommandLine::PublisherCommandLine(const std::vector<std::string>& args)
     defineOption("send-timestamp", "l", alwaysVisible, "Inject a send timestamp at the beginning of each message. Used by xmq_sub for latency measurements.");
 
     addNote("Note",
-            "If both, cafile and cert options, are provided - the SSL connection if attempted.\n"
+            "Any of --encrypted, --cafile or --cert/--key sends this client over TLS; --cert and "
+            "--key must be given together.\n"
             "In that case, use the SSL port number (defaults to 8883). Otherwise, use the TCP port number (defaults to 1883).");
 
     addNote("Connect properties",
