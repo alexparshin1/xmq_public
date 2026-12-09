@@ -16,6 +16,10 @@ them in the work, not in a later version.
 - **1.2.2** — PROXY protocol, listener-level security options, systemd watchdog, duplicate-message
   control and zero-length client IDs, TLS-PSK, will delay interval, bridge options parity,
   `xmq_rr`.
+- **1.2.2, second pass** — the remaining Mosquitto configuration surface: global resource limits,
+  Server Keep Alive, per-listener connection and TLS limits, bridge backoff and address lists,
+  `tls_version`/CRL, process and configuration-file options, file-based accounts. See the section
+  "Second pass" at the end of this document; it joins the same release, for the same reason.
 
 ## How the estimates below turned out
 
@@ -273,3 +277,278 @@ Items 1–3 are independent and can start in parallel; item 5 should wait for it
 Everything above ships as **1.2.2**. There is no 1.2.3: the four later items are small enough to
 land with the rest, and one complete release is worth more than two partial ones. TLS-PSK still
 comes after listener-level security in the work, because it needs per-listener enablement.
+
+---
+
+# Second pass: what remains after the first eight
+
+Written 2026-12-09, after a source-verified comparison with `mosquitto.conf(5)` 2.1.x (the
+comparison itself is `reports/Mosquitto vs XMQ Capabilities.md`). The first eight items closed the
+protocol and listener gaps. What remains is mostly resource bounding and the single-node
+configuration surface: things Mosquitto needs because it is one process reading one file, which an
+XMQ broker reads from JSON and manages at runtime.
+
+This pass continues **1.2.2** and does not open 1.2.3. The release is not cut, and the argument
+that dropped the first 1.2.3 applies unchanged: one complete release is worth more than two
+partial ones. The numbering continues from the first pass.
+
+Sizing follows the lesson of the retrospective above: count unknowns, not days. "One field
+plumbed end to end" is one unknown and one to two hours; behaviour on the wire is three to five.
+
+## 9. Process-wide limits: memory, clients, connections, default expiry
+
+**Mosquitto:** `memory_limit`, `global_max_clients` (sessions, offline included),
+`global_max_connections` (currently connected), `persistent_client_expiration` (a default for
+persistent clients), `message_size_limit` (publish payload).
+
+**Why it matters:** XMQ bounds a session, not the process. To be precise about what is and is not a
+gap: `max_queued_messages`/`max_queued_bytes` in Mosquitto are **per client**, and XMQ already
+matches them with `queue_limits.max_size`/`max_bytes` (`common/BaseClientSession.cpp:105,126`),
+defaults aside. What XMQ lacks is the process-wide half — no heap ceiling, no global counters, and
+no default expiry for detached sessions — so many slow consumers, or one very large retained set,
+can still grow the broker until the host's OOM killer notices.
+
+**Where it lands:**
+
+- `service/CServerLimits.h` (and `service/CXMqWSDL.cpp` regenerated) — `memory_limit`,
+  `global_max_clients`, `global_max_connections`, `persistent_client_expiration`,
+  `message_size_limit`.
+- `server/Settings/Settings.cpp` — defaults, JSON and the web-interface form; `ClusterStore` so
+  cluster nodes agree on the caps, as the duplicate-message flags already do.
+- Connection refusal in the accept/CONNECT path for the two global counters, and a broker-wide
+  default deadline for detached sessions where `ClientSession::scheduleExpiration()` currently has
+  none.
+- **The memory ceiling is the design decision of this item.** Mosquitto wraps the allocator;
+  wrapping `operator new` in a code base this size is a large change. The cheaper alternative is to
+  account the memory the broker itself owns — queued payloads and message buffers — which is where
+  the growth that actually causes OOM comes from, and to say in the documentation that the limit
+  covers broker-managed memory rather than the process RSS. Pick one before writing code; do not
+  start with the allocator.
+- `message_size_limit` is optional here: the payload check before enqueue plus the MQTT 5
+  implementation-specific reason code is a small, separate change.
+
+**Sizing:** the largest item of the pass — four or five unknowns, and the memory accounting is
+unbounded until the design decision above is made. The counters, the default expiry and the
+payload check are small.
+
+**Done when:** with `global_max_connections: 100`, the 101st concurrent connection is refused and
+the log says why; a session with no Session Expiry Interval is dropped after
+`persistent_client_expiration`; a flood of queued messages stops growing the broker's accounted
+memory at `memory_limit` and the drop is visible in `$SYS`/statistics; `xmq_server --check-config`
+accepts the new keys and rejects a negative one.
+
+## 10. Server Keep Alive and `max_keepalive`
+
+**Mosquitto:** `max_keepalive` caps the keepalive a client may request, and the broker returns a
+Server Keep Alive property so the client uses the capped value.
+
+**Why it matters:** it is the cheapest protection against a client that asks for a ten-minute
+keepalive and then disappears, and the protocol property is already in the enum —
+`Property::ServerKeepAlive` exists at `base/Property.h:42` and no server code sets it. Every other
+MQTT 5 limit is already announced in `connectAckProperties()` (`server/Server.cpp:1568-1588`).
+
+**Where it lands:** `CServerLimits.h` (`max_keepalive`), `server/Server.cpp` (add the property to
+the CONNACK builder; clamp the value), `ClientSession` (the keepalive timer uses the clamped
+interval, and a client that exceeds it is disconnected).
+
+**Sizing:** one or two unknowns; the smallest item in the pass and the most visible on the wire.
+
+**Done when:** a client connecting with keepalive 600 against `max_keepalive 60` receives
+`ServerKeepAlive=60` in CONNACK and is disconnected after 90 s of silence; a test asserts both.
+
+## 11. Listener connection limit
+
+**Mosquitto:** `max_connections` per listener.
+
+**Why it matters:** listener-level security (item 2) lets an edge listener face untrusted devices,
+but nothing bounds how many of them arrive. Today `service/CListener.h` has no such field and no
+enforcement.
+
+**Where it lands:** `CListener`/WSDL, `server/Settings/ListenerManager`, the accept path on the
+listener's socket (refuse with a log line and close before CONNECT), the listener editor in the UI.
+
+**Sizing:** one unknown. The trap is where the refusal happens: too early and the listener's
+statistics do not count it, too late and a session object has already been built.
+
+**Done when:** with `max_connections: 2`, a third concurrent connection is closed and the
+listener's log says why; two connect normally.
+
+## 12. Per-listener TLS material
+
+**Mosquitto:** `certfile`, `keyfile`, `cafile`, `crlfile`, `dhparamfile`, `tls_version`,
+`require_certificate` and PSK options are listener-scoped.
+
+**Why it matters:** XMQ loads one `SSLKeys` set for the whole broker (`server/Server.cpp:574-640`)
+and every `MQTT+SSL`/`MQTT+WSS` listener shares it. Two listeners cannot present different
+certificates, which is what a trusted internal port and an edge port normally need.
+
+**Where it lands:** optional per-listener TLS fields in `CListener` (the same shape as
+`CSSLKeys`, so `crlfile` and `identity_field` become per-listener with the rest); a map from
+listener id to `SSLKeys` built in `loadSslKeys`; the `MQTT+SSL`/`MQTT+WSS` branch in
+`createMqttListeners` picks the listener's set and falls back to the global one; the UI and JSON.
+The CONNECT-time policy in `Server::handleConnectMessage` already reads
+`sslKeysControl("get", ...)` — it must read the connecting listener's set, not the global one.
+
+**Sizing:** three unknowns — schema, loading, and the fallback rule that keeps existing
+configurations byte-for-byte equivalent in behaviour (the global set stays the default).
+
+**Done when:** two TLS listeners with different certificates serve their own certificate, verified
+with `openssl s_client -connect host:port` producing different subjects; a configuration without
+per-listener files behaves as before.
+
+## 13. Bridge: backoff, address lists, protocol version, limits
+
+**Mosquitto:** `restart_timeout`, several addresses with round-robin, `bridge_protocol_version`,
+`bridge_max_packet_size`, per-bridge keepalive and TLS options.
+
+**Why it matters:** the bridge is XMQ's wide-area link. Its retry is a compile-time 500 ms → 30 s
+(`server/Bridge/Bridge.cpp:31,37,184`), it has one address, and it always speaks MQTT 5
+(`:319`). A flaky link, a remote that only speaks 3.1.1, and a packet-size ceiling are the three
+things an operator cannot express today.
+
+**Where it lands:** `service/CBridge.h` + WSDL (`restart_timeout`, `addresses` list,
+`protocol_version`, `max_packet_size`, `keepalive`), the reconnect loop, the `connect()` call, and
+the bridge editor.
+
+**Sizing:** four unknowns; round-robin across addresses is a state machine on top of the existing
+single-address loop, so keep the list order deterministic and rotate only on failure first.
+
+**Done when:** a bridge configured with two addresses and protocol 4 connects to the second when
+the first refuses, logs both attempts, and presents MQTT 3.1.1 in CONNECT; a test asserts the
+version byte and the failover.
+
+## 14. TLS protocol floor (and DH parameters)
+
+**Mosquitto:** `tls_version` as the minimum (`tlsv1.2` or `tlsv1.3`), `dhparamfile`.
+
+**Why it matters:** the protocol floor is hard-wired in SPTK and differs by direction — TLS 1.1 for
+the server context (`sptk5/code/src/sputil/net/SSLContext.cpp:145`), TLS 1.2 for client trust
+(`:167`) — so a deployment cannot refuse TLS 1.1 on the listener, nor require 1.3. CRL is *not*
+part of this item: `ssl_keys.crlfile` and `identity_field` are enforced at CONNECT by
+`server/CertificateIdentity.cpp`; only their per-listener scoping belongs to item 12.
+
+**Where it lands:** SPTK `SSLContext` (accept `minVersion`/`maxVersion` in the constructor or a
+setter, two call sites), `CSSLKeys`/`ssl_keys` JSON (`tls_version`, optionally `dhparamfile`), the
+UI. `tls_engine`/`tls_keyform` stay out.
+
+**Sizing:** two unknowns across two repositories; the SPTK API is the risk, not the plumbing.
+
+**Done when:** `tls_version: "1.3"` makes a TLS 1.2 handshake fail and a 1.3 handshake succeed
+(`openssl s_client -tls1_2` vs `-tls1_3`), and `tls_version: "1.2"` refuses a TLS 1.1 client; a
+configuration without the setting behaves exactly as today.
+
+## 15. Process and configuration-file options
+
+**Mosquitto:** `pid_file`, `user`/`group` (privilege drop), `include_dir`, `bind_interface`,
+`sys_interval`, `set_tcp_nodelay`.
+
+**Why it matters:** packaging and operations: a pid file for supervisors that want one, a
+privilege drop for a broker started as root, split configuration files, and a `$SYS` interval that
+is currently fixed at 1 s (`server/SystemStatistics.cpp:281-290`). `bind_interface` and
+`set_tcp_nodelay` are smaller: the first is a bind by device name, the second is a latency/energy
+trade-off XMQ currently decides for the operator (always on, `server/Server.cpp:1680`).
+
+**Where it lands:** `ServerCommandLine` (`--pid-file`), `main.cpp` (write it after daemon setup,
+remove on exit), the configuration loader (`include_dir`, resolved before typed validation so a
+file can override), `CServerLimits` (`sys_interval`), and a `--user`/`--group` option that
+`setgid`/`setuid`s after sockets and files are open.
+
+**Sizing:** mostly mechanical, three unknowns; the privilege drop is the careful one — every file
+the broker will ever open must be open, or owned, before the change.
+
+**Done when:** the pid file exists while the broker runs and is gone after a clean stop;
+`include_dir` merges a second file and `--check-config` reports the merged result; `sys_interval:
+5` changes the `$SYS` publish timestamps; running as root with `--user` switches the process UID
+(checked in `/proc/<pid>/status`).
+
+## 16. File-based accounts and a password tool
+
+**Mosquitto:** `password_file` written by `mosquitto_passwd`, `acl_file` in a text format.
+
+**Why it matters:** automation without the UI, and migration that does not need the import screen.
+XMQ already has more of this than the first survey suggested: `--users-file`
+(`server/ServerCommandLine.cpp:55`, loaded by `Settings::loadUsersUnlocked`),
+`--set-password <account> <password>` for a one-line change (`server/main.cpp:366`), and a one-time
+Mosquitto **import** of password files (`PasswordImport`, `$7$` PBKDF2, plaintext and legacy
+hashes) and ACL/dynamic-security files (`PermissionsImport`), exposed through the control API
+(`server/ControlService.cpp:895,1367`) and the import screen.
+
+What is still missing is the tool that does the editing without running the broker — create, add,
+delete, list — and the live file the broker re-reads on SIGHUP, which is how a Mosquitto deployment
+rotates an account without a restart.
+
+**Where it lands:** a new `xmq_passwd` utility in `utilities/` that reuses `PasswordHash` and
+accepts the same formats as `PasswordImport` (`-c` to create, `-b` for a batch, `-D` to delete);
+the users-file loader gaining a SIGHUP re-read, with the same plan/conflict rules the importer
+already uses. Do not write a second parser.
+
+**Sizing:** two unknowns, now that the formats and the hashing exist; the tool is a thin shell over
+code that is already tested.
+
+**Done when:** `xmq_passwd -c users.txt alice` then `xmq_passwd users.txt bob` produces a file the
+broker accepts, and a client authenticating as `bob` connects; deleting `bob` from the file and
+sending SIGHUP disconnects that client or refuses its next CONNECT without a broker restart; a
+Mosquitto-style `$7$` file is still accepted.
+
+## 17. Protocol policy options (small, in any order)
+
+**Mosquitto:** `upgrade_outgoing_qos`, `max_qos`, `queue_qos0_messages`, `check_retain_source`,
+`retain_expiry_interval`, `use_username_as_clientid`.
+
+**Why it matters:** migration compatibility and a few policy knobs (`max_qos` is a hard ceiling
+that some regulated deployments require). None is large; each is a field plus one branch.
+`use_subject_as_username` is not in this item: `ssl_keys.identity_field` already implements the
+certificate-subject-to-username check (`server/CertificateIdentity.cpp:141-145`).
+
+**Where it lands:** `CServerLimits`/publish path/retain store.
+
+**Sizing:** one unknown each; batch them.
+
+**Done when:** for each option, a test asserts the documented effect (for `max_qos: 1`, a QoS 2
+publish is refused with the MQTT 5 reason code).
+
+## 18. Administrative CLI (`xmq_signal`, optionally `xmq_ctrl`)
+
+**Mosquitto:** `mosquitto_signal` (reload/statistics signals), `mosquitto_ctrl`.
+
+**Why it matters:** a shell-native reload exists today only as `kill -HUP`. A ten-line
+`xmq_signal` makes the operation discoverable. An `xmq_ctrl` wrapper over the REST API is *not*
+proposed: the Web UI and the API are the admin surface, and a second client to maintain buys
+little.
+
+**Sizing:** trivial for `xmq_signal`; `xmq_ctrl` deliberately out of scope.
+
+## Suggested order for the second pass
+
+1. **10. Server Keep Alive** — smallest, protocol-visible, no new state.
+2. **9. Process-wide limits** — the largest operational win; decide the memory-accounting approach
+   first and give the item its own review.
+3. **11. Per-listener `max_connections`** — independent and small.
+4. **12. Per-listener TLS** — unblocks multi-tenant listener setups; independent of 9.
+5. **13. Bridge backoff/addresses/version** — independent; the bridge is a live component, so
+   test it against a real remote.
+6. **14. `tls_version`/CRL** — needs the SPTK change first; do not start before reading the SPTK
+   API.
+7. **15. Process and file options** — mechanical, any time.
+8. **16. Accounts file and `xmq_passwd`** — after 15, since both touch configuration loading.
+9. **17. Protocol policy options** — batch at the end.
+10. **18. `xmq_signal`** — when convenient.
+
+## Out of scope for this pass
+
+- **Unix-domain socket listeners** — SPTK has no reviewed API for them; estimate only after that
+  reading, and do not promise a date before it.
+- **Per-listener WebSocket knobs** (`websockets_origin`, `websockets_headers_size`,
+  `http_dir`, `mount_point`) — WebSocket is not a differentiator and the defaults are adequate.
+- **`tls_engine`, `tls_keyform`, `psk_hint`** — PKCS#11/engine use has no current user.
+- **A plugin ABI** — XMQ's extension host is the supported model; mimicking Mosquitto's plugin
+  interface would be a second, unmaintained one.
+- **`mosquitto_ctrl` analogue** — see item 18.
+- **Embedded file/SQLite persistence** — deliberately a different durability model, not a gap to
+  close.
+
+## Release note for the second pass
+
+All items join **1.2.2**. If the release is cut before they land, the remainder becomes 1.2.3
+without renumbering: the items and their order are the plan, the version number is the schedule.
+
