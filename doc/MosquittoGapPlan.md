@@ -318,24 +318,31 @@ can still grow the broker until the host's OOM killer notices.
 - Connection refusal in the accept/CONNECT path for the two global counters, and a broker-wide
   default deadline for detached sessions where `ClientSession::scheduleExpiration()` currently has
   none.
-- **The memory ceiling is the design decision of this item.** Mosquitto wraps the allocator;
-  wrapping `operator new` in a code base this size is a large change. The cheaper alternative is to
-  account the memory the broker itself owns — queued payloads and message buffers — which is where
-  the growth that actually causes OOM comes from, and to say in the documentation that the limit
-  covers broker-managed memory rather than the process RSS. Pick one before writing code; do not
-  start with the allocator.
+- **The memory ceiling is the design decision of this item, and it is taken.** Mosquitto wraps the
+  allocator; wrapping `operator new` in a code base this size is a large change and is not the one
+  to make. `memory_limit` will bound **broker-managed message bytes** — the payload and topic bytes
+  of messages held in session queues, where the growth that causes OOM comes from — and the
+  documentation will say in those words that it is not process RSS and not the retained store. The
+  counting lives in `MessageQueue`, which already sums exactly these bytes per queue
+  (`base/MessageQueue.h:146`), and is summed broker-wide by a small sink the queues report to.
 - `message_size_limit` is optional here: the payload check before enqueue plus the MQTT 5
   implementation-specific reason code is a small, separate change.
 
-**Sizing:** the largest item of the pass — four or five unknowns, and the memory accounting is
-unbounded until the design decision above is made. The counters, the default expiry and the
-payload check are small.
+**Sizing:** the largest item of the pass — four or five unknowns; the memory accounting is now
+bounded by the decision above. The counters, the default expiry and the payload check are small.
 
 **Done when:** with `global_max_connections: 100`, the 101st concurrent connection is refused and
 the log says why; a session with no Session Expiry Interval is dropped after
 `persistent_client_expiration`; a flood of queued messages stops growing the broker's accounted
 memory at `memory_limit` and the drop is visible in `$SYS`/statistics; `xmq_server --check-config`
 accepts the new keys and rejects a negative one.
+
+**Briefs:** the item is split in two, because the counters and the ceiling have different risks and
+one can be reviewed without the other — `tasks/process-limits.md` (clients, connections, default
+persistent expiry) and `tasks/memory-limit.md` (the accounting and the ceiling).
+
+**Delivered** in `230f7e1`, together with item 10; the cluster settings row and its tests followed in
+`tasks/persist-server-limits.md`.
 
 ## 10. Server Keep Alive and `max_keepalive`
 
@@ -355,6 +362,10 @@ interval, and a client that exceeds it is disconnected).
 
 **Done when:** a client connecting with keepalive 600 against `max_keepalive 60` receives
 `ServerKeepAlive=60` in CONNACK and is disconnected after 90 s of silence; a test asserts both.
+
+**Brief:** `tasks/max-keepalive.md`.
+
+**Delivered** in `230f7e1`, with item 9.
 
 ## 11. Listener connection limit
 
