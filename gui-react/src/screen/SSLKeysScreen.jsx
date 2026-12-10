@@ -35,6 +35,9 @@ export default class SSLKeysScreen extends React.Component {
         chosenNames: {},
         verify_depth: 0,
         identity_field: "off",
+        // Lowest TLS version the broker's TLS listeners accept. Empty is the library's default,
+        // which is what a configuration written before this setting existed has.
+        tls_version: "",
         // Where the pre-shared keys come from, and the devices the shared table admits. The keys
         // themselves are never reported back: the list is names only.
         psk_source: "file",
@@ -103,6 +106,7 @@ export default class SSLKeysScreen extends React.Component {
                 },
                 verify_depth: keys.verify_depth ? keys.verify_depth : 0,
                 identity_field: keys.identity_field || "off",
+                tls_version: keys.tls_version || "",
                 psk_source: keys.psk_source || "file"
             });
         }
@@ -189,6 +193,7 @@ export default class SSLKeysScreen extends React.Component {
                 certfile: uploaded.certfile ? uploaded.certfile : "",
                 verify_depth: String(this.state.verify_depth),
                 identity_field: this.state.identity_field,
+                tls_version: this.state.tls_version,
                 crlfile: uploaded.crlfile || "",
                 psk_file: uploaded.psk_file || "",
                 psk_source: this.state.psk_source
@@ -466,6 +471,17 @@ export default class SSLKeysScreen extends React.Component {
                        value={this.state.verify_depth}
                        onChange={(e) => this.setState({verify_depth: e.target.value})}/>
                 <HelpButton helpKey="ssl_keys.verify_depth"/>
+            </div>
+
+            <div className="inputScreenRow">
+                <label htmlFor="tls_version" className="inputScreenLabel">Minimum TLS version:</label>
+                <select id="tls_version" value={this.state.tls_version}
+                        onChange={e => this.setState({tls_version: e.target.value})}>
+                    <option value="">Library default</option>
+                    <option value="1.2">TLS 1.2</option>
+                    <option value="1.3">TLS 1.3</option>
+                </select>
+                <HelpButton helpKey="ssl_keys.tls_version"/>
             </div>
 
             <div className="inputScreenRow">

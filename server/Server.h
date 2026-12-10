@@ -580,6 +580,14 @@ private:
     size_t                            m_sendSteerThreshold;                                      ///< Session queue depth that triggers send steering.
     MessageDeliveryThreads            m_messageDeliveryThreads;                                  ///< Message delivery threads.
     std::shared_ptr<sptk::SSLKeys>    m_keys;                                                    ///< Server SSL keys.
+    /// Lowest TLS version for the MQTT TLS listeners: TLS1_2_VERSION, TLS1_3_VERSION, or 0 for
+    /// the library's default. Read on the accept path, written at start and when the key page saves.
+    std::atomic<int>                  m_tlsMinVersion {0};
+    /// The SSL context the floor was last applied to. The context is SPTK's cached one, and the
+    /// cache replaces it when the certificate files change, so the identity is compared rather
+    /// than the floor being assumed to have survived.
+    std::atomic<const void*>          m_tlsFloorContext {nullptr};
+    std::mutex                        m_tlsFloorMutex;
 
     /// A listener's IP allow list, keyed by its port. Read in the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
@@ -668,6 +676,17 @@ private:
     sptk::Buffer                  sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession) const;
     void                          createMqttListeners(const std::shared_ptr<Settings>& settings, bool sslKeysLoaded, sptk::LogPriority startupMessagesLogPriority);
     bool                          loadSslKeys(const std::shared_ptr<Settings>& settings);
+
+    /**
+     * @brief Applies the TLS version floor to the context a TLS connection is about to use.
+     *
+     * SPTK builds and caches one SSL context per key set, and that cache replaces the context when
+     * the certificate files change. The floor therefore lives on the context, not on a copy kept
+     * here: every TLS accept calls this before the handshake, and a context the floor has not been
+     * applied to yet - the first connection after start, and the first one after a certificate was
+     * replaced - gets it then. No floor configured costs one atomic read and returns.
+     */
+    void                          enforceTlsFloor();
     void                          restoreServerState() const;
 
     /**
@@ -742,6 +761,16 @@ public:
      * listener at all - resolves to the default, which is exactly the global behaviour.
      */
     [[nodiscard]] ListenerSecurity listenerSecurityFor(std::uint16_t port) const;
+
+    /**
+     * @brief Takes the lowest accepted TLS version from the configuration.
+     *
+     * "1.2" and "1.3" name a floor; an empty value means the library's default, which is what a
+     * broker that never set this has. A value the schema does not know is refused rather than
+     * read as "no floor": silently accepting more than the operator asked for is the one failure
+     * a security setting must not have. Called at start and whenever the key page saves.
+     */
+    void applyTlsFloor(const std::string& tlsVersion);
 
     /**
      * @brief Count a connection against its listener's max_connections.

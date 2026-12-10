@@ -196,6 +196,19 @@ const ParameterHelp = {
         suggested: "0, unless clients authenticate by certificate"
     },
 
+    "ssl_keys.tls_version": {
+        title: "Minimum TLS version",
+        text: [
+            "The lowest TLS version the broker's MQTT+SSL and MQTT+WSS listeners accept. A " +
+            "client offering an older version is refused during the handshake, before it can " +
+            "send CONNECT.",
+            "\"Library default\" leaves the choice to the TLS library, which is what a broker " +
+            "that never set this did, so an existing installation behaves exactly as before. " +
+            "TLS 1.3 with pre-shared keys is not offered: PSK suites are TLS 1.2 only."
+        ],
+        suggested: "TLS 1.2, or TLS 1.3 where every client supports it"
+    },
+
     "ssl_keys.identity_field": {
         title: "Certificate-bound MQTT identity",
         text: [

@@ -100,6 +100,25 @@ TEST(XMQ_ConfigurationFile, zeroLeaseSecondsMeansTheDefaultAndANegativeOneIsRefu
     filesystem::remove_all(directory);
 }
 
+TEST(XMQ_ConfigurationFile, tlsVersionFloorIsCheckedBeforeARestart)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    Strings    warnings;
+
+    auto text = configurationText();
+    text = text.replace(R"("verify_depth": 0})", R"("verify_depth": 0, "tls_version": "1.3"})");
+    Buffer(text).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty()) << "a known TLS version was refused";
+
+    text = text.replace(R"("tls_version": "1.3")", R"("tls_version": "1.1")");
+    Buffer(text).saveToFile(path);
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(error.find("connections.ssl_keys.tls_version"), String::npos) << error.c_str();
+
+    filesystem::remove_all(directory);
+}
+
 TEST(XMQ_ConfigurationFile, checkConfigurationNamesWhatIsWrong)
 {
     const auto directory = testDirectory();

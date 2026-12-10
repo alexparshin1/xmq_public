@@ -401,6 +401,14 @@ xmq_server --reset-configuration`}</pre>
                     for a certificate and verifies it when supplied. The identity and CRL policies
                     below make a client certificate mandatory at MQTT CONNECT.
                 </li>
+                <li>
+                    <b>Minimum TLS version</b> refuses a client that offers an older version during
+                    the handshake, before any MQTT byte. Choose <b>TLS 1.3</b> where every client
+                    supports it, <b>TLS 1.2</b> to keep older clients out of TLS 1.1 and below, or
+                    leave the library default, which is what a broker that never set it uses. One
+                    limitation: pre-shared key clients are TLS 1.2 only, so a broker serving them
+                    cannot require 1.3.
+                </li>
             </ul>
 
             <p>

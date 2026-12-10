@@ -22,6 +22,7 @@
 #include "Settings/UriSecret.h"
 #include "Settings/ConfigurationStore.h"
 
+#include <sptk5/net/CachedSSLContext.h>
 #include <sptk5/net/SSLSocket.h>
 #include "CertificateIdentity.h"
 
@@ -565,12 +566,83 @@ void Server::restoreServerState() const
     }
 }
 
+void Server::applyTlsFloor(const std::string& tlsVersion)
+{
+    auto version = 0;
+    if (tlsVersion == "1.2")
+    {
+        version = TLS1_2_VERSION;
+    }
+    else if (tlsVersion == "1.3")
+    {
+        version = TLS1_3_VERSION;
+    }
+    else if (!tlsVersion.empty())
+    {
+        // The schema refuses this value too. Throwing here would take the broker down over a
+        // setting, which is worse than serving at the library's default: the operator finds it in
+        // the log and in the configuration check.
+        logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                   format("Unknown TLS version floor '{}'; accepted values are \"1.2\" and \"1.3\".", tlsVersion));
+    }
+
+    // A context already carrying a floor has to be told again when the floor changes: lowering it
+    // is as much a change as raising it, and an SSL_CTX_set_min_proto_version() is not undoable by
+    // comparing values. Forgetting the context makes the next accept set the new one.
+    if (m_tlsMinVersion.exchange(version, std::memory_order_acq_rel) != version)
+    {
+        m_tlsFloorContext.store(nullptr, std::memory_order_release);
+    }
+}
+
+void Server::enforceTlsFloor()
+{
+    const auto version = m_tlsMinVersion.load(std::memory_order_acquire);
+    if (version == 0)
+    {
+        return;
+    }
+
+    const auto keys = getSSLKeys();
+    if (!keys)
+    {
+        return;
+    }
+
+    // The same context the handshake will use: SPTK caches it by key set, and SSLSocket::loadKeys()
+    // asks for it with these two arguments. Asking for it here re-stamps the certificate files, so
+    // a renewed certificate has already replaced the context by the time this returns.
+    const auto context = sptk::CachedSSLContext::get(*keys, sptk::SSLSocket::DefaultCipherList, false);
+    if (const void* handle = context->handle(); m_tlsFloorContext.load(std::memory_order_acquire) != handle)
+    {
+        const std::scoped_lock lock(m_tlsFloorMutex);
+        if (const void* current = context->handle(); m_tlsFloorContext.load(std::memory_order_relaxed) != current)
+        {
+            if (SSL_CTX_set_min_proto_version(context->handle(), version) != 1)
+            {
+                logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                           "Can't apply the TLS version floor to the server's SSL context.");
+            }
+            else
+            {
+                // Only a context that took the floor is remembered. A failure leaves the identity
+                // unset, so the next connection tries again instead of serving without it.
+                m_tlsFloorContext.store(current, std::memory_order_release);
+            }
+        }
+    }
+}
+
 bool Server::loadSslKeys(const shared_ptr<Settings>& settings)
 {
     logMessage(LogSubject::ServerEvents, LogPriority::Debug, []
     {
         return "Initializing SSL keys..";
     });
+
+    // Before the listeners open: a TLS listener that exists while the floor is not yet in force
+    // would admit one connection at a version the operator refused.
+    applyTlsFloor(settings->m_connections.m_ssl_keys.m_tls_version.asString());
     auto sslKeysLoaded = false;
     const auto& settingsKeys = settings->m_connections.m_ssl_keys;
     // Keys can come from a file, from the shared table, or both; a node that names the table has
@@ -1348,6 +1420,13 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
                        auto [address, port] = ServerConnection::parseAddress(peer);
                        return format("Connection from {}:{}.", address, port);
                    });
+
+        // A TLS handshake is about to run in createConnectionSocket(); the floor has to be on the
+        // context before it does. For a plain connection this is an atomic read and nothing more.
+        if (ServerConnection::isEncrypted(connectionType))
+        {
+            enforceTlsFloor();
+        }
 
         const STCPSocket socket = createConnectionSocket(connectionType, connectionSocket);
 

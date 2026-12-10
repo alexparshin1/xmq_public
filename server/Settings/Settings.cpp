@@ -1057,6 +1057,18 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     {
         throw invalid_argument("The configuration key 'server_limits.memory_limit' should not be negative.");
     }
+
+    // A version floor the broker does not recognise is not "no floor": reading it as one would
+    // admit clients at versions the operator meant to refuse.
+    if (!configuration.m_connections.m_ssl_keys.m_tls_version.isNull())
+    {
+        const auto version = configuration.m_connections.m_ssl_keys.m_tls_version.asString();
+        if (!version.empty() && version != "1.2" && version != "1.3")
+        {
+            throw invalid_argument("The configuration key 'connections.ssl_keys.tls_version' should be "
+                                   "\"1.2\", \"1.3\", or empty for the library's default.");
+        }
+    }
 }
 
 } // namespace
@@ -2514,6 +2526,11 @@ CSSLKeys Settings::sslKeysControl(const string& action, const CSSLKeys& sslKeys)
         if (!field.empty() && field != "off" && field != "cn" && field != "san_uri" && field != "san_email")
         {
             throw Exception("Unknown client certificate identity field");
+        }
+        const auto tlsVersion = sslKeys.m_tls_version.asString();
+        if (!tlsVersion.empty() && tlsVersion != "1.2" && tlsVersion != "1.3")
+        {
+            throw Exception("Unknown TLS version floor; accepted values are \"1.2\" and \"1.3\"");
         }
         if (((!field.empty() && field != "off") || !sslKeys.m_crlfile.asString().empty()) &&
             (sslKeys.m_verify_depth.asInteger() <= 0 || sslKeys.m_cafile.asString().empty()))

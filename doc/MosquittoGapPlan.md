@@ -457,6 +457,15 @@ UI. `tls_engine`/`tls_keyform` stay out.
 (`openssl s_client -tls1_2` vs `-tls1_3`), and `tls_version: "1.2"` refuses a TLS 1.1 client; a
 configuration without the setting behaves exactly as today.
 
+**Delivered** without the SPTK change the sizing anticipated, because 1.2.2 is pinned to SPTK
+5.6.24 and its version is not raised: the floor is set on the SSL context SPTK already caches for
+the broker's keys (`Server::applyTlsFloor`, `Server::enforceTlsFloor`), and re-applied when that
+cache replaces the context after a certificate change. The accept path compares the context
+identity and costs one atomic read once the floor is in place. `dhparamfile` is not included —
+OpenSSL selects its own DH parameters, and there is no operator-facing reason to ship a file of
+them. Pre-shared key clients are TLS 1.2 only, so `tls_version: "1.3"` and PSK are mutually
+exclusive; the key page's help says so.
+
 ## 15. Process and configuration-file options
 
 **Mosquitto:** `pid_file`, `user`/`group` (privilege drop), `include_dir`, `bind_interface`,

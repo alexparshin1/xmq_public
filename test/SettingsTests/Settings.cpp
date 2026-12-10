@@ -1325,6 +1325,41 @@ TEST(XMQ_Settings, duplicatePoliciesDefaultOnAndSurviveTheInterface)
     EXPECT_FALSE(settings.m_server_limits.m_allow_duplicate_clientids.asBool());
 }
 
+TEST(XMQ_Settings, tlsVersionFloorNamesAVersionOrIsRefused)
+{
+    const auto directory = emptyTestDirectory("xmq_tls_floor");
+    const auto configurationFile = directory / "xmq_server.conf";
+    Settings::createConfiguration(configurationFile, directory / "no_such.conf.template");
+
+    Settings settings;
+    settings.loadConfiguration(configurationFile);
+
+    // Empty is "the library's default", which is what every configuration written before this
+    // setting existed has; it must be stored, not turned into a floor of its own.
+    CSSLKeys keys = settings.sslKeysControl("get", CSSLKeys {});
+    keys.m_tls_version = "";
+    EXPECT_NO_THROW(settings.sslKeysControl("set", keys));
+    EXPECT_EQ("", settings.sslKeysControl("get", CSSLKeys {}).m_tls_version.asString());
+
+    keys.m_tls_version = "1.2";
+    EXPECT_NO_THROW(settings.sslKeysControl("set", keys));
+    EXPECT_EQ("1.2", settings.sslKeysControl("get", CSSLKeys {}).m_tls_version.asString());
+
+    keys.m_tls_version = "1.3";
+    EXPECT_NO_THROW(settings.sslKeysControl("set", keys));
+    EXPECT_EQ("1.3", settings.sslKeysControl("get", CSSLKeys {}).m_tls_version.asString());
+
+    // A value the broker does not know is refused rather than read as "no floor": that reading
+    // would admit clients at the versions the operator meant to refuse.
+    keys.m_tls_version = "1.1";
+    EXPECT_THROW(settings.sslKeysControl("set", keys), Exception);
+    keys.m_tls_version = "TLS1.2";
+    EXPECT_THROW(settings.sslKeysControl("set", keys), Exception);
+
+    // A refused set leaves the previous value in place.
+    EXPECT_EQ("1.3", settings.sslKeysControl("get", CSSLKeys {}).m_tls_version.asString());
+}
+
 TEST(XMQ_Settings, sharedKeysAreReadAsDeltaAfterTheFirstLoad)
 {
     // The cluster shape at the Settings level: the table is the source, the first read takes it

@@ -530,6 +530,12 @@
                          cluster), or "both". Absent means the file, so an installation that only
                          ever had a key file behaves exactly as it did. -->
                     <xsd:element name="psk_source" type="xsd:string" minOccurs="0"/>
+                    <!-- The lowest TLS version an MQTT TLS listener accepts: "1.2" or "1.3".
+                         Absent leaves the listener at the library's default, so a configuration
+                         written before this setting existed keeps exactly the behaviour it had.
+                         The floor is a property of the broker's certificate, not of one port:
+                         every MQTT+SSL and MQTT+WSS listener shares the keys above. -->
+                    <xsd:element name="tls_version" type="xsd:string" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

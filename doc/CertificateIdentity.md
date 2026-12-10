@@ -54,6 +54,32 @@ for new connections; when editing the configuration file directly, restart the b
 Untouched upload fields retain installed files. To remove CRL enforcement, clear `crlfile` in
 the configuration and restart. Setting identity to Off alone does not disable CRL enforcement.
 
+## TLS version floor
+
+`tls_version` under `connections.ssl_keys` sets the lowest TLS version the broker's `MQTT+SSL` and
+`MQTT+WSS` listeners accept:
+
+```json
+{
+  "keyfile": "/etc/xmq/certs/server.key",
+  "certfile": "/etc/xmq/certs/server.crt",
+  "verify_depth": 0,
+  "tls_version": "1.2"
+}
+```
+
+| Value | Effect |
+|---|---|
+| omitted, empty | The TLS library's default; an existing configuration behaves as before |
+| `"1.2"` | A client offering TLS 1.1 or older is refused during the handshake |
+| `"1.3"` | A client offering TLS 1.2 or older is refused during the handshake |
+
+The version is one property of the certificate, so it applies to every TLS listener, not to one
+port. A value other than these three is refused by `--check-config` and by the key page rather
+than read as "no floor". Pre-shared key clients are TLS 1.2 only, so a listener that serves them
+cannot require 1.3. Applying the key page raises or lowers the floor for connections made from
+then on, without a restart.
+
 ## CRL operation
 
 An omitted or empty `crlfile` means **no revocation check**, not an OCSP fallback. A configured

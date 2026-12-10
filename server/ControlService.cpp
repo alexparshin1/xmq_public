@@ -2634,6 +2634,10 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
             if (const auto runningServer = server())
             {
                 runningServer->setSSLKeys(sslKeys);
+                // The floor belongs to the keys page, and it is applied here rather than only at
+                // the next start: an operator who raises it expects the next handshake to honour
+                // it, not the next restart.
+                runningServer->applyTlsFloor(storedKeys.m_tls_version.asString());
             }
         }
 
