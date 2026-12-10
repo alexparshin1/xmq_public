@@ -242,7 +242,22 @@ TEST(XMQ_Settings, refusesAnUnknownProxyProtocolVersion)
     const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
                                                        "\"protocol\": \"MQTT\", \"proxy_protocol\": \"v3\","));
     Settings settings;
-    EXPECT_THROW(settings.loadConfiguration(config), invalid_argument);
+    try
+    {
+        settings.loadConfiguration(config);
+        FAIL() << "A configuration naming an unknown proxy protocol must be refused";
+    }
+    catch (const std::exception& e)
+    {
+        // Refused by the enumeration the listener's proxy_protocol element now carries, which the
+        // schema used to state and the generator used to ignore. The message names the field and
+        // the value, which is what an operator needs; it is not the invalid_argument
+        // ListenerManager raises for the interface, because a file is refused here before any
+        // manager sees it.
+        const string message(e.what());
+        EXPECT_NE(message.find("proxy_protocol"), string::npos) << message;
+        EXPECT_NE(message.find("v3"), string::npos) << message;
+    }
 }
 
 TEST(XMQ_Settings, listenerSecurityDefaultsAreAbsent)
