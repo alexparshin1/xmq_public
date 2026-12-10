@@ -342,6 +342,28 @@ public:
                                            const sptk::String& username,
                                            const sptk::String& password);
 
+    /**
+     * @brief Where the accounts are stored, as a phrase for a message.
+     *
+     * The database, when one is configured - a password never touches the users file then - and the
+     * users file otherwise. Naming the wrong one sends an operator looking at a file that was never
+     * written to.
+     */
+    [[nodiscard]] sptk::String accountsLocation() const;
+
+    /**
+     * @brief Re-reads the accounts from where they are stored.
+     *
+     * What SIGHUP does for accounts: a change made in the database by another node, or by a tool
+     * that has no way to tell a running broker about it, is taken up without a restart. The
+     * verification cache goes with it, so an account that has just been removed or given a new
+     * password is answered for at the next CONNECT rather than after a restart.
+     *
+     * @return One line saying where they were read from.
+     * @throws sptk::Exception when they cannot be read; the accounts already in memory stay.
+     */
+    sptk::String reloadAccounts();
+
 private:
     mutable sptk::ReadWriteMutex  m_mutex;                ///< Mutex that protects access to member variables.
     bool                          m_changed {false};      ///< True if the configuration was changed.
@@ -667,6 +689,9 @@ private:
 
     /// The configured hashing cost, for callers that already hold the lock.
     [[nodiscard]] int passwordIterationsUnlocked() const;
+
+    /// Where the accounts are stored, for callers that already hold the lock.
+    [[nodiscard]] sptk::String accountsLocationUnlocked() const;
 
 public:
 

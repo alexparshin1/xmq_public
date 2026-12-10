@@ -77,6 +77,19 @@ public:
     virtual ExtensionHost::Report reloadExtensions() = 0;
 
     /**
+     * @brief Re-read the accounts on a running broker, from the store it reads them from.
+     *
+     * What SIGHUP does for accounts. The broker holds every account and its verifier in memory,
+     * because the password check runs on the CONNECT path, so a change written by another node or
+     * by `xmq_passwd` while the broker runs is invisible until this is called or the process
+     * restarts.
+     *
+     * @return One line saying where the accounts were read from.
+     * @throws sptk::Exception when they cannot be read; the ones in memory stay.
+     */
+    virtual std::string reloadAccounts() = 0;
+
+    /**
      * @brief Set the log aside and start a fresh one, the way the daily rotation does.
      *
      * The same operation SIGHUP conventionally asks a daemon to do, on demand rather than at
@@ -202,6 +215,15 @@ public:
     [[nodiscard]] virtual bool prometheusListening() const = 0;
 
     /**
+     * @brief The running broker's counters, or nothing while MQTT is stopped.
+     *
+     * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
+     * endpoint answers with. Under the controller's lock, so a report cannot name a server that
+     * is being destroyed.
+     */
+    [[nodiscard]] virtual std::optional<BrokerMetrics> brokerMetrics() const = 0;
+
+    /**
      * @return The running server, or nullptr while MQTT is stopped.
      */
     [[nodiscard]] virtual Server* getServer() const = 0;
@@ -259,6 +281,7 @@ public:
     bool isStopped(std::chrono::milliseconds sleepInterval) override;
 
     ExtensionHost::Report            reloadExtensions() override;
+    std::string                      reloadAccounts() override;
     std::filesystem::path            rotateLog() override;
     std::vector<ExtensionHost::Description> describeExtensions() override;
     ExtensionHost::Report            switchExtension(const std::string& name, bool on) override;
@@ -282,6 +305,7 @@ public:
                                                               std::string&                 reason) override;
     bool                             setControlServiceEncrypted(bool encrypted, std::string& reason) override;
     bool                             setControlServiceWhitelist(const std::string& whitelist, std::string& reason) override;
+    [[nodiscard]] std::optional<BrokerMetrics> brokerMetrics() const override;
     [[nodiscard]] Server*            getServer() const override;
     [[nodiscard]] const std::shared_ptr<Settings>& getSettings() const override;
 
@@ -357,17 +381,6 @@ private:
      * cannot be taken is a reason to lose the exporter, not the service it describes.
      */
     void startPrometheus();
-
-    /**
-     * @brief Copy the running broker's counters for a scrape.
-     *
-     * Taken under the lock that guards the server object, because the exporter answers on its
-     * own thread and stopping MQTT destroys that object: a pointer handed out here would
-     * outlive it.
-     *
-     * @return the counters, or nothing while MQTT is stopped.
-     */
-    [[nodiscard]] std::optional<BrokerMetrics> brokerMetrics() const;
 
     /**
      * @brief Whether this broker can serve clients, for /readyz.

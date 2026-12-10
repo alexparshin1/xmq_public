@@ -556,6 +556,16 @@ public:
 protected:
     void socketEventCallback(const std::shared_ptr<sptk::ServerConnection>& session, sptk::SocketEventType eventType) override; ///< Socket events callback
 
+    /**
+     * @brief Tunes a freshly accepted socket.
+     *
+     * The base class always sets TCP_NODELAY and non-blocking. server_limits.set_tcp_nodelay
+     * turns the first off: Nagle's algorithm batches small writes, which saves packets on a
+     * high-latency link and costs a small delay per message. Non-blocking is not optional - the
+     * reactor depends on it - so it is always set.
+     */
+    void tuneSocket(const sptk::STCPSocket& socket) override;
+
     /// Applies a listener's IP allow list before a connection is built, in the accept path.
     /// On a listener behind a proxy, reads the PROXY header first and replaces peer with the
     /// client the proxy advertised, so the list, the log lines and the session all read the
@@ -588,6 +598,9 @@ private:
     /// than the floor being assumed to have survived.
     std::atomic<const void*>          m_tlsFloorContext {nullptr};
     std::mutex                        m_tlsFloorMutex;
+    /// Whether accepted sockets get TCP_NODELAY. Read on the accept path; changed by the limits
+    /// page and set from the configuration at start.
+    std::atomic_bool                  m_setTcpNoDelay {true};
 
     /// A listener's IP allow list, keyed by its port. Read in the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
@@ -771,6 +784,17 @@ public:
      * a security setting must not have. Called at start and whenever the key page saves.
      */
     void applyTlsFloor(const std::string& tlsVersion);
+
+    /**
+     * @brief Applies server_limits.set_tcp_nodelay to connections accepted from now on.
+     *
+     * A no-op for sockets already accepted: the option belongs to the socket, and the reactor
+     * does not revisit one that is already open.
+     */
+    void setTcpNoDelay(bool enabled)
+    {
+        m_setTcpNoDelay.store(enabled, std::memory_order_relaxed);
+    }
 
     /**
      * @brief Count a connection against its listener's max_connections.

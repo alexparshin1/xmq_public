@@ -490,6 +490,29 @@ the broker will ever open must be open, or owned, before the change.
 5` changes the `$SYS` publish timestamps; running as root with `--user` switches the process UID
 (checked in `/proc/<pid>/status`).
 
+**Delivered.** `include_dir` merges JSON objects key by key, includes override the main file, a
+relative path is resolved beside it, and the key survives the rewrite the broker performs when
+the rest of the configuration lives in the node's row. `--pid-file` writes the id after every
+command that exits immediately has returned and removes it from a destructor, so a start that
+fails after writing leaves no file. `--user`/`--group` drop privileges in `OSService` right after
+the listeners, log and storage connections are open, group before user, and verify what the
+kernel did; the account must be able to write the configuration and log directories.
+`sys_interval` is read by the scan thread between passes, so a change through the limits page
+takes effect without a restart. `bind_interface` resolves the interface's IPv4 address once at
+start and binds listeners whose `bind_ip` is empty or `0.0.0.0`; a missing address stops the start
+and names the interface. `set_tcp_nodelay` became a `Server::tuneSocket` override, and the
+duplicate `TCP_NODELAY`/`blockingMode(false)` calls in `handleConnectMessage` are gone - two
+syscalls per connection that changed nothing, and the second place a Nagle decision could
+disagree with the first. That also closes item 1 of the 1.2.3 plan ahead of time.
+
+Verified on the home machine: pid file present while serving and absent after SIGTERM;
+`include_dir` override visible after a load and through `--check-config`; `$SYS/broker/uptime`
+delivered 5 messages in 7 s at `sys_interval: 2` and 8 at `1`; a listener with no `bind_ip` bound
+`127.0.0.1` for `bind_interface: "lo"`; `strace -e setsockopt` showed no `TCP_NODELAY` with
+`set_tcp_nodelay: false` and exactly one with `true`; running as root with `--user nobody
+--group nogroup` left `Uid:`/`Gid:` 65534 in `/proc/<pid>/status`, and starting as a normal user
+with `--user` refused with "requires starting as root".
+
 ## 16. File-based accounts and a password tool
 
 **Mosquitto:** `password_file` written by `mosquitto_passwd`, `acl_file` in a text format.
@@ -518,6 +541,46 @@ code that is already tested.
 broker accepts, and a client authenticating as `bob` connects; deleting `bob` from the file and
 sending SIGHUP disconnects that client or refuses its next CONNECT without a broker restart; a
 Mosquitto-style `$7$` file is still accepted.
+
+**Delivered, in the shape the code has now.** The sketch above assumed the users file is the live
+source, and by 1.2.2 it is not: `Settings::userDatabaseUriUnlocked()` answers with a database
+always - the configured `database_uri`, or SQLite `xmq_users.db` beside the configuration - and the
+users file is only a migration source, renamed `.hide` once its accounts are in. A tool writing a
+second live file would be a second answer to "who exists", and the broker would not read it. So
+`xmq_passwd` (`utilities/PasswordToolMain.cpp`) edits that one store through `AccountAdmin`
+(`server/Settings/AccountAdmin.*`), the code the interface's account pages already use:
+
+- `xmq_passwd alice` creates an account, or changes the password of one that exists - Mosquitto's
+  default action; `-b` reads the password from standard input rather than asking twice, so it never
+  appears in the process list; `-D` deletes, `-l` lists, and the last enabled administrator is
+  refused exactly as the interface refuses it.
+- `-i` imports a Mosquitto password file with the parser the import screen uses (`PasswordImport`),
+  copying `$7$` verifiers as they are and hashing clear-text lines; `-e` writes the same shape, with
+  XMQ's verifiers. `$6$` and `$argon2id$` stay reported-not-imported where this build cannot check
+  them.
+- `--set-password` now goes through the same `AccountAdmin`, so the two do not drift.
+
+The live re-read the item asked for exists too, on the store that is live: SIGHUP now calls
+`ServerController::reloadAccounts()` → `Settings::reloadAccounts()` → `UserManager::reload()` and
+then `Server::accountsChanged()`, which drops the verification cache, reloads the topic-permission
+rules and tells every extension. A client's next CONNECT is answered by the accounts as they are
+now, without a restart.
+
+Verified live on the home machine, broker on 18896 with the `user-database` extension and a SQLite
+account store: `alice` created with `xmq_passwd -b`, connects; deleted with `-D alice`, still
+connects (the extension's verification cache, the reason this item needs SIGHUP); SIGHUP logged
+`Accounts re-read from the database sqlite3://…/xmq_users.db.` and the next CONNECT was refused -
+`failed 1`, `Authentication failed` in the log. Import of a file with a `$7$` line, a clear-text
+line and a broken line added two accounts and reported `line 5` for the third; export wrote four
+accounts and refused to invent a line for the administrator whose password has never been set;
+`-D admin` was refused as the last administrator, `-D nobody` said there is no such account.
+
+**A defect found on the way, in item 15's deliverable:** `xmq_server --check-config` validated the
+file as a whole configuration, while an installed file is the trimmed shape - settings live in the
+node's row - so the check refused every configuration the broker had written, including the one it
+had just installed (`Element 'listener_port' is required`). It now reads the file through
+`loadEitherShape()`, the way a start does, and passes both the installed configuration and the
+trimmed one in `test/SettingsTests/ConfigurationFileTests.cpp`.
 
 ## 17. Protocol policy options (small, in any order)
 

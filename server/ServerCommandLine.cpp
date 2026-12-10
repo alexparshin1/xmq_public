@@ -58,6 +58,18 @@ ServerCommandLine::ServerCommandLine()
                     "accounts without being told to.");
     defineParameter("log-file", "l", "log file", "", alwaysVisible,
                     "xmq_server.log", "Log file path.");
+    defineParameter("pid-file", "", "file", "", alwaysVisible, "",
+                    "Write the process id to this file while the broker runs and remove it on a clean "
+                    "stop. Empty (the default) writes none. --check-config and the other "
+                    "commands that exit immediately never write it.");
+#ifndef _WIN32
+    defineParameter("user", "", "account", "", alwaysVisible, "",
+                    "Switch to this account after the listeners and files are open, before the first "
+                    "client is served. Requires starting as root; an account the process already runs "
+                    "as is accepted as nothing to do.");
+    defineParameter("group", "", "group", "", alwaysVisible, "",
+                    "Switch to this group with --user. Empty uses the account's own primary group.");
+#endif
     defineOption("reset", "r", alwaysVisible, "Reset persistent storage. Overrides configuration.");
     defineOption("check-config", "", alwaysVisible,
                  "Check the configuration file selected by -c and exit. Nothing is started, no database "
@@ -79,7 +91,8 @@ ServerCommandLine::ServerCommandLine()
                     "without the configuration interface - which matters wherever that interface "
                     "cannot be reached, a container being the clearest case: until the "
                     "administrator has a password the interface answers on the loopback address "
-                    "only, and a container's loopback is not the host's.");
+                    "only, and a container's loopback is not the host's. To add, list and remove "
+                    "accounts as well, xmq_passwd does the same without starting the broker.");
     defineOption("debug", "d", alwaysVisible, "Debug logging. Overrides configuration.");
     defineOption("help", "h", alwaysVisible, "Show help");
     defineOption("version", "v", alwaysVisible, "Print the version and exit.");

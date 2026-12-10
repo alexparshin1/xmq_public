@@ -145,8 +145,19 @@ public:
         bool         m_changed{false};
     };
 
-    SystemStatistics(const std::string& brokerVersion, STopicManager topicManager, SSubscriptionManager subscriptionManager);
+    SystemStatistics(const std::string& brokerVersion, STopicManager topicManager, SSubscriptionManager subscriptionManager,
+                     std::chrono::seconds scanInterval = std::chrono::seconds(1));
     ~SystemStatistics();
+
+    /**
+     * @brief Changes how often the $SYS topics are refreshed.
+     *
+     * The scan thread reads this between passes, so a change through the limits page takes effect
+     * without a restart. One second is the floor: the counters are published by a thread that also
+     * samples the process's own CPU, and a host metric read more often than that reports a
+     * percentage over almost no time.
+     */
+    void setScanInterval(std::chrono::seconds interval);
 
     void clear();
 
@@ -239,6 +250,7 @@ private:
     SSubscriptionManager         m_subscriptionManager;
     std::thread                  m_scanMetricsThread;
     sptk::Flag                   m_scanMetricsTerminated;
+    std::atomic<std::chrono::seconds> m_scanInterval {std::chrono::seconds(1)}; ///< $SYS refresh period.
     sptk::DateTime               m_brokerStartTime;
     const std::string            m_brokerVersion;
     /// Samples this process's CPU and memory for the system metrics. A value only means something

@@ -552,6 +552,45 @@ sensor-02:ffeeddccbbaa99887766554433221100`}</pre>
                 all; it does not affect the configuration interface, which always requires signing in.
             </p>
 
+            <p>
+                The accounts themselves live in the accounts database - <code>database_uri</code>,
+                a local SQLite file beside the configuration when nothing else is named - not in the
+                configuration file, which keeps only the keys that belong to the machine. The same
+                accounts are reachable from a command line with <code>xmq_passwd</code>, for a script
+                or a host with no browser:
+            </p>
+
+            <pre>{`# Create an account, or change an existing one (it asks for the password twice):
+xmq_passwd alice
+# From a script: the password comes on standard input, never in the process list.
+printf '%s' "$PASSWORD" | xmq_passwd -b alice
+# List, delete, and move a password file in or out:
+xmq_passwd -l
+xmq_passwd -D alice
+xmq_passwd -i mosquitto.passwd
+xmq_passwd -e exported.passwd`}</pre>
+
+            <p>
+                <code>-f</code> names the configuration whose accounts are changed, and the tool
+                writes the store the broker reads - so an account created this way signs in exactly
+                as one created on the <b>Users</b> page. The account that can still administer the
+                broker is refused on <code>-D</code>, as it is in the interface: the way back into a
+                server nobody can administer is that interface. An import reads a Mosquitto password
+                file, copying <code>$7$</code> verifiers as they are, hashing clear-text lines, and
+                skipping accounts that already exist rather than replacing their passwords. What
+                <code>-e</code> writes is the same shape, with XMQ's own verifiers, which
+                <code>mosquitto_passwd</code> cannot read.
+            </p>
+
+            <p>
+                A running broker keeps every account and its verifier in memory, because the password
+                check happens on the CONNECT path, so a change made by <code>xmq_passwd</code> while
+                the broker runs is picked up at the next CONNECT only after the accounts are re-read:
+                send <code>SIGHUP</code> (<code>systemctl reload xmq</code>, or <code>kill -HUP
+                &lt;pid&gt;</code>) and the log says where they were read from. The same signal
+                rotates the log and re-reads the extension configuration.
+            </p>
+
             <h5>Persistence</h5>
 
             <p>
@@ -1141,6 +1180,52 @@ bridge_protocol_version mqttv50`}</pre>
                 client may hold its connection. Zero means no limit, which is the default, and
                 MQTT 3.1/3.1.1 keep alives are never shortened. The setting takes effect on the
                 next CONNECT, without a restart.
+            </p>
+
+            <p>
+                Three smaller settings share the page. <code>sys_interval</code> is how often the
+                <code>$SYS</code> topics are refreshed, in seconds, one by default; it also sets
+                how often the broker samples its own CPU and memory. <code>bind_interface</code>
+                names a network interface (<code>eth0</code>, <code>ens3</code>) whose address
+                listeners with no <code>bind_ip</code> bind to, and an interface with no IPv4
+                address stops the start with its name rather than binding the wildcard.
+                <code>set_tcp_nodelay</code>, on by default, decides whether accepted connections
+                turn off Nagle's algorithm; turning it off batched small messages at the cost of a
+                delay on each. The first two apply without a restart; the third applies to
+                connections accepted after the change.
+            </p>
+
+            <h5>Process and configuration files</h5>
+
+            <p>
+                <code>include_dir</code> in the configuration file names a directory whose files
+                are merged over the main file, in name order, before the result is validated. Each
+                file is a JSON object like the main one; objects merge key by key, and anything
+                else - a number, a string, a list - replaces what came before. A relative path is
+                resolved beside the main file, hidden files are skipped, and the key survives the
+                rewrite the broker performs, so a split configuration stays split. A save through
+                the interface writes the effective configuration into the main file; an included
+                file is still merged over it on the next start, which is what keeps the include
+                authoritative. Files are read as the broker starts: a change needs a restart, and
+                <code>xmq_server --check-config</code> reports the merged result.
+            </p>
+
+            <p>
+                <code>--pid-file PATH</code> writes the process id while the broker runs and
+                removes it on a clean stop, for supervisors that want one. The commands that exit
+                immediately - <code>--check-config</code>, <code>--set-password</code>, the clone
+                and cluster commands - never write it.
+            </p>
+
+            <p>
+                <code>--user ACCOUNT</code> and <code>--group GROUP</code> switch the process to
+                another account once the listeners, the log and the storage connections are open,
+                which is what lets it bind ports and read keys root owns before it stops being
+                root. Switching requires starting as root; an account the process already runs as
+                is accepted and changes nothing. The account has to own, or be able to write, the
+                configuration and log directories: the broker rewrites its configuration on a
+                change and rotates its log. The packaged systemd unit already runs the broker as
+                the <code>xmq</code> account, so these options are for a supervisor that does not.
             </p>
             </section>
     </DocumentationPage>;

@@ -15,10 +15,17 @@
 #include "OSService.h"
 #include "ControlService.h"
 #include "Settings/ClusterStore.h"
+#include "StatisticsReport.h"
 #include "SystemdNotifier.h"
 #include <mutex>
 #include <vector>
 #include <csignal>
+
+#ifndef _WIN32
+#include <grp.h>
+#include <pwd.h>
+#include <unistd.h>
+#endif
 
 using namespace std;
 using namespace sptk;
@@ -28,6 +35,7 @@ IServerController* OSService::m_controlledServer;
 std::atomic_bool   OSService::s_terminationRequested {false};
 std::atomic_int    OSService::s_terminationSignal {0};
 std::atomic_bool   OSService::s_reloadRequested {false};
+std::atomic_bool   OSService::s_statisticsRequested {false};
 
 // Stored from a signal handler, which is only safe for an atomic that never takes a lock.
 static_assert(std::atomic_int::is_always_lock_free);
@@ -159,6 +167,16 @@ bool OSService::takeReloadRequest()
     return s_reloadRequested.exchange(false, std::memory_order_acq_rel);
 }
 
+void OSService::requestStatistics()
+{
+    s_statisticsRequested.store(true, std::memory_order_release);
+}
+
+bool OSService::takeStatisticsRequest()
+{
+    return s_statisticsRequested.exchange(false, std::memory_order_acq_rel);
+}
+
 namespace {
 
 /// The signals main() installs a handler for, by name; anything else by number.
@@ -173,6 +191,8 @@ String signalName(const int signal)
 #ifndef _WIN32
         case SIGHUP:
             return "SIGHUP";
+        case SIGUSR1:
+            return "SIGUSR1";
 #endif
         default:
             return "signal " + to_string(signal);
@@ -327,6 +347,81 @@ void OSService::runService()
     // execute() never comes here. See the note in main.cpp about the fork this used to do.
 }
 
+void OSService::setPrivilegeDrop(std::string user, std::string group)
+{
+    m_privilegeUser = std::move(user);
+    m_privilegeGroup = std::move(group);
+}
+
+void OSService::dropPrivileges()
+{
+#ifdef _WIN32
+    if (!m_privilegeUser.empty())
+    {
+        throw Exception("--user is not supported on Windows");
+    }
+#else
+    if (m_privilegeUser.empty())
+    {
+        return;
+    }
+
+    const auto* account = getpwnam(m_privilegeUser.c_str());
+    if (account == nullptr)
+    {
+        throw Exception("Unknown account '" + m_privilegeUser + "' given to --user");
+    }
+
+    auto groupId = account->pw_gid;
+    if (!m_privilegeGroup.empty())
+    {
+        const auto* group = getgrnam(m_privilegeGroup.c_str());
+        if (group == nullptr)
+        {
+            throw Exception("Unknown group '" + m_privilegeGroup + "' given to --group");
+        }
+        groupId = group->gr_gid;
+    }
+
+    if (geteuid() != 0)
+    {
+        // Started by a supervisor that already runs the broker as this account: nothing to do,
+        // and saying so is what keeps the rest of the start from being read as a failure to drop.
+        if (geteuid() == account->pw_uid && (m_privilegeGroup.empty() || getegid() == groupId))
+        {
+            m_logger.info("Already running as " + m_privilegeUser + "; no privilege drop needed.");
+            return;
+        }
+        throw Exception("Switching to account '" + m_privilegeUser + "' requires starting as root");
+    }
+
+    // Group before user: after setuid() the process can no longer change its group, and setgid
+    // would fail with the account already switched.
+    if (initgroups(m_privilegeUser.c_str(), groupId) != 0)
+    {
+        throw Exception("Can't set the supplementary groups of '" + m_privilegeUser + "'");
+    }
+    if (setgid(groupId) != 0)
+    {
+        throw Exception("Can't switch to group id " + to_string(groupId));
+    }
+    if (setuid(account->pw_uid) != 0)
+    {
+        throw Exception("Can't switch to account '" + m_privilegeUser + "'");
+    }
+
+    // The kernel is asked what it actually did. A broker that believes it dropped privileges it
+    // still holds is worse than one that never tried.
+    if (getuid() != account->pw_uid || geteuid() != account->pw_uid)
+    {
+        throw Exception("Switching to account '" + m_privilegeUser + "' did not take effect");
+    }
+
+    m_logger.info("Switched to account " + m_privilegeUser + " (uid " + to_string(account->pw_uid) + ")" +
+                  (m_privilegeGroup.empty() ? "" : ", group " + m_privilegeGroup) + ".");
+#endif
+}
+
 int OSService::execute()
 {
     m_logger.info("Starting.");
@@ -338,6 +433,10 @@ int OSService::execute()
     else
     {
         m_controlledServer->startService();
+
+        // After everything that needs privilege has been opened - listeners, the log, the storage
+        // connections - and before the first client is served.
+        dropPrivileges();
 
         // The service manager is waiting for READY before it calls the service started. Sent here
         // rather than deeper in the startup path because this is the point where everything that
@@ -366,6 +465,19 @@ int OSService::execute()
             if (takeReloadRequest())
             {
                 m_logger.info("Received SIGHUP, reloading.");
+
+                // Accounts before the extensions that may cache them: an extension that answers from
+                // a verified password is told about the change by accountsChanged(), and that has to
+                // happen after the accounts themselves are current.
+                try
+                {
+                    m_logger.info(m_controlledServer->reloadAccounts());
+                }
+                catch (const std::exception& e)
+                {
+                    m_logger.error(std::string("Cannot reload the accounts: ") + e.what());
+                }
+
                 const auto extensionsReport = m_controlledServer->reloadExtensions();
                 for (const auto& note: extensionsReport.m_notes)
                 {
@@ -376,6 +488,27 @@ int OSService::execute()
                     m_logger.error(problem);
                 }
                 m_controlledServer->rotateLog();
+            }
+
+            // SIGUSR1: the counters, written where a reader can find them after the event they
+            // explain. The dashboard, Prometheus and $SYS answer "now"; only the log answers
+            // "then", which is what an operator looking at a drop at 03:14 needs.
+            if (takeStatisticsRequest())
+            {
+                m_logger.info("Received SIGUSR1, writing statistics.");
+
+                const auto metrics = m_controlledServer->brokerMetrics();
+                if (!metrics)
+                {
+                    m_logger.warning("No statistics: the MQTT broker is not running.");
+                }
+                else
+                {
+                    for (const auto& line: statisticsReport(*metrics))
+                    {
+                        m_logger.info(line);
+                    }
+                }
             }
         }
         // Said before the shutdown, so it is the line above "Server stopped." A clean stop with no

@@ -116,6 +116,31 @@ public:
     static bool takeReloadRequest();
 
     /**
+     * @brief Request a statistics snapshot in the log - what SIGUSR1 asks for.
+     *
+     * Async-signal-safe, for the same reason as requestReload(): only a lock-free flag is set.
+     * The service loop reads the counters and writes them, since reading them takes the
+     * controller's lock and a log write is not something a signal handler may do.
+     */
+    static void requestStatistics();
+
+    /**
+     * @brief Take the pending statistics request, if there is one.
+     * @return true if a snapshot was asked for.
+     */
+    static bool takeStatisticsRequest();
+
+    /**
+     * @brief Switch the process to another account once the broker is running.
+     *
+     * Sockets, the log and the storage connections are open by then, which is the point of doing
+     * it here rather than in main(): a process that drops its privileges before binding is a
+     * process that cannot bind a port below 1024 and cannot read a key file root owns. An empty
+     * user leaves the process as it is.
+     */
+    void setPrivilegeDrop(std::string user, std::string group);
+
+    /**
      * @brief Execute service.
      */
     /**
@@ -143,9 +168,15 @@ private:
     static std::atomic_bool s_terminationRequested; ///< Set by requestTermination(); polled by the service loop.
     static std::atomic_int  s_terminationSignal;    ///< The signal that requested termination, 0 if none.
     static std::atomic_bool s_reloadRequested;      ///< Set by requestReload(); taken (and cleared) by the service loop.
+    static std::atomic_bool s_statisticsRequested;  ///< Set by requestStatistics(); taken (and cleared) by the service loop.
 
-    sptk::Logger m_logger;       ///< External logger
-    bool         m_runAsService; ///< Run-as-service flag
+    /// Applies setPrivilegeDrop() once the broker has started serving.
+    void dropPrivileges();
+
+    sptk::Logger m_logger;          ///< External logger
+    bool         m_runAsService;    ///< Run-as-service flag
+    std::string  m_privilegeUser;   ///< Account to switch to, empty when none was asked for.
+    std::string  m_privilegeGroup;  ///< Group to switch to, empty for the account's own.
 
     /**
      * @brief Service function.

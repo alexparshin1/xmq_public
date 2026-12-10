@@ -23,6 +23,9 @@ export default class ServerLimitsScreen extends BasicScreen {
         max_packet_size: 256 * 1024 * 1024,
         memory_limit: 0,
         max_keepalive: 0,
+        sys_interval: 1,
+        bind_interface: "",
+        set_tcp_nodelay: true,
         allow_duplicate_messages: true,
         allow_duplicate_clientids: true,
         global_max_clients: 0,
@@ -47,6 +50,9 @@ export default class ServerLimitsScreen extends BasicScreen {
                     max_packet_size: result.server_limits.max_packet_size,
                     memory_limit: result.server_limits.memory_limit ?? 0,
                     max_keepalive: result.server_limits.max_keepalive ?? 0,
+                    sys_interval: result.server_limits.sys_interval ?? 1,
+                    bind_interface: result.server_limits.bind_interface ?? "",
+                    set_tcp_nodelay: result.server_limits.set_tcp_nodelay ?? true,
                     allow_duplicate_messages: result.server_limits.allow_duplicate_messages ?? true,
                     allow_duplicate_clientids: result.server_limits.allow_duplicate_clientids ?? true,
                     global_max_clients: result.server_limits.global_max_clients ?? 0,
@@ -97,6 +103,12 @@ export default class ServerLimitsScreen extends BasicScreen {
                                   "server_limits.memory_limit", "130px")}
                 {this.renderInput("Max keep alive, seconds", "max_keepalive",
                                   "server_limits.max_keepalive", "130px")}
+                {this.renderInput("$SYS refresh, seconds", "sys_interval",
+                                  "server_limits.sys_interval", "90px")}
+                {this.renderTextInput("Listen interface", "bind_interface",
+                                      "server_limits.bind_interface", "150px")}
+                {this.renderCheckBox("TCP_NODELAY on connections", "set_tcp_nodelay",
+                                     "server_limits.set_tcp_nodelay")}
                 {this.renderInput("Max inflight messages", "max_inflight_messages",
                                   "queue_limits.max_inflight_messages", "110px")}
                 {this.renderInput("Max queued bytes", "max_bytes",
@@ -146,6 +158,9 @@ export default class ServerLimitsScreen extends BasicScreen {
                     max_packet_size: parseInt(this.state.max_packet_size),
                     memory_limit: parseInt(this.state.memory_limit),
                     max_keepalive: parseInt(this.state.max_keepalive),
+                    sys_interval: parseInt(this.state.sys_interval),
+                    bind_interface: this.state.bind_interface,
+                    set_tcp_nodelay: this.state.set_tcp_nodelay,
                     allow_duplicate_messages: this.state.allow_duplicate_messages,
                     allow_duplicate_clientids: this.state.allow_duplicate_clientids,
                     global_max_clients: parseInt(this.state.global_max_clients),

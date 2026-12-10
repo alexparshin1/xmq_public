@@ -781,6 +781,46 @@ const ParameterHelp = {
         max: 65535
     },
 
+    "server_limits.sys_interval": {
+        title: "$SYS refresh interval",
+        text: [
+            "How often the $SYS topics are republished, in seconds. The same scan samples the " +
+            "broker process's own CPU and memory, so the interval is also how often the dashboard " +
+            "and Prometheus see a new process cost.",
+            "One second is what the broker always did before the setting existed."
+        ],
+        range: "1 .. 3600",
+        suggested: "1",
+        min: 1,
+        max: 3600
+    },
+
+    "server_limits.bind_interface": {
+        title: "Listen interface",
+        text: [
+            "The network interface whose address listeners bind to, by the name the operating " +
+            "system knows it by (eth0, ens3). A listener with its own bind_ip keeps that address; " +
+            "one left empty or at 0.0.0.0 is bound to this interface instead.",
+            "An interface with no IPv4 address stops the broker at start and is named in the " +
+            "message, rather than binding the wildcard the setting was meant to narrow. Not " +
+            "supported on Windows: use a listener's bind_ip there."
+        ],
+        suggested: "empty, unless the host has several interfaces"
+    },
+
+    "server_limits.set_tcp_nodelay": {
+        title: "TCP_NODELAY on connections",
+        text: [
+            "Whether accepted connections turn off Nagle's algorithm. On, which is the default, " +
+            "small messages leave immediately - what a broker's latency is measured by. Off " +
+            "batches them, which can help a saturated high-latency link and costs a small delay " +
+            "on each message.",
+            "Applies to connections accepted after the change; open sockets keep the option they " +
+            "were accepted with."
+        ],
+        suggested: "on"
+    },
+
     "queue_limits.max_size": {
         title: "Max queue size",
         text: [

@@ -42,7 +42,11 @@
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/socket.h>
 #endif
 
 #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__APPLE__)
@@ -176,7 +180,14 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
               publishMessage(message);
               return true;
           })
-      , m_systemStatistics(make_shared<SystemStatistics>(Version, getTopicManager(), m_subscriptionManager))
+      , m_setTcpNoDelay(settings->m_server_limits.m_set_tcp_nodelay.isNull()
+                            ? true
+                            : settings->m_server_limits.m_set_tcp_nodelay.asBool())
+      , m_systemStatistics(make_shared<SystemStatistics>(
+            Version, getTopicManager(), m_subscriptionManager,
+            chrono::seconds(settings->m_server_limits.m_sys_interval.isNull()
+                                ? 1
+                                : settings->m_server_limits.m_sys_interval.asInteger())))
 {
     // Before anything serves: a node that could not read the cluster's configuration does not know
     // whether it belongs to a cluster, and serving on a guess risks writing over the sessions of a
@@ -738,6 +749,55 @@ optional<int> listenBacklogLimit()
 #endif
 }
 
+/**
+ * @brief The IPv4 address of a named network interface.
+ *
+ * A listener configured by interface name binds to the address the host has on it, resolved once
+ * at start. An interface with no IPv4 address is refused by name rather than silently bound to the
+ * wildcard: a broker that listens everywhere when it was told to listen on one link is open where
+ * the operator did not ask for it.
+ */
+#if defined(_WIN32)
+String interfaceAddress(const String& interfaceName)
+{
+    throw Exception("The configuration key 'server_limits.bind_interface' is not supported on Windows; "
+                    "use a listener's bind_ip instead (named interface: " + interfaceName + ")");
+}
+#else
+String interfaceAddress(const String& interfaceName)
+{
+    ifaddrs* interfaces = nullptr;
+    if (getifaddrs(&interfaces) != 0)
+    {
+        throw Exception("Can't list the network interfaces to resolve bind_interface '" + interfaceName + "'");
+    }
+
+    String address;
+    for (const auto* entry = interfaces; entry != nullptr; entry = entry->ifa_next)
+    {
+        if (entry->ifa_addr == nullptr || entry->ifa_addr->sa_family != AF_INET || entry->ifa_name == nullptr ||
+            interfaceName != entry->ifa_name)
+        {
+            continue;
+        }
+        char text[INET_ADDRSTRLEN] = {};
+        if (inet_ntop(AF_INET, &bit_cast<const sockaddr_in*>(entry->ifa_addr)->sin_addr, text, sizeof(text)) != nullptr)
+        {
+            address = text;
+            break;
+        }
+    }
+    freeifaddrs(interfaces);
+
+    if (address.empty())
+    {
+        throw Exception("The configuration key 'server_limits.bind_interface' names interface '" + interfaceName +
+                        "', which has no IPv4 address");
+    }
+    return address;
+}
+#endif
+
 /// The name an administrator would raise, and what a client sees when the queue overflows. The two
 /// go together: the symptom is what somebody arrives with, and it does not name the cause on either
 /// platform - FreeBSD answers the overflowing connection with an RST, which reaches the client as
@@ -770,6 +830,22 @@ constexpr string_view receiveSteeringDocumentation = "https://xmq.sptk.net/xmq_d
 
 void Server::createMqttListeners(const shared_ptr<Settings>& settings, const bool sslKeysLoaded, LogPriority startupMessagesLogPriority)
 {
+    // An interface name is resolved once, before the ports are checked, so a name that does not
+    // resolve stops the start with that name in the message instead of binding somewhere else.
+    const auto bindInterface = settings->m_server_limits.m_bind_interface.isNull()
+                                   ? String{}
+                                   : settings->m_server_limits.m_bind_interface.asString();
+    const auto interfaceBindAddress = bindInterface.empty() ? String{} : interfaceAddress(bindInterface);
+    const auto bindIpFor = [&interfaceBindAddress](const CListener& listener) -> String
+    {
+        const auto configured = listener.m_bind_ip.asString();
+        if (!interfaceBindAddress.empty() && (configured.empty() || configured == "0.0.0.0"))
+        {
+            return interfaceBindAddress;
+        }
+        return configured.empty() ? String("0.0.0.0") : String(configured);
+    };
+
     // Every port first, before one socket opens. A listener is created with SO_REUSEPORT, so once
     // the first one is up it can be shared by a second broker without an error - and a broker that
     // shares its listeners with another loses messages while both logs look healthy. Checking the
@@ -792,9 +868,7 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
             continue;
         }
 
-        const auto bindIP = listener.m_bind_ip.asString().empty()
-                                ? String("0.0.0.0")
-                                : listener.m_bind_ip.asString();
+        const auto bindIP = bindIpFor(listener);
         checkListenerPortAvailable("Listener " + listener.m_name.asString() + " (" +
                                    listener.m_protocol.asString().toUpperCase() + ")",
                                    bindIP.c_str(), static_cast<uint16_t>(listener.m_port.asInteger()));
@@ -879,7 +953,7 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         }
         else
         {
-            const auto bindIP = listener.m_bind_ip.asString().empty() ? String("0.0.0.0") : listener.m_bind_ip.asString();
+            const auto bindIP = bindIpFor(listener);
             Host       host{bindIP, static_cast<uint16_t>(listener.m_port.asInteger())};
             addListener(connectionType, host, static_cast<uint16_t>(listenerThreads));
         }
@@ -1393,6 +1467,24 @@ bool Server::isStopped(const milliseconds timeout)
     return m_isStopped.wait_for(true, timeout);
 }
 
+void Server::tuneSocket(const STCPSocket& socket)
+{
+    // The base class's version, with the Nagle decision made by the configuration rather than
+    // always made the same way. Both calls are best-effort for the same reason: a socket that
+    // refuses an option still serves, and refusing the connection over it would be worse.
+    if (m_setTcpNoDelay.load(std::memory_order_relaxed))
+    {
+        try
+        {
+            socket->setOption(IPPROTO_TCP, TCP_NODELAY, 1);
+        }
+        catch (const Exception&)
+        {
+        }
+    }
+    socket->blockingMode(false);
+}
+
 shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Type connectionType, const SocketType connectionSocket, const sockaddr_in* peer)
 {
     try
@@ -1816,9 +1908,11 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
                    return "Received: " + connectMessage->toString() + ".";
                });
 
+    // The socket was tuned when it was accepted: tuneSocket() set TCP_NODELAY according to
+    // server_limits.set_tcp_nodelay and switched it to non-blocking. Setting either again here
+    // was two syscalls per connection that changed nothing, and a second place for the Nagle
+    // decision that could disagree with the first.
     const auto socket = newClientSession->getSocket();
-    socket->setOption(IPPROTO_TCP, TCP_NODELAY, 1);
-    socket->blockingMode(false);
 
     if (newClientSession->connectMessageReceived())
     {

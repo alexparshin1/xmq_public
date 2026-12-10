@@ -30,6 +30,14 @@ ADD_EXECUTABLE(xmq_con
 
 ADD_EXECUTABLE(xmq_scn ScenarioMain.cpp)
 
+# Account administration without a running broker. It reads the same configuration a start does and
+# writes the same store, so it needs the server's settings and account code and nothing else.
+ADD_EXECUTABLE(xmq_passwd PasswordToolMain.cpp)
+
+# The two signals an operator sends a running broker, named. It reads a pid file and calls kill(2),
+# so it needs no part of the server and deliberately does not link it.
+ADD_EXECUTABLE(xmq_signal SignalToolMain.cpp)
+
 # The cluster test orchestrator: the same load scenarios, run while the cluster is changed under them.
 ADD_EXECUTABLE(xmq_scn_cluster
         ClusterTestMain.cpp
@@ -41,6 +49,8 @@ TARGET_LINK_LIBRARIES(xmq_pub xmq_server_core xmq_base xmq_storage xmq_common xm
 TARGET_LINK_LIBRARIES(xmq_sub xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_rr xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_con xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
+TARGET_LINK_LIBRARIES(xmq_passwd xmq_server_core xmq_base xmq_storage xmq_common xmq_client)
+TARGET_LINK_LIBRARIES(xmq_signal xmq_base)
 # The shared worker already carries the engine, client, service and common code. Linking those
 # archives into the executable as well would give every static (Session::keepAliveTimer, for one)
 # two copies and a double free at exit, so xmq_scn links only its own CLI utility code and the

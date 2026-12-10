@@ -22,10 +22,13 @@
 #include "base/xmq-config.h"
 #include "common/DirectoryNames.h"
 
+#include <fstream>
 #include <iostream>
 #ifndef _WIN32
 #include <termios.h>
 #include <unistd.h>
+#else
+#include <process.h>
 #endif
 
 #include "server/Server.h"
@@ -56,6 +59,13 @@ void reloadSignalHandler(int /*theSignal*/)
     // through to SIG_DFL's default action, which for SIGHUP is to terminate the process - the one
     // thing this signal must not do.
     OSService::requestReload();
+}
+
+void statisticsSignalHandler(int /*theSignal*/)
+{
+    // Async-signal-safe, and installed the same way as the reload handler: a second SIGUSR1 asks
+    // for a second snapshot rather than ending the process, which is SIGUSR1's default action.
+    OSService::requestStatistics();
 }
 #endif
 
@@ -96,6 +106,66 @@ String logDestination(const filesystem::path& logFilePath)
     }
     return "stdout and " + logFilePath.string();
 }
+
+int processId()
+{
+#ifdef _WIN32
+    return _getpid();
+#else
+    return ::getpid();
+#endif
+}
+
+/**
+ * @brief The running broker's pid file, removed when the process leaves main().
+ *
+ * Removed by the destructor rather than by the shutdown path, so a start that fails after the
+ * file was written - a port already taken, a storage that will not open - does not leave a file
+ * naming a process nobody can signal. A write that fails is reported and the broker carries on:
+ * a supervisor that wanted the file can see it is absent, and refusing to start over it would
+ * take a working broker down over an observability feature.
+ */
+class PidFile
+{
+public:
+    explicit PidFile(const filesystem::path& path)
+        : m_path(path)
+    {
+        if (m_path.empty())
+        {
+            return;
+        }
+        ofstream file(m_path, ios::trunc);
+        file << processId() << '\n';
+        m_written = static_cast<bool>(file);
+        if (!m_written)
+        {
+            m_error = "Can't write the pid file " + m_path.string() + ".";
+        }
+    }
+
+    ~PidFile()
+    {
+        if (m_written)
+        {
+            error_code ignored;
+            filesystem::remove(m_path, ignored);
+        }
+    }
+
+    PidFile(const PidFile&) = delete;
+    PidFile& operator=(const PidFile&) = delete;
+
+    [[nodiscard]] const std::string& error() const
+    {
+        return m_error;
+    }
+
+private:
+    filesystem::path m_path;
+    std::string       m_error;
+    bool              m_written {false};
+};
 
 filesystem::path getServerConfigurationPath(const ServerCommandLine& serverCommandLine)
 {
@@ -139,6 +209,9 @@ int main(int argc, const char* argv[])
     // Reload, not terminate - the conventional meaning for a daemon, and the one this used to get
     // wrong: SIGHUP shared signalHandler with SIGTERM/SIGINT and stopped the broker silently.
     signal(SIGHUP, reloadSignalHandler);
+    // Statistics, not persistence: XMQ keeps its state in Redis, and a snapshot in the log is the
+    // one thing an operator cannot get from a dashboard after the fact.
+    signal(SIGUSR1, statisticsSignalHandler);
 #endif
     // For some reason, on Windows only, argc becomes 0 and argv becomes null
     // on the first use of argc. Making a copy of both:
@@ -445,6 +518,22 @@ int main(int argc, const char* argv[])
 
     Logger logger(*logEngine, "(" + settings->m_cluster.m_this_node.m_node_name.asString() + ") ");
 
+#ifndef _WIN32
+    if (serverCommandLine.hasOption("group") && !serverCommandLine.hasOption("user"))
+    {
+        CERR("--group needs --user: a group without an account leaves the process as root.");
+        return 1;
+    }
+#endif
+
+    // Written after every command that exits immediately has already returned, so a pid file only
+    // ever names a broker that is running.
+    const PidFile pidFile(serverCommandLine.getOptionValue("pid-file").c_str());
+    if (!pidFile.error().empty())
+    {
+        logger.error(pidFile.error());
+    }
+
     try
     {
         if (const auto warning = settings->startupWarning(); !warning.empty())
@@ -521,6 +610,10 @@ int main(int argc, const char* argv[])
 
         OSService osService(*xmqServerController.getLogEngine(), "(xmq service) ", runAsService);
         OSService::setServerController(&xmqServerController);
+#ifndef _WIN32
+        osService.setPrivilegeDrop(serverCommandLine.getOptionValue("user").c_str(),
+                                   serverCommandLine.getOptionValue("group").c_str());
+#endif
 
 #ifdef _WIN32
         if (serverCommandLine.hasOption("install-service"))

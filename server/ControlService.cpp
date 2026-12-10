@@ -2936,6 +2936,20 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
             CServerLimits serverLimits(input.m_server_limits);
             CQueueLimits  queueLimits(input.m_queue_limits);
             getSettings()->limitsControl(input.m_action, serverLimits, queueLimits);
+            // Two of these belong to a running thread rather than to the next start: how often
+            // $SYS is refreshed, and whether accepted sockets get TCP_NODELAY.
+            if (const auto runningServer = server())
+            {
+                if (auto* statistics = runningServer->systemStatistics(); statistics != nullptr)
+                {
+                    statistics->setScanInterval(std::chrono::seconds(
+                        getSettings()->m_server_limits.m_sys_interval.isNull()
+                            ? 1
+                            : getSettings()->m_server_limits.m_sys_interval.asInteger()));
+                }
+                runningServer->setTcpNoDelay(getSettings()->m_server_limits.m_set_tcp_nodelay.isNull() ||
+                                             getSettings()->m_server_limits.m_set_tcp_nodelay.asBool());
+            }
         }
         else if (input.m_action.asString() == "get")
         {

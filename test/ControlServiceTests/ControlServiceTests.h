@@ -59,6 +59,13 @@ public:
         return {};
     }
 
+    /// The real one reads the accounts from the store; this double has no store, and no test here
+    /// asks it to - only that SIGHUP's handling can reach the interface.
+    std::string reloadAccounts() override
+    {
+        return "Accounts re-read from the test double.";
+    }
+
     /// The real one rotates the log engine's file; this double has no log engine of its own to
     /// rotate, and no test here asks it to - only that SIGHUP's handling can reach the interface.
     std::filesystem::path rotateLog() override
@@ -227,6 +234,11 @@ public:
     [[nodiscard]] const std::string& webServiceWhitelist() const { return m_webServiceWhitelist; }
 
     [[nodiscard]] Server* getServer() const override { return m_serving ? m_server : nullptr; }
+
+    /// These tests are about the control service, not about the counters behind it: the real
+    /// controller reads them under the lock it holds over the running server, and a double that
+    /// answered with figures no broker produced would only be believed by a test that wanted them.
+    [[nodiscard]] std::optional<BrokerMetrics> brokerMetrics() const override { return std::nullopt; }
 
     [[nodiscard]] const std::shared_ptr<Settings>& getSettings() const override { return m_settings; }
 

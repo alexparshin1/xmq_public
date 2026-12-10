@@ -64,9 +64,11 @@ SystemStatistics::Metric::Metric(const STopicManager& topic_manager, const SysTo
     m_name = sysTopicKindToString(sysTopicKind);
 }
 
-SystemStatistics::SystemStatistics(const std::string& brokerVersion, STopicManager topicManager, SSubscriptionManager subscriptionManager)
+SystemStatistics::SystemStatistics(const std::string& brokerVersion, STopicManager topicManager, SSubscriptionManager subscriptionManager,
+                                   const chrono::seconds scanInterval)
     : m_topicManager(std::move(topicManager))
     , m_subscriptionManager(std::move(subscriptionManager))
+    , m_scanInterval(scanInterval)
     , m_brokerStartTime(DateTime::Now())
     , m_brokerVersion(brokerVersion)
 {
@@ -91,6 +93,11 @@ SystemStatistics::~SystemStatistics()
     {
         m_scanMetricsThread.join();
     }
+}
+
+void SystemStatistics::setScanInterval(const chrono::seconds interval)
+{
+    m_scanInterval.store(max(interval, chrono::seconds(1)));
 }
 
 void SystemStatistics::setQueueDepthProvider(std::function<QueueDepths()> provider)
@@ -291,7 +298,7 @@ void SystemStatistics::scanMetricsThreadFunction()
     mqtt::PublishMessage* messagePtr = new mqtt::PublishMessage(brokerVersionMetric.topic(), string_view(m_brokerVersion), 0, true);
     m_subscriptionManager->publishMessage(shared_ptr<mqtt::PublishMessage>(messagePtr), MessageDomain::Server);
 
-    while (!m_scanMetricsTerminated.wait_for(true, 1s))
+    while (!m_scanMetricsTerminated.wait_for(true, m_scanInterval.load()))
     {
         std::scoped_lock lock(m_mutex);
 

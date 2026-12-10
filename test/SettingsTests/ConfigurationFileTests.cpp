@@ -119,6 +119,60 @@ TEST(XMQ_ConfigurationFile, tlsVersionFloorIsCheckedBeforeARestart)
     filesystem::remove_all(directory);
 }
 
+TEST(XMQ_ConfigurationFile, includeDirMergesFilesOverTheMainConfiguration)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    const auto includes = directory / "conf.d";
+    filesystem::create_directories(includes);
+
+    // One setting the main file does not carry, so a value found after a load can only have come
+    // from the include; and one key of an object the main file also has, merged rather than
+    // replacing its neighbours.
+    Buffer(R"({"server_limits": {"max_topic_alias": 16, "sys_interval": 5}})").saveToFile(includes / "10-extra.conf");
+
+    auto text = configurationText();
+    text = text.replace(R"("connections": {)", R"("include_dir": "conf.d", "connections": {)");
+    Buffer(text).saveToFile(path);
+
+    Strings warnings;
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_TRUE(error.empty()) << error.c_str();
+
+    Settings settings;
+    settings.loadConfiguration(path);
+    EXPECT_EQ(16, settings.m_server_limits.m_max_topic_alias.asInteger());
+    EXPECT_EQ(5, settings.m_server_limits.m_sys_interval.asInteger());
+
+    // A name that is made up is a start-time stop that names the key and the directory, not a
+    // broker serving the main file as though the include had been read.
+    text = text.replace(R"("include_dir": "conf.d")", R"("include_dir": "no_such_dir")");
+    Buffer(text).saveToFile(path);
+    const auto missing = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(missing.find("include_dir"), String::npos) << missing.c_str();
+
+    filesystem::remove_all(directory);
+}
+
+TEST(XMQ_ConfigurationFile, sysIntervalIsBounded)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    Strings    warnings;
+
+    auto text = configurationText();
+    text = text.replace(R"("send_threads": 1)", R"("send_threads": 1, "sys_interval": 0)");
+    Buffer(text).saveToFile(path);
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(error.find("server_limits.sys_interval"), String::npos) << error.c_str();
+
+    text = text.replace(R"("sys_interval": 0)", R"("sys_interval": 5)");
+    Buffer(text).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    filesystem::remove_all(directory);
+}
+
 TEST(XMQ_ConfigurationFile, checkConfigurationNamesWhatIsWrong)
 {
     const auto directory = testDirectory();
@@ -265,6 +319,32 @@ TEST(XMQ_ConfigurationFile, lastGoodCopyIsReadAndTheConfiguredPathIsKept)
     EXPECT_EQ(fallback.configurationPath(), path);
     EXPECT_FALSE(fallback.startupWarning().empty());
     EXPECT_EQ(fallback.m_connections.m_listener[0].m_port.asInteger(), 18886);
+
+    filesystem::remove_all(directory);
+}
+
+TEST(XMQ_ConfigurationFile, acceptsTheTrimmedShapeTheBrokerWrites)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+
+    // What an installed node keeps in its file: the keys that belong to the machine - listeners,
+    // their keys, the account policy, the interface certificate - with every setting that lives in
+    // the node's row absent. Checking this as though it were the whole configuration refused every
+    // configuration the broker had ever written, including the one it had just installed.
+    Buffer(R"({
+        "connections": {
+            "listener": [{"id": 1, "name": "Default", "protocol": "MQTT", "bind_ip": "127.0.0.1",
+                          "port": 18886, "threads": 1, "enable": true}],
+            "ssl_keys": {"cafile": "", "keyfile": "", "certfile": "", "verify_depth": 0}
+        },
+        "authentication": {"allow_anonymous": false},
+        "web_service": {"certfile": "node.crt", "keyfile": "node.key"}
+    })").saveToFile(path);
+
+    Strings    warnings;
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_TRUE(error.empty()) << error.c_str();
 
     filesystem::remove_all(directory);
 }

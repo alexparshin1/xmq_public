@@ -40,7 +40,9 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
 
 ## Planned
 
-- [ ] **Do not set the socket options twice.**
+- [x] **Do not set the socket options twice.** *(Done early, in 1.2.2: the repeat was removed
+  and `TCP_NODELAY` became `server_limits.set_tcp_nodelay`; see `doc/MosquittoGapPlan.md` item 15.
+  The acceptance below is what the 1.2.2 change was measured by.)*
   `Server::handleConnectMessage` repeats `TCP_NODELAY` and `blockingMode(false)`
   (`server/Server.cpp:1741-1742`) after `FastTCPServer::tuneSocket` already did both at accept
   (`sptk5/code/src/sputil/net/FastTCPServer.cpp:581-597`). Remove the repeat, after confirming that

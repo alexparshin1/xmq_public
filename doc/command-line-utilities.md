@@ -6,6 +6,7 @@ These four are the MQTT clients; the load-test tools (`xmq_scn`, `xmq_scn_cluste
 - [xmq_pub](#xmq_pub) - Publish tests
 - [xmq_sub](#xmq_sub) - Subscribe tests
 - [xmq_rr](#xmq_rr) - Request/response
+- [xmq_passwd](#xmq_passwd) - Accounts, from the command line
 
 ## Quick Start
 
@@ -52,3 +53,48 @@ The subscription is acknowledged before the request goes out, so a responder tha
 does not answer into a subscription that does not exist yet. Exit codes: `0` when at least one
 reply arrived, `1` on a connection failure or when none arrived within `--wait`, `2` when `--topic`
 or `--response-topic` is missing.
+
+## xmq_passwd
+
+`xmq_passwd` creates, changes, deletes and lists the broker's accounts without a browser: it reads
+the same configuration and writes the same store - the accounts database, or the users file when no
+database is configured - so an account it creates signs in exactly as one created on the **Users**
+page. `-f` names the configuration, defaulting to the installed one.
+
+```
+# Create an account, or change an existing one (asks for the password twice):
+xmq_passwd alice
+
+# From a script: the password comes on standard input and never in the process list:
+printf '%s' "$PASSWORD" | xmq_passwd -b alice
+
+xmq_passwd -l                      # list the accounts
+xmq_passwd -D alice                # delete one
+xmq_passwd -i mosquitto.passwd     # import a Mosquitto password file
+xmq_passwd -e exported.passwd      # write every account to one
+```
+
+| Option | Meaning |
+| --- | --- |
+| `-f`, `--configuration-file` | Configuration whose accounts are changed. |
+| `-D`, `--delete` | Delete the account named as the argument. |
+| `-l`, `--list` | List the account names and exit. |
+| `-i`, `--import` | Add the accounts of a Mosquitto-style password file. |
+| `-e`, `--export` | Write every account to a password file. |
+| `-b`, `--batch` | Read the password from standard input instead of prompting. |
+
+An import copies `$7$` PBKDF2 verifiers as they are, hashes clear-text lines on the way in, and
+skips accounts that already exist rather than replacing their passwords: a password file is not an
+authority over an account somebody has since changed in the interface. `$6$` and `$argon2id$`
+verifiers are reported and not imported where this build cannot check them. An export writes the
+same shape with XMQ's own `pbkdf2-sha256$` verifiers, which this tool and another XMQ node can read
+and `mosquitto_passwd` cannot.
+
+The last enabled administrator is refused on `-D`, as it is on the **Users** page. Deleting an
+account that is signed in does not disconnect the session - MQTT has no message for that - and a
+running broker answers CONNECT from its in-memory copy until the accounts are re-read, which is what
+`SIGHUP` does.
+
+Exit codes: `0` on success, `1` when the configuration or the store cannot be read, the password is
+refused, or the account is missing or is the last administrator. A partially successful import
+reports what it refused and exits `1`.

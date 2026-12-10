@@ -205,6 +205,25 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
+                    <!-- How often the $SYS topics are refreshed, in seconds. One by default, which is
+                         what the broker did before the setting existed. -->
+                    <xsd:element name="sys_interval" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="1"/>
+                                <xsd:maxInclusive value="3600"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Interface a listener binds to when its own bind_ip is empty or 0.0.0.0.
+                         Listed by name, as the operating system knows it ("eth0"); the address is
+                         resolved at start, and an interface with no IPv4 address refuses to start
+                         the broker rather than binding a wildcard nobody asked for. -->
+                    <xsd:element name="bind_interface" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Whether accepted connections get TCP_NODELAY. True by default, which is
+                         what a broker that never set this had; false trades connection latency
+                         for fewer tiny packets. -->
+                    <xsd:element name="set_tcp_nodelay" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -246,6 +265,13 @@
                          the cluster section. A file written before the move still has it there,
                          and still loads. -->
                     <xsd:element name="database_uri" type="xsd:string"
+                                 maxOccurs="1" minOccurs="0"/>
+                    <!-- Directory of configuration files merged over this one, in name order.
+                         Each file is a JSON object like this one; objects are merged key by key
+                         and anything else replaces what came before, so a later file can
+                         override a single setting without repeating the whole configuration.
+                         A relative path is resolved beside this file. -->
+                    <xsd:element name="include_dir" type="xsd:string"
                                  maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="connections"
                                  type="tns:Connections">

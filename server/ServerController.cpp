@@ -501,6 +501,24 @@ ExtensionHost::Report ServerController::reloadExtensions()
     return m_xmqServer->reloadExtensions();
 }
 
+std::string ServerController::reloadAccounts()
+{
+    const scoped_lock lock(m_mutex);
+
+    // Read first: an accounts store that cannot be answered leaves the ones in memory untouched,
+    // and a caller that logs the error has nothing stale to undo.
+    const auto where = m_settings->reloadAccounts();
+
+    if (m_xmqServer)
+    {
+        // The verification cache, the topic-permission rules and every extension that cached an
+        // account answer go with it. A broker that answers CONNECT from a cache nobody told about
+        // the change is the reason this call exists.
+        m_xmqServer->accountsChanged();
+    }
+    return where;
+}
+
 vector<ExtensionHost::Description> ServerController::describeExtensions()
 {
     const scoped_lock lock(m_mutex);

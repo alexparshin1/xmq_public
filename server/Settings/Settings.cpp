@@ -13,6 +13,7 @@
 */
 
 #include "Settings.h"
+#include "AccountAdmin.h"
 #include "common/RedisCredentials.h"
 #include "ClusterStore.h"
 #include "common/DirectoryNames.h"
@@ -422,6 +423,15 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     CStartupSettings startup;
     startup.load(root);
 
+    // How the file is read belongs to the file, not to the node's row: the trimmed shape is
+    // written back on every save, and dropping this key would silently stop the next start from
+    // reading the files the operator split out.
+    if (const auto includeDir = root->findFirst("include_dir", xdoc::SearchMode::ImmediateChild);
+        includeDir)
+    {
+        target.m_include_dir = includeDir->getString();
+    }
+
     target.m_connections.m_ssl_keys = startup.m_connections.m_ssl_keys;
 
     // A file written by a release that still kept the listeners and the web port in it. The types
@@ -492,6 +502,122 @@ const CServerConfiguration& builtInDefaults()
     return defaults;
 }
 
+/**
+ * @brief Merges one JSON object over another, in place.
+ *
+ * An object meets an object key by key, so a file that names one setting changes that setting and
+ * leaves its neighbours alone. Everything else - a scalar, an array, a null - replaces what was
+ * there: an array is one value, and merging two topic lists element by element would leave a list
+ * nobody wrote.
+ */
+void mergeConfigurationNode(const xdoc::Node::SNode& target, const xdoc::Node::SNode& source)
+{
+    for (const auto& child: source->nodes())
+    {
+        const auto existing = target->findFirst(child->getName(), xdoc::SearchMode::ImmediateChild);
+        if (existing && existing->type() == xdoc::Node::Type::Object && child->type() == xdoc::Node::Type::Object)
+        {
+            mergeConfigurationNode(existing, child);
+            continue;
+        }
+        if (existing)
+        {
+            target->remove(existing);
+        }
+        target->pushNode(xdoc::Node::createNode(child));
+    }
+}
+
+/**
+ * @brief Loads the files named by the root's include_dir over the document that named it.
+ *
+ * Read after the main file and before anything is validated, so an included file can override a
+ * setting the main file carries. Files are taken in name order and hidden files are skipped, which
+ * is what a directory shared with an editor's swap files needs. An included file cannot name a
+ * directory of its own: the key is removed from each include, so the merge cannot change where the
+ * next start reads from.
+ */
+void applyConfigurationIncludes(const xdoc::Document& document, const filesystem::path& configurationFile,
+                                const filesystem::path& logTo)
+{
+    const auto node = document.root()->findFirst("include_dir", xdoc::SearchMode::ImmediateChild);
+    if (!node)
+    {
+        return;
+    }
+    auto directory = filesystem::path(node->getString().c_str());
+    if (directory.empty())
+    {
+        return;
+    }
+    if (directory.is_relative())
+    {
+        directory = configurationFile.parent_path() / directory;
+    }
+
+    error_code error;
+    if (!filesystem::is_directory(directory, error))
+    {
+        throw invalid_argument("The configuration key 'include_dir' names a directory that does not exist: " +
+                               directory.string());
+    }
+
+    vector<filesystem::path> files;
+    for (const auto& entry: filesystem::directory_iterator(directory, error))
+    {
+        if (error)
+        {
+            break;
+        }
+        if (!entry.is_regular_file(error) || error)
+        {
+            continue;
+        }
+        const auto name = entry.path().filename().string();
+        if (name.empty() || name.front() == '.')
+        {
+            continue;
+        }
+        files.push_back(entry.path());
+    }
+    if (error)
+    {
+        throw invalid_argument("The configuration key 'include_dir' cannot be read: " + directory.string() +
+                               ": " + error.message());
+    }
+    sort(files.begin(), files.end());
+
+    for (const auto& file: files)
+    {
+        Buffer text;
+        try
+        {
+            text.loadFromFile(file);
+        }
+        catch (const std::exception& e)
+        {
+            throw invalid_argument("Included configuration file " + file.string() + ": " + e.what());
+        }
+
+        xdoc::Document included;
+        try
+        {
+            included.load(expandConfigurationText(text, logTo));
+        }
+        catch (const std::exception& e)
+        {
+            throw invalid_argument("Included configuration file " + file.string() + ": " + e.what());
+        }
+        if (included.root()->type() != xdoc::Node::Type::Object)
+        {
+            throw invalid_argument("Included configuration file " + file.string() +
+                                   " should contain a JSON object.");
+        }
+        included.root()->remove("include_dir");
+        mergeConfigurationNode(document.root(), included.root());
+    }
+}
+
 } // namespace
 
 void Settings::loadConfigurationUnlocked(const Buffer& config)
@@ -501,6 +627,10 @@ void Settings::loadConfigurationUnlocked(const Buffer& config)
 
     xdoc::Document document;
     document.load(configString);
+    if (!m_configurationPath.empty())
+    {
+        applyConfigurationIncludes(document, m_configurationPath, logTo);
+    }
 
     // Noted before the document is consumed: a configuration carrying an accounts element - even
     // an empty one left by an earlier version - is rewritten without it, so the element does not
@@ -690,6 +820,14 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
     startup.unload(document.root());
+
+    // The include directory is how this file is read, so it survives a rewrite even when the
+    // settings it names live in the node's row. Without this, the first save after a start would
+    // drop the key and the files it names would be ignored from the next start on.
+    if (!m_include_dir.isNull() && !m_include_dir.asString().empty())
+    {
+        document.root()->pushValue("include_dir", m_include_dir.asString());
+    }
 
     // Accounts live in the users file, so the configuration should not carry the element at all -
     // not even as an empty list. Leaving it there invites someone to add an account to the wrong
@@ -1056,6 +1194,18 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         configuration.m_server_limits.m_memory_limit.asInteger() < 0)
     {
         throw invalid_argument("The configuration key 'server_limits.memory_limit' should not be negative.");
+    }
+
+    // The scan publishes the $SYS topics and samples the process's own CPU between passes; an
+    // interval of zero would turn it into a busy loop and an enormous one would stop it looking
+    // like a refresh at all.
+    if (!configuration.m_server_limits.m_sys_interval.isNull())
+    {
+        const auto interval = configuration.m_server_limits.m_sys_interval.asInteger();
+        if (interval < 1 || interval > 3600)
+        {
+            throw invalid_argument("The configuration key 'server_limits.sys_interval' should be between 1 and 3600 seconds.");
+        }
     }
 
     // A version floor the broker does not recognise is not "no floor": reading it as one would
@@ -4073,9 +4223,15 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
 
         xdoc::Document document;
         document.load(configString);
+        // The merged result is what a start would read, so a check that skipped the includes
+        // would report on a configuration nobody runs.
+        applyConfigurationIncludes(document, configurationFile, DirectoryNames::logsDirectory() / "xmq_server.log");
 
         CServerConfiguration parsed;
-        parsed.load(document.root());
+        // Read the way a start reads it. An installed configuration is the trimmed shape - the
+        // settings themselves live in the node's row - and validating that file as though it were
+        // the whole configuration refused every installation the broker had ever written.
+        loadEitherShape(parsed, document.root());
 
         validateConfigurationValues(parsed, warnings);
         collectUnknownKeys(parsed, document.root(), "", warnings);
@@ -4219,28 +4375,60 @@ String Settings::resetConfiguration(const filesystem::path& configurationFile, c
 String Settings::setAccountPassword(const filesystem::path& configurationFile, const filesystem::path& usersFile,
                                     const String&           username, const String&                    password)
 {
-    Settings settings;
-    settings.loadConfiguration(configurationFile, usersFile);
+    AccountAdmin admin(configurationFile, usersFile);
+    admin.changePassword(username, password);
+    return "password set for '" + username + "' in " + admin.location();
+}
 
-    auto& users = settings.userManager();
-    if (!users.hasUser(username))
-    {
-        throw Exception("There is no account named '" + username + "' in " +
-                        settings.usersPathUnlocked().string() + ".");
-    }
+String Settings::accountsLocation() const
+{
+    const ReadLock lock(m_mutex);
 
-    // The plain password goes in and the token is derived on the way to storage, which is what
-    // modifyUser() does with every account the interface saves - so an account given its password
-    // here is stored exactly as one given it through the interface.
-    auto account = users.findUser(username);
-    account.m_password = password;
-    users.modifyUser(account);
+    return accountsLocationUnlocked();
+}
 
-    // Say where it went. The accounts file is only one of the two places: with a database the
+String Settings::accountsLocationUnlocked() const
+{
+    // Say where they went. The accounts file is only one of the two places: with a database the
     // password never touches xmq_users.conf, and naming that file anyway sent the operator looking
     // for a change that was not there.
-    const auto target = settings.m_accountsInDatabase
-                            ? String("the database ") + UriSecret::hidden(settings.userDatabaseUriUnlocked())
-                            : String(settings.usersPathUnlocked().string());
-    return "password set for '" + username + "' in " + target;
+    return m_accountsInDatabase ? String("the database ") + UriSecret::hidden(userDatabaseUriUnlocked())
+                                : String(usersPathUnlocked().string());
+}
+
+String Settings::reloadAccounts()
+{
+    const WriteLock lock(m_mutex);
+
+    if (m_accountsInDatabase)
+    {
+        // Read outside the user manager's own lock, and only then swapped in: a database round trip
+        // held against the lock authenticate() needs would stop every CONNECT for its length.
+        m_userManager.reload();
+        return "Accounts re-read from " + accountsLocationUnlocked() + ".";
+    }
+
+    const auto usersPath = usersPathUnlocked();
+    if (usersPath.empty())
+    {
+        return "No accounts file is configured; the accounts already in memory are kept.";
+    }
+
+    error_code errorCode;
+    if (!filesystem::exists(usersPath, errorCode))
+    {
+        throw Exception("Accounts file " + usersPath.string() +
+                        " does not exist; the accounts already in memory are kept");
+    }
+
+    // The file, for an installation that keeps them there: read the same way a start reads it, and
+    // applied through the same manager, so the answer does not depend on how the change arrived.
+    m_authentication.m_users.clear();
+    (void) loadUsersUnlocked();
+
+    auto changed = false;
+    m_userManager.loadConfiguration(m_authentication, changed);
+    m_authentication.m_users.clear();
+
+    return "Accounts re-read from " + String(usersPath.string()) + ".";
 }
