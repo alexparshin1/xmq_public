@@ -487,6 +487,18 @@ const ParameterHelp = {
         suggested: "auto-"
     },
 
+    "listener.max_connections": {
+        title: "Max connections",
+        text: [
+            "How many clients this listener may have connected at once.",
+            "A client refused at CONNECT while the listener is at the limit gets the server-busy",
+            "reason code (MQTT 5) or server not available (3.1.1). Zero, or the field left empty,",
+            "means no limit, which is the default. A takeover of an existing connection is not a",
+            "new one and is never refused by this limit."
+        ],
+        suggested: "0 (no limit), unless the port should cap its clients"
+    },
+
     "listener.use_identity_as_username": {
         title: "PSK identity is username",
         text: [

@@ -959,6 +959,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                                        ".threads' should be a number in range [1..256].");
             }
         }
+        if (!listener.m_max_connections.isNull() && listener.m_max_connections.asInteger() < 0)
+        {
+            throw invalid_argument("The configuration key '" + prefix +
+                                   ".max_connections' should not be negative.");
+        }
         if (listener.m_protocol.asString().empty())
         {
             throw invalid_argument("The configuration key '" + prefix + ".protocol' cannot be empty.");

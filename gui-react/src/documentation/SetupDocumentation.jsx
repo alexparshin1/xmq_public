@@ -337,6 +337,14 @@ xmq_server --reset-configuration`}</pre>
                     <td>Off: the key only encrypts the channel, and the client authenticates with a
                         username and password.</td>
                 </tr>
+                <tr>
+                    <td><code>max_connections</code></td>
+                    <td>The most clients this listener may have connected at once. One more is
+                        refused at CONNECT with the server-busy code (MQTT 5)
+                        or the server-not-available code (3.1.1). A takeover of an existing
+                        connection is never refused by it.</td>
+                    <td>No limit: every client is accepted.</td>
+                </tr>
                 </tbody>
             </table>
 

@@ -116,6 +116,10 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'select', options: ["inherit", "true", "false"]}
             },
             {
+                headerName: "Max connections", field: "max_connections", type: 'numericColumn', width: 150,
+                context: {inputType: 'integer', required: false}
+            },
+            {
                 headerName: "Threads", field: "threads", type: 'numericColumn', width: 120,
                 context: {inputType: 'integer', required: false}
             },
@@ -225,9 +229,12 @@ export default class ListenersScreen extends React.Component {
         const listener = {
             ...data,
             port: parseInt(data.port),
-            // Threads are optional in the listener API. Leave an empty field out of the request;
-            // the server defaults it to one accept thread.
+            // Threads and max connections are optional in the listener API. Leave an empty field
+            // out of the request; the server defaults threads to one accept thread and max
+            // connections to no limit.
             ...(data.threads === "" || data.threads == null ? {} : {threads: parseInt(data.threads)}),
+            ...(data.max_connections === "" || data.max_connections == null ? {} :
+                {max_connections: parseInt(data.max_connections)}),
             enable: String(data.enable) === "true"
         };
 

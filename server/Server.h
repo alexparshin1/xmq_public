@@ -52,13 +52,14 @@ class ReliableMessageStore;
 class Bridge;
 
 /**
- * @brief One listener's security policy, resolved from its configuration.
+ * @brief A listener's resolved policy and settings, from its configuration.
  *
  * Built once when the listener list changes and read once per CONNECT by the listener's port, so
- * nothing is parsed on a message path. Every field defaults to "inherit": an absent allow_anonymous
- * follows the global setting, an empty version set accepts every version, an empty prefix list
- * places no restriction, and zero-length client ids are refused. A listener that sets none of the
- * new fields therefore behaves exactly as it did before they existed.
+ * nothing is parsed on a message path. Every security field defaults to "inherit": an absent
+ * allow_anonymous follows the global setting, an empty version set accepts every version, an empty
+ * prefix list places no restriction, and zero-length client ids are refused. A listener that sets
+ * none of the new fields therefore behaves exactly as it did before they existed. maxConnections is
+ * not inherited: absent or 0 means no limit.
  */
 struct ListenerSecurity
 {
@@ -75,6 +76,8 @@ struct ListenerSecurity
     /// Whether the identity a client proved with a pre-shared key becomes its username, and the
     /// PSK is the credential: no password is asked for, and permissions apply to that name.
     bool                     useIdentityAsUsername {false};
+    /// Most clients connected on this port at once; 0 (the default) means no limit.
+    std::uint32_t            maxConnections {0};
 };
 
 /**
@@ -589,6 +592,11 @@ private:
     /// whenever the listener list is, read once at CONNECT. Absent ports resolve to the global policy.
     mutable std::shared_mutex                         m_listenerSecurityMutex;
     std::unordered_map<std::uint16_t, ListenerSecurity> m_listenerSecurity;
+    /// Clients currently connected on each listener port, keyed by port. Incremented in
+    /// ClientSession::registerConnectedClient() and decremented in closeSession(), the exactly-once
+    /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
+    mutable std::mutex                                 m_listenerConnectionsMutex;
+    std::unordered_map<std::uint16_t, std::size_t>      m_listenerConnections;
     /// The listener port of each accepted socket, recorded in allowConnection() and consumed in
     /// createConnection(). The accept path knows the listener; createConnection() does not, and the
     /// session needs the port to resolve its policy at CONNECT. Keyed by descriptor, erased on use.
@@ -734,6 +742,20 @@ public:
      * listener at all - resolves to the default, which is exactly the global behaviour.
      */
     [[nodiscard]] ListenerSecurity listenerSecurityFor(std::uint16_t port) const;
+
+    /**
+     * @brief Count a connection against its listener's max_connections.
+     *
+     * delta is +1 when a counted connection begins (ClientSession::registerConnectedClient()) and
+     * -1 when it ends (closeSession()). An unknown port, or a count that would fall below zero,
+     * is ignored: the map exists to answer the CONNECT check, not to track ports.
+     */
+    void registerListenerConnection(std::uint16_t port, int delta);
+
+    /**
+     * @brief How many clients are currently connected on a listener port.
+     */
+    [[nodiscard]] std::size_t listenerConnectionCount(std::uint16_t port) const;
 
     /**
      * @brief Read the PROXY protocol header a listener expects.

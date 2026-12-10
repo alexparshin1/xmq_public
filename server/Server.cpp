@@ -967,6 +967,10 @@ void Server::rebuildListenerSecurity()
                 {
                     policy.useIdentityAsUsername = listener.m_use_identity_as_username.asBool();
                 }
+                if (!listener.m_max_connections.isNull())
+                {
+                    policy.maxConnections = static_cast<std::uint32_t>(listener.m_max_connections.asInteger());
+                }
             }
             catch (const std::exception& e)
             {
@@ -996,6 +1000,42 @@ ListenerSecurity Server::listenerSecurityFor(const std::uint16_t port) const
     // No entry: a listener that sets nothing, or a connection that came from no listener at all.
     // The default inherits everything, which is the behaviour before per-listener security existed.
     return {};
+}
+
+void Server::registerListenerConnection(const std::uint16_t port, const int delta)
+{
+    if (port == 0)
+    {
+        // A connection that arrived at no listener - none such can be refused by a per-listener
+        // limit, so it is not counted either.
+        return;
+    }
+    const std::scoped_lock lock(m_listenerConnectionsMutex);
+    if (delta > 0)
+    {
+        ++m_listenerConnections[port];
+        return;
+    }
+
+    const auto entry = m_listenerConnections.find(port);
+    if (entry != m_listenerConnections.end())
+    {
+        if (entry->second > 0)
+        {
+            --entry->second;
+        }
+        if (entry->second == 0)
+        {
+            m_listenerConnections.erase(entry);
+        }
+    }
+}
+
+std::size_t Server::listenerConnectionCount(const std::uint16_t port) const
+{
+    const std::scoped_lock lock(m_listenerConnectionsMutex);
+    const auto             entry = m_listenerConnections.find(port);
+    return entry != m_listenerConnections.end() ? entry->second : 0;
 }
 
 ProxyHeader Server::readProxyHeader(const SocketType connectionSocket,
@@ -2177,11 +2217,11 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         const bool clusterLink = connectMessage->getUsername() == "cluster";
         const bool bridgeSession = connectMessage->getProperties() &&
                                    !connectMessage->getProperties()->getUserProperty("origin-node").empty();
+        const bool newLiveConnection = !existingClientSession || !existingClientSession->isConnected();
 
         if (!clusterLink && !bridgeSession)
         {
             const auto* limits = &getSettings()->m_server_limits;
-            const bool newLiveConnection = !existingClientSession || !existingClientSession->isConnected();
 
             if (newLiveConnection && limits->m_global_max_connections.asInteger() > 0 &&
                 systemStatistics()->connectedClients() >=
@@ -2209,6 +2249,27 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                                   "and {} client sessions are already held.",
                                   clientId, limits->m_global_max_clients.asInteger(),
                                   getClientSessionManager()->clientCount()));
+                reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                                 ? ReasonCode::ServerBusy
+                                 : ReasonCode::ErrorServerNotAvailable;
+            }
+        }
+
+        // max_connections, per listener rather than process-wide. The same two exemptions and the
+        // same takeover rule apply: a node link or a bridge session must be able to come back
+        // however full its listener is, and a connection that replaces one already counted is not
+        // a new one.
+        if (reasonCode == ReasonCode::Success && listenerPort != 0 && security.maxConnections > 0 &&
+            !clusterLink && !bridgeSession && newLiveConnection)
+        {
+            // Read once: the count moves as clients come and go, and a second reading in the log
+            // line could disagree with the one that decided the refusal.
+            const auto live = listenerConnectionCount(listenerPort);
+            if (live >= security.maxConnections)
+            {
+                logMessage(LogSubject::Connect, LogPriority::Warning,
+                           format("Client '{}': refused on listener port {}: max_connections is {}, {} already live.",
+                                  clientId, listenerPort, security.maxConnections, live));
                 reasonCode = protocolVersion == ProtocolVersion::MqttV5
                                  ? ReasonCode::ServerBusy
                                  : ReasonCode::ErrorServerNotAvailable;
