@@ -384,6 +384,15 @@ statistics do not count it, too late and a session object has already been built
 **Done when:** with `max_connections: 2`, a third concurrent connection is closed and the
 listener's log says why; two connect normally.
 
+**Delivered** in `74c8540`, with one decision that differs from the text above. The refusal happens
+at CONNECT, not in the accept path: over the limit, the broker answers with server busy (MQTT 5) or
+server not available (3.1.1) — the pair the process-wide limits use — where closing the socket
+before CONNECT tells the client nothing and leaves no count in the statistics. The trap named in the
+sizing survives in another form: the count is raised and lowered in
+`ClientSession::registerConnectedClient`/`closeSession()`, the one pair that runs exactly once per
+connection, and a takeover that arrives on a different listener has its own test because the count
+has to move with the session.
+
 ## 12. Per-listener TLS material
 
 **Mosquitto:** `certfile`, `keyfile`, `cafile`, `crlfile`, `dhparamfile`, `tls_version`,
