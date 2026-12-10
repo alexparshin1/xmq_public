@@ -158,7 +158,7 @@
                          origin-node user property) and cluster links (username "cluster") are
                          exempt: a dropped bridge or node link must be able to reconnect. Zero
                          (the default) means no limit. -->
-                    <xsd:element name="global_max_clients" type="xsd:int" maxOccurs="1" minOccurs="0">
+                    <xsd:element name="global_max_clients" maxOccurs="1" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:int">
                                 <xsd:minInclusive value="0"/>
@@ -167,7 +167,7 @@
                     </xsd:element>
                     <!-- Process-wide connection limit, counted on live connections. Zero (the
                          default) means no limit. Bridges and cluster links are exempt, as above. -->
-                    <xsd:element name="global_max_connections" type="xsd:int" maxOccurs="1" minOccurs="0">
+                    <xsd:element name="global_max_connections" maxOccurs="1" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:int">
                                 <xsd:minInclusive value="0"/>
@@ -177,7 +177,7 @@
                     <!-- Default Session Expiry Interval for sessions that do not ask for one, in
                          seconds; zero (the default) keeps the session until the broker stops.
                          A client-supplied Session Expiry Interval always wins. -->
-                    <xsd:element name="persistent_client_expiration" type="xsd:int" maxOccurs="1" minOccurs="0">
+                    <xsd:element name="persistent_client_expiration" maxOccurs="1" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:int">
                                 <xsd:minInclusive value="0"/>
@@ -445,7 +445,7 @@
                          from which the real client address is taken and the listener's socket address
                          is replaced everywhere it is used. "none" (the default) reads no header at
                          all. A PROXY header that does not parse closes the connection. -->
-                    <xsd:element name="proxy_protocol" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    <xsd:element name="proxy_protocol" maxOccurs="1" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:string">
                                 <xsd:enumeration value="none"></xsd:enumeration>
@@ -2296,7 +2296,7 @@
         
             <xsd:complexType name="TestScenarioParameters">
             	<xsd:sequence>
-            		<xsd:element name="message_count" type="xsd:int"
+            		<xsd:element name="message_count"
             			maxOccurs="1" minOccurs="0">
             			<xsd:simpleType>
             				<xsd:restriction base="xsd:int">
@@ -2307,7 +2307,7 @@
             		<xsd:element name="duration_sec" type="xsd:int"
             			maxOccurs="1" minOccurs="0">
             		</xsd:element>
-            		<xsd:element name="payload_size" type="xsd:int"
+            		<xsd:element name="payload_size"
             			maxOccurs="1" minOccurs="0">
             			<xsd:simpleType>
             				<xsd:restriction base="xsd:int">
@@ -2321,7 +2321,7 @@
             		<xsd:element name="keep_alive_sec" type="xsd:int"
             			maxOccurs="1" minOccurs="0">
             		</xsd:element>
-            		<xsd:element name="publish_rate" type="xsd:int"
+            		<xsd:element name="publish_rate"
             			maxOccurs="1" minOccurs="0">
             			<xsd:simpleType>
             				<xsd:restriction base="xsd:int">
@@ -2333,7 +2333,7 @@
             			type="xsd:float" maxOccurs="1" minOccurs="0">
             		</xsd:element>
             		<xsd:element name="expected_message_latency" type="xsd:string" maxOccurs="1" minOccurs="0"></xsd:element>
-            		<xsd:element name="max_inflight_messages" type="xsd:int"
+            		<xsd:element name="max_inflight_messages"
             			maxOccurs="1" minOccurs="0">
             			<xsd:simpleType>
             				<xsd:restriction base="xsd:int">
