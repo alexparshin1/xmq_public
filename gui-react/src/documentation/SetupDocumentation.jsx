@@ -605,35 +605,45 @@ sensor-02:ffeeddccbbaa99887766554433221100`}</pre>
                 a local SQLite file beside the configuration when nothing else is named - not in the
                 configuration file, which keeps only the keys that belong to the machine. The same
                 accounts are reachable from a command line with <code>xmq_passwd</code>, for a script
-                or a host with no browser. Both accounts and topic permissions are edited through the
-                broker's control interface:
+                or a host with no browser:
             </p>
 
             <pre>{`# Create an account, or change an existing one (it asks for the password twice):
-printf '%s' "$ADMIN_PASSWORD" | xmq_passwd --admin-password "$ADMIN_PASSWORD" alice
+xmq_passwd alice
 # From a script: the password comes on standard input, never in the process list.
-printf '%s' "$PASSWORD" | xmq_passwd --admin-password "$ADMIN_PASSWORD" -b alice
+printf '%s' "$PASSWORD" | xmq_passwd -b alice
 # List, delete, and move a password file in or out:
-xmq_passwd --admin-password "$ADMIN_PASSWORD" -l
-xmq_passwd --admin-password "$ADMIN_PASSWORD" -D alice
-xmq_passwd --admin-password "$ADMIN_PASSWORD" -i mosquitto.passwd
-xmq_passwd --admin-password "$ADMIN_PASSWORD" -e exported.passwd</pre>
+xmq_passwd -l
+xmq_passwd -D alice
+xmq_passwd -i mosquitto.passwd
+xmq_passwd -e exported.passwd`}</pre>
 
             <p>
-                <code>-f</code> names the configuration that gives the interface's address, and
-                <code>--api-host</code> and <code>--api-port</code> override it when the interface is
-                elsewhere. The account that can still administer the broker is refused on
-                <code>-D</code>, as it is in the interface: the way back into a server nobody can
-                administer is that interface. An import reads a Mosquitto password file, copying
-                <code>$7$</code> verifiers as they are, hashing clear-text lines, and skipping accounts
-                that already exist rather than replacing their passwords. What <code>-e</code> writes
-                is the same shape, with XMQ's own verifiers, which <code>mosquitto_passwd</code> cannot
-                read.
+                <code>-f</code> names the configuration whose accounts are changed, and the tool
+                writes the store the broker reads - so an account created this way signs in exactly
+                as one created on the <b>Users</b> page. The account that can still administer the
+                broker is refused on <code>-D</code>, as it is in the interface: the way back into a
+                server nobody can administer is that interface. An import reads a Mosquitto password
+                file, copying <code>$7$</code> verifiers as they are, hashing clear-text lines, and
+                skipping accounts that already exist rather than replacing their passwords. What
+                <code>-e</code> writes is the same shape, with XMQ's own verifiers, which
+                <code>mosquitto_passwd</code> cannot read.
             </p>
 
             <p>
-                Topic permissions and group membership are edited with the same credentials and the same
-                verb structure:
+                A running broker keeps every account and its verifier in memory, because the password
+                check happens on the CONNECT path, so a change made by <code>xmq_passwd</code> while
+                the broker runs is picked up at the next CONNECT only after the accounts are re-read:
+                send <code>SIGHUP</code> (<code>systemctl reload xmq</code>, or <code>kill -HUP
+                &lt;pid&gt;</code>) and the log says where they were read from. The same signal
+                rotates the log and re-reads the extension configuration.
+            </p>
+
+            <p>
+                Topic permissions and group membership are edited from the same tool, but through
+                the broker's control interface rather than a local store: the broker makes the
+                change itself, so no <code>SIGHUP</code> is needed. The administrator's name and
+                password, and the interface's address, are options of <code>xmq_passwd</code>:
             </p>
 
             <pre>{`xmq_passwd --admin-password "$ADMIN_PASSWORD" --grant kitchen subscribe 'kitchen/orders'
