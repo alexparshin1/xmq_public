@@ -12,6 +12,7 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <sys/types.h>
 #else
 #include <unistd.h>
 #endif
@@ -143,7 +144,11 @@ void readPemFile(const std::string& path, const FileKind kind, ParsedFile& read,
         problems.emplace_back(path + ": file not found");
         return;
     }
+#ifdef _WIN32
+    if (attributes.st_mode & _S_IFDIR)
+#else
     if (S_ISDIR(attributes.st_mode))
+#endif
     {
         problems.emplace_back(path + ": path is a directory, not a file");
         return;
@@ -321,7 +326,11 @@ std::string timeDetail(const ASN1_TIME* time, const char* label)
         return {};
     }
     char buffer[64];
+#ifdef _WIN32
+    const auto size = _snprintf(buffer, sizeof(buffer), "%s %04d-%02d-%02dT%02d:%02d:%02dZ", label,
+#else
     const auto size = std::snprintf(buffer, sizeof(buffer), "%s %04d-%02d-%02dT%02d:%02d:%02dZ", label,
+#endif
                                     utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday, utc.tm_hour, utc.tm_min,
                                     utc.tm_sec);
     return size > 0 ? std::string(buffer, static_cast<size_t>(size)) : std::string {};
