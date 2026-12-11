@@ -598,6 +598,15 @@ had just installed (`Element 'listener_port' is required`). It now reads the fil
 `loadEitherShape()`, the way a start does, and passes both the installed configuration and the
 trimmed one in `test/SettingsTests/ConfigurationFileTests.cpp`.
 
+**Decision to revisit the delivered shape:** the account verbs should use the same REST path as the
+permissions in item 19. The broker's address and administrator credentials are passed on
+`xmq_passwd`'s command line, and `UserControl` (`add`, `modify`, `remove`, `list`) becomes the tool's
+way to change accounts and passwords. Writing the store directly through `AccountAdmin` requires a
+SIGHUP to be seen by a running broker and only works where the tool sees the broker's configuration;
+going through the Control API makes the change live at once and gives one client and one set of
+credentials for both accounts and topic rules. `AccountAdmin` remains the store layer the control
+service uses; the tool becomes its client instead of a second writer.
+
 ## 17. Protocol policy options (small, in any order)
 
 **Mosquitto:** `upgrade_outgoing_qos`, `max_qos`, `queue_qos0_messages`, `check_retain_source`,
@@ -636,6 +645,12 @@ id in the file; found '…'`), and the tool exits `1`. `xmq_ctrl` stays out: the
 Web UI are the administrative surface, and a second client to it would be a second thing to keep
 working.
 
+**Decision (2026-12-11):** keep the statistics verb and the `GetStatistics` API behind it. With
+accounts and permissions going through the Control API, `reload` is no longer needed to apply a
+change; if it stays, its remaining job is to re-read a configuration file and rotate the log. The
+counters are worth keeping as a written snapshot beside the events they explain, and they are the
+ground for item 21.
+
 ## 19. Topic permissions from the command line
 
 **Mosquitto:** `mosquitto_ctrl dynsec addRoleACL`/`removeRoleACL`/`getRole`, and the `acl_file` that
@@ -648,9 +663,13 @@ a host without a browser, or a deployment script, has no supported way to change
 place where a migration from Mosquitto leaves someone without a tool, since the import brings the
 rules in but nothing afterwards edits them.
 
-**Where it lands:** `utilities/PasswordToolMain.cpp` for the arguments, `AccountAdmin` for the
-calls, and the rule code that already exists in `server/Settings/UserStore.*` (`addAclRule`,
-`removeAclRule`, `aclRules`, `groups`, `findGroup`). No new executable and no second API.
+**Where it lands:** `utilities/PasswordToolMain.cpp` for the arguments and a client of the existing
+Control API: `PermissionsControl` already has `add`, `remove` and `list` and validates rules exactly
+as the interface does. The same REST client serves the account verbs (`UserControl` has `add`,
+`modify`, `remove` and `list`). The broker's address and the administrator credentials are options
+of `xmq_passwd` itself - one set for both kinds of verb - so the broker applies every change to the
+running configuration itself. No new executable, no second API and no direct writes to `UserStore`
+from the tool.
 
 **The shape the store dictates:** a rule belongs to a **group**, not to an account - the table has
 `group_name`, `action` (`publish` or `subscribe`), `deny`, `filter`, `order`, and a `pattern` flag
@@ -662,10 +681,11 @@ with the id `--revoke` takes. Refusals reuse the interface's wording, as the acc
 do - a missing group, a filter that is empty, the last default-deny answer when removing it would
 leave the broker open.
 
-**Sizing:** one unknown - how a rule reaches the store from a tool that has no broker to notify -
-then a parser and the existing calls. A rule written here must make the running broker act on it
-the way an interface write does; if that needs the same notification the interface sends, it is
-SIGHUP, which the operator now has in `xmq_signal`.
+**Sizing:** a parser, the REST calls and the CLI options that carry the broker's address and admin
+credentials. Those options are shared with the account verbs, so this is one piece of `xmq_passwd`,
+not a second tool. No SIGHUP: every change is made by the broker, with the same immediate effect as
+a change in the interface, and the unknown a direct store write would have left about notifying a
+running broker disappears.
 
 **Done when:** `--grant kitchen subscribe kitchen/orders` lets an account in that group subscribe
 and `--revoke` removes the id it printed; `--deny kitchen publish kitchen/#` refuses a publish the
@@ -713,6 +733,41 @@ without permission on the file is refused by the OS; `--check-config` accepts a 
 refuses the four cases above; the file exists while serving and is gone after SIGTERM; a start with
 a stale file refuses and names it.
 
+## 21. Queryable broker state
+
+**Idea:** keep `GetStatistics` as the transport for named figures, and add a way to ask an ad-hoc
+question in the shape of an SQL query - but the answer is a **count**, never a list. How many
+clients on this listener, how many subscriptions matching this filter, how many topics in this
+tree. A criterion narrows what is counted; it does not select rows to display.
+
+**Why it matters:** the log snapshot and the dashboard answer fixed questions. An operator chasing
+a live incident, or a script, needs ad-hoc ones - how many clients are on port 8883, how many
+subscriptions to `sensors/#`, how many topics under `site/+`. The broker already has the state;
+only a general way to count it is missing.
+
+**Where it lands:** `xmq.wsdl` (a count action alongside `GetStatistics`), `server/ControlService.cpp`,
+and a CLI client - either a subcommand of `xmq_signal` or a separate utility once the name has to
+stop saying "signal". The REST call stays the only way in; nothing here writes state.
+
+**Scope, decided:** the counts are of live clients, subscriptions and topics; the answer is one
+number per question, not rows about individual clients, accounts or filters. There is no need to
+snapshot the whole session registry to build a list to query: a count can be taken by walking the
+state under its existing locks and applying the criterion as it goes.
+
+**Decisions the item still has to make:** which fields the criterion may test (listener, client id,
+topic filter, clean session, queue depth) and how topic filters are matched; whether the syntax is
+a small read-only `SELECT count(...) ... WHERE ...` or a simpler named-criterion form; and how to
+bound the walk so a query cannot hold a receive worker or a store lock for long. Write queries and
+queries that ask for rows are refused.
+
+**Sizing:** one unknown - the criterion over live state. No snapshot path, row format or ordering
+is needed, so this is much smaller than a general query engine; it is a parser plus a few counting
+walks.
+
+**Done when:** a CLI call over REST returns the count of clients, subscriptions or topics matching
+a criterion, a criterion that asks for rows or writes state is refused, and an absent broker or
+absent optional statistics section is reported rather than shown as zero.
+
 ## Suggested order for the second pass
 
 1. **10. Server Keep Alive** — smallest, protocol-visible, no new state.
@@ -732,6 +787,8 @@ a stale file refuses and names it.
     reuses; small, and it closes the last hole item 16 leaves.
 12. **20. Unix-domain socket listeners** — last, because it is the only item whose size is unknown
     until SPTK is read; everything else can land without it.
+13. **21. Queryable broker state** - independent; the answer is a count of matching clients,
+    subscriptions or topics, never a list. Estimate the criterion over live state, not a snapshot.
 
 ## Out of scope for this pass
 
