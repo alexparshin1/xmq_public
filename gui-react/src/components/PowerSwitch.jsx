@@ -111,7 +111,7 @@ export default class PowerSwitch extends React.Component {
                     {unknown
                         ? <span style={{color: "#888"}}>Checking&hellip;</span>
                         : (running
-                            ? <span style={{color: "#18a300"}}>Running</span>
+                            ? <span style={{color: "#18a300"}}>Serving</span>
                             : <span style={{color: "#a70000"}}>Stopped</span>)}
                 </div>
                 {busy ? <div style={{color: "#777", fontSize: "0.85em"}}>Working&hellip;</div> : null}

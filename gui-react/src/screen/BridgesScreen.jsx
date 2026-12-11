@@ -80,8 +80,12 @@ export default class BridgesScreen extends BasicScreen {
             }
         ],
         rows: [],
-        // The bridge currently shown in the detail form, in the page's own flat shape.
+        // The row selected in the list, for the Edit button to work on.
+        selectedRow: null,
+        // The bridge being edited, in the page's own flat shape; null while the dialog is closed.
         selected: null,
+        // Why the dialog refused the last Save, shown in the dialog so it can be corrected there.
+        dialogError: "",
         dataVersion: 0
     };
 
@@ -252,14 +256,28 @@ export default class BridgesScreen extends BasicScreen {
         this.setField("topics", updated);
     }
 
+    openNewBridge = () => {
+        this.setState({selected: {...NewBridge, mode: "out", topics: []}, dialogError: ""});
+    };
+
+    editBridge = () => {
+        if (this.state.selectedRow) {
+            this.setState({selected: this.toFormValues(this.state.selectedRow), dialogError: ""});
+        }
+    };
+
+    closeBridge = () => {
+        this.setState({selected: null, dialogError: ""});
+    };
+
     saveBridge() {
         const selected = this.state.selected;
         if (!selected.node_name || !selected.host) {
-            errorWindow("A bridge needs a name and a host.");
+            this.setState({dialogError: "A bridge needs a name and a host."});
             return;
         }
         if (selected.topics.length === 0) {
-            errorWindow("A bridge with no topics carries no messages. Add at least one topic.");
+            this.setState({dialogError: "A bridge with no topics carries no messages. Add at least one topic."});
             return;
         }
 
@@ -272,19 +290,23 @@ export default class BridgesScreen extends BasicScreen {
                 }
                 const error = ControlAPI.apiError(result);
                 if (error) {
-                    errorWindow("Can't save the bridge: " + error);
+                    this.setState({dialogError: "Can't save the bridge: " + error});
                     return;
                 }
-                this.componentDidMount();
-                this.setState({dataVersion: this.state.dataVersion + 1});
+                // Saved, then applied: a bridge that is only written does nothing, and a page
+                // that says "saved" while nothing is connected is the worst of both. The
+                // connection is built here, so that saving is the whole action the operator means.
+                this.closeBridge();
+                this.applyBridges();
             });
     }
 
     /**
      * Rebuilds the server's bridge connections from the saved configuration.
-     * Saving a bridge only writes the configuration; the connections are built when the bridges
-     * are started, so a change does nothing visible until this is pressed (or the server is
-     * restarted).
+     *
+     * Called after every save and every removal, because writing the configuration does not build
+     * anything: a new bridge does not connect, and a removed one stays connected, until the
+     * connections are rebuilt.
      */
     applyBridges = () => {
         ControlAPI.asyncMakeAPICall("BridgeControl", {action: "apply"})
@@ -320,7 +342,9 @@ export default class BridgesScreen extends BasicScreen {
                         errorWindow("Can't remove the bridge: " + error);
                         return;
                     }
-                    this.componentDidMount();
+                    // The removed bridge must stop carrying messages now, not at the next restart:
+                    // the connections are rebuilt from the configuration as it stands.
+                    this.applyBridges();
                 });
         }
     }
@@ -363,147 +387,157 @@ export default class BridgesScreen extends BasicScreen {
         </div>
     }
 
-    renderBridgeDetail() {
+    /**
+     * The editor, as a modal window over the list.
+     *
+     * The whole page is one activity - picking a bridge and editing it - and a detail form below
+     * the table left the page as two halves that both scroll, with the form's Save a screen away
+     * from the row it saves. A dialog is the shape the rest of the interface uses for editing one
+     * row, and it keeps the list where it was when the dialog closes.
+     */
+    renderBridgeDialog() {
         const selected = this.state.selected;
         if (!selected) {
-            return <div className="inputScreenIntro">
-                <p>Select a bridge to edit it, or press Add to create one.</p>
-            </div>
+            return null;
         }
 
-        return <div>
-            <fieldset>
-                <legend>{selected.id ? "Bridge: " + selected.node_name : "New Bridge"}</legend>
+        return <div className="modalBackground">
+            <div className="modalContainer" style={{width: '900px', height: '86vh'}}>
+                <div className="title">{selected.id ? "Bridge: " + selected.node_name : "New Bridge"}</div>
+                <div className="modalContainerRow" style={{paddingRight: '12px'}}>
+                <fieldset>
+                    {this.renderTextField("Node name", "node_name", "200px", "bridge.node_name")}
 
-                {this.renderTextField("Node name", "node_name", "200px", "bridge.node_name")}
+                    <div className="inputScreenRow">
+                        <label htmlFor="host" className="inputScreenLabel">Host:</label>
+                        <input name="host" type="text" style={{width: '200px'}}
+                               value={selected.host}
+                               onChange={(e) => this.setField("host", e.target.value)}/>
+                        <HelpButton helpKey="bridge.host"/>
+                        <label htmlFor="port" className="inputScreenLabel"
+                               style={{width: '50px'}}>port:</label>
+                        <input name="port" type="number" style={{width: '80px'}}
+                               value={selected.port}
+                               onChange={(e) => this.setField("port", e.target.value)}/>
+                        <HelpButton helpKey="bridge.port"/>
+                    </div>
 
-                <div className="inputScreenRow">
-                    <label htmlFor="host" className="inputScreenLabel">Host:</label>
-                    <input name="host" type="text" style={{width: '200px'}}
-                           value={selected.host}
-                           onChange={(e) => this.setField("host", e.target.value)}/>
-                    <HelpButton helpKey="bridge.host"/>
-                    <label htmlFor="port" className="inputScreenLabel"
-                           style={{width: '50px'}}>port:</label>
-                    <input name="port" type="number" style={{width: '80px'}}
-                           value={selected.port}
-                           onChange={(e) => this.setField("port", e.target.value)}/>
-                    <HelpButton helpKey="bridge.port"/>
+                    <div className="inputScreenRow">
+                        <label htmlFor="local_prefix" className="inputScreenLabel">Local topic prefix:</label>
+                        <input id="local_prefix" className="inputScreenInput" value={selected.local_prefix}
+                               onChange={(e) => this.setField("local_prefix", e.target.value)}/>
+                        <HelpButton helpKey="bridge.local_prefix"/>
+                        <label htmlFor="remote_prefix" className="inputScreenLabel">Remote topic prefix:</label>
+                        <input id="remote_prefix" className="inputScreenInput" value={selected.remote_prefix}
+                               onChange={(e) => this.setField("remote_prefix", e.target.value)}/>
+                        <HelpButton helpKey="bridge.remote_prefix"/>
+                        <label htmlFor="mode" className="inputScreenLabel">Mode:</label>
+                        <select name="mode" className="inputScreenSelect" value={selected.mode}
+                                onChange={(e) => this.setField("mode", e.target.value)}>
+                            <option value="out">out</option>
+                            <option value="in">in</option>
+                            <option value="inout">inout</option>
+                        </select>
+                        <HelpButton helpKey="bridge.mode"/>
+                    </div>
+
+                    {this.renderTextField("Username", "username", null, "bridge.username")}
+
+                    <div className="inputScreenRow">
+                        <label htmlFor="password" className="inputScreenLabel">Password:</label>
+                        <PasswordInput name="password" style={{width: '200px'}}
+                                       value={selected.password}
+                                       onChange={(e) => this.setField("password", e.target.value)}/>
+                        <HelpButton helpKey="bridge.password"/>
+                        {selected.password === MaskedPassword &&
+                            <span className="inputScreenNote">unchanged</span>}
+                    </div>
+
+                    {this.renderTextField("Client ID", "client_id", "200px", "bridge.client_id")}
+                    {this.renderCheckField("Enabled", "enabled", "bridge.enabled")}
+                    {this.renderCheckField("Clean session", "clean_session", "bridge.clean_session")}
+                    {this.renderCheckField("Encrypted", "encrypted", "bridge.encrypted")}
+                    {this.renderSslKeys()}
+                    <div className="inputScreenRow">
+                        <label htmlFor="receive_maximum" className="inputScreenLabel">Receive maximum:</label>
+                        <input name="receive_maximum" type="number" style={{width: '90px'}}
+                               min={0} max={65535}
+                               value={selected.receive_maximum}
+                               onChange={(e) => this.setField("receive_maximum", e.target.value)}/>
+                        <HelpButton helpKey="bridge.receive_maximum"/>
+                        <span className="inputScreenNote">0 uses the client default</span>
+                    </div>
+                    <div className="inputScreenRow">
+                        <label htmlFor="session_expiry_interval" className="inputScreenLabel">Session expiry (s):</label>
+                        <input name="session_expiry_interval" type="number" style={{width: '110px'}}
+                               min={0}
+                               value={selected.session_expiry_interval}
+                               onChange={(e) => this.setField("session_expiry_interval", e.target.value)}/>
+                        <HelpButton helpKey="bridge.session_expiry_interval"/>
+                        <span className="inputScreenNote">0 leaves it to the remote broker</span>
+                    </div>
+                    {this.renderCheckField("Use OS certificates", "tls_use_os_certs", "bridge.tls_use_os_certs")}
+
+                    <div className="inputScreenRow">
+                        <label htmlFor="protocol_version" className="inputScreenLabel">Protocol version:</label>
+                        <select name="protocol_version" className="inputScreenSelect" value={selected.protocol_version}
+                                onChange={(e) => this.setField("protocol_version", e.target.value)}>
+                            <option value="5">5 (MQTT 5)</option>
+                            <option value="4">4 (MQTT 3.1.1)</option>
+                            <option value="3">3 (MQTT 3.1)</option>
+                        </select>
+                        <HelpButton helpKey="bridge.protocol_version"/>
+                        <label htmlFor="keepalive" className="inputScreenLabel">Keep alive (s):</label>
+                        <input name="keepalive" type="number" style={{width: '80px'}} min={0} max={65535}
+                               value={selected.keepalive}
+                               onChange={(e) => this.setField("keepalive", e.target.value)}/>
+                        <HelpButton helpKey="bridge.keepalive"/>
+                        <span className="inputScreenNote">0 uses the client default</span>
+                    </div>
+
+                    <div className="inputScreenRow">
+                        <label htmlFor="restart_timeout" className="inputScreenLabel">Restart timeout (s):</label>
+                        <input name="restart_timeout" type="number" style={{width: '80px'}} min={0}
+                               value={selected.restart_timeout}
+                               onChange={(e) => this.setField("restart_timeout", e.target.value)}/>
+                        <HelpButton helpKey="bridge.restart_timeout"/>
+                        <span className="inputScreenNote">0 doubles 0.5 s up to 30 s</span>
+                        <label htmlFor="max_packet_size" className="inputScreenLabel">Max packet (bytes):</label>
+                        <input name="max_packet_size" type="number" style={{width: '110px'}} min={0}
+                               value={selected.max_packet_size}
+                               onChange={(e) => this.setField("max_packet_size", e.target.value)}/>
+                        <HelpButton helpKey="bridge.max_packet_size"/>
+                        <span className="inputScreenNote">0 sends nothing</span>
+                    </div>
+
+                    <div className="inputScreenRow">
+                        <label htmlFor="addresses" className="inputScreenLabel">Other addresses:</label>
+                        <input id="addresses" className="inputScreenInput" style={{width: '400px'}}
+                               placeholder="host:port, host:port"
+                               value={selected.addresses}
+                               onChange={(e) => this.setField("addresses", e.target.value)}/>
+                        <HelpButton helpKey="bridge.addresses"/>
+                    </div>
+                </fieldset>
+
+                <fieldset>
+                    <legend>Topics <HelpButton helpKey="bridge.topic_pattern"/></legend>
+                    <DataTable objectName="Topic" headers={this.state.topicHeaders}
+                               rows={selected.topics} height={260} paging={false}
+                               onRowDataChange={this.onTopicChange}
+                               editorWidth={"450px"} editorHeight={"260px"}/>
+                </fieldset>
+                    {this.state.dialogError
+                        ? <div className="dialogError">{this.state.dialogError}</div>
+                        : null}
                 </div>
-
-                <div className="inputScreenRow">
-                    <label htmlFor="local_prefix" className="inputScreenLabel">Local topic prefix:</label>
-                    <input id="local_prefix" className="inputScreenInput" value={selected.local_prefix}
-                           onChange={(e) => this.setField("local_prefix", e.target.value)}/>
-                    <HelpButton helpKey="bridge.local_prefix"/>
-                    <label htmlFor="remote_prefix" className="inputScreenLabel">Remote topic prefix:</label>
-                    <input id="remote_prefix" className="inputScreenInput" value={selected.remote_prefix}
-                           onChange={(e) => this.setField("remote_prefix", e.target.value)}/>
-                    <HelpButton helpKey="bridge.remote_prefix"/>
-                    <label htmlFor="mode" className="inputScreenLabel">Mode:</label>
-                    <select name="mode" className="inputScreenSelect" value={selected.mode}
-                            onChange={(e) => this.setField("mode", e.target.value)}>
-                        <option value="out">out</option>
-                        <option value="in">in</option>
-                        <option value="inout">inout</option>
-                    </select>
-                    <HelpButton helpKey="bridge.mode"/>
+                <hr className="modalDivider"/>
+                <div className="modalFooter">
+                    <button className="modalOkButton" onClick={() => this.saveBridge()}>Save and Apply</button>
+                    <button className="modalCancelButton" onClick={this.closeBridge}>Cancel</button>
                 </div>
-
-                {this.renderTextField("Username", "username", null, "bridge.username")}
-
-                <div className="inputScreenRow">
-                    <label htmlFor="password" className="inputScreenLabel">Password:</label>
-                    <PasswordInput name="password" style={{width: '200px'}}
-                                   value={selected.password}
-                                   onChange={(e) => this.setField("password", e.target.value)}/>
-                    <HelpButton helpKey="bridge.password"/>
-                    {selected.password === MaskedPassword &&
-                        <span className="inputScreenNote">unchanged</span>}
-                </div>
-
-                {this.renderTextField("Client ID", "client_id", "200px", "bridge.client_id")}
-                {this.renderCheckField("Enabled", "enabled", "bridge.enabled")}
-                {this.renderCheckField("Clean session", "clean_session", "bridge.clean_session")}
-                {this.renderCheckField("Encrypted", "encrypted", "bridge.encrypted")}
-                {this.renderSslKeys()}
-                <div className="inputScreenRow">
-                    <label htmlFor="receive_maximum" className="inputScreenLabel">Receive maximum:</label>
-                    <input name="receive_maximum" type="number" style={{width: '90px'}}
-                           min={0} max={65535}
-                           value={selected.receive_maximum}
-                           onChange={(e) => this.setField("receive_maximum", e.target.value)}/>
-                    <HelpButton helpKey="bridge.receive_maximum"/>
-                    <span className="inputScreenNote">0 uses the client default</span>
-                </div>
-                <div className="inputScreenRow">
-                    <label htmlFor="session_expiry_interval" className="inputScreenLabel">Session expiry (s):</label>
-                    <input name="session_expiry_interval" type="number" style={{width: '110px'}}
-                           min={0}
-                           value={selected.session_expiry_interval}
-                           onChange={(e) => this.setField("session_expiry_interval", e.target.value)}/>
-                    <HelpButton helpKey="bridge.session_expiry_interval"/>
-                    <span className="inputScreenNote">0 leaves it to the remote broker</span>
-                </div>
-                {this.renderCheckField("Use OS certificates", "tls_use_os_certs", "bridge.tls_use_os_certs")}
-
-                <div className="inputScreenRow">
-                    <label htmlFor="protocol_version" className="inputScreenLabel">Protocol version:</label>
-                    <select name="protocol_version" className="inputScreenSelect" value={selected.protocol_version}
-                            onChange={(e) => this.setField("protocol_version", e.target.value)}>
-                        <option value="5">5 (MQTT 5)</option>
-                        <option value="4">4 (MQTT 3.1.1)</option>
-                        <option value="3">3 (MQTT 3.1)</option>
-                    </select>
-                    <HelpButton helpKey="bridge.protocol_version"/>
-                    <label htmlFor="keepalive" className="inputScreenLabel">Keep alive (s):</label>
-                    <input name="keepalive" type="number" style={{width: '80px'}} min={0} max={65535}
-                           value={selected.keepalive}
-                           onChange={(e) => this.setField("keepalive", e.target.value)}/>
-                    <HelpButton helpKey="bridge.keepalive"/>
-                    <span className="inputScreenNote">0 uses the client default</span>
-                </div>
-
-                <div className="inputScreenRow">
-                    <label htmlFor="restart_timeout" className="inputScreenLabel">Restart timeout (s):</label>
-                    <input name="restart_timeout" type="number" style={{width: '80px'}} min={0}
-                           value={selected.restart_timeout}
-                           onChange={(e) => this.setField("restart_timeout", e.target.value)}/>
-                    <HelpButton helpKey="bridge.restart_timeout"/>
-                    <span className="inputScreenNote">0 doubles 0.5 s up to 30 s</span>
-                    <label htmlFor="max_packet_size" className="inputScreenLabel">Max packet (bytes):</label>
-                    <input name="max_packet_size" type="number" style={{width: '110px'}} min={0}
-                           value={selected.max_packet_size}
-                           onChange={(e) => this.setField("max_packet_size", e.target.value)}/>
-                    <HelpButton helpKey="bridge.max_packet_size"/>
-                    <span className="inputScreenNote">0 sends nothing</span>
-                </div>
-
-                <div className="inputScreenRow">
-                    <label htmlFor="addresses" className="inputScreenLabel">Other addresses:</label>
-                    <input id="addresses" className="inputScreenInput" style={{width: '400px'}}
-                           placeholder="host:port, host:port"
-                           value={selected.addresses}
-                           onChange={(e) => this.setField("addresses", e.target.value)}/>
-                    <HelpButton helpKey="bridge.addresses"/>
-                </div>
-            </fieldset>
-
-            <fieldset>
-                <legend>Topics <HelpButton helpKey="bridge.topic_pattern"/></legend>
-                <DataTable objectName="Topic" headers={this.state.topicHeaders}
-                           rows={selected.topics} height={260} paging={false}
-                           onRowDataChange={this.onTopicChange}
-                           editorWidth={"450px"} editorHeight={"260px"}/>
-            </fieldset>
-
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <button className="inputScreenSaveButton" onClick={() => this.saveBridge()}>
-                    Save Bridge
-                </button>
             </div>
-        </div>
+        </div>;
     }
 
     render() {
@@ -518,26 +552,18 @@ export default class BridgesScreen extends BasicScreen {
             </div>
 
             <DataTable objectName="Bridge" headers={this.state.bridgeHeaders}
-                       rows={this.state.rows} height={260} paging={false}
+                       rows={this.state.rows} height={420} paging={false}
                        buttons={["add", "remove"]}
-                       onAdd={() => this.setState({selected: {...NewBridge, mode: "out", topics: []}})}
-                       onSelectionChanged={(row) => this.setState({
-                           selected: row ? this.toFormValues(row) : null
-                       })}
+                       sidePanel={
+                           <button className="dataTableAddEditButton"
+                                   disabled={!this.state.selectedRow}
+                                   onClick={this.editBridge}>Edit</button>
+                       }
+                       onAdd={this.openNewBridge}
+                       onSelectionChanged={(row) => this.setState({selectedRow: row ? row : null})}
                        onRowDataChange={this.onBridgeListChange}/>
 
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <button className="inputScreenSaveButton" onClick={this.applyBridges}>
-                    Apply
-                </button>
-                <span className="inputScreenHint">
-                    Rebuilds the bridge connections from the saved configuration. Saved changes
-                    do not take effect until this is pressed.
-                </span>
-            </div>
-
-            {this.renderBridgeDetail()}
+            {this.renderBridgeDialog()}
         </div>;
     }
 }

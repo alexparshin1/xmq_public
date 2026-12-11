@@ -63,6 +63,16 @@ export default class ControlAPI {
     static serviceURL = ControlAPI.defaultHost() + ":" + ControlAPI.defaultPort();
 
     /**
+     * How long a call may take before it is abandoned.
+     *
+     * Long enough for the slowest thing the interface asks for - a start that restores sessions
+     * from Redis can take seconds - and short enough that a request which was never going to be
+     * answered does not leave a control waiting for ever. The value is a bound, not an expectation:
+     * an ordinary call answers in milliseconds.
+     */
+    static requestTimeoutMs = 30000;
+
+    /**
      * Scheme and host the interface was served from, e.g. "https://broker.example".
      *
      * The development server (npm start, port 3000) serves the page over plain HTTP but is not
@@ -228,6 +238,14 @@ export default class ControlAPI {
      *  from the API, or rejects with an error if the call fails
      */
     static async asyncMakeAPICall(apiMethod, content, quiet = false) {
+        // A call has to be able to end. fetch() has no timeout of its own, and a request that is
+        // neither answered nor refused - a half-open connection to a broker that was restarted, a
+        // browser still holding a certificate the server no longer presents - kept the promise
+        // alive for ever. Every caller that shows a "working" state while it waits was then stuck
+        // in it, and a page whose control was waiting for a call that never ends ignores the next
+        // click with nothing to say for itself.
+        const controller = new AbortController();
+        const deadline = setTimeout(() => controller.abort(), ControlAPI.requestTimeoutMs);
         try {
             let headers = {'Content-Type': 'application/json'};
             if (ControlAPI.connected()) {
@@ -242,7 +260,8 @@ export default class ControlAPI {
                     body: JSON.stringify(content),
                     headers: headers,
                     method: 'POST',
-                    mode: 'cors'
+                    mode: 'cors',
+                    signal: controller.signal
                 });
             const json = await response.json();
             // Noticed here rather than in each screen: any refused call is proof the session has
@@ -261,6 +280,8 @@ export default class ControlAPI {
                 errorWindow("The XMQ interface did not answer the request.");
             }
             return null;
+        } finally {
+            clearTimeout(deadline);
         }
     }
 

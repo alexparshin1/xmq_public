@@ -863,9 +863,9 @@ xmq_signal -p /run/xmq/xmq_server.pid statistics`}</pre>
 
             <p>
                 Open <code>http://mq-a:18883</code>, sign in as an administrator, and go to the
-                <b>Bridges</b> page. It is a master-detail page: the bridge list on top, and the
-                settings of the selected bridge below. Press <b>Add</b>, fill the settings in, and
-                press <b>Save Bridge</b>:
+                <b>Bridges</b> page. It lists the bridges; <b>Add</b> opens the editor in a window
+                over the list, and a row selected in the list is edited with <b>Edit</b>. Fill the
+                settings in and press <b>Save and Apply</b>:
             </p>
 
             <table className="userManualTable">
@@ -955,13 +955,14 @@ xmq_signal -p /run/xmq/xmq_server.pid statistics`}</pre>
                 subscribes and publishes.
             </p>
 
-            <p><b>Step 3 - press Apply on each server</b></p>
+            <p><b>Step 3 - save the bridge on mq-a</b></p>
 
             <p>
-                This step is easy to miss. Saving a bridge stores it, but does <em>not</em> start
-                the connection. <b>Apply</b>, on the Bridges page, rebuilds the connections from
-                the configuration as it now stands: the bridges that were running are stopped, and
-                the configured ones are started. Press it on <b>mq-a</b>.
+                <b>Save and Apply</b> on the Bridges page both stores the bridge and rebuilds the
+                connections from the configuration as it now stands: the bridges that were running
+                are stopped, and the configured ones are started. Saving alone no longer leaves a
+                bridge written but not connected, and removing one stops it at once. Do this on
+                <b>mq-a</b>.
             </p>
 
             <p>
@@ -1027,9 +1028,10 @@ xmq_pub -h mq-a -p 1883 -u user -P secret -t test/bridge -q 1 -m "over the bridg
             <p><b>If nothing crosses</b></p>
 
             <ul>
-                <li><b>No bridge line in the log at all</b> - <b>Apply</b> was not pressed after
-                    the bridge was saved, or the bridge is not enabled. Saving stores the bridge;
-                    it does not start it.
+                <li><b>No bridge line in the log at all</b> - the bridge is not enabled, or the
+                    server was not saved since it was added. Saving with <b>Save and Apply</b>
+                    starts it; a bridge added before that button existed needs the save repeated
+                    or the server restarted.
                 </li>
                 <li><b>Repeated connect failures</b> - the host or port is wrong, the port is
                     blocked, or the credentials name an account that does not exist on the

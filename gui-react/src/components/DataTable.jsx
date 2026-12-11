@@ -62,9 +62,12 @@ export default class DataTable extends React.Component {
                     <button className='dataTableAddEditButton' onClick={() => this.add()}>Add</button>}
                 {buttons.includes("edit") &&
                     <button className='dataTableAddEditButton' onClick={() => this.edit()}>Edit</button>}
+                {this.props.sidePanel}
+                {/* Remove comes last, after the page's own actions: it is the one button here that
+                    destroys something, and it should not sit between Add and Edit where a
+                    mis-click is one pixel away from a change. */}
                 {buttons.includes("remove") &&
                     <button className='dataTableRemoveButton' onClick={() => this.remove()}>Remove</button>}
-                {this.props.sidePanel}
             </div>
             {this.state.showEditor &&
                 <DialogWindow windowTitle={this.editorTitle} fields={this.props.headers}

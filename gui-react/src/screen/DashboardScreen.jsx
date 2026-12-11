@@ -211,26 +211,34 @@ export default class DashboardScreen extends BasicScreen {
      * @param {Object} extra   Further request fields, e.g. the start's clean_start answer.
      */
     sendAction(action, extra) {
-        this.setState({busy: true});
+        // Only a start or a stop is "working". The periodic status read is background noise, and
+        // marking the page busy for it meant a click that happened to land while a poll was in
+        // flight was dropped in silence - a switch that does nothing, with nothing to explain it.
+        const background = action === "status";
+        const done = background ? {} : {busy: false};
+        if (!background) {
+            this.setState({busy: true});
+        }
+
         // Quiet when it is the timer asking: a missed poll is not news, and the switch shows the
         // state as unknown until one gets through. Starting and stopping are asked for by hand
         // and say so when they fail.
-        ControlAPI.asyncMakeAPICall("ServerControl", Object.assign({action: action}, extra || {}), action === "status")
+        ControlAPI.asyncMakeAPICall("ServerControl", Object.assign({action: action}, extra || {}), background)
             .then(result => {
                 if (result === null) {
                     // The call did not get through. What the server is doing is now unknown, and
                     // saying so beats leaving the last answer on screen as though it still held.
-                    this.setState({busy: false, running: null});
+                    this.setState({...done, running: null});
                     return;
                 }
                 const error = ControlAPI.apiError(result);
                 if (error) {
-                    this.setState({busy: false, message: error});
+                    this.setState({...done, message: error});
                     return;
                 }
                 ControlAPI.setServerVersion(result.version);
                 this.setState({
-                    busy: false,
+                    ...done,
                     running: result.running === true,
                     version: result.version || this.state.version,
                     // A start that did not happen explains itself here rather than in a popup:
@@ -238,10 +246,10 @@ export default class DashboardScreen extends BasicScreen {
                     message: result.message || "",
                     // The counters belong to the server that has just gone or just arrived, so
                     // the rates worked out from them mean nothing across the change.
-                    rates: action === "status" ? this.state.rates : null
+                    rates: background ? this.state.rates : null
                 });
 
-                if (action !== "status") {
+                if (!background) {
                     // Read again at once rather than waiting for the next poll: otherwise a
                     // stopped server goes on showing its broker figures for up to a minute,
                     // which reads as though the stop did not take.
@@ -263,7 +271,7 @@ export default class DashboardScreen extends BasicScreen {
             <PageTitle>Dashboard</PageTitle>
 
             <fieldset>
-                <legend>MQTT Server</legend>
+                <legend>MQTT broker</legend>
 
                 <div style={{display: "flex", alignItems: "center", gap: "24px", margin: "10px 0"}}>
                     <PowerSwitch running={running}
@@ -279,15 +287,28 @@ export default class DashboardScreen extends BasicScreen {
                         : null}
                 </div>
 
+                {/* Said in words as well as by the switch: "the broker is stopped" and "the
+                    process is gone" are different states on this page, and a switch position is
+                    not enough to tell them apart. */}
+                <div style={{margin: "6px 0", color: "#444"}}>
+                    {running === null
+                        ? "The broker's state is not known yet: no answer has come back from the server."
+                        : (running
+                            ? "The MQTT broker is serving. Clients can connect and the bridge links are up."
+                            : "The MQTT broker is stopped: its listeners are closed and clients are disconnected. " +
+                              "The process itself is still running, which is what serves this page - Start brings " +
+                              "the broker back.")}
+                </div>
+
                 {message
                     ? <div style={{color: "#c62828", margin: "8px 0", whiteSpace: "pre-wrap"}}>{message}</div>
                     : null}
 
                 <p style={{color: "#666", fontSize: "0.9em", maxWidth: "46em"}}>
-                    Stopping the server closes every MQTT listener and disconnects its clients; this
-                    interface stays available. Configuration can be changed while the server is
-                    stopped &mdash; it is saved straight away and applied when the server is
-                    started again.
+                    Stopping the broker closes every MQTT listener and disconnects its clients; this
+                    interface stays available, because it runs in the same process and outside the
+                    broker. Configuration can be changed while the broker is stopped &mdash; it is
+                    saved straight away and applied when the broker is started again.
                 </p>
             </fieldset>
 
@@ -358,7 +379,9 @@ export default class DashboardScreen extends BasicScreen {
                             <Stat label="Retained messages" value={formatCount(broker.messages_retained)}/>
                             <Stat label="Stored messages" value={formatCount(broker.messages_stored)}/>
                             <Stat label="Dropped publishes" value={formatCount(broker.messages_publish_dropped)}/>
-                            <Stat label="Serving for" value={formatDuration(broker.uptime_seconds)}/>
+                            <Stat label="Broker up" value={formatDuration(broker.uptime_seconds)}
+                                  hint="Since the broker was last started. Stopping it and starting it
+                                        again begins at zero; the process below is not restarted."/>
                         </>
                         : <Stat label="Clients connected" value="—"/>}
                 </StatPanel>
@@ -431,7 +454,10 @@ export default class DashboardScreen extends BasicScreen {
                                   value={formatBytes(host.memory_available)}
                                   hint="What a new workload could claim, including reclaimable cache"/>
                             <Stat label="Memory, XMQ" value={formatBytes(host.memory_used_by_process)}/>
-                            <Stat label="Process up" value={formatDuration(host.process_uptime_seconds)}/>
+                            <Stat label="XMQ process up" value={formatDuration(host.process_uptime_seconds)}
+                                  hint="The process that runs both the broker and this interface.
+                                        Stopping the broker does not restart it - the process is what
+                                        serves this page while the broker is stopped."/>
                         </>
                         : <Stat label="CPU" value="—"/>}
                 </StatPanel>
