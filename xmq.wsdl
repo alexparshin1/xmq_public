@@ -224,6 +224,40 @@
                          what a broker that never set this had; false trades connection latency
                          for fewer tiny packets. -->
                     <xsd:element name="set_tcp_nodelay" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Protocol policy. Each option defaults to the behaviour XMQ had before it
+                         existed, so a configuration written without them is unchanged. -->
+                    <!-- Send at the QoS the subscriber asked for, even when the publisher used a
+                         lower one. On by default, which is what XMQ has always done; turning it
+                         off caps the outgoing QoS at the publisher's. -->
+                    <xsd:element name="upgrade_outgoing_qos" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Hard ceiling on the QoS a client may publish at. Two (the MQTT maximum, and
+                         the default) imposes no ceiling. -->
+                    <xsd:element name="max_qos" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                                <xsd:maxInclusive value="2"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Queue QoS 0 messages for offline sessions. On by default, which is what
+                         XMQ has always done; turning it off drops them instead of holding them. -->
+                    <xsd:element name="queue_qos0_messages" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Deliver a retained message only to subscribers that may publish to its
+                         topic. Off by default. -->
+                    <xsd:element name="check_retain_source" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Seconds a retained message lives. Zero (the default) keeps it until replaced
+                         or cleared. -->
+                    <xsd:element name="retain_expiry_interval" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Use the CONNECT user name as the client id when the client sends none.
+                         Off by default: a generated id is used instead. -->
+                    <xsd:element name="use_username_as_clientid" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

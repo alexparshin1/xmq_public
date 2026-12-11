@@ -57,6 +57,12 @@ public:
         std::string m_payload;      ///< Message payload; empty when the change clears the topic.
         Qos         m_qos {Qos::Qos0};
         int64_t     m_revision {0}; ///< The committed revision; 0 when not committed - a node alone, or a change in flight.
+        /// Seconds since the epoch at which this retained message expires; 0 keeps it until cleared.
+        /// Stored with the record so a restart or another node sees the same life as this one.
+        int64_t     m_expiresAt {0};
+        /// Client id of the publisher, when known. check_retain_source uses it to re-check that the
+        /// source may still publish to the topic before a later subscriber is sent the message.
+        std::string m_sourceClientId;
 
         [[nodiscard]] bool clears() const
         {
@@ -88,9 +94,11 @@ public:
      * @param topicName         Concrete topic the message was published to; never a filter.
      * @param payload           Message payload.
      * @param qos               Quality of service the message was published with.
+     * @param expiresAt         When it expires, in seconds since the epoch; 0 means never.
      * @return What changed. Anything but None has to be written to the node's storage.
      */
-    Change set(std::string_view topicName, std::string_view payload, Qos qos);
+    Change set(std::string_view topicName, std::string_view payload, Qos qos, int64_t expiresAt = 0,
+               std::string_view sourceClientId = {});
     static sptk::Buffer packRecord(const Record& record) { return pack(record); }
 
     /**
@@ -105,7 +113,8 @@ public:
      * @param qos               Quality of service the message was published with.
      * @return What changed.
      */
-    Change takeLocal(std::string_view topicName, std::string_view payload, Qos qos);
+    Change takeLocal(std::string_view topicName, std::string_view payload, Qos qos, int64_t expiresAt = 0,
+                     std::string_view sourceClientId = {});
 
     /**
      * @brief The storage committed a change this node took, and numbered it.

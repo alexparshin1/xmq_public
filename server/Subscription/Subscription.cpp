@@ -231,10 +231,22 @@ void Subscription::matchSessionsForDelivery(const PublishMessage&               
     // A shared subscription goes with what it hands a member, to hand it to another if the member's
     // session ends before acknowledging it.
     const auto sharedSubscription = isShared() ? weak_from_this() : weak_ptr<Subscription>();
-    auto       addToDeliverToSessions = [&deliverToSessions, &sharedSubscription](const ISubscriptionClient*, const SSessionSubscription& subscription)
+
+    // XMQ has always sent at the QoS the subscriber was granted. With upgrade_outgoing_qos off,
+    // the publisher's QoS is the ceiling instead: a QoS 0 publication need not burden a QoS 1
+    // subscriber with acknowledgements it never promised to send. A subscription without a server
+    // keeps the old behaviour. Cluster shares use their own QoS and are not capped here.
+    const auto upgradeOutgoingQos = m_server == nullptr ||
+                                    m_server->getSettings()->m_server_limits.m_upgrade_outgoing_qos.asBool();
+    const auto outgoingQos = [&](Qos granted)
+    {
+        return !upgradeOutgoingQos && granted > publishMessage.getQos() ? publishMessage.getQos() : granted;
+    };
+
+    auto addToDeliverToSessions = [&deliverToSessions, &sharedSubscription, &outgoingQos](const ISubscriptionClient*, const SSessionSubscription& subscription)
     {
         const auto* clientSubscriptionDetails = subscription.get();
-        deliverToSessions.add(subscription->clientSession(), clientSubscriptionDetails->qos(),
+        deliverToSessions.add(subscription->clientSession(), outgoingQos(clientSubscriptionDetails->qos()),
                               clientSubscriptionDetails->subscriptionId(), clientSubscriptionDetails->options(), sharedSubscription);
     };
 

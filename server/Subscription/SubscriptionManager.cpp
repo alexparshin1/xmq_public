@@ -20,6 +20,9 @@
 #include "common/mqtt/PublishMessage.h"
 #include "server/Cluster/Cluster.h"
 
+#include <sptk5/DateTime.h>
+
+#include <chrono>
 #include <ranges>
 #include <utility>
 
@@ -28,6 +31,21 @@ using namespace sptk;
 using namespace xmq;
 
 namespace {
+
+/// When a retained message stored now stops being valid. Zero means the policy is off.
+int64_t retainedExpiresAt(const Server* server)
+{
+    if (server == nullptr)
+    {
+        return 0;
+    }
+    const auto interval = server->getSettings()->m_server_limits.m_retain_expiry_interval.asInteger();
+    if (interval <= 0)
+    {
+        return 0;
+    }
+    return chrono::duration_cast<chrono::seconds>(DateTime::Now().sinceEpoch()).count() + interval;
+}
 
 /**
  * @brief The message as it goes to the node behind a cluster link: a copy that names the shared
@@ -136,6 +154,9 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
     if (msg.isRetain() && !msg.isFromCluster())
     {
         const auto topicName = std::string(destination->fullName());
+        // $SYS is its node's own and regenerated continuously; a policy on client publications
+        // must not silently retire the broker's own metrics.
+        const auto expiresAt = destination->isSystem() ? 0 : retainedExpiresAt(m_server);
         // $SYS is published from the moment the statistics start - before the server has a cluster
         // to ask about, so it is not asked.
         const auto cluster = m_server != nullptr && !destination->isSystem() ? m_server->getCluster() : nullptr;
@@ -144,7 +165,7 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
         {
             // $SYS is each node's own and regenerated continuously: neither shared nor persisted -
             // that would be a write per counter update, forever, of values stale once read.
-            (void) m_retainedMessages.set(topicName, msg.payload(), msg.getQos());
+            (void) m_retainedMessages.set(topicName, msg.payload(), msg.getQos(), 0, msg.getSender());
         }
         else if (auto* transaction = ReliableMessageStore::Transaction::current())
         {
@@ -158,11 +179,11 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
             }
             else
             {
-                transaction->hashSet(key, topicName, RetainedMessages::packRecord({payload, qos, 0}));
+                transaction->hashSet(key, topicName, RetainedMessages::packRecord({payload, qos, 0, expiresAt, msg.getSender()}));
             }
-            transaction->onCommit([this, topicName, payload, qos, domain]
+            transaction->onCommit([this, topicName, payload, qos, expiresAt, source = string(msg.getSender()), domain]
             {
-                const auto change = m_retainedMessages.set(topicName, payload, qos);
+                const auto change = m_retainedMessages.set(topicName, payload, qos, expiresAt, source);
                 if (domain == MessageDomain::Client) countRetainedChange(change);
             });
         }
@@ -171,7 +192,7 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
             // The cluster's: every node holds it, whether or not anyone there is subscribed.
             retainedSync->publish(topicName, msg.payload(), msg.getQos());
         }
-        else if (const auto change = m_retainedMessages.set(topicName, msg.payload(), msg.getQos());
+        else if (const auto change = m_retainedMessages.set(topicName, msg.payload(), msg.getQos(), expiresAt, msg.getSender());
                  change != RetainedMessages::Change::None)
         {
             // Storage before statistics, and deliberately so: the in-memory store has already

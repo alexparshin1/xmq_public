@@ -89,6 +89,9 @@ constexpr const char* reasonCodeDescription(const ReasonCode reasonCode)
         case PayloadFormatInvalid:
             description = "The will payload does not match the specified Payload Format Indicator";
             break;
+        case QosNotSupported:
+            description = "The Server does not support the QoS set in the publish";
+            break;
         case RetainNotSupported:
             description = "The Server does not support retained messages, and Will Retain was set to 1";
             break;

@@ -1251,6 +1251,84 @@ const ParameterHelp = {
         max: 4294967295
     },
 
+    "server_limits.upgrade_outgoing_qos": {
+        title: "Upgrade outgoing QoS",
+        text: [
+            "Send at the QoS the subscriber was granted even when the publisher used a lower one.",
+            "This is on by default because it is what XMQ has always done. Turning it off caps " +
+            "the outgoing QoS at the publisher's: a QoS 0 publication then reaches a QoS 1 " +
+            "subscriber at QoS 0, with no acknowledgement."
+        ],
+        range: "true or false",
+        suggested: "true"
+    },
+
+    "server_limits.max_qos": {
+        title: "Max publish QoS",
+        text: [
+            "A hard ceiling on the QoS a client may publish at. A publication above it is refused " +
+            "with the MQTT 5 reason code QoS not supported (0x94) and reaches no subscriber.",
+            "Two, the default, imposes no ceiling. Cluster links are exempt: their state traffic " +
+            "is QoS 1 and must keep flowing even when clients are capped at zero."
+        ],
+        range: "0 .. 2",
+        suggested: "2",
+        min: 0,
+        max: 2
+    },
+
+    "server_limits.queue_qos0_messages": {
+        title: "Queue QoS 0 messages",
+        text: [
+            "Hold QoS 0 publications for a disconnected session with a durable subscription, and " +
+            "hand them over when its client returns.",
+            "On by default, as XMQ has always done. Turning it off drops them at publication: " +
+            "a publisher at QoS 0 was never promised delivery to an absent client."
+        ],
+        range: "true or false",
+        suggested: "true"
+    },
+
+    "server_limits.check_retain_source": {
+        title: "Check the source of retained messages",
+        text: [
+            "Before a retained message is sent to a new subscriber, check that the client that " +
+            "published it may still publish to that topic.",
+            "Off by default. Turning it on hides messages whose source has lost the permission " +
+            "since publication; restoring the permission brings them back, because the message " +
+            "itself is not cleared."
+        ],
+        range: "true or false",
+        suggested: "false"
+    },
+
+    "server_limits.retain_expiry_interval": {
+        title: "Retain expiry interval (seconds)",
+        text: [
+            "How long a retained message stays valid, counted from the moment it is published.",
+            "An expired message is no longer sent to subscribers, and its place in the retained " +
+            "count is freed. Zero, the default, keeps a retained message until it is replaced " +
+            "or cleared by an empty publication."
+        ],
+        range: "0 .. 2147483647, 0 to keep forever",
+        suggested: "0",
+        min: 0,
+        max: 2147483647
+    },
+
+    "server_limits.use_username_as_clientid": {
+        title: "Use user name as client id",
+        text: [
+            "When a client connects with an empty client id, use the user name it authenticated " +
+            "as instead of a generated one.",
+            "Off by default, which generates a name with the listener's auto-id prefix. The " +
+            "listener must still allow zero-length ids and the client must still request a clean " +
+            "session; the CONNACK reports the assigned name in both cases."
+        ],
+        range: "true or false",
+        suggested: "false"
+    },
+
     "queue_limits.max_inflight_messages": {
         title: "Max inflight messages",
         text: [

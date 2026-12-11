@@ -31,6 +31,12 @@ export default class ServerLimitsScreen extends BasicScreen {
         global_max_clients: 0,
         global_max_connections: 0,
         persistent_client_expiration: 0,
+        upgrade_outgoing_qos: true,
+        max_qos: 2,
+        queue_qos0_messages: true,
+        check_retain_source: false,
+        retain_expiry_interval: 0,
+        use_username_as_clientid: false,
         max_size: 16384,
         max_inflight_messages: 128,
         max_bytes: 0
@@ -58,6 +64,12 @@ export default class ServerLimitsScreen extends BasicScreen {
                     global_max_clients: result.server_limits.global_max_clients ?? 0,
                     global_max_connections: result.server_limits.global_max_connections ?? 0,
                     persistent_client_expiration: result.server_limits.persistent_client_expiration ?? 0,
+                    upgrade_outgoing_qos: result.server_limits.upgrade_outgoing_qos ?? true,
+                    max_qos: result.server_limits.max_qos ?? 2,
+                    queue_qos0_messages: result.server_limits.queue_qos0_messages ?? true,
+                    check_retain_source: result.server_limits.check_retain_source ?? false,
+                    retain_expiry_interval: result.server_limits.retain_expiry_interval ?? 0,
+                    use_username_as_clientid: result.server_limits.use_username_as_clientid ?? false,
                     max_size: result.queue_limits.max_size,
                     max_inflight_messages: result.queue_limits.max_inflight_messages,
                     max_bytes: result.queue_limits.max_bytes ?? 0
@@ -124,6 +136,27 @@ export default class ServerLimitsScreen extends BasicScreen {
             </fieldset>
 
             <fieldset>
+                <legend>Protocol Policy</legend>
+                <p>
+                    Defaults keep the broker's existing behaviour. QoS 0 and retained messages are
+                    held as before, messages go out at the QoS the subscriber was granted, and the
+                    client id is generated when a client sends none.
+                </p>
+                {this.renderCheckBox("Upgrade outgoing QoS to the subscription", "upgrade_outgoing_qos",
+                                     "server_limits.upgrade_outgoing_qos")}
+                {this.renderInput("Max publish QoS (0-2)", "max_qos",
+                                  "server_limits.max_qos", "90px")}
+                {this.renderCheckBox("Queue QoS 0 for offline sessions", "queue_qos0_messages",
+                                     "server_limits.queue_qos0_messages")}
+                {this.renderCheckBox("Check the source of retained messages", "check_retain_source",
+                                     "server_limits.check_retain_source")}
+                {this.renderInput("Retain expiry, seconds (0 keeps forever)", "retain_expiry_interval",
+                                  "server_limits.retain_expiry_interval", "130px")}
+                {this.renderCheckBox("Use user name as client id", "use_username_as_clientid",
+                                     "server_limits.use_username_as_clientid")}
+            </fieldset>
+
+            <fieldset>
                 <legend>Process Limits</legend>
                 <p>
                     0 means no limit. Bridges and cluster links are exempt from both maxima,
@@ -165,7 +198,13 @@ export default class ServerLimitsScreen extends BasicScreen {
                     allow_duplicate_clientids: this.state.allow_duplicate_clientids,
                     global_max_clients: parseInt(this.state.global_max_clients),
                     global_max_connections: parseInt(this.state.global_max_connections),
-                    persistent_client_expiration: parseInt(this.state.persistent_client_expiration)
+                    persistent_client_expiration: parseInt(this.state.persistent_client_expiration),
+                    upgrade_outgoing_qos: this.state.upgrade_outgoing_qos,
+                    max_qos: parseInt(this.state.max_qos),
+                    queue_qos0_messages: this.state.queue_qos0_messages,
+                    check_retain_source: this.state.check_retain_source,
+                    retain_expiry_interval: parseInt(this.state.retain_expiry_interval),
+                    use_username_as_clientid: this.state.use_username_as_clientid
                 },
                 queue_limits: {
                     max_size: parseInt(this.state.max_size),

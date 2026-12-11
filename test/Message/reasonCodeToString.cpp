@@ -43,6 +43,7 @@ TEST(XMQ_Message, reasonCodeToString)
     EXPECT_STREQ(toString(PacketTooLarge).c_str(), "The CONNECT packet exceeded the maximum permissible size");
     EXPECT_STREQ(toString(QuotaExceeded).c_str(), "An implementation or administrative imposed limit has been exceeded");
     EXPECT_STREQ(toString(PayloadFormatInvalid).c_str(), "The will payload does not match the specified Payload Format Indicator");
+    EXPECT_STREQ(toString(QosNotSupported).c_str(), "The Server does not support the QoS set in the publish");
     EXPECT_STREQ(toString(RetainNotSupported).c_str(), "The Server does not support retained messages, and Will Retain was set to 1");
     EXPECT_STREQ(toString(WillQoSNotSupported).c_str(), "The Server does not support the QoS set in Will QoS");
     EXPECT_STREQ(toString(UseAnotherServer).c_str(), "The Client should temporarily use another server");

@@ -37,7 +37,7 @@ constexpr string_view nodeColumns =
     " limits_global_max_clients, limits_global_max_connections,"
     " limits_persistent_client_expiration, limits_max_keepalive,"
     " limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
-    " listeners_json,"
+    " limits_protocol_policy_json, listeners_json,"
     " web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
     " persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections, persist_max_queued_writes,"
     " bridges_json";
@@ -98,6 +98,7 @@ ClusterStore::Node readNode(Query& query)
     if (!query["limits_max_keepalive"].isNull()) node.m_maxKeepAlive = query["limits_max_keepalive"].asInteger();
     if (!query["limits_allow_duplicate_messages"].isNull()) node.m_allowDuplicateMessages = query["limits_allow_duplicate_messages"].asInteger() != 0;
     if (!query["limits_allow_duplicate_clientids"].isNull()) node.m_allowDuplicateClientIds = query["limits_allow_duplicate_clientids"].asInteger() != 0;
+    if (!query["limits_protocol_policy_json"].isNull()) node.m_protocolPolicy = query["limits_protocol_policy_json"].asString();
     if (!query["listeners_json"].isNull()) node.m_listeners = query["listeners_json"].asString();
     if (!query["web_listener_port"].isNull()) node.m_webPort = static_cast<int>(query["web_listener_port"].asInteger());
     if (!query["web_encrypted"].isNull()) node.m_webEncrypted = query["web_encrypted"].asInteger() != 0;
@@ -170,6 +171,10 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     auto& duplicateClientIds = query.param("limits_allow_duplicate_clientids");
     if (node.m_allowDuplicateClientIds) duplicateClientIds = *node.m_allowDuplicateClientIds ? 1 : 0;
     else duplicateClientIds.setNull(VariantDataType::VAR_INT);
+
+    auto& protocolPolicy = query.param("limits_protocol_policy_json");
+    if (node.m_protocolPolicy) protocolPolicy = *node.m_protocolPolicy;
+    else protocolPolicy.setNull(VariantDataType::VAR_TEXT);
 
     auto& listeners = query.param("listeners_json");
     if (node.m_listeners) listeners = *node.m_listeners;
@@ -321,6 +326,7 @@ void ClusterStore::createSchema()
             "  limits_max_keepalive int,"
             "  limits_allow_duplicate_messages int,"
             "  limits_allow_duplicate_clientids int,"
+            "  limits_protocol_policy_json TEXT,"
             "  listeners_json        TEXT,"
             "  web_listener_port     int,"
             "  web_encrypted         int,"
@@ -372,7 +378,7 @@ void ClusterStore::createSchema()
                                     "limits_global_max_clients int", "limits_global_max_connections int",
                                     "limits_persistent_client_expiration int", "limits_max_keepalive int",
                                     "limits_allow_duplicate_messages int", "limits_allow_duplicate_clientids int",
-                                    "listeners_json text",
+                                    "limits_protocol_policy_json text", "listeners_json text",
                                     "web_listener_port int", "web_encrypted int", "web_whitelist text",
                                     "web_settings_json text",
                                     "persist_enabled int", "persist_ack_after_store int", "persist_clean_start int",
@@ -482,7 +488,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  limits_global_max_clients, limits_global_max_connections,"
                  "  limits_persistent_client_expiration, limits_max_keepalive,"
                  "  limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
-                 "  listeners_json,"
+                 "  limits_protocol_policy_json, listeners_json,"
                  "  web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
                  "  persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections,"
                  "  persist_max_queued_writes, bridges_json, updated_at)"
@@ -494,7 +500,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  :limits_global_max_clients, :limits_global_max_connections,"
                  "  :limits_persistent_client_expiration, :limits_max_keepalive,"
                  "  :limits_allow_duplicate_messages, :limits_allow_duplicate_clientids,"
-                 "  :listeners_json,"
+                 "  :limits_protocol_policy_json, :listeners_json,"
                  "  :web_listener_port, :web_encrypted, :web_whitelist, :web_settings_json,"
                  "  :persist_enabled, :persist_ack_after_store, :persist_clean_start, :persist_max_redis_connections,"
                  "  :persist_max_queued_writes, :bridges_json, :updated_at)");
@@ -541,6 +547,7 @@ void ClusterStore::updateNode(const Node& node)
                  "  limits_max_keepalive = :limits_max_keepalive,"
                  "  limits_allow_duplicate_messages = :limits_allow_duplicate_messages,"
                  "  limits_allow_duplicate_clientids = :limits_allow_duplicate_clientids,"
+                 "  limits_protocol_policy_json = :limits_protocol_policy_json,"
                  "  listeners_json = :listeners_json,"
                  "  web_listener_port = :web_listener_port,"
                  "  web_encrypted = :web_encrypted,"

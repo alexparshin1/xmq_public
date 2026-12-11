@@ -419,6 +419,24 @@ TEST_F(ListenerSecurityTests, Mqtt5AssignedClientIdentifier)
     EXPECT_NE(server()->getClientSession(ack.assignedClientId), nullptr);
 }
 
+TEST_F(ListenerSecurityTests, Mqtt5EmptyIdWithUsernameAsClientId)
+{
+    // With use_username_as_clientid on, the account the client authenticated as is the id assigned
+    // to an empty CONNECT. The rest of the zero-length rule is unchanged: the listener must still
+    // allow it and the session is still registered under the assigned name.
+    startSecurityServer([](Settings& settings)
+    {
+        settings.m_server_limits.m_use_username_as_clientid = true;
+        settings.m_connections.m_listener[0].m_allow_zero_length_clientid = true;
+    });
+
+    const auto ack = connectAndRead(SecurityPortA, mqttConnect(5, "", true, "user", "secret"));
+    ASSERT_TRUE(ack.received);
+    EXPECT_EQ(ack.reasonCode, 0x00);
+    EXPECT_EQ(ack.assignedClientId, "user");
+    EXPECT_NE(server()->getClientSession("user"), nullptr);
+}
+
 TEST_F(ListenerSecurityTests, Mqtt5EmptyIdCleanStartZeroRefused)
 {
     // MQTT 5, empty id, Clean Start=0: there is no session to resume without a name, so the client is

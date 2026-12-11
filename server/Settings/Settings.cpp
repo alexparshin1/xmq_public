@@ -388,6 +388,45 @@ String webServiceJson(const CServerConfiguration& configuration)
     return String(buffer.c_str(), buffer.bytes());
 }
 
+/// The protocol-policy choices as one JSON object, with the shape of their configuration keys.
+String protocolPolicyJson(const CServerLimits& limits)
+{
+    xdoc::Document document;
+    document.load(String("{}"));
+    const auto root = document.root();
+    root->set("upgrade_outgoing_qos", limits.m_upgrade_outgoing_qos.asBool());
+    root->set("max_qos", limits.m_max_qos.asInteger());
+    root->set("queue_qos0_messages", limits.m_queue_qos0_messages.asBool());
+    root->set("check_retain_source", limits.m_check_retain_source.asBool());
+    root->set("retain_expiry_interval", limits.m_retain_expiry_interval.asInteger());
+    root->set("use_username_as_clientid", limits.m_use_username_as_clientid.asBool());
+    Buffer output;
+    document.exportTo(xdoc::DataFormat::JSON, output, false);
+    return String(output.c_str(), output.bytes());
+}
+
+/// Reads only the policy keys back: a row written before them leaves the file in charge.
+void applyProtocolPolicyJson(const String& text, CServerLimits& limits)
+{
+    xdoc::Document document;
+    document.load(text);
+    const auto root = document.root();
+    const auto readBool = [root](const char* name, WSBool& field)
+    {
+        if (const auto node = root->findFirst(name)) field = node->getBoolean();
+    };
+    const auto readInteger = [root](const char* name, WSInteger& field)
+    {
+        if (const auto node = root->findFirst(name)) field = node->getInteger();
+    };
+    readBool("upgrade_outgoing_qos", limits.m_upgrade_outgoing_qos);
+    readInteger("max_qos", limits.m_max_qos);
+    readBool("queue_qos0_messages", limits.m_queue_qos0_messages);
+    readBool("check_retain_source", limits.m_check_retain_source);
+    readInteger("retain_expiry_interval", limits.m_retain_expiry_interval);
+    readBool("use_username_as_clientid", limits.m_use_username_as_clientid);
+}
+
 /// Reads that JSON back: the web service section, and nothing else - see webServiceJson().
 void applyWebServiceJson(const String& text, CWebService& webService)
 {
@@ -1198,6 +1237,23 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         throw invalid_argument("The configuration key 'server_limits.memory_limit' should not be negative.");
     }
 
+    // The policy values arrive from the configuration file and from the control API, so neither a
+    // QoS outside the protocol's range nor a negative retain life may be stored as if it were a
+    // valid limit.
+    if (!configuration.m_server_limits.m_max_qos.isNull())
+    {
+        const auto maxQos = configuration.m_server_limits.m_max_qos.asInteger();
+        if (maxQos < 0 || maxQos > 2)
+        {
+            throw invalid_argument("The configuration key 'server_limits.max_qos' must be between 0 and 2.");
+        }
+    }
+    if (!configuration.m_server_limits.m_retain_expiry_interval.isNull() &&
+        configuration.m_server_limits.m_retain_expiry_interval.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'server_limits.retain_expiry_interval' should not be negative.");
+    }
+
     // The scan publishes the $SYS topics and samples the process's own CPU between passes; an
     // interval of zero would turn it into a busy loop and an enormous one would stop it looking
     // like a refresh at all.
@@ -1512,6 +1568,7 @@ void Settings::applyClusterConfigurationUnlocked()
             if (row->m_maxKeepAlive) m_server_limits.m_max_keepalive = *row->m_maxKeepAlive;
             if (row->m_allowDuplicateMessages) m_server_limits.m_allow_duplicate_messages = *row->m_allowDuplicateMessages;
             if (row->m_allowDuplicateClientIds) m_server_limits.m_allow_duplicate_clientids = *row->m_allowDuplicateClientIds;
+            if (row->m_protocolPolicy) applyProtocolPolicyJson(*row->m_protocolPolicy, m_server_limits);
 
             // The logging section, stored whole: a column per log subject would be a schema change
             // every time a subject is added. Parsed through the same loader the file goes through,
@@ -1659,6 +1716,7 @@ void Settings::applyClusterConfigurationUnlocked()
                 m_server_limits.m_allow_duplicate_messages.isNull() || m_server_limits.m_allow_duplicate_messages.asBool();
             if (!updated.m_allowDuplicateClientIds) updated.m_allowDuplicateClientIds =
                 m_server_limits.m_allow_duplicate_clientids.isNull() || m_server_limits.m_allow_duplicate_clientids.asBool();
+            if (!updated.m_protocolPolicy) updated.m_protocolPolicy = protocolPolicyJson(m_server_limits);
             {
                 const auto configuredCertificate = m_connections.m_ssl_keys.m_certfile.asString();
                 const auto certFile = configuredCertificate.empty() ? nodeKeyFiles().first : filesystem::path(configuredCertificate.c_str());
@@ -1733,6 +1791,7 @@ void Settings::applyClusterConfigurationUnlocked()
         row.m_allowDuplicateClientIds =
             m_server_limits.m_allow_duplicate_clientids.isNull() ||
             m_server_limits.m_allow_duplicate_clientids.asBool();
+        row.m_protocolPolicy = protocolPolicyJson(m_server_limits);
         {
             const auto configuredCertificate = m_connections.m_ssl_keys.m_certfile.asString();
             const auto certFile = configuredCertificate.empty() ? nodeKeyFiles().first : filesystem::path(configuredCertificate.c_str());
@@ -2212,6 +2271,36 @@ void Settings::initialize()
     if (m_server_limits.m_max_keepalive.isNull())
     {
         m_server_limits.m_max_keepalive = 0;
+    }
+
+    // Protocol policy. Filled in here, as with the duplicate policies above, so a configuration
+    // written before these options existed keeps the behaviour it had and carries the values in
+    // the saved configuration rather than making every reader guess what an absent field means.
+    if (m_server_limits.m_max_qos.isNull())
+    {
+        m_server_limits.m_max_qos = 2;
+    }
+    if (m_server_limits.m_retain_expiry_interval.isNull())
+    {
+        m_server_limits.m_retain_expiry_interval = 0;
+    }
+    // XMQ has always delivered at the QoS the subscriber was granted, so upgrading is on unless
+    // the configuration says otherwise; the other three policies keep the old behaviour when off.
+    if (m_server_limits.m_upgrade_outgoing_qos.isNull())
+    {
+        m_server_limits.m_upgrade_outgoing_qos = true;
+    }
+    if (m_server_limits.m_queue_qos0_messages.isNull())
+    {
+        m_server_limits.m_queue_qos0_messages = true;
+    }
+    for (auto* policy: {&m_server_limits.m_check_retain_source,
+                        &m_server_limits.m_use_username_as_clientid})
+    {
+        if (policy->isNull())
+        {
+            *policy = false;
+        }
     }
 
     // Duplicate control and duplicate client ids stay on unless the configuration turns them off,
@@ -2740,6 +2829,32 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             {
                 serverLimits.m_max_keepalive = m_server_limits.m_max_keepalive;
             }
+            // The protocol policies follow the same rule: a caller that sends only the fields it
+            // changed must not turn every other policy off by omission.
+            if (serverLimits.m_upgrade_outgoing_qos.isNull())
+            {
+                serverLimits.m_upgrade_outgoing_qos = m_server_limits.m_upgrade_outgoing_qos;
+            }
+            if (serverLimits.m_max_qos.isNull())
+            {
+                serverLimits.m_max_qos = m_server_limits.m_max_qos;
+            }
+            if (serverLimits.m_queue_qos0_messages.isNull())
+            {
+                serverLimits.m_queue_qos0_messages = m_server_limits.m_queue_qos0_messages;
+            }
+            if (serverLimits.m_check_retain_source.isNull())
+            {
+                serverLimits.m_check_retain_source = m_server_limits.m_check_retain_source;
+            }
+            if (serverLimits.m_retain_expiry_interval.isNull())
+            {
+                serverLimits.m_retain_expiry_interval = m_server_limits.m_retain_expiry_interval;
+            }
+            if (serverLimits.m_use_username_as_clientid.isNull())
+            {
+                serverLimits.m_use_username_as_clientid = m_server_limits.m_use_username_as_clientid;
+            }
         }
 
         // The row first, and the configuration only if it was written: a database that refuses the
@@ -2823,6 +2938,7 @@ void Settings::saveLimitsToNodeRow(const CServerLimits* serverLimits, const CQue
         updated.m_allowDuplicateClientIds =
             serverLimits->m_allow_duplicate_clientids.isNull() ||
             serverLimits->m_allow_duplicate_clientids.asBool();
+        updated.m_protocolPolicy = protocolPolicyJson(*serverLimits);
     }
 
     store.updateNode(updated);

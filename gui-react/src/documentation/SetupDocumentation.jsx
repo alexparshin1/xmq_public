@@ -639,6 +639,30 @@ xmq_passwd -e exported.passwd`}</pre>
                 rotates the log and re-reads the extension configuration.
             </p>
 
+            <p>
+                Topic permissions and group membership are edited from the same tool, but through
+                the broker's control interface rather than a local store: the broker makes the
+                change itself, so no <code>SIGHUP</code> is needed. The administrator's name and
+                password, and the interface's address, are options of <code>xmq_passwd</code>:
+            </p>
+
+            <pre>{`xmq_passwd --admin-password "$ADMIN_PASSWORD" --grant kitchen subscribe 'kitchen/orders'
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --deny kitchen publish 'kitchen/#'
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --list-rules kitchen
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --revoke 42
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --add-member kitchen alice
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --remove-member kitchen alice`}</pre>
+
+            <p>
+                A rule belongs to a group, not to an account. <code>--list-rules</code> prints one
+                rule per line with the id <code>--revoke</code> takes; an optional group name after
+                it narrows the list. <code>--api-host</code> and <code>--api-port</code> point at a
+                broker whose interface is elsewhere, <code>--ca-file</code> supplies a trusted
+                certificate for its TLS port, and <code>--insecure</code> skips verification as a
+                last resort. All the permission verbs use the same credentials, so a script needs
+                one place to keep them.
+            </p>
+
             <h5>Signals and the log</h5>
 
             <p>
@@ -1306,6 +1330,74 @@ bridge_protocol_version mqttv50`}</pre>
                 delay on each. The first two apply without a restart; the third applies to
                 connections accepted after the change.
             </p>
+
+            <h5>Protocol policy</h5>
+
+            <p>
+                The <b>Protocol Policy</b> section of the same page holds six small choices. Their
+                defaults keep the behaviour XMQ has always had, so a configuration written before
+                they existed is unchanged. They are read per message or per CONNECT, except for
+                the client id rule, which is read at CONNECT, and none needs a restart:
+            </p>
+
+            <table className="userManualTable">
+                <thead>
+                <tr>
+                    <th>Field</th>
+                    <th>Default</th>
+                    <th>Effect</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr>
+                    <td><code>upgrade_outgoing_qos</code></td>
+                    <td>true</td>
+                    <td>Messages go out at the QoS the subscriber was granted, even when the
+                        publisher used a lower one. Turning it off caps the outgoing QoS at the
+                        publisher's, so a QoS 0 publication reaches a QoS 1 subscriber at QoS 0.
+                        Cluster links keep their own QoS and are not capped.</td>
+                </tr>
+                <tr>
+                    <td><code>max_qos</code></td>
+                    <td>2</td>
+                    <td>A hard ceiling on the QoS a client may publish at. A publication above it
+                        is refused with the MQTT 5 reason code <i>QoS not supported</i> (0x94) and
+                        reaches no subscriber; MQTT 3 clients only see it in the log. Cluster
+                        links are exempt because their state traffic is QoS 1.</td>
+                </tr>
+                <tr>
+                    <td><code>queue_qos0_messages</code></td>
+                    <td>true</td>
+                    <td>QoS 0 publications are held for a disconnected client with a durable
+                        session. Turning it off drops them instead: a publisher at QoS 0 was
+                        never promised delivery to a client that is not there.</td>
+                </tr>
+                <tr>
+                    <td><code>check_retain_source</code></td>
+                    <td>false</td>
+                    <td>When a retained message is sent to a new subscriber, check that the client
+                        that published it may still publish to that topic. A permission revoked
+                        since publication hides the message without clearing it; restoring the
+                        permission brings it back.</td>
+                </tr>
+                <tr>
+                    <td><code>retain_expiry_interval</code></td>
+                    <td>0</td>
+                    <td>Seconds a retained message stays valid, counted from publication. An
+                        expired message is no longer sent to subscribers and is no longer counted
+                        as retained; zero keeps it until it is replaced or cleared. The expiry is
+                        stored with the message, so a restart does not revive it.</td>
+                </tr>
+                <tr>
+                    <td><code>use_username_as_clientid</code></td>
+                    <td>false</td>
+                    <td>Use the CONNECT user name as the client id when the client sends none,
+                        instead of a generated one. The listener must still allow zero-length
+                        ids and the client must still ask for a clean session, and the CONNACK
+                        names the assigned id in either case.</td>
+                </tr>
+                </tbody>
+            </table>
 
             <h5>Process and configuration files</h5>
 

@@ -14,16 +14,25 @@
 
 #include "RetainedMessages.h"
 
+#include <sptk5/DateTime.h>
 #include <sptk5/Printer.h>
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 
 using namespace std;
 using namespace sptk;
 using namespace xmq;
 
 namespace {
+
+/// Has this retained message outlived its interval? Zero means it never expires.
+bool isExpired(const RetainedMessages::Record& record)
+{
+    return record.m_expiresAt != 0 &&
+           chrono::duration_cast<chrono::seconds>(DateTime::Now().sinceEpoch()).count() >= record.m_expiresAt;
+}
 
 /// Split a topic or filter into levels. MQTT keeps empty levels significant: "a//b" has three.
 vector<string_view> splitLevels(const string_view path)
@@ -84,7 +93,7 @@ bool RetainedMessages::matches(const string_view filter, const string_view topic
     return level == topicLevels.size();
 }
 
-RetainedMessages::Change RetainedMessages::set(const string_view topicName, const string_view payload, const Qos qos)
+RetainedMessages::Change RetainedMessages::set(const string_view topicName, const string_view payload, const Qos qos, const int64_t expiresAt, const string_view sourceClientId)
 {
     const unique_lock lock(m_mutex);
 
@@ -101,17 +110,20 @@ RetainedMessages::Change RetainedMessages::set(const string_view topicName, cons
     if (message == m_messages.end())
     {
         auto& entry = m_messages[string(topicName)];
-        entry.m_record = {string(payload), qos, 0};
+        entry.m_record = {string(payload), qos, 0, expiresAt, string(sourceClientId)};
         entry.m_present = true;
         return Change::Added;
     }
     auto& record = message->second.m_record;
-    if (record.m_payload == payload && record.m_qos == qos)
+    if (record.m_payload == payload && record.m_qos == qos && record.m_expiresAt == expiresAt &&
+             record.m_sourceClientId == sourceClientId)
     {
         return Change::None;
     }
     record.m_payload = payload;
     record.m_qos = qos;
+    record.m_expiresAt = expiresAt;
+    record.m_sourceClientId = sourceClientId;
     return Change::Replaced;
 }
 
@@ -128,7 +140,9 @@ RetainedMessages::Change RetainedMessages::show(Entry& entry, const Record& comm
     }
     else
     {
-        change = entry.m_record.m_payload == committed.m_payload && entry.m_record.m_qos == committed.m_qos
+        change = entry.m_record.m_payload == committed.m_payload && entry.m_record.m_qos == committed.m_qos &&
+                         entry.m_record.m_expiresAt == committed.m_expiresAt &&
+                         entry.m_record.m_sourceClientId == committed.m_sourceClientId
                      ? Change::None
                      : Change::Replaced;
     }
@@ -137,7 +151,7 @@ RetainedMessages::Change RetainedMessages::show(Entry& entry, const Record& comm
     return change;
 }
 
-RetainedMessages::Change RetainedMessages::takeLocal(const string_view topicName, const string_view payload, const Qos qos)
+RetainedMessages::Change RetainedMessages::takeLocal(const string_view topicName, const string_view payload, const Qos qos, const int64_t expiresAt, const string_view sourceClientId)
 {
     const unique_lock lock(m_mutex);
 
@@ -148,7 +162,7 @@ RetainedMessages::Change RetainedMessages::takeLocal(const string_view topicName
         entry.m_best = entry.m_present ? entry.m_record : Record {"", Qos::Qos0, entry.m_record.m_revision};
     }
     ++entry.m_inFlight;
-    return show(entry, {string(payload), qos, 0});
+    return show(entry, {string(payload), qos, 0, expiresAt, string(sourceClientId)});
 }
 
 RetainedMessages::Change RetainedMessages::applyCommit(const string_view topicName, const Record& committed)
@@ -318,7 +332,7 @@ void RetainedMessages::forEachMatching(const string_view filter, const Handler& 
         const shared_lock lock(m_mutex);
         for (const auto& [topicName, entry]: m_messages)
         {
-            if (entry.m_present && matches(filter, topicName))
+            if (entry.m_present && !isExpired(entry.m_record) && matches(filter, topicName))
             {
                 matched.emplace_back(topicName, entry.m_record);
             }
@@ -337,7 +351,7 @@ size_t RetainedMessages::size() const
     return static_cast<size_t>(count_if(m_messages.begin(), m_messages.end(),
                                         [](const auto& message)
                                         {
-                                            return message.second.m_present;
+                                            return message.second.m_present && !isExpired(message.second.m_record);
                                         }));
 }
 
@@ -346,6 +360,8 @@ namespace {
 /// The first byte of a record in the format that carries a revision - a time, in the versions
 /// before. Records written before it begin with their QoS, which is never above 2.
 constexpr char TimedRecordFormat = '\x80';
+/// The same record with an expiry time after the revision.
+constexpr char ExpiringRecordFormat = '\x81';
 
 void appendInteger(Buffer& buffer, uint64_t value, const size_t bytes)
 {
@@ -379,6 +395,9 @@ void RetainedMessages::encode(Buffer& message, const string_view topicName, cons
     message.append(topicName.data(), topicName.size());
     appendInteger(message, static_cast<uint64_t>(record.m_revision), sizeof(int64_t));
     message.append(static_cast<char>(record.m_qos));
+    appendInteger(message, static_cast<uint64_t>(record.m_expiresAt), sizeof(int64_t));
+    appendInteger(message, record.m_sourceClientId.size(), sizeof(uint32_t));
+    message.append(record.m_sourceClientId.data(), record.m_sourceClientId.size());
     appendInteger(message, record.m_payload.size(), sizeof(uint32_t));
     message.append(record.m_payload.data(), record.m_payload.size());
 }
@@ -405,6 +424,19 @@ bool RetainedMessages::decode(string_view message, const Handler& handler)
         record.m_revision = static_cast<int64_t>(revision);
         record.m_qos = static_cast<Qos>(message[0]);
         message.remove_prefix(1);
+        uint64_t expiresAt = 0;
+        if (!readInteger(message, expiresAt, sizeof(int64_t)))
+        {
+            return false;
+        }
+        record.m_expiresAt = static_cast<int64_t>(expiresAt);
+        uint64_t sourceLength = 0;
+        if (!readInteger(message, sourceLength, sizeof(uint32_t)) || message.size() < sourceLength)
+        {
+            return false;
+        }
+        record.m_sourceClientId.assign(message.substr(0, sourceLength));
+        message.remove_prefix(sourceLength);
         if (!readInteger(message, payloadLength, sizeof(uint32_t)) || message.size() < payloadLength)
         {
             return false;
@@ -432,9 +464,15 @@ Buffer RetainedMessages::pack(const Record& record)
     // than a string because a payload is arbitrary bytes, as in the neighbouring session-message
     // records.
     Buffer packed;
-    packed.append(TimedRecordFormat);
+    packed.append(record.m_expiresAt == 0 ? TimedRecordFormat : ExpiringRecordFormat);
     packed.append(static_cast<char>(record.m_qos));
     appendInteger(packed, static_cast<uint64_t>(record.m_revision), sizeof(int64_t));
+    if (record.m_expiresAt != 0)
+    {
+        appendInteger(packed, static_cast<uint64_t>(record.m_expiresAt), sizeof(int64_t));
+    }
+    appendInteger(packed, record.m_sourceClientId.size(), sizeof(uint32_t));
+    packed.append(record.m_sourceClientId.data(), record.m_sourceClientId.size());
     packed.append(record.m_payload.data(), record.m_payload.size());
     return packed;
 }
@@ -447,7 +485,7 @@ bool RetainedMessages::unpack(const Buffer& packed, Record& record)
         return false;
     }
 
-    if (data[0] != TimedRecordFormat)
+    if (data[0] != TimedRecordFormat && data[0] != ExpiringRecordFormat)
     {
         // Written before records carried a revision: the QoS, then a payload that is never empty.
         if (data.size() < 2)
@@ -457,9 +495,11 @@ bool RetainedMessages::unpack(const Buffer& packed, Record& record)
         record.m_qos = static_cast<Qos>(data[0]);
         record.m_payload.assign(data.substr(1));
         record.m_revision = 0;
+        record.m_expiresAt = 0;
         return true;
     }
 
+    const bool hasExpiry = data[0] == ExpiringRecordFormat;
     data.remove_prefix(1);
     if (data.empty())
     {
@@ -473,6 +513,23 @@ bool RetainedMessages::unpack(const Buffer& packed, Record& record)
         return false;
     }
     record.m_revision = static_cast<int64_t>(revision);
+    record.m_expiresAt = 0;
+    if (hasExpiry)
+    {
+        uint64_t expiresAt = 0;
+        if (!readInteger(data, expiresAt, sizeof(int64_t)))
+        {
+            return false;
+        }
+        record.m_expiresAt = static_cast<int64_t>(expiresAt);
+    }
+    uint64_t sourceLength = 0;
+    if (!readInteger(data, sourceLength, sizeof(uint32_t)) || data.size() < sourceLength)
+    {
+        return false;
+    }
+    record.m_sourceClientId.assign(data.substr(0, sourceLength));
+    data.remove_prefix(sourceLength);
     record.m_payload.assign(data);
     return true;
 }

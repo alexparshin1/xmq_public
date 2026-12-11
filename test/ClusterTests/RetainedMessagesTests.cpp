@@ -8,6 +8,9 @@
 
 #include <gtest/gtest.h>
 
+#include <sptk5/DateTime.h>
+
+#include <chrono>
 #include <map>
 
 using namespace std;
@@ -290,4 +293,32 @@ TEST(XMQ_RetainedMessages, storedRecordsOfBothFormatsAreRead)
         EXPECT_EQ(written.m_qos, readBack.m_qos);
         EXPECT_EQ(written.m_revision, readBack.m_revision);
     }
+}
+
+/**
+ * A retained message past its interval is no longer offered to a subscriber, though it is still
+ * held until it is replaced; an unexpired one is handed over exactly as before.
+ */
+TEST(XMQ_RetainedMessages, expiredRecordsAreNotDelivered)
+{
+    RetainedMessages messages;
+    const auto       now = chrono::duration_cast<chrono::seconds>(DateTime::Now().sinceEpoch()).count();
+
+    ASSERT_EQ(Change::Added, messages.set("expired", "old", Qos::Qos1, now - 1));
+    EXPECT_EQ(nullopt, held(messages, "expired"));
+    EXPECT_EQ(0U, messages.size());
+
+    ASSERT_EQ(Change::Added, messages.set("living", "new", Qos::Qos1, now + 60));
+    EXPECT_EQ("new", held(messages, "living"));
+    EXPECT_EQ(1U, messages.size());
+
+    // The expiry travels with the stored record, so a restart cannot bring a message back to life.
+    RetainedMessages::Record readBack;
+    ASSERT_TRUE(RetainedMessages::unpack(RetainedMessages::pack(record("saved", 7, Qos::Qos1)), readBack));
+    EXPECT_EQ(0, readBack.m_expiresAt);
+
+    RetainedMessages::Record withExpiry;
+    const auto                expiring = RetainedMessages::Record {"saved", Qos::Qos1, 7, now + 60};
+    ASSERT_TRUE(RetainedMessages::unpack(RetainedMessages::pack(expiring), withExpiry));
+    EXPECT_EQ(now + 60, withExpiry.m_expiresAt);
 }

@@ -499,11 +499,21 @@ void ClientSession::postRetainedMessages(const std::shared_ptr<Subscription>& su
     // One retained message per matching topic, and the topic is the one it was published to. A
     // wildcard subscriber used to get a single message named after its own filter, because the
     // payload was kept on the subscription rather than on the topic.
-    serverUnlocked().getSubscriptionManager()->retainedMessages().forEachMatching(
+    auto& server = serverUnlocked();
+    const bool checkSource = server.getSettings()->m_server_limits.m_check_retain_source.asBool();
+    server.getSubscriptionManager()->retainedMessages().forEachMatching(
         subscription->fullName(),
-        [this, &subscriptionOptions](const std::string& topicName, const RetainedMessages::Record& record)
+        [this, &server, &subscriptionOptions, checkSource](const std::string& topicName, const RetainedMessages::Record& record)
         {
-            auto retainedMessage = make_shared<mqtt::PublishMessage>(serverUnlocked().getTopic(topicName), record.m_payload,
+            // A retained message may be delivered long after its publisher disconnected. With the
+            // policy on, its right to publish is checked again now: a permission revoked since the
+            // publication hides the message without clearing it, so restoring the permission brings
+            // it back.
+            if (checkSource && !server.mayRetainSource(record.m_sourceClientId, server.getTopic(topicName)))
+            {
+                return;
+            }
+            auto retainedMessage = make_shared<mqtt::PublishMessage>(server.getTopic(topicName), record.m_payload,
                                                                      static_cast<MessageId>(0), false);
             postMessage(retainedMessage, record.m_qos, {}, subscriptionOptions.m_retainAsPublished);
         });
@@ -977,6 +987,17 @@ void ClientSession::countDroppedPublish()
 MessageId ClientSession::postMessage(const SMessage&                       message, const Qos              qos, const SubscriptionIdSet& subscriptionIds, const bool retain,
                                      const vector<weak_ptr<Subscription>>& sharedSubscriptions, const bool inlineSend)
 {
+    // QoS 0 publications to an offline session are held today. With queue_qos0_messages off they
+    // are dropped instead, as on the broker this policy came from - holding them was a promise
+    // never made to a publisher at that QoS. SUBACK and other control traffic is QoS 0 too, but is
+    // not a publication and is never subject to the policy.
+    if (message->is(Message::Type::Publish) && message->getQos() == Qos::Qos0 && !isConnected() &&
+        !server().getSettings()->m_server_limits.m_queue_qos0_messages.asBool())
+    {
+        countDroppedPublish();
+        return 0;
+    }
+
     if (auto* store = server().reliableMessageStore();
         store && message->is(Message::Type::Publish) && !ReliableMessageStore::Transaction::current())
     {
@@ -1614,6 +1635,24 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                                    "retransmission.";
                                         });
                     ackPublishMessage(msg, ReasonCode::Success);
+                    break;
+                }
+                // A ceiling on the QoS a client may publish at. Cluster links are exempt as they
+                // are for the duplicate policy: their state traffic is QoS 1, so a ceiling of
+                // zero would stop one node talking to another. MQTT 5 names the reason; MQTT 3
+                // gets only the log line, as with every other refusal here.
+                if (rc == ReasonCode::Success && !isClusterSession() &&
+                    publishMessage->getQos() >
+                        static_cast<Qos>(server().getSettings()->m_server_limits.m_max_qos.asInteger()))
+                {
+                    const string topic(publishMessage->destination()->fullName());
+                    server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                        [topic]
+                                        {
+                                            return "publish to '" + topic +
+                                                   "' refused: server_limits.max_qos is below the message's QoS.";
+                                        });
+                    ackPublishMessage(msg, ReasonCode::QosNotSupported);
                     break;
                 }
                 if (rc == ReasonCode::Success)

@@ -2534,12 +2534,20 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         security.allowZeroLengthClientId && connectMessageParameters->m_cleanSession != 0 &&
         protocolVersion != ProtocolVersion::MqttV31)
     {
-        const auto generated = generateClientId(security.autoIdPrefix);
-        connectMessageParameters->setClientId(generated);
+        const auto username = connectMessage->getUsername();
+        const bool useUsername = !username.empty() &&
+                                 getSettings()->m_server_limits.m_use_username_as_clientid.asBool();
+        // With the policy on, the account the client authenticated as is its name; this is what a
+        // migration from a broker that identified clients by account expects. Still an assigned id
+        // (the CONNACK says so), still subject to the listener's zero-length and clean-session
+        // rules, and still a generated one if the CONNECT carried no user name at all.
+        const auto assigned = useUsername ? string(username) : generateClientId(security.autoIdPrefix);
+        connectMessageParameters->setClientId(assigned);
         connectMessageParameters->m_clientIdAssigned = true;
         logMessage(LogSubject::ServerConnections, LogPriority::Debug,
-                   format("Listener port {}: assigned client id '{}' to a connection that sent none.",
-                          listenerPort, generated));
+                   format("Listener port {}: assigned client id '{}' to a connection that sent none{}.",
+                          listenerPort, assigned,
+                          useUsername ? " (user name)" : ""));
     }
 
     auto existingClientSession = getClientSession(clientId);
@@ -3489,6 +3497,21 @@ systemChecks:
         *explanation = "denied: system and cluster topics are reserved";
     }
     return refusalFor(client);
+}
+
+bool Server::mayRetainSource(const string_view clientId, const Topic* topic)
+{
+    if (topic == nullptr || clientId.empty())
+    {
+        // No source was recorded (an older record, a system topic, or a cluster update): re-checking
+        // an unknown publisher would refuse a message that was admitted when it was published.
+        return true;
+    }
+    if (!m_aclRulesLoaded.load(std::memory_order_acquire))
+    {
+        reloadAclRules();
+    }
+    return m_aclRules.authorize("", clientId, topic->fullName(), true, nullptr) != AclRules::Decision::Deny;
 }
 
 ReasonCode Server::grantSubscription(const SClientSession& client, const Topic* topic)

@@ -345,6 +345,15 @@ public:
                                    std::string* explanation = nullptr);
 
     /**
+     * @brief Does the client that published a retained message still have permission to do so?
+     *
+     * Used only by check_retain_source. The rules are re-read if the database changed since they
+     * were last loaded, so a permission revoked after the publication takes effect on the next
+     * retained replay without a restart.
+     */
+    bool mayRetainSource(std::string_view clientId, const Topic* topic);
+
+    /**
      * @brief Subscribe client session to destination.
      * @param client            Client session.
      * @param destination       Subscription destination.

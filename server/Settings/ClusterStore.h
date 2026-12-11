@@ -104,6 +104,11 @@ public:
         /// row predates it, and the file decides.
         std::optional<sptk::String> m_logging;
 
+        /// The protocol-policy choices as one JSON object. Six booleans and numbers in one column:
+        /// a column per choice would be a schema change every time the policy grows. Null when the
+        /// row predates them, and the file decides.
+        std::optional<sptk::String> m_protocolPolicy;
+
         // server_limits. A thread count is a number here, with 0 for "auto" - the two spellings
         // already mean the same thing to the code that resolves them, and a text column would be a
         // fourth place where a charset has to agree with the connection's. Optional for the same

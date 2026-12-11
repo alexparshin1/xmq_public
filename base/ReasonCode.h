@@ -51,6 +51,7 @@ enum class ReasonCode : uint8_t
     PacketTooLarge = 149,              ///< The CONNECT packet exceeded the maximum permissible size
     QuotaExceeded = 151,               ///< An implementation or administrative-imposed limit has been exceeded
     PayloadFormatInvalid = 153,        ///< The will payload does not match the specified Payload Format Indicator
+    QosNotSupported = 148,             ///< PUBACK/PUBREC: the publish used a QoS the server will not accept
     RetainNotSupported = 154,          ///< The Server does not support retained messages, and Will Retain was set to 1
     WillQoSNotSupported = 155,         ///< The Server does not support the QoS set in Will QoS
     UseAnotherServer = 156,            ///< The Client should temporarily use another server

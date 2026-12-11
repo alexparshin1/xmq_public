@@ -624,6 +624,20 @@ certificate-subject-to-username check (`server/CertificateIdentity.cpp:141-145`)
 **Done when:** for each option, a test asserts the documented effect (for `max_qos: 1`, a QoS 2
 publish is refused with the MQTT 5 reason code).
 
+**Delivered:** all six are `server_limits` fields, added to `xmq.wsdl` so the generated
+`CServerLimits` and the Limits screen carry them, and stored with the node's other limits (the six
+as one JSON column when the configuration lives in a database). Each default keeps the behaviour
+XMQ had before: upgrading, queueing QoS 0, and `max_qos` 2 are on or unlimited; the three policy
+switches are off. `upgrade_outgoing_qos` off caps the outgoing QoS at the publisher's;
+`max_qos` refuses an over-ceiling publish with the MQTT 5 reason code `QoS not supported` (0x94),
+added to `ReasonCode`; `queue_qos0_messages` off drops QoS 0 for an offline durable session;
+`use_username_as_clientid` substitutes the CONNECT user name for a generated id; a retained
+message carries its publisher's client id and expiry time, so `check_retain_source` re-checks that
+source's permission on replay and `retain_expiry_interval` hides it once its interval has passed.
+Tests: `ProtocolPolicyTests` covers each effect, including the refusal's reason code, the new
+client id and retain expiry; `ListenerSecurityTests` covers the assigned id over a raw CONNECT;
+`RetainedMessagesTests` covers the stored source and expiry, and `reasonCodeToString` the new code.
+
 ## 18. Administrative CLI (`xmq_signal`, optionally `xmq_ctrl`)
 
 **Mosquitto:** `mosquitto_signal` (reload/statistics signals), `mosquitto_ctrl`.

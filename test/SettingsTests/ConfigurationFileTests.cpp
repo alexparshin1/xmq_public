@@ -100,6 +100,42 @@ TEST(XMQ_ConfigurationFile, zeroLeaseSecondsMeansTheDefaultAndANegativeOneIsRefu
     filesystem::remove_all(directory);
 }
 
+TEST(XMQ_ConfigurationFile, protocolPolicyValuesAreCheckedAndDefaulted)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    Strings    warnings;
+
+    // An absent policy is the old behaviour: upgrading and QoS 0 queueing on, the other four off,
+    // and no QoS ceiling.
+    Buffer(configurationText()).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    Settings settings;
+    const auto usersPath = directory / "xmq_users.conf";
+    Buffer(R"({"users": []})").saveToFile(usersPath);
+    settings.loadConfiguration(path, usersPath);
+    EXPECT_TRUE(settings.m_server_limits.m_upgrade_outgoing_qos.asBool());
+    EXPECT_TRUE(settings.m_server_limits.m_queue_qos0_messages.asBool());
+    EXPECT_FALSE(settings.m_server_limits.m_check_retain_source.asBool());
+    EXPECT_FALSE(settings.m_server_limits.m_use_username_as_clientid.asBool());
+    EXPECT_EQ(2, settings.m_server_limits.m_max_qos.asInteger());
+    EXPECT_EQ(0, settings.m_server_limits.m_retain_expiry_interval.asInteger());
+
+    // The two numbers are bounded: a QoS ceiling outside the protocol's range and a negative
+    // retain life are refused before a restart, with the key that is wrong named.
+    auto text = configurationText();
+    text = text.replace(R"("send_threads": 1)", R"("send_threads": 1, "max_qos": 3)");
+    Buffer(text).saveToFile(path);
+    EXPECT_NE(Settings::checkConfiguration(path, warnings).find("server_limits.max_qos"), String::npos);
+
+    text = text.replace(R"("max_qos": 3)", R"("max_qos": 1, "retain_expiry_interval": -1)");
+    Buffer(text).saveToFile(path);
+    EXPECT_NE(Settings::checkConfiguration(path, warnings).find("server_limits.retain_expiry_interval"), String::npos);
+
+    filesystem::remove_all(directory);
+}
+
 TEST(XMQ_ConfigurationFile, tlsVersionFloorIsCheckedBeforeARestart)
 {
     const auto directory = testDirectory();
