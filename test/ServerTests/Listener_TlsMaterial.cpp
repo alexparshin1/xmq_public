@@ -61,7 +61,8 @@ std::string pem(X509* certificate)
 class ListenerTlsMaterialTests : public ServerTests_Suite
 {
 protected:
-    Key key = makeKey();
+    Key caKey = makeKey();        // CA's private key
+    Key clientKey = makeKey();    // Client's private key (different from CA)
     Certificate ca {nullptr, X509_free};
     std::filesystem::path directory;
     std::filesystem::path previousCertsDirectory;
@@ -78,7 +79,8 @@ protected:
         ASN1_INTEGER_set(X509_get_serialNumber(result.get()), serial);
         X509_gmtime_adj(X509_getm_notBefore(result.get()), -60);
         X509_gmtime_adj(X509_getm_notAfter(result.get()), expires);
-        X509_set_pubkey(result.get(), key.get());
+        // CA certificate uses CA's public key; client certificates use client's public key
+        X509_set_pubkey(result.get(), authority ? caKey.get() : clientKey.get());
 
         X509_NAME* name = X509_get_subject_name(result.get());
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*) cn, -1, -1, 0);
@@ -106,7 +108,9 @@ protected:
             add(NID_ext_key_usage, "clientAuth");
         }
 
-        if (X509_sign(result.get(), key.get(), EVP_sha256()) <= 0)
+        // CA certificate is self-signed with CA's private key
+        // Client certificates are signed by CA's private key
+        if (X509_sign(result.get(), caKey.get(), EVP_sha256()) <= 0)
         {
             throw std::runtime_error("Cannot sign test certificate");
         }
@@ -131,19 +135,19 @@ protected:
         ca = certificate("Test CA", 1, true);
         std::ofstream(directory / "ca.pem") << pem(ca.get());
 
-        // Create two leaf certificates with different CNs.
+        // Create two leaf certificates with different CNs (signed by CA, using client's key)
         auto edgeCert = certificate("edge", 100);
         std::ofstream(directory / "edge.crt") << pem(edgeCert.get());
-        std::ofstream(directory / "edge.key") << pemPrivateKey(key.get());
+        std::ofstream(directory / "edge.key") << pemPrivateKey(clientKey.get());
 
         auto internalCert = certificate("internal", 200);
         std::ofstream(directory / "internal.crt") << pem(internalCert.get());
-        std::ofstream(directory / "internal.key") << pemPrivateKey(key.get());
+        std::ofstream(directory / "internal.key") << pemPrivateKey(clientKey.get());
 
-        // Create a global certificate with a third CN.
+        // Create a global certificate with a third CN
         auto globalCert = certificate("global", 300);
         std::ofstream(directory / "global.crt") << pem(globalCert.get());
-        std::ofstream(directory / "global.key") << pemPrivateKey(key.get());
+        std::ofstream(directory / "global.key") << pemPrivateKey(clientKey.get());
     }
 
     void TearDown() override
@@ -288,10 +292,10 @@ TEST_F(ListenerTlsMaterialTests, PolicyFieldsTakeEffectWithoutAnOwnCertificatePa
 {
     const auto validCertificate = certificate("device", 500);
     std::ofstream(directory / "device.crt") << pem(validCertificate.get());
-    std::ofstream(directory / "device.key") << pemPrivateKey(key.get());
+    std::ofstream(directory / "device.key") << pemPrivateKey(clientKey.get());
     const auto expiredCertificate = certificate("expired-client", 501, false, nullptr, -60);
     std::ofstream(directory / "expired-client.crt") << pem(expiredCertificate.get());
-    std::ofstream(directory / "expired-client.key") << pemPrivateKey(key.get());
+    std::ofstream(directory / "expired-client.key") << pemPrivateKey(clientKey.get());
 
     const SServer server = createServer(
         EdgePort, InternalPort, 0, true, "listener-tls-policy-only", "user", "secret", LogPriority::Info, false, false,
@@ -386,11 +390,11 @@ TEST_F(ListenerTlsMaterialTests, VerifyDepthIsHonouredPerListener)
     // per-listener verify_depth, so the pair of outcomes is the field taking effect.
     const auto validCertificate = certificate("device", 400);
     std::ofstream(directory / "device.crt") << pem(validCertificate.get());
-    std::ofstream(directory / "device.key") << pemPrivateKey(key.get());
+    std::ofstream(directory / "device.key") << pemPrivateKey(clientKey.get());
 
     const auto expiredCertificate = certificate("expired-client", 401, false, nullptr, -60);
     std::ofstream(directory / "expired-client.crt") << pem(expiredCertificate.get());
-    std::ofstream(directory / "expired-client.key") << pemPrivateKey(key.get());
+    std::ofstream(directory / "expired-client.key") << pemPrivateKey(clientKey.get());
 
     const SServer server = createServer(
         EdgePort, InternalPort, 0, true, "listener-tls-verify", "user", "secret", LogPriority::Info, false, false,
