@@ -47,6 +47,10 @@ struct ConnectParameters
     SLastWillInfo                      m_lastWillInfo;
     std::function<void(sptk::Buffer&)> m_tweakMessage {};
     uint16_t                           m_maxInflightMessages {0};
+    /// Largest MQTT packet this client accepts from the broker, in bytes, announced as the MQTT 5
+    /// Maximum Packet Size property. Zero sends nothing, which leaves the broker to its own limit.
+    /// A bridge uses it to keep a remote broker from building a packet the link cannot carry.
+    size_t                             m_maxPacketSize {0};
     bool                               m_cleanSession {true};
 
     /// Whether the client connects again after a disconnect it did not ask for, and how.

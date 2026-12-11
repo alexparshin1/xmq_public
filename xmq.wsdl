@@ -1899,6 +1899,39 @@
                          up to date. Absent or false keeps the current rule: the configured CA, or
                          the certificates imported for the peer. -->
                     <xsd:element name="tls_use_os_certs" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- How long the bridge waits before trying an unreachable remote again, in
+                         seconds. Absent or 0 keeps the built-in schedule: half a second, doubling
+                         after each failure up to thirty. A positive value fixes the wait, which is
+                         what a Mosquitto restart_timeout asks for: a remote that is down for a
+                         known length of time needs neither the extra attempts nor the delay. -->
+                    <xsd:element name="restart_timeout" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Further addresses of the same remote, in the form host_port takes. The
+                         bridge tries host_port and then these in order, moving to the next one
+                         after a failed attempt, and keeps the address that worked: a remote with
+                         several interfaces, or a set of endpoints behind a DNS name that does not
+                         rotate, is reachable without an external balancer. -->
+                    <xsd:element name="addresses" maxOccurs="unbounded" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:pattern value="^[\w\d\.]+:\d{3,5}"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- MQTT protocol version the bridge's CONNECT speaks: 3 (MQTT 3.1), 4 (3.1.1)
+                         or 5. Absent means 5, which is what every earlier release used. A remote
+                         that only speaks an older version gets a bridge that can talk to it; the
+                         MQTT 5 options above are then not sent, because there is nowhere to put
+                         them. -->
+                    <xsd:element name="protocol_version" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Keep alive of the bridge's own connection, in seconds. Absent leaves the
+                         client's 60; 0 disables the keep alive, which is what a link that is idle
+                         for long stretches and billed by the packet wants. -->
+                    <xsd:element name="keepalive" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Largest MQTT packet the bridge accepts from the remote, in bytes, announced
+                         as the MQTT 5 Maximum Packet Size property so that the remote does not
+                         build one bigger. Ignored by an older protocol version, which has no way
+                         to carry it. -->
+                    <xsd:element name="max_packet_size" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

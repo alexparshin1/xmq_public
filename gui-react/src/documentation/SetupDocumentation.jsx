@@ -783,14 +783,45 @@ xmq_signal -p /run/xmq/xmq_server.pid statistics`}</pre>
                     certificate comes from a public authority and needs no bundle here.
                 </li>
                 <li>
-                    <b>MQTT 5 tuning.</b> A bridge tells the remote two things about the session it
-                    opens there. <b>Receive maximum</b> bounds how many unacknowledged publications
-                    it will take at once, which is what keeps a slow link from pushing a queue into
-                    this node; left at 0 it uses the client default, and the remote caps it at its
-                    own limit regardless. <b>Session expiry</b> says how long that session outlives
-                    a dropped link, so a bridge that is down for a while resumes instead of finding
-                    its queue discarded; left at 0 nothing is sent and the remote's own default
-                    applies, as it did before.
+                    <b>MQTT 5 tuning.</b> A bridge tells the remote three things about the session
+                    it opens there. <b>Receive maximum</b> bounds how many unacknowledged
+                    publications it will take at once, which is what keeps a slow link from pushing
+                    a queue into this node; left at 0 it uses the client default, and the remote caps
+                    it at its own limit regardless. <b>Session expiry</b> says how long that session
+                    outlives a dropped link, so a bridge that is down for a while resumes instead of
+                    finding its queue discarded; left at 0 nothing is sent and the remote's own
+                    default applies, as it did before. <b>Max packet size</b> is the largest packet
+                    the bridge accepts from the remote, announced as the MQTT 5 Maximum Packet Size
+                    so the remote does not build one the link cannot carry; left at 0 the remote's
+                    own limit applies. All three are MQTT 5 properties, so a bridge speaking an
+                    older version does not send them.
+                </li>
+                <li>
+                    <b>Several addresses.</b> <b>Other addresses</b> lists further
+                    <code>host:port</code> entries of the same remote. The bridge tries the main
+                    address and then these in order, moving to the next after a failed attempt and
+                    staying on the address that worked, and logs each failover with both addresses.
+                    That is how a remote with several interfaces, or a set of endpoints behind a
+                    name that does not rotate, stays reachable without an external balancer.
+                </li>
+                <li>
+                    <b>Retrying.</b> <b>Restart timeout</b> fixes the wait before an unreachable
+                    remote is tried again. Left at 0 the bridge uses half a second at first, doubles
+                    it after each failure up to thirty seconds, and returns to half a second after a
+                    connection succeeds: prompt for a remote that is starting up, quiet for one that
+                    is down for an hour.
+                </li>
+                <li>
+                    <b>Protocol version.</b> A bridge speaks MQTT 5 by default. Set
+                    <b>protocol version</b> to 4 for a remote that only speaks MQTT 3.1.1, or 3 for
+                    3.1, which is what a migration with an older broker at the other end needs. The
+                    MQTT 5 tuning above, and the origin-node mark that keeps a bridge from echoing
+                    messages back, are not sent on an older version: there is nowhere to put them.
+                </li>
+                <li>
+                    <b>Keep alive.</b> The bridge's own connection keep alive, in seconds; 0 uses
+                    the client's sixty. A shorter value notices a dead link sooner and costs a ping
+                    per interval, a longer one is cheaper on a link that carries little traffic.
                 </li>
             </ul>
 

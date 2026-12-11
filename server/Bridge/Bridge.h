@@ -18,6 +18,7 @@
 #include "common/Destination.h"
 #include "service/CBridge.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -82,6 +83,21 @@ public:
     [[nodiscard]] bool isConnected() const;
 
     /**
+     * @brief How long to wait before the next attempt.
+     *
+     * Separated from the thread so that the schedule can be checked without waiting for it: a
+     * configured restart_timeout fixes the wait, and nothing else does.
+     *
+     * @param configured    The bridge's restart_timeout, zero when it names none.
+     * @param current       The wait the previous failure ended with.
+     * @param connected     Whether the last attempt succeeded, which starts the schedule over.
+     * @return the wait before the next attempt.
+     */
+    [[nodiscard]] static std::chrono::milliseconds reconnectInterval(std::chrono::milliseconds configured,
+                                                                     std::chrono::milliseconds current,
+                                                                     bool                    connected);
+
+    /**
      * @brief Name of the remote node, as configured.
      */
     [[nodiscard]] const std::string& remoteNodeName() const
@@ -117,6 +133,14 @@ private:
     CBridge                 m_settings;           ///< The bridge configuration.
     std::string             m_remoteNodeName;     ///< The name of the remote node, as configured.
     std::string             m_clientId;           ///< Derived; the bridge schema carries no client id.
+
+    /// Every address this bridge may try, host_port first and the configured addresses after it.
+    /// One of them is current: a failed attempt moves to the next, and a successful one keeps it.
+    std::vector<std::string> m_addresses;
+    size_t                   m_addressIndex {0};   ///< Which of m_addresses the next attempt uses.
+
+    ProtocolVersion          m_protocolVersion {ProtocolVersion::MqttV5}; ///< What CONNECT asks for.
+    std::chrono::milliseconds m_restartTimeout {0}; ///< Fixed retry wait, zero for the built-in schedule.
     client::MqttClient      m_mqttClient;         ///< The MQTT client to connect to remote node.
     SBridgeSubscriber       m_outboundSubscriber; ///< Local subscription feeding the outbound direction.
 

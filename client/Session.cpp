@@ -292,12 +292,25 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
     // shared with the caller - the latency marks are written into them - so they are copied rather
     // than added to.
     auto connectProperties = connectMessageProperties;
-    if (connectParameters.m_maxInflightMessages > 0)
+    if (connectParameters.m_maxInflightMessages > 0 || (connectParameters.m_maxPacketSize > 0 &&
+                                                        protocolVersion == ProtocolVersion::MqttV5))
     {
         // A copy, not the caller's object: it is shared with the caller, and the latency marks are
         // written into it.
         connectProperties = connectProperties ? connectProperties->clone() : make_shared<MessageProperties>();
-        connectProperties->setProperty(Property::ReceiveMaximum, connectParameters.m_maxInflightMessages);
+
+        if (connectParameters.m_maxInflightMessages > 0)
+        {
+            connectProperties->setProperty(Property::ReceiveMaximum, connectParameters.m_maxInflightMessages);
+        }
+
+        // The largest packet this client will accept. The broker sizes what it sends to it, which
+        // is how a bridge keeps a remote from building a packet the link cannot carry.
+        if (connectParameters.m_maxPacketSize > 0 && protocolVersion == ProtocolVersion::MqttV5)
+        {
+            connectProperties->setProperty(Property::MaximumPacketSize,
+                                           static_cast<int64_t>(connectParameters.m_maxPacketSize));
+        }
     }
 
     connectMessage.setProperties(connectProperties);

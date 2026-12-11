@@ -38,6 +38,28 @@ constexpr auto MaxReconnectInterval = chrono::milliseconds(30000);
 
 constexpr uint16_t DefaultMqttPort = 1883;
 
+/**
+ * @brief The protocol version a bridge's protocol_version names.
+ *
+ * 3, 4 and 5 are the three versions MQTT defines; anything else is a configuration error, and one
+ * that would otherwise surface as a mysterious CONNACK from the remote, so it stops the bridge
+ * with a line saying what was wrong.
+ */
+ProtocolVersion parseProtocolVersion(const int value)
+{
+    switch (value)
+    {
+        case 3:
+            return ProtocolVersion::MqttV31;
+        case 4:
+            return ProtocolVersion::MqttV311;
+        case 5:
+            return ProtocolVersion::MqttV5;
+        default:
+            throw Exception("Bridge protocol_version must be 3, 4 or 5; found " + to_string(value) + ".");
+    }
+}
+
 // How long to wait for the remote to confirm the bridge's inbound subscriptions. It answers at
 // once under any normal load; this is only a bound on how long a broken remote can hold up the
 // bridge's readiness.
@@ -96,6 +118,47 @@ Bridge::Bridge(Server* server, const CBridge& settings)
     // Read on the threads the broker's own clients share, not on those of every client: a slow
     // remote broker's bridge would hold back the cluster links and the other bridges.
     m_mqttClient.useBrokerThreads();
+
+    // host_port first, then whatever addresses names: the first is the one every configuration
+    // written before this option existed has, so the list starts in the order the operator reads.
+    if (const auto first = m_settings.m_host_port.asString(); !first.empty())
+    {
+        m_addresses.push_back(first);
+    }
+    for (const auto& address: m_settings.m_addresses)
+    {
+        const auto value = String(address.asString()).trim();
+        if (!value.empty())
+        {
+            m_addresses.push_back(value);
+        }
+    }
+    if (m_addresses.empty())
+    {
+        throw Exception("Bridge '" + m_remoteNodeName + "' has no address to connect to.");
+    }
+
+    if (!m_settings.m_restart_timeout.isNull())
+    {
+        const auto seconds = m_settings.m_restart_timeout.asInteger();
+        if (seconds < 0)
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "' has a negative restart_timeout.");
+        }
+        m_restartTimeout = chrono::seconds(seconds);
+    }
+
+    if (!m_settings.m_protocol_version.isNull())
+    {
+        try
+        {
+            m_protocolVersion = parseProtocolVersion(static_cast<int>(m_settings.m_protocol_version.asInteger()));
+        }
+        catch (const Exception& exception)
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "': " + exception.message());
+        }
+    }
 }
 
 Bridge::~Bridge()
@@ -181,7 +244,9 @@ bool Bridge::isConnected() const
 
 void Bridge::run()
 {
-    auto retryInterval = ReconnectInterval;
+    // The first wait is the configured one when there is one: a restart_timeout of five seconds
+    // means the first retry comes five seconds later, not half a second and five after that.
+    auto retryInterval = m_restartTimeout > chrono::milliseconds::zero() ? m_restartTimeout : ReconnectInterval;
 
     while (true)
     {
@@ -193,7 +258,8 @@ void Bridge::run()
             }
         }
 
-        if (!m_mqttClient.isConnected() && !connectAndSubscribe())
+        const auto connected = m_mqttClient.isConnected() || connectAndSubscribe();
+        if (!connected)
         {
             {
                 unique_lock lock(m_mutex);
@@ -202,12 +268,12 @@ void Bridge::run()
                                       return m_stopping;
                                   });
             }
-            retryInterval = std::min(retryInterval * 2, MaxReconnectInterval);
+            retryInterval = reconnectInterval(m_restartTimeout, retryInterval, false);
             continue;
         }
 
         // Connected, so the next outage starts from the short interval again.
-        retryInterval = ReconnectInterval;
+        retryInterval = reconnectInterval(m_restartTimeout, retryInterval, true);
 
         // Connected: poll for a drop, and re-establish the subscriptions when one happens. The
         // remote may have restarted, in which case it remembers nothing about this bridge.
@@ -219,12 +285,34 @@ void Bridge::run()
     }
 }
 
+chrono::milliseconds Bridge::reconnectInterval(const chrono::milliseconds configured,
+                                               const chrono::milliseconds current,
+                                               const bool              connected)
+{
+    // A configured restart_timeout is the whole answer, before every attempt and after a success:
+    // it exists because the operator knows how long the remote takes to come back, and a schedule
+    // that grew from it would be a second opinion nobody asked for.
+    if (configured > chrono::milliseconds::zero())
+    {
+        return configured;
+    }
+
+    if (connected)
+    {
+        return ReconnectInterval;
+    }
+
+    return std::min(current * 2, MaxReconnectInterval);
+}
+
 bool Bridge::connectAndSubscribe()
 {
-    auto remoteHost = make_unique<Host>(m_settings.m_host_port.asString());
+    const auto& address = m_addresses[m_addressIndex % m_addresses.size()];
+
+    auto remoteHost = make_unique<Host>(address);
     if (remoteHost->port() == 0)
     {
-        remoteHost = make_unique<Host>(m_settings.m_host_port.asString(), DefaultMqttPort);
+        remoteHost = make_unique<Host>(address, DefaultMqttPort);
     }
 
     const ConnectCredentials credentials(m_clientId,
@@ -233,6 +321,36 @@ bool Bridge::connectAndSubscribe()
 
     client::ConnectParameters connectParameters;
     connectParameters.m_cleanSession = m_settings.m_clean_session.isNull() || m_settings.m_clean_session.asBool();
+
+    // The bridge's own keep alive: absent leaves the client's 60 s, zero asks for none, which MQTT
+    // spells as a keep alive of 0 - the remote then holds no deadline on this connection.
+    if (!m_settings.m_keepalive.isNull())
+    {
+        const auto seconds = m_settings.m_keepalive.asInteger();
+        if (seconds < 0 || seconds > 65535)
+        {
+            m_server->logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                                 [this, &connectParameters]
+                                 {
+                                     return format("Bridge to {}: keepalive is out of range, using {} seconds.",
+                                                   m_remoteNodeName, connectParameters.m_keepAliveInterval.count());
+                                 });
+        }
+        else
+        {
+            connectParameters.m_keepAliveInterval = chrono::seconds(seconds);
+        }
+    }
+
+    // Largest packet the remote may build for this bridge, in bytes.
+    if (!m_settings.m_max_packet_size.isNull())
+    {
+        const auto maxPacketSize = m_settings.m_max_packet_size.asInteger();
+        if (maxPacketSize > 0)
+        {
+            connectParameters.m_maxPacketSize = static_cast<size_t>(maxPacketSize);
+        }
+    }
 
     // How many unacknowledged publishes this bridge will take from the remote: its Receive Maximum.
     // Absent leaves the client's default, which the remote caps at its own limit anyway.
@@ -247,13 +365,19 @@ bool Bridge::connectAndSubscribe()
 
     // Tells the remote that this connection is a bridge from this node. It marks the session as a
     // bridge origin, which is what stops it echoing back messages that originated elsewhere.
-    const auto messageProperties = make_shared<MessageProperties>();
-    messageProperties->setUserProperty("origin-node", m_server->getNodeName());
+    // There is nowhere to put this before MQTT 5, so an older remote simply does not get it.
+    shared_ptr<MessageProperties> messageProperties;
+    if (m_protocolVersion == ProtocolVersion::MqttV5)
+    {
+        messageProperties = make_shared<MessageProperties>();
+        messageProperties->setUserProperty("origin-node", m_server->getNodeName());
+    }
 
     // How long this bridge's session on the remote outlives a dropped link. Told rather than left
     // to the remote's default, so a bridge that is down for a while resumes where it stopped
-    // instead of finding its queue discarded - which is what the setting is for.
-    if (!m_settings.m_session_expiry_interval.isNull())
+    // instead of finding its queue discarded - which is what the setting is for. An MQTT 5
+    // property, so a bridge speaking an older version has nowhere to say it and leaves it out.
+    if (messageProperties && !m_settings.m_session_expiry_interval.isNull())
     {
         const auto expiry = m_settings.m_session_expiry_interval.asInteger();
         if (expiry >= 0)
@@ -261,6 +385,24 @@ bool Bridge::connectAndSubscribe()
             messageProperties->setProperty(Property::SessionExpiryInterval, expiry);
         }
     }
+
+    // A failed attempt at one address is a reason to try the next, and only the last one failing
+    // leaves the bridge with nothing new to try - it then starts over from the first.
+    const auto attemptFailed = [this, &address]
+    {
+        if (m_addresses.size() < 2)
+        {
+            return;
+        }
+
+        m_addressIndex = (m_addressIndex + 1) % m_addresses.size();
+        m_server->logMessage(LogSubject::ServerConnections, LogPriority::Notice,
+                             [this, &address]
+                             {
+                                 return format("Bridge to {}: no connection at {}, trying {}.",
+                                               m_remoteNodeName, address, m_addresses[m_addressIndex]);
+                             });
+    };
 
     shared_ptr<SSLKeys> sslKeys;
     if (!m_settings.m_encrypted.isNull() && m_settings.m_encrypted.asBool())
@@ -316,19 +458,22 @@ bool Bridge::connectAndSubscribe()
                                });
 
         if (const auto reasonCode = m_mqttClient.connect(*remoteHost, credentials, connectParameters,
-                                                         ProtocolVersion::MqttV5, messageProperties, sslKeys);
+                                                         m_protocolVersion, messageProperties, sslKeys);
             reasonCode != ReasonCode::Success)
         {
+            attemptFailed();
             return false;
         }
     }
     catch (const Exception& exception)
     {
         m_server->logMessage(LogSubject::ServerConnections, LogPriority::Debug,
-                             [this, &exception]
+                             [this, &address, &exception]
                              {
-                                 return format("Bridge to {} not connected yet: {}.", m_remoteNodeName, exception.what());
+                                 return format("Bridge to {} at {} not connected yet: {}.",
+                                               m_remoteNodeName, address, exception.what());
                              });
+        attemptFailed();
         return false;
     }
 

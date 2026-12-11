@@ -437,6 +437,22 @@ single-address loop, so keep the list order deterministic and rotate only on fai
 the first refuses, logs both attempts, and presents MQTT 3.1.1 in CONNECT; a test asserts the
 version byte and the failover.
 
+**Delivered.** The bridge entry gained five options, all optional, so a configuration written before
+them behaves exactly as it did: `restart_timeout` (seconds; fixed wait instead of the built-in
+500 ms doubling to 30 s), `addresses` (further `host:port` entries of the same remote, tried after
+`host_port` in order, rotating only on a failed attempt and keeping the address that worked, each
+failover logged with both addresses at Notice), `protocol_version` (3, 4 or 5, default 5),
+`keepalive` (seconds, 0 disables it) and `max_packet_size` (announced as the MQTT 5 Maximum Packet
+Size). The client grew one parameter for the last one (`ConnectParameters::m_maxPacketSize`, sent
+in CONNECT beside Receive Maximum), and the origin-node mark and the MQTT 5 options are now sent
+only when the bridge speaks MQTT 5 - before, the CONNECT was always 5. The reconnect schedule is a
+static `Bridge::reconnectInterval()` so a test can check it without sleeping through it. The editor
+on the Bridges page and the field help carry all five. Verified: `BridgeOptionsTests` fails over
+from a closed port to the live one, sees protocol 4 as `MqttV311` on the remote, and reads back
+keep alive 7 and Maximum Packet Size 1024 from the remote's session; `ConfigurationFileTests`
+round-trips the address array and the four scalars through the file and refuses an address that is
+not `host:port`; the existing in/out/inout and TLS bridge tests stay green.
+
 ## 14. TLS protocol floor (and DH parameters)
 
 **Mosquitto:** `tls_version` as the minimum (`tlsv1.2` or `tlsv1.3`), `dhparamfile`.

@@ -37,6 +37,11 @@ const NewBridge = {
     receive_maximum: 0,
     session_expiry_interval: 0,
     tls_use_os_certs: false,
+    addresses: "",
+    restart_timeout: 0,
+    protocol_version: 5,
+    keepalive: 0,
+    max_packet_size: 0,
     topics: []
 };
 
@@ -128,6 +133,13 @@ export default class BridgesScreen extends BasicScreen {
             receive_maximum: bridge.receive_maximum ? bridge.receive_maximum : 0,
             session_expiry_interval: bridge.session_expiry_interval ? bridge.session_expiry_interval : 0,
             tls_use_os_certs: bridge.tls_use_os_certs === true,
+            // The address list is edited as one comma-separated line: several text rows for a
+            // list that is usually empty would be more controls than content.
+            addresses: (bridge.addresses ? bridge.addresses : []).join(", "),
+            restart_timeout: bridge.restart_timeout ? bridge.restart_timeout : 0,
+            protocol_version: bridge.protocol_version ? bridge.protocol_version : 5,
+            keepalive: bridge.keepalive ? bridge.keepalive : 0,
+            max_packet_size: bridge.max_packet_size ? bridge.max_packet_size : 0,
             // The topics table needs a row id to tell an added row from an edited one.
             topics: topics.map((topic, index) => ({
                 id: index + 1,
@@ -178,6 +190,25 @@ export default class BridgesScreen extends BasicScreen {
         }
         if (selected.tls_use_os_certs) {
             bridge.tls_use_os_certs = true;
+        }
+
+        // The connection's own options. Each is left out when it holds its default, so a bridge
+        // saved before these existed keeps sending exactly what it did.
+        const addresses = (selected.addresses || "").split(",").map(a => a.trim()).filter(a => a);
+        if (addresses.length) {
+            bridge.addresses = addresses;
+        }
+        if (parseInt(selected.restart_timeout)) {
+            bridge.restart_timeout = parseInt(selected.restart_timeout);
+        }
+        if (parseInt(selected.protocol_version) && parseInt(selected.protocol_version) !== 5) {
+            bridge.protocol_version = parseInt(selected.protocol_version);
+        }
+        if (parseInt(selected.keepalive)) {
+            bridge.keepalive = parseInt(selected.keepalive);
+        }
+        if (parseInt(selected.max_packet_size)) {
+            bridge.max_packet_size = parseInt(selected.max_packet_size);
         }
 
         if (selected.encrypted) {
@@ -415,6 +446,47 @@ export default class BridgesScreen extends BasicScreen {
                     <span className="inputScreenNote">0 leaves it to the remote broker</span>
                 </div>
                 {this.renderCheckField("Use OS certificates", "tls_use_os_certs", "bridge.tls_use_os_certs")}
+
+                <div className="inputScreenRow">
+                    <label htmlFor="protocol_version" className="inputScreenLabel">Protocol version:</label>
+                    <select name="protocol_version" className="inputScreenSelect" value={selected.protocol_version}
+                            onChange={(e) => this.setField("protocol_version", e.target.value)}>
+                        <option value="5">5 (MQTT 5)</option>
+                        <option value="4">4 (MQTT 3.1.1)</option>
+                        <option value="3">3 (MQTT 3.1)</option>
+                    </select>
+                    <HelpButton helpKey="bridge.protocol_version"/>
+                    <label htmlFor="keepalive" className="inputScreenLabel">Keep alive (s):</label>
+                    <input name="keepalive" type="number" style={{width: '80px'}} min={0} max={65535}
+                           value={selected.keepalive}
+                           onChange={(e) => this.setField("keepalive", e.target.value)}/>
+                    <HelpButton helpKey="bridge.keepalive"/>
+                    <span className="inputScreenNote">0 uses the client default</span>
+                </div>
+
+                <div className="inputScreenRow">
+                    <label htmlFor="restart_timeout" className="inputScreenLabel">Restart timeout (s):</label>
+                    <input name="restart_timeout" type="number" style={{width: '80px'}} min={0}
+                           value={selected.restart_timeout}
+                           onChange={(e) => this.setField("restart_timeout", e.target.value)}/>
+                    <HelpButton helpKey="bridge.restart_timeout"/>
+                    <span className="inputScreenNote">0 doubles 0.5 s up to 30 s</span>
+                    <label htmlFor="max_packet_size" className="inputScreenLabel">Max packet (bytes):</label>
+                    <input name="max_packet_size" type="number" style={{width: '110px'}} min={0}
+                           value={selected.max_packet_size}
+                           onChange={(e) => this.setField("max_packet_size", e.target.value)}/>
+                    <HelpButton helpKey="bridge.max_packet_size"/>
+                    <span className="inputScreenNote">0 sends nothing</span>
+                </div>
+
+                <div className="inputScreenRow">
+                    <label htmlFor="addresses" className="inputScreenLabel">Other addresses:</label>
+                    <input id="addresses" className="inputScreenInput" style={{width: '400px'}}
+                           placeholder="host:port, host:port"
+                           value={selected.addresses}
+                           onChange={(e) => this.setField("addresses", e.target.value)}/>
+                    <HelpButton helpKey="bridge.addresses"/>
+                </div>
             </fieldset>
 
             <fieldset>

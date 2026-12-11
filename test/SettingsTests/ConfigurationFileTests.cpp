@@ -173,6 +173,54 @@ TEST(XMQ_ConfigurationFile, sysIntervalIsBounded)
     filesystem::remove_all(directory);
 }
 
+/// The bridge's connection options survive a file: the address list as an array of strings, and
+/// the four scalars beside it. A bridge written before they existed still loads, which is the
+/// other half of the same check - every one of them is optional.
+TEST(XMQ_ConfigurationFile, bridgeConnectionOptionsRoundTrip)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+
+    auto text = configurationText();
+    // Placed by position rather than by String::replace: the pattern would be a regular
+    // expression, and "[]" is not a character class.
+    const String emptyBridges = R"("bridges": [],)";
+    const auto   position = text.find(emptyBridges);
+    ASSERT_NE(String::npos, position);
+    text = text.substr(0, position) + R"("bridges": [{
+        "id": 1, "node_name": "remote", "enabled": true, "host_port": "remotea:1883",
+        "clean_session": false, "mode": "out",
+        "addresses": ["remoteb:1883", "remotec:1883"],
+        "restart_timeout": 5, "protocol_version": 4, "keepalive": 30, "max_packet_size": 262144
+    }],)" + text.substr(position + emptyBridges.length());
+    Buffer(text).saveToFile(path);
+
+    Strings warnings;
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_TRUE(error.empty()) << error.c_str();
+
+    Settings settings;
+    settings.loadConfiguration(path);
+    ASSERT_EQ(1u, settings.m_bridges.size());
+    const auto& bridge = settings.m_bridges.front();
+    EXPECT_EQ("remotea:1883", bridge.m_host_port.asString());
+    ASSERT_EQ(2u, bridge.m_addresses.size());
+    EXPECT_EQ("remoteb:1883", bridge.m_addresses[0].asString());
+    EXPECT_EQ("remotec:1883", bridge.m_addresses[1].asString());
+    EXPECT_EQ(5, bridge.m_restart_timeout.asInteger());
+    EXPECT_EQ(4, bridge.m_protocol_version.asInteger());
+    EXPECT_EQ(30, bridge.m_keepalive.asInteger());
+    EXPECT_EQ(262144, bridge.m_max_packet_size.asInteger());
+
+    // An address that is not host:port is refused where it is written, not at the first attempt.
+    text = text.replace(R"("remotec:1883")", R"("remote-c")");
+    Buffer(text).saveToFile(path);
+    const auto bad = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(bad.find("addresses"), String::npos) << bad.c_str();
+
+    filesystem::remove_all(directory);
+}
+
 TEST(XMQ_ConfigurationFile, brokenTlsMaterialMakesTheConfigurationUnusable)
 {
     const auto directory = testDirectory();

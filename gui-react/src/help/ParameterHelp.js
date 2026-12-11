@@ -687,6 +687,73 @@ const ParameterHelp = {
         suggested: "off, unless the remote uses a public certificate authority"
     },
 
+    "bridge.addresses": {
+        title: "Other addresses",
+        text: [
+            "Further addresses of the same remote broker, in the same host:port form as the main " +
+            "one, separated by commas.",
+            "The bridge tries the main address and then these in order, moving to the next one " +
+            "after a failed attempt and staying on the address that worked. That is how a remote " +
+            "with several interfaces, or a set of endpoints behind a name that does not rotate, " +
+            "stays reachable without an external load balancer.",
+            "Each line of the failover is logged with both addresses, so a link that spends its " +
+            "life on the second address says so."
+        ],
+        suggested: "empty, unless the remote is reachable at more than one address"
+    },
+
+    "bridge.restart_timeout": {
+        title: "Restart timeout",
+        text: [
+            "How long, in seconds, the bridge waits before trying an unreachable remote broker " +
+            "again.",
+            "Zero keeps the built-in schedule: half a second at first, doubling after each failure " +
+            "up to thirty seconds, and back to half a second after a connection succeeds. A " +
+            "positive value fixes the wait instead, for a remote whose downtime is known: there is " +
+            "no point retrying forty times in the first half minute, nor waiting half a minute " +
+            "when the remote takes three seconds to come back."
+        ],
+        suggested: "0, unless the remote's restart takes a known time"
+    },
+
+    "bridge.protocol_version": {
+        title: "Protocol version",
+        text: [
+            "The MQTT version this bridge's CONNECT speaks: 5 (the default), 4 for MQTT 3.1.1, or " +
+            "3 for MQTT 3.1.",
+            "A remote broker too old to speak MQTT 5 needs this; everything else is unchanged. The " +
+            "MQTT 5 options of the bridge - receive maximum, session expiry, maximum packet size, " +
+            "and the origin-node mark that stops echoed messages - are not sent on an older " +
+            "version, because there is nowhere to put them. Only one end of a bridge is XMQ in the " +
+            "usual migration case, so this is what lets the other end be an older broker."
+        ],
+        suggested: "5, unless the remote only speaks an older version"
+    },
+
+    "bridge.keepalive": {
+        title: "Keep alive",
+        text: [
+            "The keep alive of the bridge's own connection, in seconds. Zero uses the client's " +
+            "sixty.",
+            "A shorter value notices a dead link sooner and costs a PINGREQ per interval; a longer " +
+            "one is cheaper on a link that carries little traffic. The remote treats a bridge that " +
+            "sends nothing within one and a half intervals as gone, and drops its session."
+        ],
+        suggested: "0, unless the link is idle for long stretches"
+    },
+
+    "bridge.max_packet_size": {
+        title: "Max packet size",
+        text: [
+            "The largest MQTT packet, in bytes, this bridge accepts from the remote broker.",
+            "Announced to the remote as the MQTT 5 Maximum Packet Size, so the remote does not " +
+            "build a packet bigger than the link can carry and drop the connection over it. Zero " +
+            "sends nothing and leaves the remote to its own limit. Ignored on protocol version 4 " +
+            "or 3, which have no way to carry the value."
+        ],
+        suggested: "0, unless the remote sends large payloads over a constrained link"
+    },
+
     "bridge.mode": {
         title: "Bridge mode",
         text: [
