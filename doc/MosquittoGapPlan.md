@@ -610,6 +610,89 @@ little.
 
 **Sizing:** trivial for `xmq_signal`; `xmq_ctrl` deliberately out of scope.
 
+**Delivered** in `c85f778`: `xmq_signal reload|statistics` reads the pid file and sends SIGHUP or
+SIGUSR1, and the service loop answers SIGUSR1 with the dashboard's counters, one line per subject,
+so a drop or a full queue can be read back from the log. `xmq_ctrl` stays out: the REST API and the
+Web UI are the administrative surface, and a second client to it would be a second thing to keep
+working.
+
+## 19. Topic permissions from the command line
+
+**Mosquitto:** `mosquitto_ctrl dynsec addRoleACL`/`removeRoleACL`/`getRole`, and the `acl_file` that
+is edited with a text editor. The useful part is not the transport: it is changing who may publish
+and subscribe without a UI.
+
+**Why it matters:** item 16 gives the shell the accounts and nothing else. Topic permissions are
+written by the interface and by nothing else - `xmq_passwd` does not touch them - so an operator on
+a host without a browser, or a deployment script, has no supported way to change them. It is the one
+place where a migration from Mosquitto leaves someone without a tool, since the import brings the
+rules in but nothing afterwards edits them.
+
+**Where it lands:** `utilities/PasswordToolMain.cpp` for the arguments, `AccountAdmin` for the
+calls, and the rule code that already exists in `server/Settings/UserStore.*` (`addAclRule`,
+`removeAclRule`, `aclRules`, `groups`, `findGroup`). No new executable and no second API.
+
+**The shape the store dictates:** a rule belongs to a **group**, not to an account - the table has
+`group_name`, `action` (`publish` or `subscribe`), `deny`, `filter`, `order`, and a `pattern` flag
+for filters that are templates over `%u` and `%c`. So the verbs are about groups and rules:
+`--grant <group> <publish|subscribe> <filter>`, `--deny <group> <publish|subscribe> <filter>`,
+`--revoke <rule-id>`, `--list-rules [<group>]`, `--add-member <group> <account>` and
+`--remove-member <group> <account>`. `--list-rules` prints what the editor shows, one rule per line,
+with the id `--revoke` takes. Refusals reuse the interface's wording, as the account verbs already
+do - a missing group, a filter that is empty, the last default-deny answer when removing it would
+leave the broker open.
+
+**Sizing:** one unknown - how a rule reaches the store from a tool that has no broker to notify -
+then a parser and the existing calls. A rule written here must make the running broker act on it
+the way an interface write does; if that needs the same notification the interface sends, it is
+SIGHUP, which the operator now has in `xmq_signal`.
+
+**Done when:** `--grant kitchen subscribe kitchen/orders` lets an account in that group subscribe
+and `--revoke` removes the id it printed; `--deny kitchen publish kitchen/#` refuses a publish the
+grant had allowed; `--list-rules` matches what the interface shows for the same store, and a rule
+written by the interface appears in `--list-rules`; removing the last rule that keeps the broker
+open is refused with the interface's message.
+
+## 20. Unix-domain socket listeners
+
+**Mosquitto:** a `listener` whose first argument is a path instead of a port
+(`listener 0 /run/mosquitto/mqtt.sock`) serves MQTT over a unix socket. POSIX only; the file's
+permissions are the access control.
+
+**Why it matters:** it is how a same-host client or a container sidecar reaches the broker without
+opening a port, and how a deployment grants access through filesystem ownership instead of TLS.
+The target for this pass is "usable almost everywhere Mosquitto is used", and this is the one
+listener type that is missing rather than merely different. Embedded builds remain the deliberate
+exception, together with SQLite persistence.
+
+**Where it lands:** `CListener` in `xmq.wsdl` (a `path` beside `port` and `bind_ip`),
+`server/Settings/ListenerManager`, `Server::createMqttListeners`, and SPTK's accept path. **Read
+SPTK before estimating:** whether `TCPServerSocket` can be told to listen on `AF_UNIX` at all, or
+whether the accept loop needs a second socket type, decides whether this is a day or a week. Do not
+build a second accept loop in XMQ - the exactly-once close on a failed accept is the reason the
+connection socket comes from SPTK (see item 12).
+
+**Decisions the item has to make:**
+
+- a listener names a port or a path, never both; `--check-config` refuses a relative path, a path
+  whose directory does not exist, and a path on Windows, where Mosquitto does not offer this either
+  and there are no peer credentials;
+- the socket file is created at start and removed at stop; a stale file at start is refused naming
+  the path and its owner, never silently unlinked - unlinking a socket that a live broker is
+  listening on takes that broker off the air;
+- client identity: `SO_PEERCRED` on Linux and `getpeereid()` on the BSDs give the peer's UID, and
+  the policy that turns a UID into an account - or into an anonymous client - belongs in the
+  listener's configuration, where `proxy_protocol` made the same kind of decision;
+- TLS material or `proxy_protocol` on a unix-socket listener is refused rather than ignored, for the
+  same reason a TLS file on a plain port is refused (item 12).
+
+**Sizing:** unbounded until SPTK is read; after that one unknown for the accept path and a parser.
+
+**Done when:** a client connects over the socket and publish/subscribe works end to end; a process
+without permission on the file is refused by the OS; `--check-config` accepts a valid path and
+refuses the four cases above; the file exists while serving and is gone after SIGTERM; a start with
+a stale file refuses and names it.
+
 ## Suggested order for the second pass
 
 1. **10. Server Keep Alive** — smallest, protocol-visible, no new state.
@@ -624,20 +707,24 @@ little.
 7. **15. Process and file options** — mechanical, any time.
 8. **16. Accounts file and `xmq_passwd`** — after 15, since both touch configuration loading.
 9. **17. Protocol policy options** — batch at the end.
-10. **18. `xmq_signal`** — when convenient.
+10. **18. `xmq_signal`** — when convenient. *Done in `c85f778`.*
+11. **19. Topic permissions from the command line** — after 16, whose arguments and store it
+    reuses; small, and it closes the last hole item 16 leaves.
+12. **20. Unix-domain socket listeners** — last, because it is the only item whose size is unknown
+    until SPTK is read; everything else can land without it.
 
 ## Out of scope for this pass
 
-- **Unix-domain socket listeners** — SPTK has no reviewed API for them; estimate only after that
-  reading, and do not promise a date before it.
 - **Per-listener WebSocket knobs** (`websockets_origin`, `websockets_headers_size`,
-  `http_dir`, `mount_point`) — WebSocket is not a differentiator and the defaults are adequate.
+  `http_dir`, `mount_point`) — the defaults are adequate for every deployment that has asked; a
+  browser origin that must be pinned is a small item if one appears.
 - **`tls_engine`, `tls_keyform`, `psk_hint`** — PKCS#11/engine use has no current user.
 - **A plugin ABI** — XMQ's extension host is the supported model; mimicking Mosquitto's plugin
   interface would be a second, unmaintained one.
-- **`mosquitto_ctrl` analogue** — see item 18.
-- **Embedded file/SQLite persistence** — deliberately a different durability model, not a gap to
-  close.
+- **`mosquitto_ctrl` analogue** — see item 18; item 19 is where its useful part lands.
+- **Embedded builds and file/SQLite persistence** — deliberately a different durability model, not
+  a gap to close. This and embedded are the standing exceptions to "works everywhere Mosquitto
+  works".
 
 ## Release note for the second pass
 
