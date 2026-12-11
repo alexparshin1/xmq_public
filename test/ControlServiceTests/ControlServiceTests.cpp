@@ -973,6 +973,52 @@ TEST_F(XMQ_ControlServiceTests, listenerControl)
     EXPECT_FALSE(acceptsConnections(testPort)) << "the removed listener still serves its port";
 }
 
+TEST_F(XMQ_ControlServiceTests, listenerControlRefusesTlsMaterialThatCannotBeLoaded)
+{
+    const auto token = Login("admin", "admin");
+    HttpAuthentication authentication("bearer " + token);
+
+    CListenerControl listInput;
+    listInput.m_action = "list";
+    CListenerControlResponse listed;
+    m_controlService->ListenerControl(listInput, listed, &authentication);
+    verifyResult(listed.m_result);
+    ASSERT_FALSE(listed.m_list.empty());
+
+    const auto original = listed.m_list[0];
+    const auto port = static_cast<uint16_t>(original.m_port.asInteger());
+
+    CListenerControl broken;
+    broken.m_action = "modify";
+    broken.m_listener = original;
+    broken.m_listener.m_protocol = "MQTT+SSL";
+    broken.m_listener.m_certfile = "/tmp/xmq-control-test/no-such-certificate.pem";
+    broken.m_listener.m_keyfile = "/tmp/xmq-control-test/no-such-key.pem";
+
+    CListenerControlResponse refused;
+    m_controlService->ListenerControl(broken, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool()) << "a listener with unusable TLS material was saved";
+    const std::string description = refused.m_result.m_description.asString().c_str();
+    EXPECT_NE(description.find("Listener '" + original.m_name.asString() + "' (MQTT+SSL port " +
+                               to_string(port) + ")"),
+              string::npos) << description;
+    EXPECT_NE(description.find("file not found"), string::npos) << description;
+
+    // Nothing was applied: the listener still has the protocol and the fields it had.
+    CListenerControlResponse after;
+    m_controlService->ListenerControl(listInput, after, &authentication);
+    verifyResult(after.m_result);
+    const auto unchanged = std::ranges::find_if(after.m_list,
+                                                [&original](const auto& listener)
+                                                {
+                                                    return listener.m_id.asInteger() == original.m_id.asInteger();
+                                                });
+    ASSERT_NE(unchanged, after.m_list.end());
+    EXPECT_EQ(original.m_protocol.asString(), unchanged->m_protocol.asString())
+        << "a refused save changed the listener";
+    EXPECT_TRUE(unchanged->m_certfile.asString().empty()) << "a refused save changed the listener";
+}
+
 TEST_F(XMQ_ControlServiceTests, persistenceControl)
 {
     string token;

@@ -61,71 +61,99 @@ export default class ListenersScreen extends React.Component {
                 context: {hide: true, inputType: 'hidden'}
             },
             {
-                headerName: "Name", field: "name", width: 250, cellClass: "ViewCellLeftAligned"
+                headerName: "Name", field: "name", width: 250, cellClass: "ViewCellLeftAligned",
+                context: {helpKey: "listener.name"}
             },
             {
                 headerName: "Port", field: "port", type: 'numericColumn', width: 100,
-                context: {inputType: 'integer'}
+                context: {inputType: 'integer', helpKey: "listener.port"}
             },
             {
                 headerName: "Protocol", field: "protocol", width: 150, cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["MQTT", "MQTT+SSL", "MQTT+WS", "MQTT+WSS"]}
+                context: {inputType: 'select', options: ["MQTT", "MQTT+SSL", "MQTT+WS", "MQTT+WSS"],
+                          helpKey: "listener.protocol"}
             },
             {
                 headerName: "Bind IP address", field: "bind_ip", width: 180,
-                cellClass: "ViewCellLeftAligned"
+                cellClass: "ViewCellLeftAligned",
+                context: {helpKey: "listener.bind_ip"}
             },
             {
                 headerName: "IP white list", field: "whitelist", width: 260,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'text'}
+                context: {inputType: 'text', helpKey: "listener.whitelist"}
             },
             {
                 headerName: "Proxy protocol", field: "proxy_protocol", width: 150,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["none", "v1", "v2"]}
+                context: {inputType: 'select', options: ["none", "v1", "v2"],
+                          helpKey: "listener.proxy_protocol"}
             },
             {
                 headerName: "Allow anonymous", field: "allow_anonymous", width: 150,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["inherit", "true", "false"]}
+                context: {inputType: 'checkbox', helpKey: "listener.allow_anonymous"}
             },
             {
                 headerName: "Protocol versions", field: "protocol_versions", width: 150,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'text'}
+                context: {inputType: 'text', helpKey: "listener.protocol_versions"}
             },
             {
                 headerName: "Client ID prefixes", field: "clientid_prefixes", width: 180,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'text'}
+                context: {inputType: 'text', helpKey: "listener.clientid_prefixes"}
             },
             {
                 headerName: "Allow zero-length client ID", field: "allow_zero_length_clientid", width: 190,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["inherit", "true", "false"]}
+                context: {inputType: 'checkbox', helpKey: "listener.allow_zero_length_clientid"}
             },
             {
                 headerName: "Auto ID prefix", field: "auto_id_prefix", width: 140,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'text'}
+                context: {inputType: 'text', helpKey: "listener.auto_id_prefix"}
             },
             {
                 headerName: "PSK identity is username", field: "use_identity_as_username", width: 190,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["inherit", "true", "false"]}
+                context: {inputType: 'checkbox', helpKey: "listener.use_identity_as_username"}
             },
             {
                 headerName: "Max connections", field: "max_connections", type: 'numericColumn', width: 150,
-                context: {inputType: 'integer', required: false}
+                context: {inputType: 'integer', required: false, helpKey: "listener.max_connections"}
+            },
+            {
+                headerName: "Certificate file", field: "certfile", width: 200,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', helpKey: "listener.certfile"}
+            },
+            {
+                headerName: "Key file", field: "keyfile", width: 200,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', helpKey: "listener.keyfile"}
+            },
+            {
+                headerName: "CA file", field: "cafile", width: 200,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', helpKey: "listener.cafile"}
+            },
+            {
+                headerName: "CRL file", field: "crlfile", width: 200,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', helpKey: "listener.crlfile"}
+            },
+            {
+                headerName: "Verify depth", field: "verify_depth", type: 'numericColumn', width: 130,
+                context: {inputType: 'integer', required: false, helpKey: "listener.verify_depth"}
             },
             {
                 headerName: "Threads", field: "threads", type: 'numericColumn', width: 120,
-                context: {inputType: 'integer', required: false}
+                context: {inputType: 'integer', required: false, helpKey: "listener.threads"}
             },
             {
                 headerName: "Enabled", field: "enable", width: 110, cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["true", "false"]}
+                context: {inputType: 'checkbox', helpKey: "listener.enable"}
             }
         ],
         rows: [],
@@ -145,13 +173,12 @@ export default class ListenersScreen extends React.Component {
                 this.setState({
                     rows: data.list.map(listener => ({
                         ...listener,
-                        enable: String(listener.enable === true),
-                        allow_anonymous: listener.allow_anonymous == null
-                            ? "inherit" : String(listener.allow_anonymous === true),
-                        allow_zero_length_clientid: listener.allow_zero_length_clientid == null
-                            ? "inherit" : String(listener.allow_zero_length_clientid === true),
-                        use_identity_as_username: listener.use_identity_as_username == null
-                            ? "inherit" : String(listener.use_identity_as_username === true),
+                        // The three checkboxes are real booleans: an absent or null value is off,
+                        // which is also what the server does when the key is left out.
+                        enable: listener.enable === true,
+                        allow_anonymous: listener.allow_anonymous === true,
+                        allow_zero_length_clientid: listener.allow_zero_length_clientid === true,
+                        use_identity_as_username: listener.use_identity_as_username === true,
                         protocol_versions: listener.protocol_versions || "",
                         clientid_prefixes: listener.clientid_prefixes || "",
                         auto_id_prefix: listener.auto_id_prefix || ""
@@ -183,6 +210,15 @@ export default class ListenersScreen extends React.Component {
                     by their own.
                 </p>
                 <p>
+                    A listener can also carry its own TLS material: a <code>certfile</code> and
+                    <code>keyfile</code> pair it presents on its port, a <code>cafile</code>,
+                    a <code>crlfile</code> and a <code>verify_depth</code>.
+                    <HelpButton helpKey="listener.certfile"/>
+                    A listener that names none of these uses the global <code>ssl_keys</code> set,
+                    which is the behaviour before per-listener TLS existed. A listener whose TLS
+                    material fails to load does not open its port.
+                </p>
+                <p>
                     A listener can also carry its own security policy: whether anonymous clients
                     may connect
                     <HelpButton helpKey="listener.allow_anonymous"/>,
@@ -196,7 +232,9 @@ export default class ListenersScreen extends React.Component {
                     <HelpButton helpKey="listener.auto_id_prefix"/>,
                     and whether a pre-shared key identity becomes the username
                     <HelpButton helpKey="listener.use_identity_as_username"/>.
-                    Each is optional: left unset, the listener inherits the global setting.
+                    The anonymous, zero-length client id, and PSK identity flags are checkboxes:
+                    off means off, and a listener that never sets them refuses anonymous clients,
+                    refuses an empty client id, and does not take a username from a key.
                 </p>
             </div>
 
@@ -235,26 +273,14 @@ export default class ListenersScreen extends React.Component {
             ...(data.threads === "" || data.threads == null ? {} : {threads: parseInt(data.threads)}),
             ...(data.max_connections === "" || data.max_connections == null ? {} :
                 {max_connections: parseInt(data.max_connections)}),
-            enable: String(data.enable) === "true"
+            // The four checkboxes are always sent as real booleans: an absent value means off,
+            // which is also what the server does when the key is left out.
+            enable: data.enable === true,
+            allow_anonymous: data.allow_anonymous === true,
+            allow_zero_length_clientid: data.allow_zero_length_clientid === true,
+            use_identity_as_username: data.use_identity_as_username === true
         };
 
-        // The security booleans are three-state. "inherit" (or an unset field) leaves the key out so
-        // the listener follows the global setting; otherwise it is sent as a real boolean.
-        if (data.allow_anonymous == null || data.allow_anonymous === "inherit") {
-            delete listener.allow_anonymous;
-        } else {
-            listener.allow_anonymous = data.allow_anonymous === "true";
-        }
-        if (data.allow_zero_length_clientid == null || data.allow_zero_length_clientid === "inherit") {
-            delete listener.allow_zero_length_clientid;
-        } else {
-            listener.allow_zero_length_clientid = data.allow_zero_length_clientid === "true";
-        }
-        if (data.use_identity_as_username == null || data.use_identity_as_username === "inherit") {
-            delete listener.use_identity_as_username;
-        } else {
-            listener.use_identity_as_username = data.use_identity_as_username === "true";
-        }
         // An empty text field is left out, which is the inherit/default case for each: every version,
         // any client id, and the "auto-" prefix for a generated name.
         if (!data.protocol_versions) {

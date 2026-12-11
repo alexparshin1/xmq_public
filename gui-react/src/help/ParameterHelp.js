@@ -350,6 +350,71 @@ const ParameterHelp = {
         suggested: "off, unless the server is reachable only from a trusted network"
     },
 
+    "listener.name": {
+        title: "Listener name",
+        text: [
+            "What this listener is called. The name is for the operator: it identifies the port in " +
+            "the log, in the interface and in a configuration import.",
+            "The name is not used to match anything and may repeat; the id, shown in the table as " +
+            "the first column, is what a change is applied to."
+        ],
+        suggested: "a name that says what the port is for"
+    },
+
+    "listener.port": {
+        title: "Port",
+        text: [
+            "The TCP port the listener accepts connections on. 1883 is the usual MQTT port and " +
+            "8883 the usual one for MQTT+SSL.",
+            "A port may not be opened twice on the same address: a second listener naming a port " +
+            "already in use fails to start, and the port is left to the first listener."
+        ],
+        suggested: "1883 for MQTT, 8883 for MQTT+SSL"
+    },
+
+    "listener.enable": {
+        title: "Enabled",
+        text: [
+            "Whether the listener is open. On opens the port and serves connections on it; off " +
+            "keeps the listener's settings but does not open its port.",
+            "Changes apply immediately: a listener is reopened as soon as it is saved."
+        ],
+        suggested: "on, unless the port should stay closed"
+    },
+
+    "ssl_keys.certfile": {
+        title: "Server certificate",
+        text: [
+            "The PEM certificate the server presents on its TLS ports, which is what clients check " +
+            "before they trust the server.",
+            "A listener with its own certfile and keyfile shows those instead; this certificate is " +
+            "what a listener that names none of them shows."
+        ],
+        suggested: "a certificate naming the host clients connect to"
+    },
+
+    "ssl_keys.keyfile": {
+        title: "Server key",
+        text: [
+            "The PEM private key that matches the server certificate. It is read together with the " +
+            "certificate, and a key that does not match it leaves the TLS ports unable to answer.",
+            "The server stores it readable by its own account only. It never leaves the machine, " +
+            "and nothing in this interface will show it back."
+        ],
+        suggested: "the key the server certificate was issued for"
+    },
+
+    "ssl_keys.cafile": {
+        title: "Client CA certificate",
+        text: [
+            "The PEM CA certificate used to verify the certificates clients present, when a client " +
+            "presents one.",
+            "It matters only when verify_depth is above zero: then the broker asks for a client " +
+            "certificate and verifies it against this CA."
+        ],
+        suggested: "the CA that issued the client certificates"
+    },
+
     "listener.threads": {
         title: "Listener thread count",
         text: [
@@ -430,15 +495,14 @@ const ParameterHelp = {
         title: "Allow anonymous",
         text: [
             "Whether clients that send no username may connect on this listener.",
-            "inherit follows the global allow_anonymous setting on the Settings page. true admits " +
-            "anonymous clients on this port regardless of the global setting; false refuses them " +
-            "here even when the global setting allows them.",
+            "Off (the default) refuses anonymous clients, which is also the global default. On " +
+            "admits them on this port regardless of the global setting.",
             "A named client is unaffected: it is authenticated by an extension as usual. This only " +
             "decides the clients that present no name at all.",
             "The refusal is sent as an MQTT reason code (bad username or password), and the log " +
             "names the listener port."
         ],
-        suggested: "inherit, unless this port should differ from the global setting"
+        suggested: "off, unless this port should serve anonymous clients"
     },
 
     "listener.protocol_versions": {
@@ -475,8 +539,8 @@ const ParameterHelp = {
         title: "Allow zero-length client ID",
         text: [
             "Whether this listener accepts a client that sends an empty client id.",
-            "inherit (the default) refuses an empty id, which is the behaviour before this option " +
-            "existed. true accepts it with a clean session and generates a name for it, using the " +
+            "Off (the default) refuses an empty id, which is the behaviour before this option " +
+            "existed. On accepts it with a clean session and generates a name for it, using the " +
             "auto ID prefix below.",
             "For MQTT 5 the generated name is returned in the CONNACK as an Assigned Client " +
             "Identifier, so the client knows what to use next time. An empty id with Clean Start=0 " +
@@ -484,7 +548,7 @@ const ParameterHelp = {
             "generated name lives in the session only, as 3.1.1 has no CONNACK properties. MQTT 3.1 " +
             "requires a non-empty id and is always refused."
         ],
-        suggested: "inherit (refuse), unless the port serves devices that cannot choose a name"
+        suggested: "off (refuse), unless the port serves devices that cannot choose a name"
     },
 
     "listener.auto_id_prefix": {
@@ -510,6 +574,66 @@ const ParameterHelp = {
             "new one and is never refused by this limit."
         ],
         suggested: "0 (no limit), unless the port should cap its clients"
+    },
+
+    "listener.certfile": {
+        title: "Certificate file",
+        text: [
+            "The PEM certificate this listener presents on its port, and the private key file that",
+            "matches it (keyfile). Applies to MQTT+SSL and MQTT+WSS listeners only.",
+            "Both files must be present together, or both absent: half a credential is a mistake",
+            "that only surfaces at run time, when the port configured for one certificate answers",
+            "with none.",
+            "A listener that names neither uses the global ssl_keys certificate. A listener whose",
+            "certificate fails to load does not open its port - the broker logs the problem and",
+            "skips the listener rather than fall back to the global certificate."
+        ],
+        suggested: "a path under /etc/xmq/certs, with keyfile"
+    },
+
+    "listener.keyfile": {
+        title: "Key file",
+        text: [
+            "The PEM private key that matches the listener's certificate file (certfile). Applies",
+            "to MQTT+SSL and MQTT+WSS listeners only. Both files must be present together, or",
+            "both absent."
+        ],
+        suggested: "a path under /etc/xmq/certs, with certfile"
+    },
+
+    "listener.cafile": {
+        title: "CA file",
+        text: [
+            "The PEM CA certificate this listener uses to verify client certificates. Applies to",
+            "MQTT+SSL and MQTT+WSS listeners only.",
+            "Left unset, the listener inherits the global ssl_keys CA. The CA is needed only when",
+            "clients present certificates; verify_depth controls whether they are asked for."
+        ],
+        suggested: "a path under /etc/xmq/certs"
+    },
+
+    "listener.crlfile": {
+        title: "CRL file",
+        text: [
+            "The PEM certificate revocation list this listener consults when verifying a client",
+            "certificate. Applies to MQTT+SSL and MQTT+WSS listeners only.",
+            "Left unset, the listener inherits the global ssl_keys CRL. A CRL whose next update",
+            "has passed is refused with a named reason at CONNECT; clearing the field stops the",
+            "check at the next restart."
+        ],
+        suggested: "a path under /etc/xmq/certs"
+    },
+
+    "listener.verify_depth": {
+        title: "Verify depth",
+        text: [
+            "How deep the certificate chain is verified when a client presents one. Applies to",
+            "MQTT+SSL and MQTT+WSS listeners only.",
+            "Zero means clients are not asked for a certificate: the listener proves the server's",
+            "identity and no more. Above zero, the broker asks for a certificate and verifies it",
+            "when supplied. Left unset, the listener inherits the global ssl_keys verify_depth."
+        ],
+        suggested: "0, unless the port must verify client certificates"
     },
 
     "listener.use_identity_as_username": {
@@ -618,6 +742,143 @@ const ParameterHelp = {
             "A bridge with no topics carries nothing, so at least one entry is needed."
         ],
         suggested: "the narrowest filter that covers what the remote needs"
+    },
+
+    "bridge.node_name": {
+        title: "Node name",
+        text: [
+            "The name this bridge is known by on the Bridges page.",
+            "It is only a label for the eye: the connection itself is made to the host and port " +
+            "below, and the remote broker never sees this name."
+        ]
+    },
+
+    "bridge.host": {
+        title: "Host",
+        text: [
+            "Address of the remote broker this bridge connects to: a host name or an IP address.",
+            "The remote broker must be listening on its MQTT port, or on its TLS port when the " +
+            "bridge is encrypted."
+        ]
+    },
+
+    "bridge.port": {
+        title: "Port",
+        text: [
+            "Port on the remote broker this bridge connects to.",
+            "The usual values are 1883 for plain MQTT and 8883 for MQTT+SSL; a non-TLS bridge " +
+            "against a TLS port simply fails to connect."
+        ],
+        suggested: "1883"
+    },
+
+    "bridge.username": {
+        title: "Username",
+        text: [
+            "MQTT username the bridge authenticates with on the remote broker.",
+            "It is used only when the remote broker requires authentication; a remote that " +
+            "accepts anonymous clients ignores it."
+        ]
+    },
+
+    "bridge.password": {
+        title: "Password",
+        text: [
+            "Password the bridge authenticates with on the remote broker.",
+            "The server never sends a stored password back, so the field shows a placeholder for " +
+            "a saved one: leave it as it is to keep the stored password, or type a new one to " +
+            "replace it."
+        ]
+    },
+
+    "bridge.enabled": {
+        title: "Enabled",
+        text: [
+            "Whether this bridge connects and carries messages.",
+            "Turning a bridge off keeps its settings and topics; it only stops the connection. " +
+            "Turn it back on to resume without re-entering anything."
+        ],
+        suggested: "on"
+    },
+
+    "bridge.local_prefix": {
+        title: "Local topic prefix",
+        text: [
+            "Prefix prepended to the topics this server sends over the bridge, and the one " +
+            "stripped from what it receives back.",
+            "It lets two servers with overlapping topic names share one bridge: the remote sees " +
+            "the prefixed form, and this server matches its own topics when the message arrives."
+        ]
+    },
+
+    "bridge.remote_prefix": {
+        title: "Remote topic prefix",
+        text: [
+            "Prefix the remote broker's topics carry on the remote side.",
+            "Like the local prefix it is for separating two brokers that would otherwise use the " +
+            "same topic names; it is stripped from incoming messages before they are published " +
+            "here."
+        ]
+    },
+
+    "bridge.cafile": {
+        title: "CA certificate file",
+        text: [
+            "Path to the CA certificate that signs the remote broker's certificate, used when " +
+            "the bridge is encrypted.",
+            "It is a path on the XMQ host, not an upload: /etc/xmq/certs on Linux, " +
+            "C:/ProgramData/xmq/certs on Windows."
+        ]
+    },
+
+    "bridge.certfile": {
+        title: "Certificate file",
+        text: [
+            "Path to the certificate this bridge presents to the remote broker, used when the " +
+            "bridge is encrypted and the remote asks for one.",
+            "It is a path on the XMQ host, not an upload."
+        ]
+    },
+
+    "bridge.keyfile": {
+        title: "Key file",
+        text: [
+            "Path to the private key matching the certificate above, used when the bridge is " +
+            "encrypted.",
+            "It is a path on the XMQ host, not an upload."
+        ]
+    },
+
+    "bridge.verify_depth": {
+        title: "Verify depth",
+        text: [
+            "How many CA certificates deep the chain may go when the remote broker is verified.",
+            "0 verifies only the remote's own certificate against the CA file; each added level " +
+            "admits one more intermediate certificate in the chain."
+        ],
+        suggested: "0"
+    },
+
+    "bridge.topic_direction": {
+        title: "Topic direction",
+        text: [
+            "Which way the messages this topic carries travel over the bridge.",
+            "\"out\" sends them to the remote broker, \"in\" receives them from it, \"inout\" does " +
+            "both. It narrows the bridge's own mode: a topic with its own direction is carried " +
+            "only that way, whatever the bridge mode says."
+        ],
+        suggested: "out, unless the remote server also has messages this one needs"
+    },
+
+    "bridge.topic_qos": {
+        title: "Topic QoS",
+        text: [
+            "Delivery quality this topic's messages are carried with over the bridge: 0 at most " +
+            "once, 1 at least once, 2 exactly once.",
+            "A message is never delivered with a higher quality than the sender published it " +
+            "with, so setting a higher value here cannot make delivery more reliable than it was."
+        ],
+        suggested: "0"
     },
 
     "logging.log_to": {

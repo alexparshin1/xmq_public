@@ -145,7 +145,8 @@ protected:
         return std::make_shared<sptk::SSLKeys>(directory / "key.pem", directory / "client.pem");
     }
 
-    void crl(const long revokedSerial = 0, const long expires = 3600, const bool withNextUpdate = true)
+    void crl(const long revokedSerial = 0, const long expires = 3600, const bool withNextUpdate = true,
+             const long lastUpdateOffset = -7200)
     {
         std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> list(X509_CRL_new(), X509_CRL_free);
         ASSERT_TRUE(list);
@@ -153,7 +154,7 @@ protected:
         X509_CRL_set_issuer_name(list.get(), X509_get_subject_name(ca.get()));
         std::unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)> time(ASN1_TIME_new(), ASN1_TIME_free);
         ASSERT_TRUE(time);
-        X509_gmtime_adj(time.get(), -7200);
+        X509_gmtime_adj(time.get(), lastUpdateOffset);
         X509_CRL_set1_lastUpdate(list.get(), time.get());
         if (withNextUpdate)
         {
@@ -224,6 +225,58 @@ TEST_F(CertificateIdentityTests, RevocationIsCheckedAgainOnEveryConnect)
     EXPECT_NO_THROW(verify(leaf.get(), "cn", "device", true));
     crl(2);
     EXPECT_THROW(verify(leaf.get(), "cn", "device", true), std::runtime_error);
+}
+
+TEST_F(CertificateIdentityTests, NamesACrlThatIsNotCurrentYet)
+{
+    const auto leaf = certificate("device", 2);
+    // Last update an hour in the future: the list is not yet in force, which is a different
+    // answer from an expired one and must not be reported as expired.
+    crl(0, 3600, true, 3600);
+    try
+    {
+        verify(leaf.get(), "cn", "device", true);
+        FAIL() << "a CRL that is not current yet was accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("not current yet"), std::string::npos) << error.what();
+        EXPECT_NE(std::string(error.what()).find("last update"), std::string::npos) << error.what();
+    }
+}
+
+TEST_F(CertificateIdentityTests, NamesWhatAnExpiredClientCertificateFailedOn)
+{
+    const auto expired = certificate("device", 2, false, nullptr, -60);
+    try
+    {
+        verify(expired.get());
+        FAIL() << "an expired client certificate was accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("certificate expired"), std::string::npos) << error.what();
+        EXPECT_NE(std::string(error.what()).find("not after"), std::string::npos) << error.what();
+    }
+}
+
+TEST_F(CertificateIdentityTests, NamesAnExpiredCrl)
+{
+    const auto leaf = certificate("device", 2);
+    // Next update an hour ago: an expired list is not the same answer as one that is not current
+    // yet, and the reason has to say which it was.
+    crl(0, -3600);
+    try
+    {
+        verify(leaf.get(), "cn", "device", true);
+        FAIL() << "an expired CRL was accepted";
+    }
+    catch (const std::runtime_error& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("certificate revocation list expired"), std::string::npos)
+            << error.what();
+        EXPECT_NE(std::string(error.what()).find("next update"), std::string::npos) << error.what();
+    }
 }
 
 TEST_F(CertificateIdentityTests, MissingExpiredOrMalformedCrlFailsClosed)

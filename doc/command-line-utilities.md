@@ -7,6 +7,7 @@ These four are the MQTT clients; the load-test tools (`xmq_scn`, `xmq_scn_cluste
 - [xmq_sub](#xmq_sub) - Subscribe tests
 - [xmq_rr](#xmq_rr) - Request/response
 - [xmq_passwd](#xmq_passwd) - Accounts, from the command line
+- [xmq_signal](#xmq_signal) - Reload and statistics signals, by name
 
 ## Quick Start
 
@@ -98,3 +99,52 @@ running broker answers CONNECT from its in-memory copy until the accounts are re
 Exit codes: `0` on success, `1` when the configuration or the store cannot be read, the password is
 refused, or the account is missing or is the last administrator. A partially successful import
 reports what it refused and exits `1`.
+
+## xmq_signal
+
+`xmq_signal` sends one of the broker's two administrative signals, by name, instead of asking the
+reader of a script to remember which number stands for what.
+
+```
+xmq_signal -p /run/xmq/xmq_server.pid reload       # re-read accounts and extensions, rotate the log
+xmq_signal -p /run/xmq/xmq_server.pid statistics   # write the counters to the broker's log
+xmq_signal --pid 4711 reload                       # a start that wrote no pid file
+```
+
+| Signal | POSIX | What the broker does |
+| --- | --- | --- |
+| `reload` | `SIGHUP` | Re-reads the accounts from their store, re-reads the extension configuration, and rotates the log. |
+| `statistics` | `SIGUSR1` | Writes the current counters to the log, one line per subject. |
+
+| Option | Meaning |
+| --- | --- |
+| `-p`, `--pid-file` | File written by `xmq_server --pid-file PATH`. |
+| `--pid` | The broker's process id, for a start that wrote no pid file. |
+| `--force` | Send the signal even when the process is not named `xmq_server`. |
+
+`statistics` exists because the dashboard, Prometheus and `$SYS` answer *now*: a broker whose
+publisher queue stood full at 03:14 has nothing left to show about it by morning, while the log
+still does. What it writes is the same set of counters, one line per subject:
+
+```
+Statistics: clients 1 connected, 0 disconnected, 1 total, peak 1.
+Statistics: messages 9812 received, 9790 sent; publishes 4900 received, 4890 sent, 0 dropped.
+Statistics: retained 12, stored 4, subscriptions 9.
+Statistics: traffic 833120 bytes received, 742180 bytes sent.
+Statistics: queues 0 receive, 0 send, 0 delivery.
+Statistics: uptime 3600 seconds.
+```
+
+Delivery pauses and cluster figures appear only when there were any: a row of zeroes teaches the
+reader to skip the line that matters.
+
+A pid file outlives the broker that wrote it, and a stale one names whatever process has since taken
+that id - to which `SIGHUP` is most often a request to exit. The tool therefore asks `/proc` what
+the process is called and refuses anything but `xmq_server`, naming what it found; `--force` sends
+the signal anyway, for a broker started from another name.
+
+Exit codes: `0` when the signal was delivered, `1` when the pid file is missing or holds no process
+id, when the process does not exist (`ESRCH`), belongs to another account (`EPERM`), or is not
+`xmq_server` and `--force` was not given. On Windows the tool reports that signals are a POSIX
+mechanism and exits `1`: there the service control manager and the configuration interface are the
+administrative surface.

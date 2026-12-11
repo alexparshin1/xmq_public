@@ -613,6 +613,16 @@ private:
     /// whenever the listener list is, read once at CONNECT. Absent ports resolve to the global policy.
     mutable std::shared_mutex                         m_listenerSecurityMutex;
     std::unordered_map<std::uint16_t, ListenerSecurity> m_listenerSecurity;
+    /// A listener's resolved TLS material, keyed by its port: built when the listener list is
+    /// rebuilt, read by the accept path to answer a handshake with the certificate this port was
+    /// configured for rather than the global one. A port with no entry - a listener that names no
+    /// certfile/keyfile - answers with the global set, which is the behaviour before this existed.
+    mutable std::shared_mutex                         m_listenerKeysMutex;
+    std::unordered_map<std::uint16_t, std::shared_ptr<sptk::SSLKeys>> m_listenerKeys;
+    /// The listener ports whose TLS material failed to load, recorded by the same rebuild: their
+    /// ports are not opened, and the accept path never answers them. Fail closed - falling back
+    /// to the global certificate would present the wrong identity on the configured port.
+    std::unordered_map<std::uint16_t, std::string>    m_listenerTlsFailures;
     /// Clients currently connected on each listener port, keyed by port. Incremented in
     /// ClientSession::registerConnectedClient() and decremented in closeSession(), the exactly-once
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
@@ -766,6 +776,46 @@ public:
      * gets a policy that inherits everything, which is the behaviour before they existed.
      */
     void rebuildListenerSecurity();
+
+    /**
+     * @brief Rebuilds the per-listener TLS material from the current configuration.
+     *
+     * Same life cycle as the allow lists and the security policies: rebuilt at start and whenever
+     * the listener list changes. A listener that names no certfile/keyfile gets no entry and
+     * answers with the global set; one that names a pair gets a set of its own, with cafile,
+     * crlfile and verify_depth inherited from ssl_keys where it sets none. A set that cannot be
+     * built is recorded as a failure and its port is not opened - the diagnostics are the same
+     * words the start logs and --check-config prints.
+     */
+    void rebuildListenerTls();
+
+    /**
+     * @brief The TLS material for a listener port, or null when the port has none.
+     *
+     * A port with no entry - a listener that names no certfile/keyfile, or a connection that came
+     * from no listener at all - resolves to null, which the accept path reads as the global set.
+     */
+    [[nodiscard]] std::shared_ptr<sptk::SSLKeys> listenerKeysFor(std::uint16_t port) const;
+
+    /**
+     * @brief Whether a port's TLS material failed to load, so its port must not open.
+     *
+     * A recorded failure is a fail-closed answer: the port that was configured for a certificate
+     * that cannot be used is not opened with the global one instead. Read at start, after the
+     * rebuild that recorded it.
+     */
+    [[nodiscard]] bool listenerTlsFailed(std::uint16_t port) const;
+
+    /**
+     * @brief Resolve the certificate policy for a listener port.
+     *
+     * Returns the policy fields (cafile, crlfile, identity_field, verify_depth) that
+     * verifyCertificateIdentity reads. A listener that names a certfile/keyfile pair, or sets a
+     * policy field of its own, uses its own fields with inheritance from ssl_keys where it sets
+     * none; a port with no entry or a listener that sets none resolves to the global policy. The
+     * certificate and key themselves are resolved by the accept path, not here.
+     */
+    [[nodiscard]] CSSLKeys resolveListenerCertificatePolicy(std::uint16_t port) const;
 
     /**
      * @brief The security policy for a listener port, or the inherit-everything default.

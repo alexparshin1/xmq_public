@@ -612,7 +612,11 @@ little.
 
 **Delivered** in `c85f778`: `xmq_signal reload|statistics` reads the pid file and sends SIGHUP or
 SIGUSR1, and the service loop answers SIGUSR1 with the dashboard's counters, one line per subject,
-so a drop or a full queue can be read back from the log. `xmq_ctrl` stays out: the REST API and the
+so a drop or a full queue can be read back from the log. The pid file outlives the broker, and
+SIGHUP to whatever inherited the id ends that process, so the tool asks `/proc/<pid>/comm` and
+refuses anything but `xmq_server`, naming what it found; `--force` sends it anyway. Each refusal is
+one line naming the pid file and the pid (`no such process`, `operation not permitted`, `no process
+id in the file; found '…'`), and the tool exits `1`. `xmq_ctrl` stays out: the REST API and the
 Web UI are the administrative surface, and a second client to it would be a second thing to keep
 working.
 

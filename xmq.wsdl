@@ -520,6 +520,20 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
+                    <!-- Per-listener TLS material, for encrypted listeners (MQTT+SSL and MQTT+WSS)
+                         only. Absent, the listener answers with the global ssl_keys set; a field
+                         given on a plain listener is an error, and certfile and keyfile are set
+                         together or not at all. -->
+                    <xsd:element name="certfile" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="keyfile" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="cafile" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="crlfile" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="verify_depth" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 

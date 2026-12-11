@@ -54,6 +54,13 @@
     text-align: left;
     padding-left: 8px;
     padding-top: 4px;
+    /* A dialog is a fixed size: a form with more fields than fit between the title and the
+       buttons scrolls. Without this, a form taller than the window refused to shrink - min-height
+       defaults to the content's height - and pushed the divider and the buttons out of the
+       dialog, which left a user editing a listener with no way to save. */
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
 }
 
 .modalContainerLabel {
@@ -111,7 +118,7 @@
 }
 
 .modalFooterSpace {
-    flex-grow: 1;
+    flex: none;
     justify-content: flex-end;
     padding: 10px;
 }

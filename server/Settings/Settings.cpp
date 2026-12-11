@@ -21,6 +21,7 @@
 #include "common/IpWhitelist.h"
 #include "Cluster/NodeIdentity.h"
 #include "server/SelfSignedCertificate.h"
+#include "server/TlsMaterial.h"
 #include "PasswordHash.h"
 #include "UriSecret.h"
 #include "service/CUsers.h"
@@ -1127,6 +1128,7 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
             }
         }
         validateListenerSecurityFields(listener, prefix);
+        validateListenerTlsFields(listener, prefix);
     }
 
     checkPort(configuration.m_web_service.m_listener_port, "web_service.listener_port", true);
@@ -4204,7 +4206,8 @@ bool Settings::administratorPasswordSet() const
     return m_userManager.hasPassword(administratorUsername());
 }
 
-String Settings::checkConfiguration(const filesystem::path& configurationFile, Strings& warnings)
+String Settings::checkConfiguration(const filesystem::path& configurationFile, Strings& warnings,
+                                    Strings* problems)
 {
     try
     {
@@ -4235,6 +4238,56 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
 
         validateConfigurationValues(parsed, warnings);
         collectUnknownKeys(parsed, document.root(), "", warnings);
+
+        // The TLS material of the global set and of every enabled TLS listener that names files,
+        // checked the way a start checks it. Each problem is one line, context and all: an
+        // operator greps for a file name, and a joined line hides the second problem behind the
+        // first. These are fatal, not warnings: a start does not open a port whose material
+        // failed to load, so a configuration carrying one is not usable and --check-config must
+        // say so rather than print "is valid" and exit 0.
+        Strings tlsProblems;
+        const auto tlsProblemsFor = [&tlsProblems](const std::string& context,
+                                                   const std::vector<TlsMaterialProblem>& found)
+        {
+            for (const auto& problem: found)
+            {
+                tlsProblems.push_back(context + problem);
+            }
+        };
+        tlsProblemsFor("Server TLS material: ", checkGlobalTlsMaterial(parsed.m_connections.m_ssl_keys));
+        for (const auto& listener: parsed.m_connections.m_listener)
+        {
+            if (listener.m_port.asInteger() <= 0 ||
+                (!listener.m_enable.isNull() && !listener.m_enable.asBool()))
+            {
+                continue;
+            }
+            const auto protocol = listener.m_protocol.asString().toUpperCase();
+            if (protocol != "MQTT+SSL" && protocol != "MQTT+WSS")
+            {
+                continue;
+            }
+            tlsProblemsFor("Listener '" + listener.m_name.asString() + "' (" + protocol + " port " +
+                               to_string(listener.m_port.asInteger()) + "): ",
+                           checkTlsMaterial(listener.m_certfile.asString(), listener.m_keyfile.asString(),
+                                            listener.m_cafile.asString(), listener.m_crlfile.asString()));
+        }
+
+        if (!tlsProblems.empty())
+        {
+            for (auto& problem: tlsProblems)
+            {
+                if (problems)
+                {
+                    problems->push_back(std::move(problem));
+                }
+                else
+                {
+                    warnings.push_back(std::move(problem));
+                }
+            }
+            return "The TLS material named in this configuration cannot be loaded.";
+        }
     }
     catch (const std::exception& error)
     {

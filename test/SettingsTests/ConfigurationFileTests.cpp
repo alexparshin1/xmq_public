@@ -173,6 +173,65 @@ TEST(XMQ_ConfigurationFile, sysIntervalIsBounded)
     filesystem::remove_all(directory);
 }
 
+TEST(XMQ_ConfigurationFile, brokenTlsMaterialMakesTheConfigurationUnusable)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    Strings    warnings;
+
+    // A listener that names a certificate and a key that are not there: a start would not open
+    // the port, so --check-config must call the configuration not usable and exit non-zero.
+    // The lines are separate, each with the listener and the file, because an operator greps
+    // for the path.
+    auto text = configurationText(18887);
+    text = text.replace(R"("name": "Default", "protocol": "MQTT")",
+                        R"("name": "Edge", "protocol": "MQTT+SSL")");
+    text = text.replace(R"("threads": 1, "enable": true})",
+                        R"("threads": 1, "enable": true,)"
+                        R"( "certfile": "/nonexistent/edge.crt", "keyfile": "/nonexistent/edge.key"})");
+    Buffer(text).saveToFile(path);
+
+    Strings problems;
+    const auto error = Settings::checkConfiguration(path, warnings, &problems);
+    EXPECT_FALSE(error.empty()) << "a listener whose TLS material cannot be loaded was called usable";
+    ASSERT_EQ(problems.size(), 2U);
+    EXPECT_NE(problems[0].find("Listener 'Edge' (MQTT+SSL port 18887)"), String::npos) << problems[0].c_str();
+    EXPECT_NE(problems[0].find("edge.crt: file not found"), String::npos) << problems[0].c_str();
+    EXPECT_NE(problems[1].find("edge.key: file not found"), String::npos) << problems[1].c_str();
+
+    // A certificate and a key the global set names but which are not on disk are not a problem:
+    // a start issues a self-signed pair at those paths, and the default configuration names
+    // exactly such a pair on an installation that was never given one.
+    Strings generated;
+    Buffer(configurationText()).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings, &generated).empty());
+    EXPECT_TRUE(generated.empty());
+
+    // A file that is there and is not a certificate is a problem the start cannot repair.
+    const auto certificate = directory / "node.crt";
+    const auto privateKey = directory / "node.key";
+    Buffer("this is not a certificate").saveToFile(certificate);
+    Buffer("this is not a key").saveToFile(privateKey);
+    std::string json = configurationText().c_str();
+    for (const auto& [placeholder, replacement]: {std::pair{"${ProgramCerts}/node.crt", certificate.string()},
+                                                  std::pair{"${ProgramCerts}/node.key", privateKey.string()}})
+    {
+        const auto position = json.find(placeholder);
+        ASSERT_NE(position, std::string::npos) << placeholder;
+        json.replace(position, std::string(placeholder).size(), replacement);
+    }
+    Buffer(String(json)).saveToFile(path);
+
+    Strings brokenGlobal;
+    EXPECT_FALSE(Settings::checkConfiguration(path, warnings, &brokenGlobal).empty());
+    ASSERT_FALSE(brokenGlobal.empty());
+    EXPECT_NE(brokenGlobal.front().find("Server TLS material: "), String::npos) << brokenGlobal.front().c_str();
+    EXPECT_NE(brokenGlobal.front().find("no PEM certificate in the file"), String::npos)
+        << brokenGlobal.front().c_str();
+
+    filesystem::remove_all(directory);
+}
+
 TEST(XMQ_ConfigurationFile, checkConfigurationNamesWhatIsWrong)
 {
     const auto directory = testDirectory();

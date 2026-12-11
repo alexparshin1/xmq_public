@@ -267,10 +267,17 @@ int main(int argc, const char* argv[])
                                                              serverCommandLine.getOptionValue("configuration-file").c_str())
                                                        : DirectoryNames::confDirectory() / "xmq_server.conf";
         Strings warnings;
-        const auto error = Settings::checkConfiguration(configurationPath, warnings);
+        Strings problems;
+        const auto error = Settings::checkConfiguration(configurationPath, warnings, &problems);
         for (const auto& warning: warnings)
         {
             CERR("Warning: " << warning);
+        }
+        // One line per file and kind, before the verdict: an operator greps for a path, and the
+        // verdict line is what the script reading the exit code looks for.
+        for (const auto& problem: problems)
+        {
+            CERR(problem);
         }
         if (!error.empty())
         {

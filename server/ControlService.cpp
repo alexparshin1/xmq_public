@@ -30,6 +30,7 @@
 #include "OSService.h"
 #include "storage/RedisStorage.h"
 #include "extension/webhook/SqlEngine.h"
+#include "TlsMaterial.h"
 
 #include <sptk5/net/RedisCommand.h>
 #include <sptk5/net/RedisConnect.h>
@@ -1026,19 +1027,52 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
 
         if (action == "add" || action == "modify")
         {
+            // The listener's TLS material is checked before anything is applied: saving a
+            // listener whose certificate does not exist would leave the interface showing a
+            // port that cannot open. One line per problem, context and all - the same words
+            // the start and --check-config use. A TLS file on a plain listener is left to
+            // the listener validation below, which names the protocol.
+            const auto protocol = listener.m_protocol.asString().toUpperCase();
+            if ((protocol == "MQTT+SSL" || protocol == "MQTT+WSS") &&
+                (!listener.m_certfile.asString().empty() || !listener.m_keyfile.asString().empty() ||
+                 !listener.m_cafile.asString().empty() || !listener.m_crlfile.asString().empty()))
+            {
+                const auto problems = checkTlsMaterial(listener.m_certfile.asString(),
+                                                       listener.m_keyfile.asString(),
+                                                       listener.m_cafile.asString(),
+                                                       listener.m_crlfile.asString());
+                if (!problems.empty())
+                {
+                    const auto context = "Listener '" + listener.m_name.asString() + "' (" + protocol +
+                                         " port " + to_string(port) + "): ";
+                    string description;
+                    for (const auto& problem: problems)
+                    {
+                        description += context + problem + "\n";
+                    }
+                    throw Exception(description);
+                }
+            }
             settings->listenerControl(action, listener);
             if (runningServer)
             {
                 const auto connectionType = connectionTypeForProtocol(listener.m_protocol.asString());
                 runningServer->removeListener({bindIp, port});
                 // Disabling a listener takes effect at once: the port is dropped and not reopened.
-                if (listener.m_enable.isNull() || listener.m_enable.asBool())
-                {
-                    runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
-                }
                 runningServer->rebuildListenerWhitelists();
                 runningServer->rebuildListenerProxyProtocols();
                 runningServer->rebuildListenerSecurity();
+                // The keys before the port: the accept path resolves a listener's material from
+                // the map rebuilt here, and a port opened first would answer its first client
+                // with the global certificate until the rebuild landed.
+                runningServer->rebuildListenerTls();
+                // Fail closed: a port whose material could not be built is not opened with the
+                // global certificate instead; the rebuild logged why.
+                if ((listener.m_enable.isNull() || listener.m_enable.asBool()) &&
+                    !runningServer->listenerTlsFailed(port))
+                {
+                    runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
+                }
             }
         }
         else if (action == "remove")
@@ -1050,6 +1084,7 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
                 runningServer->rebuildListenerWhitelists();
                 runningServer->rebuildListenerProxyProtocols();
                 runningServer->rebuildListenerSecurity();
+                runningServer->rebuildListenerTls();
             }
         }
         else if (action == "list")
@@ -2499,6 +2534,96 @@ string writeCertificate(const filesystem::path& certificatesDirectory, const str
 }
 
 /**
+ * @brief One file the interface uploaded, written beside its destination until the set is good.
+ *
+ * The bytes are staged rather than installed: a certificate that cannot be loaded must be
+ * refused before it replaces the one that works, and before the configuration records it. An
+ * empty staging path is a field the form did not carry.
+ */
+struct UploadedFile
+{
+    string m_finalPath;
+    string m_stagedPath;
+};
+
+/**
+ * @brief Write an upload beside its destination, with the same permissions the installed file gets.
+ * @return the staged file, or an empty staging path when there was nothing to upload.
+ */
+UploadedFile stageUpload(const filesystem::path& finalPath, const string& content, const bool privateFile)
+{
+    UploadedFile file {finalPath.string(), {}};
+    if (content.empty())
+    {
+        return file;
+    }
+
+    auto stagedPath = finalPath;
+    stagedPath += ".new";
+    Buffer(content).saveToFile(stagedPath);
+
+    if (privateFile)
+    {
+        error_code errorCode;
+        filesystem::permissions(stagedPath, filesystem::perms::owner_read | filesystem::perms::owner_write,
+                                filesystem::perm_options::replace, errorCode);
+    }
+    file.m_stagedPath = stagedPath.string();
+    return file;
+}
+
+/// The path a check reads: the upload when there is one, the installed file otherwise.
+string effectivePath(const UploadedFile& uploaded, const string& installedPath)
+{
+    return uploaded.m_stagedPath.empty() ? installedPath : uploaded.m_stagedPath;
+}
+
+/// The path the configuration records after a successful install.
+string recordedPath(const UploadedFile& uploaded, const string& currentPath)
+{
+    return uploaded.m_stagedPath.empty() ? currentPath : uploaded.m_finalPath;
+}
+
+/// Drop an upload that did not pass the check; an installed file is left untouched.
+void discardUpload(const UploadedFile& uploaded)
+{
+    if (uploaded.m_stagedPath.empty())
+    {
+        return;
+    }
+    error_code errorCode;
+    filesystem::remove(uploaded.m_stagedPath, errorCode);
+}
+
+/// Move an upload into place, keeping the file it replaces beside it.
+void installUpload(const UploadedFile& uploaded)
+{
+    if (uploaded.m_stagedPath.empty())
+    {
+        return;
+    }
+    keepPrevious(uploaded.m_finalPath);
+    filesystem::rename(uploaded.m_stagedPath, uploaded.m_finalPath);
+}
+
+/// Name the destination rather than the staging name in a problem line.
+string describeUpload(string problem, const std::initializer_list<const UploadedFile*>& uploads)
+{
+    for (const auto* uploaded: uploads)
+    {
+        if (uploaded->m_stagedPath.empty())
+        {
+            continue;
+        }
+        if (const auto position = problem.find(uploaded->m_stagedPath); position != string::npos)
+        {
+            problem.replace(position, uploaded->m_stagedPath.size(), uploaded->m_finalPath);
+        }
+    }
+    return "Server TLS material: " + problem;
+}
+
+/**
  * @brief The directory certificates are installed into, created if it is not there yet.
  * @return the directory.
  * @throws sptk::Exception when it cannot be created.
@@ -2596,26 +2721,60 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
             const auto keysDirectory = certificatesDirectory();
 
             // What the interface sends is file content; what the configuration holds, and what
-            // loadSslKeys() reads at startup, are paths. So the uploads are written to disk and
-            // the resulting paths, not the content, are what gets stored.
+            // loadSslKeys() reads at startup, are paths. So the uploads are staged beside the
+            // paths they will take, the set is checked the way a start checks it, and only a set
+            // that loads is installed and recorded. An upload that replaced the working
+            // certificate and then failed to load would stop every TLS listener at the next
+            // start, with the page that could fix it possibly among them.
             const auto currentKeys = settings.sslKeysControl("get", input.m_keys);
-            const auto serverCAFileName = writeCertificate(keysDirectory, "ca.crt",
-                                                           input.m_keys.m_cafile.asString(),
-                                                           currentKeys.m_cafile.asString());
-            const auto serverKeyFileName = writeCertificate(keysDirectory, "server.key",
-                                                            input.m_keys.m_keyfile.asString(),
-                                                            currentKeys.m_keyfile.asString());
-            const auto serverCertFileName = writeCertificate(keysDirectory, "server.crt",
-                                                             input.m_keys.m_certfile.asString(),
-                                                             currentKeys.m_certfile.asString());
-            const auto crlFileName = writeCertificate(keysDirectory, "clients.crl.pem",
-                                                       input.m_keys.m_crlfile.asString(),
-                                                       currentKeys.m_crlfile.asString());
+            const auto uploadedCA = stageUpload(keysDirectory / "ca.crt", input.m_keys.m_cafile.asString(), false);
+            const auto uploadedKey = stageUpload(keysDirectory / "server.key", input.m_keys.m_keyfile.asString(), true);
+            const auto uploadedCert =
+                stageUpload(keysDirectory / "server.crt", input.m_keys.m_certfile.asString(), false);
+            const auto uploadedCRL =
+                stageUpload(keysDirectory / "clients.crl.pem", input.m_keys.m_crlfile.asString(), false);
             // Pre-shared keys: written like the others, and readable only by the broker's account,
             // because the file is the credential itself rather than a proof of one.
-            const auto pskFileName = writeCertificate(keysDirectory, "psk.conf",
-                                                       input.m_keys.m_psk_file.asString(),
-                                                       currentKeys.m_psk_file.asString(), true);
+            const auto uploadedPsk = stageUpload(keysDirectory / "psk.conf", input.m_keys.m_psk_file.asString(), true);
+
+            const auto discardAll = [&]
+            {
+                for (const auto* uploaded: {&uploadedCA, &uploadedKey, &uploadedCert, &uploadedCRL, &uploadedPsk})
+                {
+                    discardUpload(*uploaded);
+                }
+            };
+
+            CSSLKeys uploadedKeys;
+            uploadedKeys.m_cafile = effectivePath(uploadedCA, currentKeys.m_cafile.asString());
+            uploadedKeys.m_keyfile = effectivePath(uploadedKey, currentKeys.m_keyfile.asString());
+            uploadedKeys.m_certfile = effectivePath(uploadedCert, currentKeys.m_certfile.asString());
+            uploadedKeys.m_crlfile = effectivePath(uploadedCRL, currentKeys.m_crlfile.asString());
+
+            const auto problems = checkGlobalTlsMaterial(uploadedKeys);
+            if (!problems.empty())
+            {
+                // One line per file and kind, naming where the file would have been installed.
+                string description;
+                for (const auto& problem: problems)
+                {
+                    description += describeUpload(problem, {&uploadedCA, &uploadedKey, &uploadedCert, &uploadedCRL}) + "\n";
+                }
+                discardAll();
+                throw Exception(description);
+            }
+
+            installUpload(uploadedCA);
+            installUpload(uploadedKey);
+            installUpload(uploadedCert);
+            installUpload(uploadedCRL);
+            installUpload(uploadedPsk);
+
+            const auto serverCAFileName = recordedPath(uploadedCA, currentKeys.m_cafile.asString());
+            const auto serverKeyFileName = recordedPath(uploadedKey, currentKeys.m_keyfile.asString());
+            const auto serverCertFileName = recordedPath(uploadedCert, currentKeys.m_certfile.asString());
+            const auto crlFileName = recordedPath(uploadedCRL, currentKeys.m_crlfile.asString());
+            const auto pskFileName = recordedPath(uploadedPsk, currentKeys.m_psk_file.asString());
 
             auto verifyDepth = input.m_keys.m_verify_depth.asInteger();
             auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
@@ -2731,6 +2890,20 @@ void ControlService::installWebServiceCertificate(const CWebServiceKeys& keys, C
     {
         throw Exception("Installing a certificate for the configuration interface needs both the "
             "certificate and its private key.");
+    }
+
+    // Checked before a single byte is written: a certificate written over a key it does not
+    // match, or bytes that are not a PEM pair at all, would leave the interface unable to
+    // complete a handshake - and this page is where it would be repaired.
+    const auto problems = checkTlsMaterialContent(certificateContent, privateKeyContent);
+    if (!problems.empty())
+    {
+        string description;
+        for (const auto& problem: problems)
+        {
+            description += problem + "\n";
+        }
+        throw Exception(description);
     }
 
     const auto [certificateFile, privateKeyFile] = webServiceKeyFiles();

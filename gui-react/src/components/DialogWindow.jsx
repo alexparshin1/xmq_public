@@ -1,5 +1,6 @@
 import React from "react";
 import './DialogWindow.css';
+import HelpButton from "./HelpButton";
 import PasswordInput from "./PasswordInput";
 // The rule table's buttons are the model for this dialog's; importing its sheet keeps them the
 // same even on a page where the table happens to be absent.
@@ -52,6 +53,12 @@ export default class DialogWindow extends React.Component {
                 // Empty, and deliberately not the first option: a new account belongs to no group
                 // until somebody says otherwise.
                 this.state.values[field.field] = [];
+            }
+            if (context.inputType === "checkbox"
+                && this.state.values[field.field] === undefined) {
+                // A checkbox is off unless the row says otherwise: an absent value is off, which
+                // is also what the server does when the key is left out.
+                this.state.values[field.field] = false;
             }
         }
     }
@@ -299,6 +306,18 @@ export default class DialogWindow extends React.Component {
             </select>
         }
 
+        if (context.inputType === "checkbox") {
+            // A single yes/no flag, with no "inherit" case: the value is either set or absent, and
+            // an absent value means off. The checkbox is the whole field, so the input takes no
+            // width of its own and the label beside it is the question.
+            return <input type="checkbox"
+                          name={field.field}
+                          id={field.field}
+                          checked={this.state.values[field.field] === true ||
+                                  this.state.values[field.field] === "true"}
+                          onChange={(e) => this.previewValueChange(field, e.target.checked)}/>
+        }
+
         if (context.inputType === "password") {
             // Its own widget rather than an input type: the field carries a button that shows what
             // has been typed, and a password set from a dialog is one nobody gets to check twice.
@@ -331,7 +350,6 @@ export default class DialogWindow extends React.Component {
 
 
     render() {
-        // wrapping container with theme and size
         return <div key={this.windowRef} ref={this.windowRef} className="modalBackground">
             <div key={this.windowRef + "-container"} className="modalContainer"
                  style={{width: this.state.windowWidth, height: this.state.windowHeight}}>
@@ -346,6 +364,12 @@ export default class DialogWindow extends React.Component {
                                 : <label/>
                             }
                             {this.makeInputWidget(field)}
+                            {/* Every field carries its own (?) button, as the input screens do. The
+                                key may name the field itself, or a field of the context when the
+                                page that passes these fields keeps the key there. */}
+                            {this.fieldHelpKey(field)
+                                ? <HelpButton helpKey={this.fieldHelpKey(field)}/>
+                                : null}
                         </div>)
                     }
                 </form>
@@ -381,14 +405,28 @@ export default class DialogWindow extends React.Component {
         this.props.closeModal();
     }
 
+    /**
+     * The help key a field carries, if any: the field's own `helpKey`, or the one its context
+     * names. The screens pass columns of a grid, so the key belongs where the grid is described.
+     */
+    fieldHelpKey(field) {
+        if (field.helpKey) {
+            return field.helpKey;
+        }
+        return field.hasOwnProperty("context") && field.context
+            ? field.context.helpKey
+            : null;
+    }
+
     inputWidth(field) {
+        // The help button sits beside the input, so the input gives up the room the button takes.
         switch (field.inputType) {
             case "integer":
-                return 70;
+                return 46;
             case "float":
-                return 150;
+                return 126;
             default:
-                return 250;
+                return 226;
         }
     }
 

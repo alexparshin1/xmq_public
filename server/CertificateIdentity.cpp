@@ -1,5 +1,7 @@
 #include "CertificateIdentity.h"
 
+#include "TlsMaterial.h"
+
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -89,16 +91,20 @@ void verifyCertificateIdentity(const std::string& chainPem, const std::string& c
     std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> context(X509_STORE_CTX_new(), X509_STORE_CTX_free);
     const auto freeChain = [](STACK_OF(X509)* chain) { sk_X509_pop_free(chain, X509_free); };
     std::unique_ptr<STACK_OF(X509), decltype(freeChain)> chain(sk_X509_new_null(), freeChain);
-    if (!leaf || !store || !context || !chain || X509_STORE_load_locations(store.get(), caFile.c_str(), nullptr) != 1)
+    if (!leaf)
     {
-        throw std::runtime_error("Cannot load peer certificate or trusted CA");
+        throw std::runtime_error("no PEM certificate in the file");
+    }
+    if (!store || !context || !chain || X509_STORE_load_locations(store.get(), caFile.c_str(), nullptr) != 1)
+    {
+        throw std::runtime_error(std::string("CA file ") + caFile + ": no PEM certificate in the file");
     }
     while (auto certificate = PEM_read_bio_X509(input.get(), nullptr, nullptr, nullptr))
     {
         if (sk_X509_push(chain.get(), certificate) == 0)
         {
             X509_free(certificate);
-            throw std::runtime_error("Cannot load peer chain");
+            throw std::runtime_error("no PEM certificate in the file");
         }
     }
     if (!crlFile.empty())
@@ -106,7 +112,7 @@ void verifyCertificateIdentity(const std::string& chainPem, const std::string& c
         std::unique_ptr<BIO, decltype(&BIO_free)> file(BIO_new_file(crlFile.c_str(), "r"), BIO_free);
         if (!file)
         {
-            throw std::runtime_error("Cannot load certificate revocation list");
+            throw std::runtime_error(std::string("CRL file ") + crlFile + ": file not found");
         }
         size_t count = 0;
         while (auto raw = PEM_read_bio_X509_CRL(file.get(), nullptr, nullptr, nullptr))
@@ -114,29 +120,63 @@ void verifyCertificateIdentity(const std::string& chainPem, const std::string& c
             std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> crl(raw, X509_CRL_free);
             const auto lastUpdate = X509_CRL_get0_lastUpdate(crl.get());
             const auto nextUpdate = X509_CRL_get0_nextUpdate(crl.get());
-            if (!lastUpdate || !nextUpdate || X509_cmp_current_time(lastUpdate) >= 0 ||
-                X509_cmp_current_time(nextUpdate) <= 0 || X509_STORE_add_crl(store.get(), crl.get()) != 1)
+            if (!lastUpdate || !nextUpdate)
             {
-                throw std::runtime_error("Certificate revocation list is invalid, not yet current or expired");
+                throw std::runtime_error(std::string("CRL file ") + crlFile +
+                                         ": certificate revocation list update time missing");
+            }
+            if (X509_cmp_current_time(lastUpdate) > 0)
+            {
+                throw std::runtime_error(std::string("CRL file ") + crlFile +
+                                         ": certificate revocation list not current yet; " +
+                                         timeDetail(lastUpdate, "last update"));
+            }
+            if (X509_cmp_current_time(nextUpdate) <= 0)
+            {
+                throw std::runtime_error(std::string("CRL file ") + crlFile +
+                                         ": certificate revocation list expired; " +
+                                         timeDetail(nextUpdate, "next update"));
+            }
+            if (X509_STORE_add_crl(store.get(), crl.get()) != 1)
+            {
+                throw std::runtime_error(std::string("CRL file ") + crlFile +
+                                         ": cannot add certificate revocation list to the trust store");
             }
             ++count;
         }
-        if (count == 0 ||
-            X509_STORE_set_flags(store.get(), X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL) != 1)
+        if (count == 0)
         {
-            throw std::runtime_error("Cannot load certificate revocation list");
+            throw std::runtime_error(std::string("CRL file ") + crlFile +
+                                     ": no PEM certificate revocation list in the file");
+        }
+        if (X509_STORE_set_flags(store.get(), X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL) != 1)
+        {
+            throw std::runtime_error(std::string("CRL file ") + crlFile +
+                                     ": cannot enable certificate revocation list checking");
         }
     }
     if (X509_STORE_CTX_init(context.get(), store.get(), leaf.get(), chain.get()) != 1 ||
         X509_STORE_CTX_set_purpose(context.get(), X509_PURPOSE_SSL_CLIENT) != 1)
     {
-        throw std::runtime_error("Cannot initialize client certificate verification");
+        throw std::runtime_error("cannot initialize client certificate verification");
     }
     X509_VERIFY_PARAM_set_depth(X509_STORE_CTX_get0_param(context.get()), verifyDepth);
     if (X509_verify_cert(context.get()) != 1)
     {
+        const auto error = X509_STORE_CTX_get_error(context.get());
+        // Check certificate dates first, before the generic verification error.
+        const auto notBefore = X509_getm_notBefore(leaf.get());
+        const auto notAfter = X509_getm_notAfter(leaf.get());
+        if (notBefore && X509_cmp_current_time(notBefore) > 0)
+        {
+            throw std::runtime_error("certificate not valid yet; " + timeDetail(notBefore, "not before"));
+        }
+        if (notAfter && X509_cmp_current_time(notAfter) <= 0)
+        {
+            throw std::runtime_error("certificate expired; " + timeDetail(notAfter, "not after"));
+        }
         throw std::runtime_error(std::string("Client certificate refused: ") +
-                                 X509_verify_cert_error_string(X509_STORE_CTX_get_error(context.get())));
+                                 X509_verify_cert_error_string(error));
     }
     if (!identityField.empty() && identityField != "off" &&
         (username.empty() || identity(leaf.get(), identityField) != username))

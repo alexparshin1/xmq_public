@@ -61,15 +61,17 @@ export default class BridgesScreen extends BasicScreen {
                 context: {hide: true, inputType: 'hidden'}
             },
             {
-                headerName: "Pattern", field: "pattern", cellClass: "ViewCellLeftAligned", width: 250
+                headerName: "Pattern", field: "pattern", cellClass: "ViewCellLeftAligned", width: 250,
+                context: {helpKey: "bridge.topic_pattern"}
             },
             {
                 headerName: "Direction", field: "direction", cellClass: "ViewCellLeftAligned", width: 150,
-                context: {inputType: 'select', options: ["inout", "in", "out"]}
+                context: {inputType: 'select', options: ["inout", "in", "out"],
+                          helpKey: "bridge.topic_direction"}
             },
             {
                 headerName: "QoS", field: "qos", width: 100,
-                context: {inputType: 'integer'}
+                context: {inputType: 'integer', helpKey: "bridge.topic_qos"}
             }
         ],
         rows: [],
@@ -317,14 +319,15 @@ export default class BridgesScreen extends BasicScreen {
             return null;
         }
         return <div>
-            {this.renderTextField("CA certificate file", "cafile", "300px")}
-            {this.renderTextField("Certificate file", "certfile", "300px")}
-            {this.renderTextField("Key file", "keyfile", "300px")}
+            {this.renderTextField("CA certificate file", "cafile", "300px", "bridge.cafile")}
+            {this.renderTextField("Certificate file", "certfile", "300px", "bridge.certfile")}
+            {this.renderTextField("Key file", "keyfile", "300px", "bridge.keyfile")}
             <div className="inputScreenRow">
                 <label htmlFor="verify_depth" className="inputScreenLabel">Verify depth:</label>
                 <input name="verify_depth" type="number" style={{width: '70px'}}
                        value={this.state.selected.verify_depth}
                        onChange={(e) => this.setField("verify_depth", e.target.value)}/>
+                <HelpButton helpKey="bridge.verify_depth"/>
             </div>
         </div>
     }
@@ -341,27 +344,31 @@ export default class BridgesScreen extends BasicScreen {
             <fieldset>
                 <legend>{selected.id ? "Bridge: " + selected.node_name : "New Bridge"}</legend>
 
-                {this.renderTextField("Node name", "node_name", "200px")}
+                {this.renderTextField("Node name", "node_name", "200px", "bridge.node_name")}
 
                 <div className="inputScreenRow">
                     <label htmlFor="host" className="inputScreenLabel">Host:</label>
                     <input name="host" type="text" style={{width: '200px'}}
                            value={selected.host}
                            onChange={(e) => this.setField("host", e.target.value)}/>
+                    <HelpButton helpKey="bridge.host"/>
                     <label htmlFor="port" className="inputScreenLabel"
                            style={{width: '50px'}}>port:</label>
                     <input name="port" type="number" style={{width: '80px'}}
                            value={selected.port}
                            onChange={(e) => this.setField("port", e.target.value)}/>
+                    <HelpButton helpKey="bridge.port"/>
                 </div>
 
                 <div className="inputScreenRow">
                     <label htmlFor="local_prefix" className="inputScreenLabel">Local topic prefix:</label>
                     <input id="local_prefix" className="inputScreenInput" value={selected.local_prefix}
                            onChange={(e) => this.setField("local_prefix", e.target.value)}/>
+                    <HelpButton helpKey="bridge.local_prefix"/>
                     <label htmlFor="remote_prefix" className="inputScreenLabel">Remote topic prefix:</label>
                     <input id="remote_prefix" className="inputScreenInput" value={selected.remote_prefix}
                            onChange={(e) => this.setField("remote_prefix", e.target.value)}/>
+                    <HelpButton helpKey="bridge.remote_prefix"/>
                     <label htmlFor="mode" className="inputScreenLabel">Mode:</label>
                     <select name="mode" className="inputScreenSelect" value={selected.mode}
                             onChange={(e) => this.setField("mode", e.target.value)}>
@@ -372,19 +379,20 @@ export default class BridgesScreen extends BasicScreen {
                     <HelpButton helpKey="bridge.mode"/>
                 </div>
 
-                {this.renderTextField("Username", "username")}
+                {this.renderTextField("Username", "username", null, "bridge.username")}
 
                 <div className="inputScreenRow">
                     <label htmlFor="password" className="inputScreenLabel">Password:</label>
                     <PasswordInput name="password" style={{width: '200px'}}
                                    value={selected.password}
                                    onChange={(e) => this.setField("password", e.target.value)}/>
+                    <HelpButton helpKey="bridge.password"/>
                     {selected.password === MaskedPassword &&
                         <span className="inputScreenNote">unchanged</span>}
                 </div>
 
                 {this.renderTextField("Client ID", "client_id", "200px", "bridge.client_id")}
-                {this.renderCheckField("Enabled", "enabled")}
+                {this.renderCheckField("Enabled", "enabled", "bridge.enabled")}
                 {this.renderCheckField("Clean session", "clean_session", "bridge.clean_session")}
                 {this.renderCheckField("Encrypted", "encrypted", "bridge.encrypted")}
                 {this.renderSslKeys()}

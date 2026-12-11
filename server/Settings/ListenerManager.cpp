@@ -97,6 +97,62 @@ void validateListenerSecurityFields(const CListener& listener, const std::string
     }
 }
 
+void validateListenerTlsFields(const CListener& listener, const std::string& keyPrefix)
+{
+    const auto certfile = listener.m_certfile.asString();
+    const auto keyfile = listener.m_keyfile.asString();
+    const auto hasCertfile = !listener.m_certfile.isNull() && !certfile.empty();
+    const auto hasKeyfile = !listener.m_keyfile.isNull() && !keyfile.empty();
+
+    // A TLS file on a plain listener is a mistake nobody sees at run time: the port never offers
+    // TLS, so the file is never read and nothing ever tells the operator it was ignored. This is
+    // checked first: a file that applies to no protocol at all is the more fundamental mistake,
+    // and naming it says more than the pair check would.
+    const auto protocol = listener.m_protocol.asString().toUpperCase();
+    if (protocol != "MQTT+SSL" && protocol != "MQTT+WSS")
+    {
+        const auto hasTlsFile = !listener.m_certfile.isNull() || !listener.m_keyfile.isNull() ||
+                                !listener.m_cafile.isNull() || !listener.m_crlfile.isNull();
+        if (hasTlsFile)
+        {
+            const auto article = !protocol.empty() && std::string("AEIOU").find(protocol[0]) != std::string::npos
+                                     ? "an "
+                                     : "a ";
+            throw invalid_argument("The configuration key '" + keyPrefix +
+                                   "' sets TLS files (certfile, keyfile, cafile or crlfile) on " + article +
+                                   protocol + " listener. They apply to MQTT+SSL and MQTT+WSS only.");
+        }
+    }
+
+    // certfile and keyfile are one pair: half a credential is a mistake that only surfaces at
+    // run time, when the port that was configured for another certificate answers with none.
+    if (hasCertfile != hasKeyfile)
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix + "' sets " +
+                               (hasCertfile ? "certfile" : "keyfile") + " without " +
+                               (hasCertfile ? "keyfile" : "certfile") + ". A listener needs both its certificate "
+                                             "and its private key, or neither.");
+    }
+
+    // verify_depth: the same integer the global ssl_keys.verify_depth is. Anything that is not a
+    // non-negative integer - including a negative one - would be read as a verification depth and
+    // silently trusted by OpenSSL's own conversion.
+    if (!listener.m_verify_depth.isNull())
+    {
+        const auto text = listener.m_verify_depth.asString().trim();
+        auto       isNumber = !text.empty();
+        for (const auto character: text)
+        {
+            isNumber = isNumber && character >= '0' && character <= '9';
+        }
+        if (!isNumber)
+        {
+            throw invalid_argument("The configuration key '" + keyPrefix +
+                                   ".verify_depth' should be a non-negative integer.");
+        }
+    }
+}
+
 } // namespace xmq
 
 ListenerManager::ListenerManager(Settings* settings, const OnChangeEvent& onChange)
@@ -132,6 +188,7 @@ uint64_t ListenerManager::control(const string& action, const CListener& listene
             }
         }
         validateListenerSecurityFields(listener, "listener");
+        validateListenerTlsFields(listener, "listener");
     }
 
     auto&      listeners = m_settings->m_connections.m_listener;

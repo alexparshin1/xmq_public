@@ -35,6 +35,21 @@ class Settings;
  */
 XMQ_EXPORT void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix);
 
+/**
+ * @brief Refuse per-listener TLS material values the broker cannot honour.
+ *
+ * Shared by the control API and the configuration loader so both reject the same values with the
+ * same words. certfile and keyfile are one pair: setting either without the other names half a
+ * credential. verify_depth must be a non-negative integer. A TLS file on a listener that is not
+ * MQTT+SSL or MQTT+WSS is a mistake nobody sees at run time - the port never offers TLS - so any
+ * of certfile, keyfile, cafile or crlfile on a plain protocol is refused.
+ *
+ * @param listener          The listener whose fields are checked.
+ * @param keyPrefix         What the message names the field by, e.g. "connections.listener[0]".
+ * @throws std::invalid_argument naming the field and the value that was refused.
+ */
+XMQ_EXPORT void validateListenerTlsFields(const CListener& listener, const std::string& keyPrefix);
+
 class XMQ_EXPORT ListenerManager final : SerialId
 {
 public:

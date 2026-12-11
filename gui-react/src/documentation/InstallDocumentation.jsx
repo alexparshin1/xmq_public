@@ -195,8 +195,9 @@ sudo service xmq_server status`}</pre>
                 <tr>
                     <td><code>--check-config</code></td>
                     <td>Check the file selected by <code>-c</code> and exit, without starting anything
-                        or changing the file. Names a value that is out of range, and warns about
-                        keys nothing reads &mdash; use it before a restart
+                        or changing the file. Names a value that is out of range and a listener
+                        whose TLS material cannot be loaded &mdash; a start would not open that port
+                        &mdash; and warns about keys nothing reads. Use it before a restart
                     </td>
                 </tr>
                 <tr>

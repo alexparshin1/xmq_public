@@ -433,9 +433,9 @@ export default class SSLKeysScreen extends React.Component {
                 </p>
             </div>
 
-            {this.renderSslKey("Server CA certificate", "cafile")}
-            {this.renderSslKey("Server key", "keyfile")}
-            {this.renderSslKey("Server certificate", "certfile")}
+            {this.renderSslKey("Server CA certificate", "cafile", "ssl_keys.cafile")}
+            {this.renderSslKey("Server key", "keyfile", "ssl_keys.keyfile")}
+            {this.renderSslKey("Server certificate", "certfile", "ssl_keys.certfile")}
             {this.renderSslKey("Client CRL bundle", "crlfile", "ssl_keys.crlfile")}
             {this.renderSslKey("Pre-shared key file", "psk_file", "ssl_keys.psk_file")}
 

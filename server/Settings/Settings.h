@@ -263,10 +263,15 @@ public:
      *
      * @param configurationFile File to check.
      * @param warnings          Receives what is usable but probably not what was meant.
+     * @param problems          Receives the TLS material problems, one line per file and kind.
+     *                          They are fatal - a port configured for a certificate that cannot
+     *                          be loaded does not open - but they are not field values that
+     *                          throw, so they cannot ride @p warnings, which a start accepts.
      * @return empty when the file is usable, or what is wrong with it.
      */
     static sptk::String checkConfiguration(const std::filesystem::path& configurationFile,
-                                           sptk::Strings& warnings);
+                                           sptk::Strings& warnings,
+                                           sptk::Strings* problems = nullptr);
 
     /**
      * @brief Where the last successfully started configuration is kept.

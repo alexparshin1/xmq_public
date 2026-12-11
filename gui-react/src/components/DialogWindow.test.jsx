@@ -86,6 +86,25 @@ test("A name that does not exist is not offered at all", () => {
     expect(screen.getByText("user:alice")).toBeInTheDocument();
 });
 
+test("A field with a help key carries its own (?) button", () => {
+    render(<DialogWindow
+        windowTitle="Edit Listener"
+        fields={[{
+            headerName: "Certificate file", field: "certfile",
+            context: {inputType: "text", helpKey: "listener.certfile"}
+        }, {
+            headerName: "Threads", field: "threads", helpKey: "listener.threads"
+        }]}
+        values={{certfile: "", threads: 4}}
+        onSubmit={() => {}}
+        closeModal={() => {}}/>);
+
+    // Every input has a (?) button, as the input screens do: one per field, not one for the form.
+    expect(screen.getAllByText("?")).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("?")[0]);
+    expect(screen.getByText("Certificate file")).toBeInTheDocument();
+});
+
 test("A refused value keeps the dialog open so it can be corrected", () => {
     const onSubmit = jest.fn();
     const closeModal = jest.fn();

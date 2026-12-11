@@ -262,6 +262,18 @@ xmq_server --reset-configuration`}</pre>
                 closes its port.
             </p>
 
+            <p>
+                Encrypted listeners (MQTT+SSL and MQTT+WSS) can carry their own TLS material:
+                <code>certfile</code>, <code>keyfile</code>, <code>cafile</code>, <code>crlfile</code>
+                and <code>verify_depth</code>. A listener that names none of these uses the global
+                <code>ssl_keys</code> set, which is the behaviour before per-listener TLS existed.
+                A listener that names a <code>certfile</code> and <code>keyfile</code> pair presents
+                that certificate on its port; the other fields are inherited from <code>ssl_keys</code>
+                where the listener sets none. A listener whose TLS material fails to load does not
+                open its port &mdash; the broker logs the problem and skips the listener rather than
+                fall back to the global certificate.
+            </p>
+
             <h5 id="listener-behind-proxy">Listening behind a proxy</h5>
 
             <p>
@@ -345,6 +357,38 @@ xmq_server --reset-configuration`}</pre>
                         connection is never refused by it.</td>
                     <td>No limit: every client is accepted.</td>
                 </tr>
+                <tr>
+                    <td><code>certfile</code></td>
+                    <td>The PEM certificate this listener presents, with the matching
+                        <code>keyfile</code>. Applies to the encrypted protocols (MQTT+SSL and
+                        MQTT+WSS) only.</td>
+                    <td>Uses the global <code>ssl_keys</code> certificate.</td>
+                </tr>
+                <tr>
+                    <td><code>keyfile</code></td>
+                    <td>The PEM private key that matches <code>certfile</code>. Applies to the
+                        encrypted protocols only; both files are set together or not at all.</td>
+                    <td>Uses the global <code>ssl_keys</code> key.</td>
+                </tr>
+                <tr>
+                    <td><code>cafile</code></td>
+                    <td>The PEM CA certificate this listener uses to verify client certificates.
+                        Applies to the encrypted protocols only.</td>
+                    <td>Inherits the global <code>ssl_keys</code> CA.</td>
+                </tr>
+                <tr>
+                    <td><code>crlfile</code></td>
+                    <td>The PEM certificate revocation list consulted when verifying a client
+                        certificate. Applies to the encrypted protocols only.</td>
+                    <td>Inherits the global <code>ssl_keys</code> CRL.</td>
+                </tr>
+                <tr>
+                    <td><code>verify_depth</code></td>
+                    <td>How deep the chain is verified when a client presents a certificate;
+                        zero means no certificate is asked for. Applies to the encrypted
+                        protocols only.</td>
+                    <td>Inherits the global <code>ssl_keys</code> verify depth.</td>
+                </tr>
                 </tbody>
             </table>
 
@@ -390,6 +434,10 @@ xmq_server --reset-configuration`}</pre>
                 writes it into <code>/etc/xmq/certs</code>
                 (<code>C:\ProgramData\xmq\certs</code> on Windows) and records the path. A previous
                 file of the same name is kept beside the new one with an <code>.old</code> suffix.
+                An upload is checked before it is installed: bytes that are not a PEM certificate
+                and key, a certificate that has expired, or a key that belongs to another
+                certificate is refused with the file and the reason, and the pair already in place
+                is left untouched.
             </p>
 
             <ul>
@@ -589,6 +637,37 @@ xmq_passwd -e exported.passwd`}</pre>
                 send <code>SIGHUP</code> (<code>systemctl reload xmq</code>, or <code>kill -HUP
                 &lt;pid&gt;</code>) and the log says where they were read from. The same signal
                 rotates the log and re-reads the extension configuration.
+            </p>
+
+            <h5>Signals and the log</h5>
+
+            <p>
+                <code>xmq_signal</code> names the two signals an operator sends a running broker, so
+                that a script says what it means instead of a number:
+            </p>
+
+            <pre>{`# Re-read the accounts and the extension configuration, and rotate the log:
+xmq_signal -p /run/xmq/xmq_server.pid reload
+
+# Write the current counters into the broker's log:
+xmq_signal -p /run/xmq/xmq_server.pid statistics`}</pre>
+
+            <p>
+                <code>reload</code> is <code>SIGHUP</code> and <code>statistics</code> is
+                <code>SIGUSR1</code>. The pid file is the one <code>xmq_server --pid-file PATH</code>
+                writes; <code>--pid</code> names the process directly, for a start that wrote none.
+                A pid file outlives the broker that wrote it, and the id in a stale one usually
+                belongs to some other process by now - to which <code>SIGHUP</code> is a request to
+                exit. The tool therefore checks what the process is called and refuses anything but
+                <code>xmq_server</code>; <code>--force</code> sends the signal anyway.
+            </p>
+
+            <p>
+                <code>statistics</code> writes the same figures the dashboard, Prometheus and
+                <code>$SYS</code> show, one line per subject, to the log. It exists because those
+                three answer <i>now</i>: a publisher queue that stood full at 03:14 is a zero by
+                morning, while the log still says it. Delivery pauses and cluster figures appear on
+                their line only when there were any.
             </p>
 
             <h5>Persistence</h5>
@@ -1212,7 +1291,8 @@ bridge_protocol_version mqttv50`}</pre>
 
             <p>
                 <code>--pid-file PATH</code> writes the process id while the broker runs and
-                removes it on a clean stop, for supervisors that want one. The commands that exit
+                removes it on a clean stop, for supervisors that want one, and it is what
+                <code>xmq_signal</code> reads to find the process. The commands that exit
                 immediately - <code>--check-config</code>, <code>--set-password</code>, the clone
                 and cluster commands - never write it.
             </p>

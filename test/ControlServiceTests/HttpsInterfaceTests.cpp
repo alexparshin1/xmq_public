@@ -433,6 +433,63 @@ TEST_F(XMQ_HttpsInterfaceTests, reportsTheCertificateItIsServing)
     EXPECT_NE(string::npos, description.find("expires")) << description.c_str();
 }
 
+TEST_F(XMQ_HttpsInterfaceTests, refusesAnUploadedPairThatCannotBeLoaded)
+{
+    CSSLKeysControl before;
+    before.m_action = "get";
+    const auto installed = sslKeysControl(before);
+    ASSERT_TRUE(installed.m_result.m_success.asBool());
+
+    CSSLKeysControl input;
+    input.m_action = "set";
+    input.m_keys.m_certfile = "this is not a certificate";
+    input.m_keys.m_keyfile = "this is not a key";
+
+    const auto refused = sslKeysControl(input);
+    EXPECT_FALSE(refused.m_result.m_success.asBool()) << "an upload that is not a PEM pair was installed";
+    const string description = refused.m_result.m_description.asString().c_str();
+    EXPECT_NE(description.find("Server TLS material: "), string::npos) << description;
+    EXPECT_NE(description.find("server.crt: no PEM certificate in the file"), string::npos) << description;
+    EXPECT_NE(description.find("server.key: no PEM private key in the file"), string::npos) << description;
+
+    // Nothing was recorded, and nothing was left half-installed beside the destination.
+    const auto after = sslKeysControl(before);
+    EXPECT_EQ(installed.m_keys.m_certfile.asString(), after.m_keys.m_certfile.asString());
+    EXPECT_EQ(installed.m_keys.m_keyfile.asString(), after.m_keys.m_keyfile.asString());
+    error_code errorCode;
+    EXPECT_FALSE(filesystem::exists(m_certificateDirectory / "server.crt.new", errorCode));
+    EXPECT_FALSE(filesystem::exists(m_certificateDirectory / "server.key.new", errorCode));
+}
+
+TEST_F(XMQ_HttpsInterfaceTests, refusesAnUploadedWebCertificateThatDoesNotMatchItsKey)
+{
+    // A valid pair, and the certificate of a different one: what a renewal uploads when the
+    // wrong file is picked. The interface must not take it, because the page that repairs it is
+    // served with this certificate.
+    const auto elsewhere = m_certificateDirectory / "elsewhere";
+    String     description;
+    ASSERT_TRUE(SelfSignedCertificate::create(elsewhere / "issued.crt", elsewhere / "issued.key", "other-node", description));
+
+    const auto before = SelfSignedCertificate::describe(certificateFile());
+    Buffer     certificateContent;
+    certificateContent.loadFromFile(elsewhere / "issued.crt");
+    Buffer privateKeyContent;
+    privateKeyContent.loadFromFile(privateKeyFile());
+
+    CSSLKeysControl input;
+    input.m_action = "set";
+    input.m_web_service_keys.m_certfile = certificateContent.c_str();
+    input.m_web_service_keys.m_keyfile = privateKeyContent.c_str();
+
+    const auto refused = sslKeysControl(input);
+    EXPECT_FALSE(refused.m_result.m_success.asBool()) << "a certificate was installed over a key it does not match";
+    const string refusal = refused.m_result.m_description.asString().c_str();
+    EXPECT_NE(refusal.find("private key does not match the certificate certfile"), string::npos) << refusal;
+
+    // The interface still serves the pair it had, and the files were not replaced.
+    EXPECT_EQ(before, SelfSignedCertificate::describe(certificateFile()));
+}
+
 TEST_F(XMQ_HttpsInterfaceTests, installsAnUploadedCertificate)
 {
     // A pair made the way an administrator's certificate authority would make one - somewhere else

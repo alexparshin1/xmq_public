@@ -25,6 +25,7 @@
 #include <sptk5/net/CachedSSLContext.h>
 #include <sptk5/net/SSLSocket.h>
 #include "CertificateIdentity.h"
+#include "TlsMaterial.h"
 
 #include "Bridge/Bridge.h"
 #include "ClientSession/ClientSession.h"
@@ -846,6 +847,11 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         return configured.empty() ? String("0.0.0.0") : String(configured);
     };
 
+    // The per-listener TLS material is rebuilt first: a listener whose material failed is recorded
+    // here, and both loops below skip its port. The failure lines are logged by the rebuild
+    // itself, one per problem, before the port is skipped.
+    rebuildListenerTls();
+
     // Every port first, before one socket opens. A listener is created with SO_REUSEPORT, so once
     // the first one is up it can be shared by a second broker without an error - and a broker that
     // shares its listeners with another loses messages while both logs look healthy. Checking the
@@ -865,6 +871,13 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         if (!sslKeysLoaded && ServerConnection::isEncrypted(connectionType))
         {
             // This listener will not be opened, so its port is not required for this start.
+            continue;
+        }
+        if (ServerConnection::isEncrypted(connectionType) &&
+            listenerTlsFailed(static_cast<uint16_t>(listener.m_port.asInteger())))
+        {
+            // The port will not be opened - its material failed to load and the failure was
+            // logged by the rebuild above - so its port is not required for this start either.
             continue;
         }
 
@@ -950,6 +963,18 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         {
             logMessage(LogSubject::ServerEvents, LogPriority::Error,
                        listener.m_protocol.asString().toUpperCase() + " listener is not created.");
+        }
+        else if (ServerConnection::isEncrypted(connectionType) &&
+                 listenerTlsFailed(static_cast<uint16_t>(listener.m_port.asInteger())))
+        {
+            // Fail closed: the material this port was configured for could not be loaded - the
+            // problem lines are above, one per problem - and the port is not opened. Falling back
+            // to the global certificate would present the wrong identity on the port that was
+            // configured for another one.
+            logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                       listener.m_protocol.asString().toUpperCase() + " listener on port " +
+                       to_string(listener.m_port.asInteger()) + " is not created: " +
+                       "Listener '" + listener.m_name.asString() + "' has TLS material that failed to load.");
         }
         else
         {
@@ -1146,6 +1171,177 @@ ListenerSecurity Server::listenerSecurityFor(const std::uint16_t port) const
     // No entry: a listener that sets nothing, or a connection that came from no listener at all.
     // The default inherits everything, which is the behaviour before per-listener security existed.
     return {};
+}
+
+void Server::rebuildListenerTls()
+{
+    const auto                                                settings = getSettings();
+    std::unordered_map<std::uint16_t, std::shared_ptr<sptk::SSLKeys>> rebuilt;
+    std::unordered_map<std::uint16_t, std::string>             failed;
+    if (settings)
+    {
+        const auto& globalKeys = settings->m_connections.m_ssl_keys;
+        for (const auto& listener: settings->m_connections.m_listener)
+        {
+            if (listener.m_port.asInteger() <= 0)
+            {
+                continue;
+            }
+            const auto certfile = listener.m_certfile.asString();
+            const auto keyfile = listener.m_keyfile.asString();
+            // A policy field (cafile, crlfile, verify_depth) on its own is meaningful too: the
+            // listener uses the global certificate but asks for and verifies client certificates
+            // its own way. Only a listener that sets none of these keeps the old byte-identical
+            // behaviour with no entry, so the accept path resolves the global set.
+            const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
+                                   !listener.m_verify_depth.isNull();
+            if (certfile.empty() && keyfile.empty() && !hasPolicy)
+            {
+                continue;
+            }
+            const auto port = static_cast<std::uint16_t>(listener.m_port.asInteger());
+            // Half a pair never reaches here through a load or the control API, which refuse it,
+            // but a settings object built another way must not fall back to the global
+            // certificate on a port configured for another one: that is the same fail-open this
+            // map exists to prevent.
+            if (certfile.empty() != keyfile.empty())
+            {
+                const auto detail = std::string(certfile.empty() ? "keyfile" : "certfile") +
+                                    " without " + (certfile.empty() ? "certfile" : "keyfile");
+                logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                           "Listener '" + listener.m_name.asString() + "' (" +
+                           listener.m_protocol.asString().toUpperCase() + " port " + to_string(port) +
+                           "): " + detail + "; a listener needs both its certificate and its private key, or neither.");
+                failed.emplace(port, detail);
+                continue;
+            }
+
+            // cafile, crlfile and verify_depth: the listener's own when it sets them, the global
+            // ssl_keys otherwise. A listener that sets no certfile/keyfile pair inherits the
+            // global pair as well, so for example its own CA still takes effect on this port.
+            const auto effectiveCertfile = certfile.empty() ? globalKeys.m_certfile.asString() : certfile;
+            const auto effectiveKeyfile = keyfile.empty() ? globalKeys.m_keyfile.asString() : keyfile;
+            if (effectiveCertfile.empty() || effectiveKeyfile.empty())
+            {
+                // No certificate anywhere: there is no TLS set to build, and the global accept
+                // path has none either.
+                continue;
+            }
+            const auto cafile = listener.m_cafile.isNull() ? globalKeys.m_cafile.asString()
+                                                           : listener.m_cafile.asString();
+            const auto crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile.asString()
+                                                             : listener.m_crlfile.asString();
+            const auto verifyDepth =
+                listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth.asInteger()
+                                                 : listener.m_verify_depth.asInteger();
+            const auto verifyMode =
+                verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
+
+            // Fail closed: the material is checked before a context is built, and the problem
+            // lines are the same words the start logs and --check-config prints. The port is
+            // recorded as failed, so createMqttListeners() skips it and nothing else answers on
+            // it - falling back to the global certificate would present the wrong identity on the
+            // port that was configured for another one.
+            const auto problems = checkTlsMaterial(effectiveCertfile, effectiveKeyfile, cafile, crlfile);
+            if (!problems.empty())
+            {
+                for (const auto& problem: problems)
+                {
+                    logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                               "Listener '" + listener.m_name.asString() + "' (" +
+                               listener.m_protocol.asString().toUpperCase() + " port " +
+                               to_string(port) + "): " + problem);
+                }
+                failed.emplace(port, problems.front());
+                continue;
+            }
+
+            try
+            {
+                // The set is built the way the global one is - private key first, certificate
+                // second - and the context is built here too, so a set that fails is found now
+                // rather than by the first client to connect.
+                auto keys = make_shared<SSLKeys>(effectiveKeyfile.c_str(), effectiveCertfile.c_str(), "",
+                                                 cafile.c_str(), verifyMode, verifyDepth);
+                // Build the context now, so a set that cannot be loaded is found here rather
+                // than by the first client to connect.
+                (void)CachedSSLContext::get(*keys, SSLSocket::DefaultCipherList, false);
+                rebuilt.emplace(port, std::move(keys));
+            }
+            catch (const Exception& exception)
+            {
+                logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                           std::string("Listener '") + listener.m_name.asString() + "' (" +
+                           listener.m_protocol.asString().toUpperCase() + " port " + to_string(port) +
+                           "): " + exception.message().c_str());
+                failed.emplace(port, exception.message().c_str());
+            }
+        }
+    }
+    {
+        std::unique_lock lock(m_listenerKeysMutex);
+        m_listenerKeys = std::move(rebuilt);
+        m_listenerTlsFailures = std::move(failed);
+    }
+}
+
+std::shared_ptr<sptk::SSLKeys> Server::listenerKeysFor(const std::uint16_t port) const
+{
+    std::shared_lock lock(m_listenerKeysMutex);
+    const auto       entry = m_listenerKeys.find(port);
+    return entry != m_listenerKeys.end() ? entry->second : nullptr;
+}
+
+/// Whether a port's TLS material failed to load, so its port must not open.
+bool Server::listenerTlsFailed(const std::uint16_t port) const
+{
+    std::shared_lock lock(m_listenerKeysMutex);
+    return m_listenerTlsFailures.count(port) > 0;
+}
+
+/// Resolve the certificate policy for a listener port: cafile, crlfile, identity_field and
+/// verify_depth from the listener's own configuration when it names a certfile/keyfile pair,
+/// and from the global ssl_keys otherwise. The TLS material itself (certificate + private key)
+/// is resolved by the accept path; this returns only the policy fields that verifyCertificateIdentity
+/// reads. A listener that sets a policy field but no pair uses its own policy with the global
+/// certificate. A port with no entry (a listener that sets nothing, or a connection from no listener)
+/// resolves to the global policy.
+CSSLKeys Server::resolveListenerCertificatePolicy(const std::uint16_t port) const
+{
+    const auto settings = getSettings();
+    if (!settings)
+    {
+        return CSSLKeys();
+    }
+
+    // A listener with its own pair, or with a policy field of its own, resolves its policy here:
+    // the policy fields are the listener's own where it sets them, the global ssl_keys otherwise.
+    // A listener that sets none of them uses the global policy, byte-for-byte as before.
+    for (const auto& listener: settings->m_connections.m_listener)
+    {
+        if (listener.m_port.asInteger() == static_cast<int>(port))
+        {
+            const auto certfile = listener.m_certfile.asString();
+            const auto keyfile = listener.m_keyfile.asString();
+            const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
+                                   !listener.m_verify_depth.isNull();
+            if ((!certfile.empty() && !keyfile.empty()) || hasPolicy)
+            {
+                // The identity_field is always the global one - listeners do not have their own.
+                const auto& globalKeys = settings->m_connections.m_ssl_keys;
+                CSSLKeys keys;
+                keys.m_cafile = listener.m_cafile.isNull() ? globalKeys.m_cafile : listener.m_cafile;
+                keys.m_crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile : listener.m_crlfile;
+                keys.m_identity_field = globalKeys.m_identity_field;
+                keys.m_verify_depth = listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth : listener.m_verify_depth;
+                return keys;
+            }
+            break;
+        }
+    }
+
+    // No listener with its own TLS material or policy, or no listener at all: use the global policy.
+    return settings->sslKeysControl("get", CSSLKeys{});
 }
 
 void Server::registerListenerConnection(const std::uint16_t port, const int delta)
@@ -1520,7 +1716,14 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
             enforceTlsFloor();
         }
 
-        const STCPSocket socket = createConnectionSocket(connectionType, connectionSocket);
+        // The key set this connection answers with: the listener's own when the accepted port was
+        // configured for one, the global set otherwise. The global set is the null the SPTK
+        // two-argument overload reads as getSSLKeys(); passing it to the three-argument one would
+        // be read as "no keys at all" and refused.
+        const auto keys = ServerConnection::isEncrypted(connectionType) ? listenerKeysFor(listenerPort) : nullptr;
+        const STCPSocket socket = keys
+                                      ? createConnectionSocket(connectionType, connectionSocket, keys)
+                                      : createConnectionSocket(connectionType, connectionSocket);
 
         auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
         connection->setListenerPort(listenerPort);
@@ -1934,7 +2137,12 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
     }
 
     // A policy refusal must never fall through to another authenticator or take over a session.
-    const auto keys = getSettings()->sslKeysControl("get", CSSLKeys{});
+    // The policy fields (cafile, crlfile, identity_field, verify_depth) are resolved from the
+    // connecting listener's configuration when it names a certfile/keyfile pair, and from the
+    // global ssl_keys otherwise. The TLS material itself is resolved by the accept path and passed
+    // to createConnectionSocket(), not here.
+    const auto listenerPort = newClientSession->getConnection() ? newClientSession->getConnection()->listenerPort() : 0;
+    const auto keys = resolveListenerCertificatePolicy(listenerPort);
     const auto identityField = keys.m_identity_field.asString();
     const auto crlFile = keys.m_crlfile.asString();
     if (reasonCode == ReasonCode::Success &&
@@ -1942,7 +2150,7 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
     {
         newClientSession->setAuthenticationPending(true);
         // Reading trust files and verifying signatures must not stall a receive worker.
-        runConnectCompletion([this, newClientSession, connectMessage, socket, keys, crlFile, identityField]
+        runConnectCompletion([this, newClientSession, connectMessage, socket, keys, crlFile, identityField, listenerPort]
         {
             try
             {
@@ -1954,7 +2162,8 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
             catch (const std::exception& error)
             {
                 logMessage(LogSubject::Connect, LogPriority::Warning,
-                           std::string("Certificate policy refused CONNECT: ") + error.what());
+                           std::string("Certificate policy refused CONNECT on listener port ") +
+                           to_string(listenerPort) + ": " + error.what());
                 m_extensions.publishError(LogSubject::Connect, "certificate_refused", error.what(),
                                           connectMessage->getParameters()->getClientId(), connectMessage->getUsername());
                 connectMessage->setReasonCode(connectMessage->getParameters()->m_protocolVersion == ProtocolVersion::MqttV5
