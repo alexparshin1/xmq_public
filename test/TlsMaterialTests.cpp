@@ -346,8 +346,8 @@ protected:
 
 TEST_F(TlsMaterialTests, PathDoesNotExist)
 {
-    const auto problems = checkTlsMaterial(fixtures / "nonexistent.pem",
-                                           fixtures / "nonexistent.key",
+    const auto problems = checkTlsMaterial((fixtures / "nonexistent.pem").string(),
+                                           (fixtures / "nonexistent.key").string(),
                                            "", "");
     ASSERT_EQ(problems.size(), 2);
     EXPECT_NE(problems[0].find("nonexistent.pem: file not found"), string::npos);
@@ -356,14 +356,14 @@ TEST_F(TlsMaterialTests, PathDoesNotExist)
 
 TEST_F(TlsMaterialTests, PathIsDirectory)
 {
-    const auto problems = checkTlsMaterial(fixtures, "", "", "");
+    const auto problems = checkTlsMaterial(fixtures.string(), "", "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("path is a directory, not a file"), string::npos);
 }
 
 TEST_F(TlsMaterialTests, FileIsEmpty)
 {
-    const auto problems = checkTlsMaterial(fixtures / "empty.pem", "", "", "");
+    const auto problems = checkTlsMaterial((fixtures / "empty.pem").string(), "", "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("empty.pem: file is empty"), string::npos);
 }
@@ -378,7 +378,7 @@ TEST_F(TlsMaterialTests, FileIsNotReadable)
     }
     chmod(testFile.c_str(), 0);
 
-    const auto problems = checkTlsMaterial(testFile, "", "", "");
+    const auto problems = checkTlsMaterial(testFile.string(), "", "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("file is not readable"), string::npos);
     EXPECT_NE(problems[0].find("Permission denied"), string::npos);
@@ -390,21 +390,21 @@ TEST_F(TlsMaterialTests, FileIsNotReadable)
 
 TEST_F(TlsMaterialTests, TextFileNotPem)
 {
-    const auto problems = checkTlsMaterial(fixtures / "plain.txt", "", "", "");
+    const auto problems = checkTlsMaterial((fixtures / "plain.txt").string(), "", "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("plain.txt: no PEM certificate in the file"), string::npos);
 }
 
 TEST_F(TlsMaterialTests, KeyWhereCertificateNamed)
 {
-    const auto problems = checkTlsMaterial(fixtures / "client.key", "", "", "");
+    const auto problems = checkTlsMaterial((fixtures / "client.key").string(), "", "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("client.key: no PEM certificate in the file"), string::npos);
 }
 
 TEST_F(TlsMaterialTests, CertificateWhereKeyNamed)
 {
-    const auto problems = checkTlsMaterial("", fixtures / "client.pem", "", "");
+    const auto problems = checkTlsMaterial("", (fixtures / "client.pem").string(), "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("client.pem: no PEM private key in the file"), string::npos);
 }
@@ -412,8 +412,8 @@ TEST_F(TlsMaterialTests, CertificateWhereKeyNamed)
 TEST_F(TlsMaterialTests, KeyDoesNotMatchCertificate)
 {
     // Use the mismatched pair: mismatch.pem with mismatch.key from a different certificate.
-    const auto problems = checkTlsMaterial(fixtures / "client.pem",
-                                           fixtures / "mismatch.key",
+    const auto problems = checkTlsMaterial((fixtures / "client.pem").string(),
+                                           (fixtures / "mismatch.key").string(),
                                            "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("mismatch.key: private key does not match the certificate"), string::npos);
@@ -422,8 +422,8 @@ TEST_F(TlsMaterialTests, KeyDoesNotMatchCertificate)
 
 TEST_F(TlsMaterialTests, ExpiredLeaf)
 {
-    const auto problems = checkTlsMaterial(fixtures / "expired.pem",
-                                           fixtures / "expired.key",
+    const auto problems = checkTlsMaterial((fixtures / "expired.pem").string(),
+                                           (fixtures / "expired.key").string(),
                                            "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("expired.pem: certificate expired"), string::npos);
@@ -432,8 +432,8 @@ TEST_F(TlsMaterialTests, ExpiredLeaf)
 
 TEST_F(TlsMaterialTests, NotYetValidLeaf)
 {
-    const auto problems = checkTlsMaterial(fixtures / "future.pem",
-                                           fixtures / "future.key",
+    const auto problems = checkTlsMaterial((fixtures / "future.pem").string(),
+                                           (fixtures / "future.key").string(),
                                            "", "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("future.pem: certificate not valid yet"), string::npos);
@@ -442,9 +442,9 @@ TEST_F(TlsMaterialTests, NotYetValidLeaf)
 
 TEST_F(TlsMaterialTests, CaFileWithNoCertificate)
 {
-    const auto problems = checkTlsMaterial(fixtures / "client.pem",
-                                           fixtures / "client.key",
-                                           fixtures / "plain.txt",
+    const auto problems = checkTlsMaterial((fixtures / "client.pem").string(),
+                                           (fixtures / "client.key").string(),
+                                           (fixtures / "plain.txt").string(),
                                            "");
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("plain.txt: no PEM CA certificate in the file"), string::npos);
@@ -452,10 +452,10 @@ TEST_F(TlsMaterialTests, CaFileWithNoCertificate)
 
 TEST_F(TlsMaterialTests, MalformedCrl)
 {
-    const auto problems = checkTlsMaterial(fixtures / "client.pem",
-                                           fixtures / "client.key",
+    const auto problems = checkTlsMaterial((fixtures / "client.pem").string(),
+                                           (fixtures / "client.key").string(),
                                            "",
-                                           fixtures / "plain.txt");
+                                           (fixtures / "plain.txt").string());
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("plain.txt: no PEM certificate revocation list in the file"), string::npos);
 }
@@ -478,7 +478,8 @@ TEST_F(TlsMaterialTests, ExpiredCrl)
     ASSERT_GT(X509_CRL_sign(list.get(), key, EVP_sha256()), 0);
 
     const auto crlPath = writeCrl("expired-crl.pem", list.get());
-    const auto problems = checkTlsMaterial(fixtures / "client.pem", fixtures / "client.key", "", crlPath);
+    const auto problems = checkTlsMaterial((fixtures / "client.pem").string(),
+                                           (fixtures / "client.key").string(), "", crlPath);
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("expired-crl.pem: certificate revocation list expired"), string::npos);
     EXPECT_NE(problems[0].find("next update"), string::npos);
