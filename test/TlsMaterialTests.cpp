@@ -370,6 +370,9 @@ TEST_F(TlsMaterialTests, FileIsEmpty)
 
 TEST_F(TlsMaterialTests, FileIsNotReadable)
 {
+#ifdef _WIN32
+    GTEST_SKIP() << "POSIX file permission tests do not apply on Windows";
+#else
     // Create a file with mode 0.
     const auto testFile = fixtures / "unreadable.pem";
     {
@@ -386,6 +389,7 @@ TEST_F(TlsMaterialTests, FileIsNotReadable)
     // Restore permissions for cleanup.
     chmod(testFile.c_str(), 0644);
     filesystem::remove(testFile);
+#endif
 }
 
 TEST_F(TlsMaterialTests, TextFileNotPem)
