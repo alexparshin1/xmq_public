@@ -6,7 +6,12 @@ mirrored to the website: it names our hosts, our accounts and our paths.
 ## The stand
 
 - **thinker10** - client and load generator. Runs everything below. 29 source addresses
-  `10.1.1.150`-`178` on `enp86s0`.
+  `10.1.1.150`-`178` on the client port - **the interface that already has an address and a link**
+  (`LOWER_UP`), e.g. `enp87s0` when the cable is in that port. Never bind them to a port in
+  `NO-CARRIER`: that creates a metric-0 `10.1.1.0/24 dev <iface>` route which wins over the working
+  port's metric-100 route, so ssh and pings to the stand go into the dead port while the internet
+  still works through the default route. Pass that interface as `--iface` to `make_ip_addresses.py`
+  and as `--nic` to `stand_run.py`.
 - **thinker11** - broker under test, started from a per-version bench directory
   `~/bench-<something>/` holding `xmq_server.conf` and `restart.sh`.
 - **theater** - cluster tests only, not part of this set.
@@ -387,7 +392,8 @@ and the rate and latencies should be read with that in mind rather than as an un
 | `xmq_scn is already running` | another set is in progress | wait or `pgrep -af xmq_scn` |
 | `another broker is running ... would answer on 1883` | `--keep-other-brokers` in use, non-bench broker owns the port | drop the flag to have it stopped, or stop it yourself |
 | `did not carry a pub/sub round-trip` | broker came up but not serving | read `~/bench-*/xmq_server.log` on thinker11 |
-| `WARNING: N address(es) ... need 29` | source addresses not bound | `./make_ip_addresses.py --iface enp86s0 --subnet 10.1.1 --first 150 --count 29` |
+| `WARNING: N address(es) ... need 29` | source addresses not bound | bind them to the port with a link and an address: `./make_ip_addresses.py --iface <iface> --subnet 10.1.1 --first 150 --count 29`, and pass `--nic <iface>` to the run |
+| LAN hosts do not answer, internet works | addresses were added to a `NO-CARRIER` port; its metric-0 route blackholes `10.1.1.0/24` | remove those addresses from the down port, bind them to the port with a link, pass `--nic <iface>` |
 | scenario prints no `p50` line | run aborted mid-way | look at `<scenario>.log` in the run directory |
 | `file_results.py refused the record` | XMQ record has a failed scenario; a campaign missing one is not filed | fix the failure and rerun the set; the record stays in `results/raw/` |
 
