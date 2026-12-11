@@ -52,6 +52,7 @@ public:
     void GetStatistics(const CGetStatistics& input, CGetStatisticsResponse& output, sptk::HttpAuthentication* auth) override;
     sptk::String findBridgePassword(int bridgeId) const;
     void UserControl(const CUserControl& input, CUserControlResponse& output, sptk::HttpAuthentication* authentication) override;
+    void ExportUsers(const CExportUsers& input, CExportUsersResponse& output, sptk::HttpAuthentication* authentication) override;
 
     void ExtensionControl(const CExtensionControl& input, CExtensionControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;

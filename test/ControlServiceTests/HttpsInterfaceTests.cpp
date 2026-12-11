@@ -18,6 +18,8 @@
 #include "server/ControlServiceListener.h"
 #include "server/SelfSignedCertificate.h"
 #include "service/CAclRule.h"
+#include "service/CExportUsers.h"
+#include "service/CExportUsersResponse.h"
 #include "service/CPermissionsControl.h"
 #include "service/CPermissionsControlResponse.h"
 #include "service/CUser.h"
@@ -873,6 +875,30 @@ std::vector<String> groupsOf(const CUserControlResponse& response, const String&
     return names;
 }
 
+const CUser* userNamed(const CUserControlResponse& response, const String& username)
+{
+    for (const auto& user: response.m_list)
+    {
+        if (String(user.m_username.asString()) == username)
+        {
+            return &user;
+        }
+    }
+    return nullptr;
+}
+
+const CUser* userNamed(const CExportUsersResponse& response, const String& username)
+{
+    for (const auto& user: response.m_list)
+    {
+        if (String(user.m_username.asString()) == username)
+        {
+            return &user;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientSignsInAndListsRules)
@@ -1003,6 +1029,46 @@ TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientChangesGroupMembership)
     changeMembership(false);
     const auto withoutGroup = listedGroups();
     EXPECT_EQ(withoutGroup.end(), ranges::find(withoutGroup, "operators"));
+}
+
+TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientImportsAndExportsAccounts)
+{
+    auto client = passwordToolClient(certificateFile());
+
+    CUserControl         signUp;
+    CUserControlResponse signedUp;
+    signUp.m_action = "import-apply";
+    signUp.m_content = "imported:Secret#123\n";
+    ASSERT_NO_THROW(client.call("UserControl", signUp, signedUp));
+    ASSERT_TRUE(signedUp.m_result.m_success.asBool()) << signedUp.m_result.m_description.asString();
+    EXPECT_GE(signedUp.m_new_count.asInteger(), 1);
+
+    CUserControl         listed;
+    CUserControlResponse accounts;
+    listed.m_action = "list";
+    client.call("UserControl", listed, accounts);
+    const auto* masked = userNamed(accounts, "imported");
+    ASSERT_NE(nullptr, masked);
+    EXPECT_EQ(String("*****"), String(masked->m_password.asString())) << "the screen must not see verifiers";
+
+    CExportUsers         request;
+    CExportUsersResponse exported;
+    ASSERT_NO_THROW(client.call("ExportUsers", request, exported));
+    ASSERT_TRUE(exported.m_result.m_success.asBool()) << exported.m_result.m_description.asString();
+    const auto* verifier = userNamed(exported, "imported");
+    ASSERT_NE(nullptr, verifier);
+    EXPECT_FALSE(String(verifier->m_password.asString()).empty());
+    EXPECT_NE(String("*****"), String(verifier->m_password.asString()));
+    EXPECT_TRUE(String(verifier->m_password.asString()).starts_with("pbkdf2-sha256$"));
+
+    CUserControl         remove;
+    CUserControlResponse removed;
+    CUser                account;
+    account.m_username = "imported";
+    remove.m_action = "remove";
+    remove.m_user = account;
+    client.call("UserControl", remove, removed);
+    EXPECT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
 }
 
 } // namespace xmq

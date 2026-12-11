@@ -1080,6 +1080,30 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- Verifiers are returned only here. UserControl list masks them, because the screen
+                 has no use for a password hash; a command-line export does, and asks for it by
+                 name over the same authenticated interface. -->
+            <xsd:element name="ExportUsers">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="filter" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="ExportUsersResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"></xsd:element>
+                        <xsd:element name="list" type="tns:User"
+                                     maxOccurs="unbounded" minOccurs="0">
+                        </xsd:element>
+                        <xsd:element name="without_password_count" type="xsd:int"
+                                     maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:complexType name="Result">
                 <xsd:sequence>
                     <xsd:element name="success" type="xsd:boolean"></xsd:element>
@@ -2508,6 +2532,12 @@
     <wsdl:message name="UserControlResponse">
         <wsdl:part name="parameters" element="tns:UserControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="ExportUsersRequest">
+        <wsdl:part name="parameters" element="tns:ExportUsers"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="ExportUsersResponse">
+        <wsdl:part name="parameters" element="tns:ExportUsersResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="ListenerControlRequest">
         <wsdl:part name="parameters" element="tns:ListenerControl"></wsdl:part>
     </wsdl:message>
@@ -2610,6 +2640,10 @@
         <wsdl:operation name="UserControl">
             <wsdl:input message="tns:UserControlRequest"></wsdl:input>
             <wsdl:output message="tns:UserControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="ExportUsers">
+            <wsdl:input message="tns:ExportUsersRequest"></wsdl:input>
+            <wsdl:output message="tns:ExportUsersResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="ExtensionControl">
             <wsdl:input message="tns:ExtensionControlRequest"></wsdl:input>
@@ -2718,6 +2752,16 @@
         <wsdl:operation name="UserControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/UserControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="ExportUsers">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/ExportUsers"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

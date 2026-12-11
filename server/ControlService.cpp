@@ -1001,6 +1001,43 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
     }
 }
 
+void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse& output, HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        // The only operation that answers with verifiers. UserControl list masks them for the
+        // screen; an export needs the stored value to write a file another XMQ node can import.
+        // The caller is an administrator, and the answer is meant to be kept as a secret.
+        int withoutPassword = 0;
+        for (const auto& account: getSettings()->userManager().getUsers(input.m_filter, false))
+        {
+            if (account.m_password.asString().empty())
+            {
+                // An account whose password was never set cannot sign in, and a line without a
+                // verifier is not something an import would accept. Counted, not written.
+                ++withoutPassword;
+                continue;
+            }
+            output.m_list.push_back(account);
+        }
+        output.m_without_password_count = withoutPassword;
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 void ControlService::ListenerControl(const CListenerControl& input, CListenerControlResponse& output, HttpAuthentication* authentication)
 {
     try

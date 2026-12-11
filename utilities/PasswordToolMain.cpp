@@ -28,9 +28,10 @@
 #include "base/xmq-config.h"
 #include "common/DirectoryNames.h"
 #include "server/ControlApiClient.h"
-#include "server/Settings/AccountAdmin.h"
 #include "server/Settings/Settings.h"
 #include "service/CAclRule.h"
+#include "service/CExportUsers.h"
+#include "service/CExportUsersResponse.h"
 #include "service/CPermissionsControl.h"
 #include "service/CPermissionsControlResponse.h"
 #include "service/CUser.h"
@@ -42,6 +43,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <vector>
 
@@ -388,10 +390,30 @@ void changeUserPassword(ControlApiClient& client, const String& username, const 
         throw Exception("change-password: an account name is required.");
     }
 
-    CUser user;
-    user.m_username = username;
+    // Send the account as it is, with only the password replaced. A record built from scratch here
+    // would carry is_enabled=true and quietly re-enable an account somebody had disabled.
+    CUserControl         list;
+    CUserControlResponse listed;
+    list.m_action = "list";
+    client.call("UserControl", list, listed);
+    checkResult(listed.m_result, "change-password");
+
+    const CUser* found = nullptr;
+    for (const auto& account: listed.m_list)
+    {
+        if (String(account.m_username.asString()) == username)
+        {
+            found = &account;
+            break;
+        }
+    }
+    if (!found)
+    {
+        throw Exception("change-password: account '" + username + "' not found.");
+    }
+
+    CUser user = *found;
     user.m_password = password;
-    user.m_is_enabled = true;
 
     CUserControl request;
     request.m_action = "modify";
@@ -442,8 +464,8 @@ void listUsers(ControlApiClient& client)
     }
 }
 
-/// Import a Mosquitto-style password file.
-void importPasswordFile(ControlApiClient& client, const std::filesystem::path& path)
+/// Import a Mosquitto-style password file; false when a line could not be used.
+bool importPasswordFile(ControlApiClient& client, const std::filesystem::path& path)
 {
     std::ifstream file(path);
     if (!file.is_open())
@@ -466,7 +488,9 @@ void importPasswordFile(ControlApiClient& client, const std::filesystem::path& p
 
     CUserControl         request;
     CUserControlResponse response;
-    request.m_action = "import-plan";
+    // The broker plans and applies in one call, so a successful answer means the accounts are in
+    // the store. "import-plan" answers with counts but writes nothing.
+    request.m_action = "import-apply";
 
     String content;
     for (const auto& entry: lines)
@@ -482,49 +506,61 @@ void importPasswordFile(ControlApiClient& client, const std::filesystem::path& p
     client.call("UserControl", request, response);
     checkResult(response.m_result, "--import");
 
+    const auto unsupported = static_cast<int>(response.m_unsupported_count.asInteger());
+    const auto invalid = static_cast<int>(response.m_invalid_count.asInteger());
     COUT("Imported " << static_cast<int>(response.m_new_count.asInteger()) << " account(s); "
                      << static_cast<int>(response.m_existing_count.asInteger()) << " already existed; "
-                     << static_cast<int>(response.m_unsupported_count.asInteger()) << " not supported; "
-                     << static_cast<int>(response.m_invalid_count.asInteger()) << " invalid.");
+                     << unsupported << " not supported; " << invalid << " invalid.");
+    if (unsupported > 0 || invalid > 0)
+    {
+        CERR(unsupported + invalid << " line(s) were not imported; see the counts above.");
+    }
+    return unsupported == 0 && invalid == 0;
 }
 
 /// Export all accounts to a password file.
 void exportPasswordFile(ControlApiClient& client, const std::filesystem::path& path)
 {
-    CUserControl         request;
-    CUserControlResponse response;
-    request.m_action = "list";
-    client.call("UserControl", request, response);
+    // A dedicated operation: UserControl list masks every verifier for the screen, while this file
+    // is useless without them. The broker sends them to an administrator over the same interface.
+    CExportUsers         request;
+    CExportUsersResponse response;
+    client.call("ExportUsers", request, response);
     checkResult(response.m_result, "--export");
+
+    std::vector<std::pair<String, String>> lines;
+    for (const auto& user: response.m_list)
+    {
+        const auto verifier = user.m_password.asString();
+        if (!verifier.empty())
+        {
+            lines.emplace_back(user.m_username.asString(), verifier);
+        }
+    }
+    ranges::sort(lines, [](const auto& left, const auto& right) { return left.first < right.first; });
 
     std::ofstream file(path);
     if (!file.is_open())
     {
         throw Exception("--export: cannot write " + path.string());
     }
-
-    size_t written = 0;
-    size_t withoutPassword = 0;
-    for (const auto& user: response.m_list)
+    file << "# XMQ accounts, in the password-file shape xmq_passwd reads. "
+            "The verifiers are XMQ's own, so mosquitto_passwd cannot read this.\n";
+    for (const auto& [username, verifier]: lines)
     {
-        const auto username = user.m_username.asString();
-        const auto password = user.m_password.asString();
-
-        if (password.empty() || String(password) == "*****")
-        {
-            ++withoutPassword;
-            continue;
-        }
-
-        file << username << ":" << password << "\n";
-        ++written;
+        file << username << ":" << verifier << "\n";
     }
     file.close();
-
-    COUT("Wrote " << written << " account(s) to " << path.string() << ".");
-    if (withoutPassword > 0)
+    if (!file)
     {
-        CERR(withoutPassword << " account(s) have no password and were not written; set one with xmq_passwd first.");
+        throw Exception("--export: cannot write " + path.string());
+    }
+
+    COUT("Wrote " << lines.size() << " account(s) to " << path.string() << ".");
+    if (!response.m_without_password_count.isNull() && response.m_without_password_count.asInteger() > 0)
+    {
+        CERR(response.m_without_password_count.asInteger()
+             << " account(s) have no password and were not written; set one with xmq_passwd first.");
     }
 }
 
@@ -726,8 +762,7 @@ int main(int argc, const char* argv[])
 
         if (!importFile.empty())
         {
-            importPasswordFile(client, filesystem::path(importFile.c_str()));
-            return 0;
+            return importPasswordFile(client, filesystem::path(importFile.c_str())) ? 0 : 1;
         }
 
         if (!exportFile.empty())
@@ -757,12 +792,10 @@ int main(int argc, const char* argv[])
         if (exists)
         {
             changeUserPassword(client, username, password);
-            COUT("Password of '" << username << "' changed.");
         }
         else
         {
             addUser(client, username, password);
-            COUT("Account '" << username << "' created.");
         }
     }
     catch (const Exception& exception)

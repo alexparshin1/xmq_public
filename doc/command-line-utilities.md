@@ -120,7 +120,10 @@ skips accounts that already exist rather than replacing their passwords: a passw
 authority over an account somebody has since changed in the interface. `$6$` and `$argon2id$`
 verifiers are reported and not imported where this build cannot check them. An export writes the
 same shape with XMQ's own `pbkdf2-sha256$` verifiers, which this tool and another XMQ node can read
-and `mosquitto_passwd` cannot.
+and `mosquitto_passwd` cannot. Both verbs go through the broker: an import is applied by the same
+`UserControl` call the **Users** page makes, and an export asks for the verifiers through the
+administrator-only `ExportUsers` operation, because `UserControl list` masks them for the screen.
+The exported file is a secret: it carries what the broker checks passwords against.
 
 The last enabled administrator is refused on `-D`, as it is on the **Users** page. Deleting an
 account that is signed in does not disconnect the session - MQTT has no message for that.

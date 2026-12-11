@@ -604,12 +604,15 @@ trimmed one in `test/SettingsTests/ConfigurationFileTests.cpp`.
 
 **Decision applied 2026-12-12:** the account verbs now use the same REST path as the permissions in
 item 19. The broker's address and administrator credentials are passed on `xmq_passwd`'s command
-line, and `UserControl` (`add`, `modify`, `remove`, `list`, `import-plan`) is the tool's way to
+line, and `UserControl` (`add`, `modify`, `remove`, `list`, `import-apply`) is the tool's way to
 change accounts and passwords. Writing the store directly through `AccountAdmin` required a SIGHUP
 to be seen by a running broker and only worked where the tool saw the broker's configuration; going
 through the Control API makes the change live at once and gives one client and one set of credentials
 for both accounts and topic rules. `AccountAdmin` remains the store layer the control service uses;
-the tool becomes its client instead of a second writer.
+the tool becomes its client instead of a second writer. An export needs what `UserControl list`
+deliberately hides, so the broker gained one more administrator-only operation, `ExportUsers`, that
+answers with verifiers; no other screen or CLI verb asks for them. A password change sends the
+account as listed, with only the verifier replaced, so a disabled account stays disabled.
 
 ## 17. Protocol policy options (small, in any order)
 
