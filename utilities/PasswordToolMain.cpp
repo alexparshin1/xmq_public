@@ -127,30 +127,28 @@ public:
  * Twice, and the two have to agree: a password typed blind has no other way of being checked
  * before it is written into the accounts, and the account it would otherwise lock out is the one
  * it was meant to open. Batch mode reads one line and does not ask again - there is nobody to ask.
+ * But when standard input is a terminal it still says what it is waiting for, and hides the input:
+ * a silent read from a keyboard looks like a hung tool, and an echoed password stays on the screen.
  */
 string readPassword(const string& username, const bool batch)
 {
-    if (batch)
-    {
-        string password;
-        if (!getline(cin, password))
-        {
-            throw Exception("No password on standard input");
-        }
-        return password;
-    }
+    const string prompt = (batch ? "Password for '" + username + "' (standard input): "
+                                 : "Password for '" + username + "': ");
 
 #ifndef _WIN32
-    bool fromTerminal = isatty(STDIN_FILENO) != 0;
-    termios    savedTerminal {};
+    bool     fromTerminal = isatty(STDIN_FILENO) != 0;
+    termios  savedTerminal {};
     if (fromTerminal && tcgetattr(STDIN_FILENO, &savedTerminal) != 0)
     {
         fromTerminal = false;
     }
 
-    const auto ask = [&](const string& prompt) -> string
+    const auto ask = [&](const string& label) -> string
     {
-        cerr << prompt << flush;
+        if (fromTerminal || !batch)
+        {
+            cerr << label << flush;
+        }
         termios silent = savedTerminal;
         silent.c_lflag &= ~static_cast<tcflag_t>(ECHO);
         if (fromTerminal)
@@ -171,18 +169,34 @@ string readPassword(const string& username, const bool batch)
         return password;
     };
 
-    const auto password = ask("Password for '" + username + "': ");
-    if (const auto repeated = ask("Repeat the password: "); repeated != password)
+    const auto password = ask(prompt);
+    if (!batch)
     {
-        throw Exception("The passwords do not match");
+        if (const auto repeated = ask("Repeat the password: "); repeated != password)
+        {
+            throw Exception("The passwords do not match");
+        }
     }
     return password;
 #else
+    cerr << prompt << flush;
     string password;
-    cerr << "Password for '" << username << "': " << flush;
     if (!getline(cin, password))
     {
         throw Exception("No password on standard input");
+    }
+    if (!batch)
+    {
+        cerr << "Repeat the password: " << flush;
+        string repeated;
+        if (!getline(cin, repeated))
+        {
+            throw Exception("No password on standard input");
+        }
+        if (repeated != password)
+        {
+            throw Exception("The passwords do not match");
+        }
     }
     return password;
 #endif
