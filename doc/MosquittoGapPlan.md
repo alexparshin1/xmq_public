@@ -395,6 +395,10 @@ has to move with the session.
 
 ## 12. Per-listener TLS material
 
+**Delivered** in `cdb2625` with one decision recorded there: a listener that names no TLS pair of its
+own inherits the global `cafile`, `crlfile` and `verify_depth`, so policy-only fields work without a
+certificate per listener.
+
 **Mosquitto:** `certfile`, `keyfile`, `cafile`, `crlfile`, `dhparamfile`, `tls_version`,
 `require_certificate` and PSK options are listener-scoped.
 
@@ -598,14 +602,14 @@ had just installed (`Element 'listener_port' is required`). It now reads the fil
 `loadEitherShape()`, the way a start does, and passes both the installed configuration and the
 trimmed one in `test/SettingsTests/ConfigurationFileTests.cpp`.
 
-**Decision to revisit the delivered shape:** the account verbs should use the same REST path as the
-permissions in item 19. The broker's address and administrator credentials are passed on
-`xmq_passwd`'s command line, and `UserControl` (`add`, `modify`, `remove`, `list`) becomes the tool's
-way to change accounts and passwords. Writing the store directly through `AccountAdmin` requires a
-SIGHUP to be seen by a running broker and only works where the tool sees the broker's configuration;
-going through the Control API makes the change live at once and gives one client and one set of
-credentials for both accounts and topic rules. `AccountAdmin` remains the store layer the control
-service uses; the tool becomes its client instead of a second writer.
+**Decision applied 2026-12-12:** the account verbs now use the same REST path as the permissions in
+item 19. The broker's address and administrator credentials are passed on `xmq_passwd`'s command
+line, and `UserControl` (`add`, `modify`, `remove`, `list`, `import-plan`) is the tool's way to
+change accounts and passwords. Writing the store directly through `AccountAdmin` required a SIGHUP
+to be seen by a running broker and only worked where the tool saw the broker's configuration; going
+through the Control API makes the change live at once and gives one client and one set of credentials
+for both accounts and topic rules. `AccountAdmin` remains the store layer the control service uses;
+the tool becomes its client instead of a second writer.
 
 ## 17. Protocol policy options (small, in any order)
 
@@ -667,6 +671,16 @@ ground for item 21.
 
 ## 19. Topic permissions from the command line
 
+**Delivered.** `xmq_passwd` gained `--grant`, `--deny`, `--revoke`, `--list-rules [<group>]`,
+`--add-member`, `--remove-member` and the options `--api-host`, `--api-port`, `--admin-user`,
+`--admin-password`, `--ca-file` and `--insecure`. The verb signs in through the Control API
+(`Login`, then `POST /PermissionsControl` or `/UserControl` as the bearer) and the broker makes the
+change itself, so no SIGHUP and no direct write to the store. Membership changes go through
+`UserControl modify` with the password masked as `"*****"`; an empty name is the sentinel that lets
+the last group be removed. The refusal list above is the whole list: no last-rule guard, as decided.
+Tests: three HTTPS tests in `HttpsInterfaceTests.cpp` and a manual end-to-end run on a temporary
+broker.
+
 **Mosquitto:** `mosquitto_ctrl dynsec addRoleACL`/`removeRoleACL`/`getRole`, and the `acl_file` that
 is edited with a text editor. The useful part is not the transport: it is changing who may publish
 and subscribe without a UI.
@@ -692,8 +706,9 @@ for filters that are templates over `%u` and `%c`. So the verbs are about groups
 `--revoke <rule-id>`, `--list-rules [<group>]`, `--add-member <group> <account>` and
 `--remove-member <group> <account>`. `--list-rules` prints what the editor shows, one rule per line,
 with the id `--revoke` takes. Refusals reuse the interface's wording, as the account verbs already
-do - a missing group, a filter that is empty, the last default-deny answer when removing it would
-leave the broker open.
+do - a missing group, a filter that is empty. There is no "last rule" guard here: unlike the last
+administrator, a broker that refuses every MQTT client still lets an administrator change the ACL
+through the Control API, so no permission change can lock the administrator out.
 
 **Sizing:** a parser, the REST calls and the CLI options that carry the broker's address and admin
 credentials. Those options are shared with the account verbs, so this is one piece of `xmq_passwd`,
@@ -704,10 +719,12 @@ running broker disappears.
 **Done when:** `--grant kitchen subscribe kitchen/orders` lets an account in that group subscribe
 and `--revoke` removes the id it printed; `--deny kitchen publish kitchen/#` refuses a publish the
 grant had allowed; `--list-rules` matches what the interface shows for the same store, and a rule
-written by the interface appears in `--list-rules`; removing the last rule that keeps the broker
-open is refused with the interface's message.
+written by the interface appears in `--list-rules`. Turning off default deny needs no refusal: the
+administrator can still sign in and change the rules when MQTT admits nobody.
 
 ## 20. Unix-domain socket listeners
+
+**Status: open.**
 
 **Mosquitto:** a `listener` whose first argument is a path instead of a port
 (`listener 0 /run/mosquitto/mqtt.sock`) serves MQTT over a unix socket. POSIX only; the file's
@@ -748,6 +765,8 @@ refuses the four cases above; the file exists while serving and is gone after SI
 a stale file refuses and names it.
 
 ## 21. Queryable broker state
+
+**Status: open.**
 
 **Idea:** keep `GetStatistics` as the transport for named figures, and add a way to ask an ad-hoc
 question in the shape of an SQL query - but the answer is a **count**, never a list. How many

@@ -9,7 +9,12 @@
 #include <openssl/x509v3.h>
 
 #include <sys/stat.h>
+
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 #include <cstdio>
@@ -148,7 +153,11 @@ void readPemFile(const std::string& path, const FileKind kind, ParsedFile& read,
         problems.emplace_back(path + ": file is empty");
         return;
     }
+#ifdef _WIN32
+    if (_access(path.c_str(), 4) != 0)  // 4 = R_OK on Windows
+#else
     if (access(path.c_str(), R_OK) != 0)
+#endif
     {
         problems.emplace_back(path + ": file is not readable; " + errnoDetail());
         return;

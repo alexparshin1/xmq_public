@@ -27,7 +27,15 @@
 
 #include "base/xmq-config.h"
 #include "common/DirectoryNames.h"
+#include "server/ControlApiClient.h"
 #include "server/Settings/AccountAdmin.h"
+#include "server/Settings/Settings.h"
+#include "service/CAclRule.h"
+#include "service/CPermissionsControl.h"
+#include "service/CPermissionsControlResponse.h"
+#include "service/CUser.h"
+#include "service/CUserControl.h"
+#include "service/CUserControlResponse.h"
 
 #include <sptk5/CommandLine.h>
 #include <sptk5/cutils>
@@ -35,6 +43,7 @@
 #include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <vector>
 
 #ifndef _WIN32
 #include <termios.h>
@@ -76,6 +85,37 @@ public:
                      "terminal. For scripts: it never appears in the process list.");
         defineOption("help", "h", alwaysVisible, "Show help");
         defineOption("version", "v", alwaysVisible, "Print the version and exit.");
+
+        // The permission verbs are made through the broker's Control API. The account verbs above
+        // are local; these options say which broker to ask and who asks. The same options serve
+        // both kinds of verb, so a script has one place to put its credentials.
+        defineParameter("api-host", "", "host", "", alwaysVisible, "127.0.0.1",
+                        "Host the configuration interface listens on. Used by every remote verb.");
+        defineParameter("api-port", "", "port", "[0-9]+", alwaysVisible, "0",
+                        "Configuration interface port. Zero takes it from the configuration file.");
+        defineParameter("admin-user", "", "username", "", alwaysVisible, "admin",
+                        "Administrator account used to sign in to the Control API.");
+        defineParameter("admin-password", "", "password", "", alwaysVisible, "",
+                        "Administrator password for the Control API. Required by the remote verbs.");
+        defineParameter("ca-file", "", "certificate", "", alwaysVisible, "",
+                        "Trusted certificate for the interface's TLS port. Empty takes the node "
+                        "certificate named by the configuration.");
+        defineOption("insecure", "", alwaysVisible,
+                     "Do not verify the interface's certificate. Only for a node whose certificate "
+                     "cannot be trusted from this machine.");
+
+        defineOption("grant", "", alwaysVisible,
+                     "Allow a group to publish or subscribe: --grant <group> <publish|subscribe> <filter>.");
+        defineOption("deny", "", alwaysVisible,
+                     "Refuse a group: --deny <group> <publish|subscribe> <filter>.");
+        defineParameter("revoke", "", "rule id", "[0-9]+", alwaysVisible, "",
+                        "Remove the rule with this id, as printed by --list-rules.");
+        defineOption("list-rules", "", alwaysVisible,
+                     "List topic rules, optionally for one group: --list-rules [<group>].");
+        defineOption("add-member", "", alwaysVisible,
+                     "Put an account in a group: --add-member <group> <account>.");
+        defineOption("remove-member", "", alwaysVisible,
+                     "Take an account out of a group: --remove-member <group> <account>.");
     }
 };
 
@@ -146,6 +186,389 @@ string readPassword(const string& username, const bool batch)
 #endif
 }
 
+/// A refused Control API call is reported in the body, with HTTP 200. Name the verb and the
+/// broker's own words rather than letting a bare description look like a local error.
+void checkResult(const CResult& result, const char* verb)
+{
+    if (!result.m_success.asBool())
+    {
+        throw Exception(String(verb) + ": " + result.m_description.asString());
+    }
+}
+
+void addRule(ControlApiClient& client, const String& group, const String& action, const String& filter,
+             const bool deny, const char* verb)
+{
+    if (group.empty())
+    {
+        throw Exception(String(verb) + ": a group is required.");
+    }
+    if (action != "publish" && action != "subscribe")
+    {
+        throw Exception(String(verb) + ": the action must be 'publish' or 'subscribe'.");
+    }
+    if (filter.empty())
+    {
+        throw Exception(String(verb) + ": a topic filter is required.");
+    }
+
+    CAclRule rule;
+    rule.m_group = group;
+    rule.m_action = action;
+    rule.m_filter = filter;
+    rule.m_deny = deny;
+    CPermissionsControl request;
+    request.m_action = "add";
+    request.m_rule = rule;
+    CPermissionsControlResponse response;
+    client.call("PermissionsControl", request, response);
+    checkResult(response.m_result, verb);
+    COUT(verb << ": rule '" << filter << "' " << (deny ? "denied" : "allowed") << " for " << action
+              << " on group '" << group << "'.");
+}
+
+void showRules(ControlApiClient& client, const String& group)
+{
+    CPermissionsControl      request;
+    CPermissionsControlResponse response;
+    request.m_action = "list";
+    client.call("PermissionsControl", request, response);
+    checkResult(response.m_result, "--list-rules");
+    for (const auto& rule: response.m_rules)
+    {
+        if (!group.empty() && String(rule.m_group.asString()) != group)
+        {
+            continue;
+        }
+        COUT(rule.m_id.asString() << "  " << rule.m_group.asString() << "  "
+             << (rule.m_deny.asBool() ? "deny" : "allow") << "  " << rule.m_action.asString() << "  "
+             << rule.m_filter.asString());
+    }
+}
+
+void revokeRule(ControlApiClient& client, const int id)
+{
+    CPermissionsControl      request;
+    CPermissionsControlResponse response;
+    request.m_action = "remove";
+    request.m_rule_id = id;
+    client.call("PermissionsControl", request, response);
+    checkResult(response.m_result, "--revoke");
+    COUT("Rule " << id << " removed.");
+}
+
+/// Membership is replaced as a whole by UserControl modify. The account is sent back as it was
+/// listed, with a masked password meaning "keep the verifier"; an empty group list would mean
+/// "no change" to the service, so removing the last group sends one empty name instead, which
+/// setGroupsOf() ignores while still applying the removal.
+void setMembership(ControlApiClient& client, const String& group, const String& account, const bool adding)
+{
+    const auto verb = adding ? "--add-member" : "--remove-member";
+    if (group.empty() || account.empty())
+    {
+        throw Exception(String(verb) + ": a group and an account are required.");
+    }
+
+    CUserControl         request;
+    CUserControlResponse listed;
+    request.m_action = "list";
+    client.call("UserControl", request, listed);
+    checkResult(listed.m_result, verb);
+
+    const CUser* found = nullptr;
+    for (const auto& user: listed.m_list)
+    {
+        if (String(user.m_username.asString()) == account)
+        {
+            found = &user;
+            break;
+        }
+    }
+    if (!found)
+    {
+        throw Exception(String(verb) + ": account '" + account + "' not found.");
+    }
+
+    std::vector<String> groups;
+    for (const auto& member: found->m_groups)
+    {
+        groups.push_back(String(member.asString()));
+    }
+    const auto existing = ranges::find(groups, group);
+    if (adding && existing != groups.end())
+    {
+        throw Exception(String(verb) + ": account '" + account + "' is already in group '" + group + "'.");
+    }
+    if (!adding && existing == groups.end())
+    {
+        throw Exception(String(verb) + ": account '" + account + "' is not in group '" + group + "'.");
+    }
+    if (adding)
+    {
+        groups.push_back(group);
+    }
+    else
+    {
+        groups.erase(existing);
+    }
+
+    CUser user = *found;
+    user.m_password = "*****";
+    user.m_groups.clear();
+    for (const auto& name: groups)
+    {
+        WSString member;
+        member = name;
+        user.m_groups.push_back(member);
+    }
+    if (user.m_groups.empty())
+    {
+        WSString none;
+        user.m_groups.push_back(none);
+    }
+    CUserControl modify;
+    modify.m_action = "modify";
+    modify.m_user = user;
+    CUserControlResponse reply;
+    client.call("UserControl", modify, reply);
+    checkResult(reply.m_result, verb);
+    COUT(verb << ": account '" << account << "' " << (adding ? "added to" : "removed from")
+              << " group '" << group << "'.");
+}
+
+/// Create a new account with a plain password.
+void addUser(ControlApiClient& client, const String& username, const String& password)
+{
+    if (username.empty())
+    {
+        throw Exception("--add: an account name is required.");
+    }
+
+    CUser user;
+    user.m_username = username;
+    user.m_password = password;
+    user.m_is_enabled = true;
+
+    CUserControl request;
+    request.m_action = "add";
+    request.m_user = user;
+
+    CUserControlResponse response;
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "--add");
+    COUT("Account '" << username << "' created.");
+}
+
+/// Remove an existing account.
+void removeUser(ControlApiClient& client, const String& username)
+{
+    if (username.empty())
+    {
+        throw Exception("--delete: an account name is required.");
+    }
+
+    CUser user;
+    user.m_username = username;
+
+    CUserControl request;
+    request.m_action = "remove";
+    request.m_user = user;
+
+    CUserControlResponse response;
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "--delete");
+    COUT("Account '" << username << "' removed.");
+}
+
+/// Change the password of an existing account.
+void changeUserPassword(ControlApiClient& client, const String& username, const String& password)
+{
+    if (username.empty())
+    {
+        throw Exception("change-password: an account name is required.");
+    }
+
+    CUser user;
+    user.m_username = username;
+    user.m_password = password;
+    user.m_is_enabled = true;
+
+    CUserControl request;
+    request.m_action = "modify";
+    request.m_user = user;
+
+    CUserControlResponse response;
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "change-password");
+    COUT("Password of '" << username << "' changed.");
+}
+
+/// Check whether an account exists.
+bool userExists(ControlApiClient& client, const String& username)
+{
+    if (username.empty())
+    {
+        return false;
+    }
+
+    CUserControl request;
+    CUserControlResponse response;
+    request.m_action = "list";
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "list");
+
+    for (const auto& user: response.m_list)
+    {
+        if (String(user.m_username.asString()) == username)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// List all accounts, one per line.
+void listUsers(ControlApiClient& client)
+{
+    CUserControl request;
+    CUserControlResponse response;
+    request.m_action = "list";
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "--list");
+
+    for (const auto& user: response.m_list)
+    {
+        COUT(user.m_username.asString());
+    }
+}
+
+/// Import a Mosquitto-style password file.
+void importPasswordFile(ControlApiClient& client, const std::filesystem::path& path)
+{
+    std::ifstream file(path);
+    if (!file.is_open())
+    {
+        throw Exception("--import: cannot read " + path.string());
+    }
+
+    std::vector<std::string> lines;
+    std::string              line;
+    while (std::getline(file, line))
+    {
+        lines.push_back(line);
+    }
+    file.close();
+
+    if (lines.empty())
+    {
+        throw Exception("--import: the file is empty.");
+    }
+
+    CUserControl         request;
+    CUserControlResponse response;
+    request.m_action = "import-plan";
+
+    String content;
+    for (const auto& entry: lines)
+    {
+        if (!content.empty())
+        {
+            content += "\n";
+        }
+        content += entry;
+    }
+    request.m_content = content;
+
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "--import");
+
+    COUT("Imported " << static_cast<int>(response.m_new_count.asInteger()) << " account(s); "
+                     << static_cast<int>(response.m_existing_count.asInteger()) << " already existed; "
+                     << static_cast<int>(response.m_unsupported_count.asInteger()) << " not supported; "
+                     << static_cast<int>(response.m_invalid_count.asInteger()) << " invalid.");
+}
+
+/// Export all accounts to a password file.
+void exportPasswordFile(ControlApiClient& client, const std::filesystem::path& path)
+{
+    CUserControl         request;
+    CUserControlResponse response;
+    request.m_action = "list";
+    client.call("UserControl", request, response);
+    checkResult(response.m_result, "--export");
+
+    std::ofstream file(path);
+    if (!file.is_open())
+    {
+        throw Exception("--export: cannot write " + path.string());
+    }
+
+    size_t written = 0;
+    size_t withoutPassword = 0;
+    for (const auto& user: response.m_list)
+    {
+        const auto username = user.m_username.asString();
+        const auto password = user.m_password.asString();
+
+        if (password.empty() || String(password) == "*****")
+        {
+            ++withoutPassword;
+            continue;
+        }
+
+        file << username << ":" << password << "\n";
+        ++written;
+    }
+    file.close();
+
+    COUT("Wrote " << written << " account(s) to " << path.string() << ".");
+    if (withoutPassword > 0)
+    {
+        CERR(withoutPassword << " account(s) have no password and were not written; set one with xmq_passwd first.");
+    }
+}
+
+/// Where the configuration interface listens, as a broker would answer it. A command line port
+/// wins; otherwise the port, scheme and certificate come from the same configuration the broker
+/// started with.
+ControlApiClient::Options apiOptions(const CommandLine& commandLine, const filesystem::path& configuration,
+                                     const String& host, const int port, const String& username,
+                                     const String& password, const String& certificateFile, const bool insecure)
+{
+    Settings settings;
+    settings.loadConfiguration(configuration);
+    const auto configuredPort = settings.m_web_service.m_listener_port.asInteger();
+    const auto effectivePort = port > 0 ? port : static_cast<int>(configuredPort);
+    if (effectivePort < 1 || effectivePort > 65535)
+    {
+        throw Exception("No usable configuration interface port in " + configuration.string() +
+                        "; set --api-port.");
+    }
+    const bool encrypted = settings.m_web_service.m_encrypted.isNull() || settings.m_web_service.m_encrypted.asBool();
+
+    filesystem::path certificate = certificateFile.empty()
+                                       ? filesystem::path(settings.m_web_service.m_certfile.asString().c_str())
+                                       : filesystem::path(certificateFile.c_str());
+    if (certificate.empty())
+    {
+        certificate = configuration.parent_path() / "certs/node.crt";
+    }
+    if (const auto text = certificate.generic_string(); text.starts_with("${ProgramCerts}/"))
+    {
+        certificate = configuration.parent_path() / "certs" / text.substr(16);
+    }
+
+    ControlApiClient::Options options;
+    options.m_host = host;
+    options.m_port = static_cast<uint16_t>(effectivePort);
+    options.m_username = username;
+    options.m_password = password;
+    options.m_caCertificate = certificate;
+    options.m_encrypted = encrypted;
+    options.m_verifyCertificate = !insecure;
+    return options;
+}
+
 } // namespace
 
 int main(int argc, const char* argv[])
@@ -180,36 +603,71 @@ int main(int argc, const char* argv[])
     const bool  batch = commandLine.hasOption("batch");
     const String importFile = commandLine.getOptionValue("import");
     const String exportFile = commandLine.getOptionValue("export");
+    const bool  grant = commandLine.hasOption("grant");
+    const bool  deny = commandLine.hasOption("deny");
+    const bool  listRules = commandLine.hasOption("list-rules");
+    const bool  addMember = commandLine.hasOption("add-member");
+    const bool  removeMember = commandLine.hasOption("remove-member");
+    const String revokeId = commandLine.getOptionValue("revoke");
+    const bool  permissionVerb = grant || deny || listRules || addMember || removeMember || !revokeId.empty();
+    const bool  remoteAccountVerb = deleteAccount || listAccounts || !importFile.empty() ||
+                                    !exportFile.empty() || !arguments.empty();
 
-    // --list, --import and --export stand on their own; --delete and a bare account name both act on
-    // the account named as the argument, which is how mosquitto_passwd spells them.
-    int exclusive = 0;
-    for (const bool chosen: {listAccounts, !importFile.empty(), !exportFile.empty()})
+    // One operation per call. A bare account name, --delete, --list, --import and --export are the
+    // account verbs; the permission verbs take their own arguments. Both kinds of verb go through
+    // the Control API.
+    int operations = 0;
+    for (const bool chosen: {listAccounts, !importFile.empty(), !exportFile.empty(), permissionVerb,
+                            (deleteAccount || !arguments.empty()) && !permissionVerb})
     {
         if (chosen)
         {
-            ++exclusive;
+            ++operations;
         }
     }
-    if (exclusive > 1)
+    if (operations > 1)
     {
-        CERR("Choose one of --list, --import and --export at a time.");
+        CERR("Choose one operation at a time: an account, --list, --import, --export, or a permission verb.");
         return 1;
     }
-    if (exclusive == 1 && (deleteAccount || !arguments.empty()))
+    if (operations == 0)
     {
-        CERR("Choose one operation at a time: an account name, --delete, --list, --import or --export.");
+        CERR("Nothing to do. Give an account name, or one of --delete, --list, --import, --export, "
+             "--grant, --deny, --revoke, --list-rules, --add-member and --remove-member.");
+        CERR("Run 'xmq_passwd --help' for the list of options.");
         return 1;
     }
-    if (arguments.size() > 1)
+
+    const auto argumentCount = [&](const size_t wanted, const char* use)
+    {
+        if (arguments.size() != wanted)
+        {
+            CERR(use << " needs " << wanted << " argument(s); " << arguments.size() << " were given.");
+            return false;
+        }
+        return true;
+    };
+    if ((grant || deny) && !argumentCount(3, grant ? "--grant" : "--deny"))
+    {
+        return 1;
+    }
+    if ((addMember || removeMember) && !argumentCount(2, addMember ? "--add-member" : "--remove-member"))
+    {
+        return 1;
+    }
+    if (listRules && arguments.size() > 1)
+    {
+        CERR("--list-rules takes at most one argument: a group name.");
+        return 1;
+    }
+    if ((permissionVerb || remoteAccountVerb) && commandLine.getOptionValue("admin-password").empty())
+    {
+        CERR("--admin-password is required for the remote verbs.");
+        return 1;
+    }
+    if (!permissionVerb && arguments.size() > 1)
     {
         CERR("One account name at a time; '" << arguments[1] << "' was not expected.");
-        return 1;
-    }
-    if (exclusive == 0 && arguments.empty())
-    {
-        CERR("Nothing to do. Give an account name, or one of --delete, --list, --import and --export.");
-        CERR("Run 'xmq_passwd --help' for the list of options.");
         return 1;
     }
 
@@ -219,39 +677,62 @@ int main(int argc, const char* argv[])
             DirectoryNames::resolveConfigurationFile(commandLine.getOptionValue("configuration-file").c_str());
         DirectoryNames::setConfigurationFile(configurationPath);
 
-        AccountAdmin admin(configurationPath, {});
-        const auto   where = admin.location();
+        int apiPort = 0;
+        try
+        {
+            apiPort = std::stoi(commandLine.getOptionValue("api-port").c_str());
+        }
+        catch (const std::exception&)
+        {
+            throw Exception("--api-port must be a number between 1 and 65535.");
+        }
+
+        auto client = ControlApiClient(apiOptions(
+            commandLine, configurationPath, commandLine.getOptionValue("api-host"), apiPort,
+            commandLine.getOptionValue("admin-user"), commandLine.getOptionValue("admin-password"),
+            commandLine.getOptionValue("ca-file"), commandLine.hasOption("insecure")));
+
+        if (permissionVerb)
+        {
+            if (grant || deny)
+            {
+                addRule(client, arguments[0], arguments[1], arguments[2], deny, grant ? "--grant" : "--deny");
+            }
+            else if (!revokeId.empty())
+            {
+                const auto id = std::stoi(revokeId.c_str());
+                if (id <= 0)
+                {
+                    throw Exception("--revoke needs a rule id greater than zero.");
+                }
+                revokeRule(client, id);
+            }
+            else if (listRules)
+            {
+                showRules(client, arguments.empty() ? String() : arguments[0]);
+            }
+            else
+            {
+                setMembership(client, arguments[0], arguments[1], addMember);
+            }
+            return 0;
+        }
 
         if (listAccounts)
         {
-            for (const auto& name: admin.usernames())
-            {
-                COUT(name);
-            }
+            listUsers(client);
             return 0;
         }
 
         if (!importFile.empty())
         {
-            const auto result = admin.importPasswordFile(filesystem::path(importFile.c_str()));
-            COUT("Imported " << result.m_added << " account(s) into " << where << "; "
-                             << result.m_skipped << " already existed.");
-            for (const auto& problem: result.m_problems)
-            {
-                CERR("Not imported: " << problem);
-            }
-            return result.m_problems.empty() ? 0 : 1;
+            importPasswordFile(client, filesystem::path(importFile.c_str()));
+            return 0;
         }
 
         if (!exportFile.empty())
         {
-            const auto result = admin.exportPasswordFile(filesystem::path(exportFile.c_str()));
-            COUT("Wrote " << result.m_written << " account(s) to " << exportFile << ".");
-            if (result.m_withoutPassword > 0)
-            {
-                CERR(result.m_withoutPassword
-                     << " account(s) have no password and were not written; set one with xmq_passwd first.");
-            }
+            exportPasswordFile(client, filesystem::path(exportFile.c_str()));
             return 0;
         }
 
@@ -264,24 +745,24 @@ int main(int argc, const char* argv[])
 
         if (deleteAccount)
         {
-            admin.remove(username);
-            COUT("Account '" << username << "' removed from " << where << ".");
+            removeUser(client, username);
             return 0;
         }
 
         // An account name on its own is Mosquitto's default action: change the password of an
         // account that exists, create one that does not. One word for both is what makes a script
         // that sets a password once and a script that changes it later the same line.
-        const auto accounts = admin.usernames();
-        if (std::find(accounts.begin(), accounts.end(), username) != accounts.end())
+        const auto exists = userExists(client, username);
+        const auto password = readPassword(username, batch);
+        if (exists)
         {
-            admin.changePassword(username, readPassword(username, batch));
-            COUT("Password of '" << username << "' changed in " << where << ".");
+            changeUserPassword(client, username, password);
+            COUT("Password of '" << username << "' changed.");
         }
         else
         {
-            admin.add(username, readPassword(username, batch));
-            COUT("Account '" << username << "' created in " << where << ".");
+            addUser(client, username, password);
+            COUT("Account '" << username << "' created.");
         }
     }
     catch (const Exception& exception)

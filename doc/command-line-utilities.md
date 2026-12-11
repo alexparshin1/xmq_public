@@ -57,23 +57,47 @@ or `--response-topic` is missing.
 
 ## xmq_passwd
 
-`xmq_passwd` creates, changes, deletes and lists the broker's accounts without a browser: it reads
-the same configuration and writes the same store - the accounts database, or the users file when no
-database is configured - so an account it creates signs in exactly as one created on the **Users**
-page. `-f` names the configuration, defaulting to the installed one.
+`xmq_passwd` creates, changes, deletes and lists the broker's accounts, and edits topic permissions,
+without a browser. Both kinds of verb go through the broker's control interface and are made live
+at once: a running broker applies every change to its own state. `-f` names the configuration that
+gives the interface's address; `--api-host` and `--api-port` override the address when the interface
+is elsewhere.
 
 ```
 # Create an account, or change an existing one (asks for the password twice):
-xmq_passwd alice
+printf '%s' "$ADMIN_PASSWORD" | xmq_passwd --admin-password "$ADMIN_PASSWORD" alice
 
 # From a script: the password comes on standard input and never in the process list:
-printf '%s' "$PASSWORD" | xmq_passwd -b alice
+printf '%s' "$PASSWORD" | xmq_passwd --admin-password "$ADMIN_PASSWORD" -b alice
 
-xmq_passwd -l                      # list the accounts
-xmq_passwd -D alice                # delete one
-xmq_passwd -i mosquitto.passwd     # import a Mosquitto password file
-xmq_passwd -e exported.passwd      # write every account to one
+xmq_passwd --admin-password "$ADMIN_PASSWORD" -l                      # list the accounts
+xmq_passwd --admin-password "$ADMIN_PASSWORD" -D alice                # delete one
+xmq_passwd --admin-password "$ADMIN_PASSWORD" -i mosquitto.passwd     # import a Mosquitto password file
+xmq_passwd --admin-password "$ADMIN_PASSWORD" -e exported.passwd      # write every account to one
 ```
+
+Topic permissions are edited through the broker's control interface, with the same verbs the
+**Permissions** page uses. One `--grant` or `--deny` takes a group, an action and a topic filter;
+`--list-rules` prints one rule per line with the id that `--revoke` takes; an optional group name
+after `--list-rules` narrows the list. Membership is changed with `--add-member` and
+`--remove-member`:
+
+```
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --grant kitchen subscribe 'kitchen/orders'
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --deny kitchen publish 'kitchen/#'
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --list-rules kitchen
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --revoke 42
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --add-member kitchen alice
+xmq_passwd --admin-password "$ADMIN_PASSWORD" --remove-member kitchen alice
+```
+
+These calls sign in as an administrator and ask the broker to make the change, so a running broker
+applies them at once: no `SIGHUP` and no local write to the accounts store. The interface's port,
+TLS setting and certificate come from the configuration `-f` names; `--api-host` and `--api-port`
+override the address. `--ca-file` names a trusted certificate for the TLS port when the configured
+one is not available on this machine; `--insecure` skips verification and should be a last resort.
+The administrator's name and password are options of `xmq_passwd` itself - the same ones serve
+every call - rather than a second configuration file.
 
 | Option | Meaning |
 | --- | --- |
@@ -83,6 +107,13 @@ xmq_passwd -e exported.passwd      # write every account to one
 | `-i`, `--import` | Add the accounts of a Mosquitto-style password file. |
 | `-e`, `--export` | Write every account to a password file. |
 | `-b`, `--batch` | Read the password from standard input instead of prompting. |
+| `--grant`, `--deny` | Allow or refuse a group to publish or subscribe on a topic filter. |
+| `--revoke` | Remove the rule with the id printed by `--list-rules`. |
+| `--list-rules` | List topic rules, optionally for one group. |
+| `--add-member`, `--remove-member` | Put an account in a group, or take it out. |
+| `--api-host`, `--api-port` | Where the control interface listens; the port defaults to the configured one. |
+| `--admin-user`, `--admin-password` | Administrator credentials for the control interface. |
+| `--ca-file`, `--insecure` | Trusted certificate for its TLS port, or skip verification. |
 
 An import copies `$7$` PBKDF2 verifiers as they are, hashes clear-text lines on the way in, and
 skips accounts that already exist rather than replacing their passwords: a password file is not an
@@ -92,13 +123,19 @@ same shape with XMQ's own `pbkdf2-sha256$` verifiers, which this tool and anothe
 and `mosquitto_passwd` cannot.
 
 The last enabled administrator is refused on `-D`, as it is on the **Users** page. Deleting an
-account that is signed in does not disconnect the session - MQTT has no message for that - and a
-running broker answers CONNECT from its in-memory copy until the accounts are re-read, which is what
-`SIGHUP` does.
+account that is signed in does not disconnect the session - MQTT has no message for that.
 
-Exit codes: `0` on success, `1` when the configuration or the store cannot be read, the password is
-refused, or the account is missing or is the last administrator. A partially successful import
-reports what it refused and exits `1`.
+Every verb signs in as an administrator and asks the broker to make the change. The interface's port,
+TLS setting and certificate come from the configuration `-f` names; `--api-host` and `--api-port`
+override the address. `--ca-file` names a trusted certificate for the TLS port when the configured
+one is not available on this machine; `--insecure` skips verification and should be a last resort.
+The administrator's name and password are options of `xmq_passwd` itself - the same ones serve
+every call - rather than a second configuration file.
+
+Exit codes: `0` on success, `1` when the sign-in is refused, the password is too weak, the account is
+missing or is the last administrator, the import reports a refused line, a permission verb is given
+an invalid filter, a missing group or account, or an unknown rule id. The refusal is printed with
+the verb that caused it.
 
 ## xmq_signal
 

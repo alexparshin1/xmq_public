@@ -14,8 +14,17 @@
 #include "ControlServiceTests.h"
 #include "common/DirectoryNames.h"
 #include "common/SocketFactory.h"
+#include "server/ControlApiClient.h"
 #include "server/ControlServiceListener.h"
 #include "server/SelfSignedCertificate.h"
+#include "service/CAclRule.h"
+#include "service/CPermissionsControl.h"
+#include "service/CPermissionsControlResponse.h"
+#include "service/CUser.h"
+#include "service/CUserControl.h"
+#include "service/CUserControlResponse.h"
+#include "service/CUserGroupControl.h"
+#include "service/CUserGroupControlResponse.h"
 
 using namespace std;
 using namespace sptk;
@@ -815,6 +824,185 @@ TEST_F(XMQ_SelfSignedCertificateTests, refusesToCompleteHalfAPair)
     // destroy the only copy of the half that is there, so it is reported instead.
     EXPECT_THROW(SelfSignedCertificate::create(certificateFile(), privateKeyFile(), "test-node", description), Exception);
     EXPECT_TRUE(filesystem::exists(certificateFile()));
+}
+
+namespace {
+
+/// The same client xmq_passwd uses, pointed at the interface this fixture serves. The node's
+/// freshly generated certificate is the trust anchor, so the call verifies the TLS connection.
+ControlApiClient passwordToolClient(const filesystem::path& certificate)
+{
+    ControlApiClient::Options options;
+    options.m_host = "127.0.0.1";
+    options.m_port = httpsTestPort;
+    options.m_username = "admin";
+    options.m_password = "admin";
+    options.m_caCertificate = certificate;
+    options.m_encrypted = true;
+    options.m_verifyCertificate = true;
+    options.m_timeout = replyTimeout;
+    return ControlApiClient(options);
+}
+
+int findRuleId(const CPermissionsControlResponse& response, const String& group, const String& filter)
+{
+    for (const auto& rule: response.m_rules)
+    {
+        if (String(rule.m_group.asString()) == group && String(rule.m_filter.asString()) == filter)
+        {
+            return rule.m_id.asInteger();
+        }
+    }
+    return 0;
+}
+
+std::vector<String> groupsOf(const CUserControlResponse& response, const String& username)
+{
+    std::vector<String> names;
+    for (const auto& user: response.m_list)
+    {
+        if (String(user.m_username.asString()) != username)
+        {
+            continue;
+        }
+        for (const auto& group: user.m_groups)
+        {
+            names.push_back(String(group.asString()));
+        }
+    }
+    return names;
+}
+
+} // namespace
+
+TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientSignsInAndListsRules)
+{
+    auto client = passwordToolClient(certificateFile());
+    CPermissionsControl      request;
+    CPermissionsControlResponse response;
+    request.m_action = "list";
+    ASSERT_NO_THROW(client.call("PermissionsControl", request, response));
+    EXPECT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+}
+
+TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientAddsAndRevokesRules)
+{
+    auto client = passwordToolClient(certificateFile());
+
+    CPermissionsControl      add;
+    CPermissionsControlResponse added;
+    CAclRule                 rule;
+    rule.m_group = "operators";
+    rule.m_action = "subscribe";
+    rule.m_filter = "sensors/#";
+    rule.m_deny = false;
+    add.m_action = "add";
+    add.m_rule = rule;
+    client.call("PermissionsControl", add, added);
+    ASSERT_TRUE(added.m_result.m_success.asBool()) << added.m_result.m_description.asString();
+
+    CPermissionsControl      list;
+    CPermissionsControlResponse listed;
+    list.m_action = "list";
+    client.call("PermissionsControl", list, listed);
+    const auto id = findRuleId(listed, "operators", "sensors/#");
+    ASSERT_GT(id, 0) << "a rule written through the Control API was not listed";
+
+    CPermissionsControl      remove;
+    CPermissionsControlResponse removed;
+    remove.m_action = "remove";
+    remove.m_rule_id = id;
+    client.call("PermissionsControl", remove, removed);
+    EXPECT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+
+    client.call("PermissionsControl", list, listed);
+    EXPECT_EQ(0, findRuleId(listed, "operators", "sensors/#"));
+}
+
+TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientChangesGroupMembership)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+
+    CUserGroupControl         groupRequest;
+    CUserGroupControlResponse groupReply;
+    groupRequest.m_action = "add";
+    groupRequest.m_group.m_name = "operators";
+    m_controlService->UserGroupControl(groupRequest, groupReply, &authentication);
+    ASSERT_TRUE(groupReply.m_result.m_success.asBool()) << groupReply.m_result.m_description.asString();
+
+    CUserControl         create;
+    CUserControlResponse created;
+    CUser                user;
+    user.m_username = "member";
+    user.m_password = "Secret#123";
+    user.m_is_enabled = true;
+    create.m_action = "add";
+    create.m_user = user;
+    m_controlService->UserControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+
+    auto client = passwordToolClient(certificateFile());
+    const auto changeMembership = [&](const bool adding)
+    {
+        CUserControl         listed;
+        CUserControlResponse reply;
+        listed.m_action = "list";
+        client.call("UserControl", listed, reply);
+        const CUser* found = nullptr;
+        for (const auto& one: reply.m_list)
+        {
+            if (String(one.m_username.asString()) == "member")
+            {
+                found = &one;
+                break;
+            }
+        }
+        EXPECT_NE(nullptr, found);
+        if (!found)
+        {
+            return;
+        }
+        auto modified = *found;
+        modified.m_password = "*****";
+        modified.m_groups.clear();
+        std::vector<String> names = groupsOf(reply, "member");
+        if (adding)
+        {
+            names.push_back("operators");
+        }
+        else
+        {
+            names.erase(ranges::find(names, "operators"));
+        }
+        for (const auto& name: names)
+        {
+            WSString member;
+            member = name;
+            modified.m_groups.push_back(member);
+        }
+        CUserControl         change;
+        CUserControlResponse changed;
+        change.m_action = "modify";
+        change.m_user = modified;
+        client.call("UserControl", change, changed);
+        EXPECT_TRUE(changed.m_result.m_success.asBool()) << changed.m_result.m_description.asString();
+    };
+    const auto listedGroups = [&]
+    {
+        CUserControl         request;
+        CUserControlResponse response;
+        request.m_action = "list";
+        client.call("UserControl", request, response);
+        return groupsOf(response, "member");
+    };
+
+    changeMembership(true);
+    const auto withGroup = listedGroups();
+    EXPECT_NE(withGroup.end(), ranges::find(withGroup, "operators"));
+
+    changeMembership(false);
+    const auto withoutGroup = listedGroups();
+    EXPECT_EQ(withoutGroup.end(), ranges::find(withoutGroup, "operators"));
 }
 
 } // namespace xmq
