@@ -506,7 +506,8 @@ TEST_F(TlsMaterialTests, CrlWithoutDates)
 
     const auto crlPath = stripNextUpdate("no-dates-crl.pem", list.get(), key);
     ASSERT_FALSE(crlPath.empty());
-    const auto problems = checkTlsMaterial(fixtures / "client.pem", fixtures / "client.key", "", crlPath);
+    const auto problems = checkTlsMaterial((fixtures / "client.pem").string(),
+                                          (fixtures / "client.key").string(), "", crlPath);
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("no-dates-crl.pem: certificate revocation list update time missing"),
               string::npos);
