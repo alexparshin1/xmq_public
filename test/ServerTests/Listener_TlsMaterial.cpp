@@ -290,12 +290,12 @@ TEST_F(ListenerTlsMaterialTests, ListenerWithNoFieldsUsesGlobalCertificate)
 
 TEST_F(ListenerTlsMaterialTests, PolicyFieldsTakeEffectWithoutAnOwnCertificatePair)
 {
-    const auto validCertificate = certificate("device", 500);
-    std::ofstream(directory / "device.crt") << pem(validCertificate.get());
-    std::ofstream(directory / "device.key") << pemPrivateKey(clientKey.get());
-    const auto expiredCertificate = certificate("expired-client", 501, false, nullptr, -60);
-    std::ofstream(directory / "expired-client.crt") << pem(expiredCertificate.get());
-    std::ofstream(directory / "expired-client.key") << pemPrivateKey(clientKey.get());
+    const auto validCertificate = certificate("policy-device", 500);
+    std::ofstream(directory / "policy-device.crt") << pem(validCertificate.get());
+    std::ofstream(directory / "policy-device.key") << pemPrivateKey(clientKey.get());
+    const auto expiredCertificate = certificate("policy-expired-client", 501, false, nullptr, -60);
+    std::ofstream(directory / "policy-expired-client.crt") << pem(expiredCertificate.get());
+    std::ofstream(directory / "policy-expired-client.key") << pemPrivateKey(clientKey.get());
 
     const SServer server = createServer(
         EdgePort, InternalPort, 0, true, "listener-tls-policy-only", "user", "secret", LogPriority::Info, false, false,
@@ -326,9 +326,9 @@ TEST_F(ListenerTlsMaterialTests, PolicyFieldsTakeEffectWithoutAnOwnCertificatePa
     // A listener with only policy fields still presents the global certificate.
     EXPECT_EQ(extractCN(connectAndReadCertificate(EdgePort)), "global");
 
-    const auto validKeys = std::make_shared<SSLKeys>(directory / "device.key", directory / "device.crt");
+    const auto validKeys = std::make_shared<SSLKeys>(directory / "policy-device.key", directory / "policy-device.crt");
     const auto expiredKeys =
-        std::make_shared<SSLKeys>(directory / "expired-client.key", directory / "expired-client.crt");
+        std::make_shared<SSLKeys>(directory / "policy-expired-client.key", directory / "policy-expired-client.crt");
 
     client::MqttClient client;
     EXPECT_EQ(ReasonCode::Success,
@@ -388,13 +388,13 @@ TEST_F(ListenerTlsMaterialTests, VerifyDepthIsHonouredPerListener)
     // that verifies client certificates refuses the expired one at the handshake; the listener
     // that asks for none accepts it. The only difference between the two listeners is the
     // per-listener verify_depth, so the pair of outcomes is the field taking effect.
-    const auto validCertificate = certificate("device", 400);
-    std::ofstream(directory / "device.crt") << pem(validCertificate.get());
-    std::ofstream(directory / "device.key") << pemPrivateKey(clientKey.get());
+    const auto validCertificate = certificate("verify-device", 400);
+    std::ofstream(directory / "verify-device.crt") << pem(validCertificate.get());
+    std::ofstream(directory / "verify-device.key") << pemPrivateKey(clientKey.get());
 
-    const auto expiredCertificate = certificate("expired-client", 401, false, nullptr, -60);
-    std::ofstream(directory / "expired-client.crt") << pem(expiredCertificate.get());
-    std::ofstream(directory / "expired-client.key") << pemPrivateKey(clientKey.get());
+    const auto expiredCertificate = certificate("verify-expired-client", 401, false, nullptr, -60);
+    std::ofstream(directory / "verify-expired-client.crt") << pem(expiredCertificate.get());
+    std::ofstream(directory / "verify-expired-client.key") << pemPrivateKey(clientKey.get());
 
     const SServer server = createServer(
         EdgePort, InternalPort, 0, true, "listener-tls-verify", "user", "secret", LogPriority::Info, false, false,
@@ -425,9 +425,9 @@ TEST_F(ListenerTlsMaterialTests, VerifyDepthIsHonouredPerListener)
             internal.m_keyfile = (DirectoryNames::certsDirectory() / "internal.key").string();
         });
 
-    const auto validKeys = std::make_shared<SSLKeys>(directory / "device.key", directory / "device.crt");
+    const auto validKeys = std::make_shared<SSLKeys>(directory / "verify-device.key", directory / "verify-device.crt");
     const auto expiredKeys =
-        std::make_shared<SSLKeys>(directory / "expired-client.key", directory / "expired-client.crt");
+        std::make_shared<SSLKeys>(directory / "verify-expired-client.key", directory / "verify-expired-client.crt");
 
     client::MqttClient client;
     // A valid certificate is verified and accepted on the port that verifies.
