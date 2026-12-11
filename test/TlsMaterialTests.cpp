@@ -4,6 +4,7 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -373,6 +374,12 @@ TEST_F(TlsMaterialTests, FileIsNotReadable)
 #ifdef _WIN32
     GTEST_SKIP() << "POSIX file permission tests do not apply on Windows";
 #else
+    // In Docker containers running as root, chmod 0 does not prevent reading (root bypasses
+    // permission checks). Skip the test entirely in that case.
+    if (geteuid() == 0) {
+        GTEST_SKIP() << "running as root; chmod cannot make a file unreadable";
+    }
+
     // Create a file with mode 0.
     const auto testFile = fixtures / "unreadable.pem";
     {
@@ -382,11 +389,6 @@ TEST_F(TlsMaterialTests, FileIsNotReadable)
     chmod(testFile.c_str(), 0);
 
     const auto problems = checkTlsMaterial(testFile.string(), "", "", "");
-    // In Docker containers running as root, chmod 0 may not prevent reading.
-    // Skip the test if no problems are reported (file was readable despite chmod 0).
-    if (problems.empty()) {
-        GTEST_SKIP() << "chmod 0 did not prevent reading (likely running as root in container)";
-    }
     ASSERT_EQ(problems.size(), 1);
     EXPECT_NE(problems[0].find("file is not readable"), string::npos);
 
