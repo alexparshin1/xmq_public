@@ -1368,13 +1368,27 @@ void Cluster::sendSubscriptions()
             {
                 continue;
             }
-            for (const auto& filter: snapshot)
+            // A link that breaks between isConnected() and the write throws, and this thread has
+            // no caller to catch it: an exception here used to end the whole process through
+            // std::terminate while a node was being stopped or rejoined. One unreachable node
+            // must not take the sender, or the snapshot to the other nodes, with it.
+            try
             {
-                node->subscribe(filter);
+                for (const auto& filter: snapshot)
+                {
+                    node->subscribe(filter);
+                }
+                auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::SubscriptionSnapshot), snapshotPayload);
+                message->setQos(Qos::Qos1);
+                node->publish(message);
             }
-            auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::SubscriptionSnapshot), snapshotPayload);
-            message->setQos(Qos::Qos1);
-            node->publish(message);
+            catch (const Exception& e)
+            {
+                logMessage(LogPriority::Error, [&e, &node]
+                {
+                    return format("Cluster subscription snapshot to node '{}' failed: {}.", node->getName(), e.what());
+                });
+            }
         }
 
         if (changes.empty())
@@ -1400,20 +1414,32 @@ void Cluster::sendSubscriptions()
             {
                 continue;
             }
-            for (const auto& [subscribed, filter]: changes)
+            // Same as the snapshot above: the link can break under the write, and an exception
+            // escaping this thread ends the process instead of failing one update.
+            try
             {
-                if (subscribed)
+                for (const auto& [subscribed, filter]: changes)
                 {
-                    node->subscribe(filter);
+                    if (subscribed)
+                    {
+                        node->subscribe(filter);
+                    }
+                    else
+                    {
+                        node->unsubscribe(filter);
+                    }
                 }
-                else
-                {
-                    node->unsubscribe(filter);
-                }
+                auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::SubscriptionUpdate), changesPayload);
+                message->setQos(Qos::Qos1);
+                node->publish(message);
             }
-            auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::SubscriptionUpdate), changesPayload);
-            message->setQos(Qos::Qos1);
-            node->publish(message);
+            catch (const Exception& e)
+            {
+                logMessage(LogPriority::Error, [&e, &node]
+                {
+                    return format("Cluster subscription update to node '{}' failed: {}.", node->getName(), e.what());
+                });
+            }
         }
     }
 }
