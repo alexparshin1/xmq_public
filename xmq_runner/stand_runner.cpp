@@ -3044,6 +3044,22 @@ size_t viewTableRows(const int height, const ViewData& data)
     return static_cast<size_t>(avail);
 }
 
+/// The RSS cell is written as "<number> Mb": one column, but two whitespace-separated tokens. Fold
+/// the unit back into the number, so a split row keeps one cell per column and nothing after it
+/// shifts left into the CPU column.
+void foldRssUnit(vector<string>& cells)
+{
+    for (size_t i = 1; i < cells.size(); ++i)
+    {
+        if (cells[i] == "Mb")
+        {
+            cells[i - 1] += " Mb";
+            cells.erase(cells.begin() + static_cast<long>(i));
+            return;
+        }
+    }
+}
+
 ViewData parseViewData(const string& fileName, const vector<string>& lines)
 {
     ViewData data;
@@ -3114,12 +3130,37 @@ ViewData parseViewData(const string& fileName, const vector<string>& lines)
         {
             // An interval row. Older tables carry fewer columns than the header (an RSS column
             // that was not sampled), so the row is taken as-is and the missing cells stay blank.
-            data.rows.push_back(tokens);
+            // The RSS unit is folded back so the CPU value after it stays in its own column.
+            auto row = tokens;
+            foldRssUnit(row);
+            data.rows.push_back(std::move(row));
         }
         else if (tokens[0] == "Total" && tokens.size() > 1 && isdigit(static_cast<unsigned char>(tokens[1][0])))
         {
-            // The count on a row of its own, above Average.
-            data.summaryRows.push_back(tokens);
+            // The count on a row of its own, above Average. Every middle column is blank and only
+            // the count and the trailing RSS and CPU carry values, so a whitespace split collapses
+            // those blanks and pulls RSS and CPU left under Latency and Rate/s. Rebuild the row to
+            // the table's own width, with RSS and CPU in the last two columns.
+            vector<string> row(data.columns.size(), "");
+            if (!row.empty())
+            {
+                row[0] = tokens[0];
+            }
+            if (row.size() > 1)
+            {
+                row[1] = tokens[1];
+            }
+            vector<string> tail(tokens.begin() + 2, tokens.end());
+            foldRssUnit(tail);
+            if (row.size() >= 3 && !tail.empty())
+            {
+                if (tail.size() >= 2)
+                {
+                    row[row.size() - 2] = tail[tail.size() - 2];
+                }
+                row[row.size() - 1] = tail.back();
+            }
+            data.summaryRows.push_back(std::move(row));
         }
         else if (tokens[0] == "Average")
         {
@@ -3134,6 +3175,7 @@ ViewData parseViewData(const string& fileName, const vector<string>& lines)
                 row.push_back("");
             }
             row.insert(row.end(), tokens.begin() + 1, tokens.end());
+            foldRssUnit(row);
             data.summaryRows.push_back(row);
         }
         else if (tokens[0] == "p50" || tokens[0] == "Median")
