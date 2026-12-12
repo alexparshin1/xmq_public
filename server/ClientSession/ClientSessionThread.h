@@ -52,7 +52,12 @@ public:
 
     void join()
     {
-        m_sessionThread.join();
+        // Idempotent, and never a self-join: stop() may run more than once (Server::clear() and
+        // the manager's destructor) and is not called from a worker.
+        if (m_sessionThread.joinable() && m_sessionThread.get_id() != std::this_thread::get_id())
+        {
+            m_sessionThread.join();
+        }
     }
 
     void terminate();

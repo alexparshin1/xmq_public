@@ -25,6 +25,13 @@
 #include <filesystem>
 #include <iostream>
 
+#if defined(__linux__)
+#include <csignal>
+#include <cstring>
+#include <execinfo.h>
+#include <unistd.h>
+#endif
+
 using namespace std;
 using namespace xmq;
 
@@ -47,8 +54,72 @@ void linkTests()
     auto topicManager = make_shared<TopicManager>();
 }
 
+#if defined(__linux__)
+namespace {
+
+/**
+ * @brief Opt-in fatal-signal backtrace: XMQ_TEST_BACKTRACE_ON_CRASH=1.
+ *
+ * A crash in the build farm leaves an exit code and a log that ends mid-sentence - no stack, so
+ * no site. With this set, a fatal signal writes the stack to both stdout and stderr, since a farm
+ * may keep only one of them, and then re-raises it: the exit code, and anything that reports it,
+ * stay exactly as they were. The alternate stack makes it work for a stack overflow too.
+ */
+constexpr int crashBacktraceDepth = 64;
+
+void writeBacktrace()
+{
+    void*     frames[crashBacktraceDepth];
+    const int count = backtrace(frames, crashBacktraceDepth);
+    backtrace_symbols_fd(frames, count, STDOUT_FILENO);
+    backtrace_symbols_fd(frames, count, STDERR_FILENO);
+}
+
+void crashSignalHandler(const int signalNumber)
+{
+    constexpr const char* banner =
+        "\n*** fatal signal in xmq_unit_tests; backtrace follows ***\n";
+    const size_t length = strlen(banner);
+    (void)!write(STDOUT_FILENO, banner, length);
+    (void)!write(STDERR_FILENO, banner, length);
+    writeBacktrace();
+
+    // SA_RESETHAND has already restored the default action, so this terminates as it would have.
+    raise(signalNumber);
+}
+
+void installCrashBacktrace()
+{
+    if (::getenv("XMQ_TEST_BACKTRACE_ON_CRASH") == nullptr)
+    {
+        return;
+    }
+
+    static char alternateStack[64 * 1024];
+    stack_t     stack {};
+    stack.ss_sp    = alternateStack;
+    stack.ss_size  = sizeof(alternateStack);
+    (void)sigaltstack(&stack, nullptr);
+
+    struct sigaction action {};
+    action.sa_handler = crashSignalHandler;
+    action.sa_flags   = SA_ONSTACK | SA_RESETHAND;
+    sigemptyset(&action.sa_mask);
+    for (const int signalNumber: {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGFPE})
+    {
+        (void)sigaction(signalNumber, &action, nullptr);
+    }
+}
+
+} // namespace
+#endif
+
 int main(int argc, char* argv[])
 {
+#if defined(__linux__)
+    installCrashBacktrace();
+#endif
+
     // An exception that escapes a thread or a destructor ends the process through std::terminate,
     // and all that is left of it is an exit code - on Windows 0xC0000409, the same as for a
     // stack overrun. Said here, with the test it happened in, before the process goes.
@@ -76,6 +147,12 @@ int main(int argc, char* argv[])
                 }
             }
             cerr << endl;
+#if defined(__linux__)
+            if (::getenv("XMQ_TEST_BACKTRACE_ON_CRASH") != nullptr)
+            {
+                writeBacktrace();
+            }
+#endif
             abort();
         });
 

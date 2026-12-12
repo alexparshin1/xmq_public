@@ -1645,7 +1645,10 @@ void Server::stopServer()
     {
         m_isStopped = true;
 
-        m_sessionTimer.reset();
+        // The session timer is not released here: getTimer() already refuses once m_isStopped
+        // is set, and destroying the timer while session threads are still releasing their own
+        // event handles is a data race (TimerEvents::clear() against a shared_ptr<TimerEvent>
+        // release). It is destroyed with the server, after those threads have stopped.
 
         // While the links are up: what this node's members took from shared subscriptions and have
         // not acknowledged goes to the members on other nodes - stopping, this node delivers it to
