@@ -45,6 +45,13 @@ ClientSessionThreadManager::~ClientSessionThreadManager()
 
 void ClientSessionThreadManager::stop()
 {
+    // terminate() only asks the worker to leave after the session it is in; join() is what makes
+    // stop() mean "the workers are no longer running". Without it the join happened by accident,
+    // in ~ClientSessionThread - and that object is kept alive by every ClientConnection holding a
+    // shared_ptr to it (ClientSessionThreads), so the join could happen long after stop() returned
+    // or not before the Server was freed. A worker still inside a session then used a destroyed
+    // Server: an AddressSanitizer heap-use-after-free in ServerNode::connect() -> logMessage(),
+    // and the same crash without the sanitizer.
     for (const auto& thread: m_receiveThreads)
     {
         thread->terminate();
@@ -53,6 +60,16 @@ void ClientSessionThreadManager::stop()
     for (const auto& thread: m_sendThreads)
     {
         thread->terminate();
+    }
+
+    for (const auto& thread: m_receiveThreads)
+    {
+        thread->join();
+    }
+
+    for (const auto& thread: m_sendThreads)
+    {
+        thread->join();
     }
 }
 
