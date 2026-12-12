@@ -560,7 +560,11 @@ public:
      */
     std::shared_ptr<sptk::Timer> getTimer() const
     {
-        return m_sessionTimer;
+        // Once stopping, no new session events are armed: a session that is still being closed
+        // may ask while the timer's own thread and the events already in its queue are being
+        // torn down. The timer object itself outlives stopServer(): destroying it there, while
+        // session threads still exist and release their own event handles, is a data race.
+        return m_isStopped.get() ? nullptr : m_sessionTimer.load();
     }
 
 protected:
@@ -587,7 +591,7 @@ protected:
 
 private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
-    std::shared_ptr<sptk::Timer>         m_sessionTimer; ///< Session events timer
+    AtomicSharedPtr<sptk::Timer>         m_sessionTimer; ///< Session events timer; see getTimer().
     sptk::Flag                           m_isStopped;    ///< True if the server is stopped.
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
