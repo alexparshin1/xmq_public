@@ -14,6 +14,21 @@ Requires SPTK 5.6.24.
 
 ### Added
 
+- **Unix-domain socket listeners.** A listener can name a `path` instead of a `port` and serve
+  MQTT over a Unix-domain socket, for a same-host client or a container sidecar that should not
+  need a network port. The socket file is created at start and removed at a clean stop, and its
+  permissions are the access control: the kernel refuses a process that may not write to the
+  file before the broker sees anything. A listener names a port or a path, never both; the path
+  must be absolute, its directory must exist, and `--check-config` refuses all of that, a path
+  on Windows, and anything a Unix socket cannot honour - TLS material or an encrypted protocol,
+  `proxy_protocol`, a whitelist, `bind_ip`. A socket file that already exists at start is
+  refused naming the path, its owner and its age, and is never unlinked automatically: it may
+  belong to a running broker. At the debug level for `server_connections` the peer's uid, gid
+  and pid are logged in place of a peer address. POSIX only. `xmq_con`, `xmq_pub`, `xmq_sub`
+  and `xmq_rr` take `--unix <path>` in place of `--host`/`--port`; TLS and automatic reconnect are
+  not available over a socket, and a listener's path is refused by `--check-config` with the same
+  messages a start uses.
+
 - **Bridge options parity.** Three settings the Mosquitto bridge has and XMQ did not.
   `receive_maximum` is the MQTT 5 window this bridge announces to the remote - how many
   unacknowledged publications it will take at once - so a slow link cannot push an unbounded queue

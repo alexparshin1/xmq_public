@@ -24,10 +24,99 @@
 #include <random>
 #include <utility>
 
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
 using namespace xmq::client;
+
+namespace {
+
+#ifndef _WIN32
+
+/**
+ * @brief Open a connected Unix-domain stream socket, waiting at most timeout for the dial.
+ *
+ * Done here rather than in SPTK because sptk::Socket speaks Internet addresses only: open() takes a
+ * sockaddr_in or a Host, and a socket path is neither. The descriptor is handed to a TCPSocket as
+ * soon as it is connected, so the rest of the session - the reader, the writer, the reactor - sees
+ * the object it expects.
+ */
+shared_ptr<TCPSocket> openUnixSocket(const string& socketPath, const chrono::milliseconds timeout)
+{
+    if (socketPath.empty())
+    {
+        throw Exception("Unix-domain socket path is empty.");
+    }
+
+    sockaddr_un address {};
+    address.sun_family = AF_UNIX;
+    if (socketPath.size() >= sizeof(address.sun_path))
+    {
+        throw Exception("Unix-domain socket path is too long (at most " +
+                        to_string(sizeof(address.sun_path) - 1) + " bytes): " + socketPath);
+    }
+    memcpy(address.sun_path, socketPath.c_str(), socketPath.size());
+
+    const auto fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        throw Exception("Can't create a Unix-domain socket; " + string(strerror(errno)));
+    }
+
+    // Non-blocking, so that a broker that is not accepting answers the caller's timeout rather than
+    // parking a worker thread in the kernel's connect queue. The flag is put back before the
+    // descriptor is handed over: the session owns its own blocking-mode policy.
+    const auto flags = ::fcntl(fd, F_GETFL, 0);
+    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    if (::connect(fd, bit_cast<sockaddr*>(&address), sizeof(address)) != 0)
+    {
+        const auto error = errno;
+        if (error != EINPROGRESS)
+        {
+            ::close(fd);
+            throw Exception("Can't connect to Unix-domain socket " + socketPath + "; " + strerror(error));
+        }
+
+        pollfd ready {fd, POLLOUT, 0};
+        const auto milliseconds = static_cast<int>(max<int64_t>(timeout.count(), 0));
+        const auto answer = ::poll(&ready, 1, milliseconds > 0 ? milliseconds : -1);
+        if (answer <= 0)
+        {
+            ::close(fd);
+            throw Exception("Unix-domain socket " + socketPath + " did not answer within " +
+                            to_string(timeout.count()) + " ms.");
+        }
+
+        int     socketError = 0;
+        socklen_t length = sizeof(socketError);
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) != 0 || socketError != 0)
+        {
+            ::close(fd);
+            throw Exception("Can't connect to Unix-domain socket " + socketPath + "; " +
+                            strerror(socketError != 0 ? socketError : errno));
+        }
+    }
+
+    ::fcntl(fd, F_SETFL, flags);
+
+    auto socket = make_shared<TCPSocket>(AF_UNIX);
+    socket->attach(fd, false);
+    return socket;
+}
+
+#endif
+
+} // namespace
 
 void MqttClient::useBrokerThreads()
 {
@@ -113,6 +202,64 @@ MqttClient::~MqttClient()
     {
         this_thread::sleep_for(1ms);
     }
+}
+
+ReasonCode MqttClient::connectUnix(const std::string&       socketPath,
+                                   const ConnectCredentials& credentials,
+                                   const ConnectParameters&  connectParameters,
+                                   const ProtocolVersion     protocolVersion,
+                                   const SMessageProperties& messageProperties)
+{
+#ifdef _WIN32
+    (void) socketPath;
+    (void) credentials;
+    (void) connectParameters;
+    (void) protocolVersion;
+    (void) messageProperties;
+    if (m_logger)
+    {
+        m_logger->error("Unix-domain sockets are not available on Windows.");
+    }
+    return ReasonCode::ErrorServerNotAvailable;
+#else
+    shared_ptr<TCPSocket> preconnected;
+    try
+    {
+        preconnected = openUnixSocket(socketPath, connectParameters.m_connectTimeout);
+    }
+    catch (const Exception& exception)
+    {
+        if (m_logger)
+        {
+            m_logger->error(exception.what());
+        }
+        return ReasonCode::ErrorServerNotAvailable;
+    }
+
+    // A reconnect plan is built from a host and a port, and a socket path is neither: leaving the
+    // flag on would have the client dial a TCP address that does not exist after an ordinary drop.
+    // Turned off here, where the connection that cannot be re-planned is the one being made.
+    auto parameters = connectParameters;
+    if (parameters.m_autoReconnect)
+    {
+        parameters.m_autoReconnect = false;
+        if (m_logger && m_logger->has(LogPriority::Debug))
+        {
+            m_logger->debug("Automatic reconnect is not available on a Unix-domain socket; it is off for this connection.");
+        }
+    }
+
+    // The address is only a label from here on: the socket is already connected, and the session
+    // reads the host for its log lines only. "localhost:0" says plainly that no real host is
+    // involved; the path, which is the address a person recognises, is logged here instead.
+    const auto result = connectInternal(Host("localhost", 0), credentials, parameters, protocolVersion,
+                                        messageProperties, nullptr, nullptr, preconnected);
+    if (result == ReasonCode::Success && m_logger && m_logger->has(LogPriority::Debug))
+    {
+        m_logger->debug("Connected over Unix-domain socket " + socketPath + ".");
+    }
+    return result;
+#endif
 }
 
 ReasonCode MqttClient::connectInternal(const Host&                host,

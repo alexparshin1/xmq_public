@@ -16,6 +16,7 @@ import PrometheusDocumentation from "./PrometheusDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
 import ProxyProtocolDocumentation from "./ProxyProtocolDocumentation";
+import UnixDomainSocketDocumentation from "./UnixDomainSocketDocumentation";
 import SizingDocumentation from "./SizingDocumentation";
 import XmqConDocumentation from "./XmqConDocumentation";
 import XmqPubDocumentation from "./XmqPubDocumentation";
@@ -43,6 +44,7 @@ const screens = {
     sizing: SizingDocumentation,
     "load-balancer": LoadBalancerDocumentation,
     "proxy-protocol": ProxyProtocolDocumentation,
+    "unix-domain-socket": UnixDomainSocketDocumentation,
     cli_con: XmqConDocumentation,
     cli_pub: XmqPubDocumentation,
     cli_rr: XmqRrDocumentation,

@@ -367,9 +367,26 @@ const ParameterHelp = {
             "The TCP port the listener accepts connections on. 1883 is the usual MQTT port and " +
             "8883 the usual one for MQTT+SSL.",
             "A port may not be opened twice on the same address: a second listener naming a port " +
-            "already in use fails to start, and the port is left to the first listener."
+            "already in use fails to start, and the port is left to the first listener.",
+            "Leave it empty for a listener that serves a Unix-domain socket, and give that listener " +
+            "a Socket path instead: a listener names a port or a path, never both and never neither."
         ],
-        suggested: "1883 for MQTT, 8883 for MQTT+SSL"
+        suggested: "1883 for MQTT, 8883 for MQTT+SSL, empty for a socket"
+    },
+
+    "listener.path": {
+        title: "Socket path",
+        text: [
+            "The absolute path of a Unix-domain socket this listener serves, for example " +
+            "/run/xmq/mqtt.sock. Empty for an ordinary TCP listener, which names a port instead.",
+            "The socket file is created at start and removed when the server stops cleanly. Who may " +
+            "connect is decided by the file's owner, group and permissions, together with the " +
+            "search permission on its directory - not by an IP white list, which such a listener " +
+            "refuses along with TLS, proxy_protocol and bind_ip.",
+            "A file that already exists at the path is refused, with its owner in the message, and " +
+            "is never removed automatically: it may belong to a server that is still running."
+        ],
+        suggested: "/run/xmq/mqtt.sock"
     },
 
     "listener.enable": {

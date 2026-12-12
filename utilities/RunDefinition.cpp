@@ -72,6 +72,9 @@ void RunDefinition::load(CommandLine& commandLine)
     parseUri(commandLine);
 
     m_serverHost = make_unique<Host>(commandLine.getOptionValue("host"), static_cast<uint16_t>(commandLine.getOptionValue("port").toInt()));
+    // A socket path replaces the address rather than joining it: --host and --port are still read,
+    // so the rest of the definition is unchanged, but nothing dials them when this is set.
+    m_unixSocketPath = commandLine.getOptionValue("unix");
     m_bindAddresses = Strings(commandLine.getOptionValue("bind-address"), ",");
     m_credentials = make_shared<ConnectCredentials>(
         commandLine.getOptionValue("client-id").c_str(),

@@ -318,7 +318,7 @@ void ClientSession::registerConnectedClient(SystemStatistics& statistics, const 
         // counted twice.
         if (const auto connection = getConnection())
         {
-            server().registerListenerConnection(connection->listenerPort(), 1);
+            server().registerListenerConnection(connection->listenerKey(), 1);
         }
     }
 }
@@ -356,7 +356,7 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
     std::string disconnectedClientId;
     std::string disconnectedUsername;
     std::string disconnectedAddress;
-    std::uint16_t disconnectedListenerPort {0};
+    std::string disconnectedListenerKey;
 
     // QoS 1 messages shared subscriptions chose this session for and it did not acknowledge: when
     // the session ends with them, they go to other members - MQTT 5, section 4.8.2. A QoS 2 message
@@ -422,7 +422,7 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
             if (const auto& connection = getConnection())
             {
                 disconnectedAddress = std::string(connection->address());
-                disconnectedListenerPort = connection->listenerPort();
+                disconnectedListenerKey = connection->listenerKey();
             }
 
             m_lastCloseNamedItsConnection.store(expectedConnection != nullptr, std::memory_order_relaxed);
@@ -442,7 +442,7 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
         // The same flip that unregistered the session from the statistics decrements the listener
         // count: a connection that was counted when it began is counted out when it ends. Port 0
         // - a connection with no listener - is ignored, as registerListenerConnection() ignores it.
-        serverUnlocked().registerListenerConnection(disconnectedListenerPort, -1);
+        serverUnlocked().registerListenerConnection(disconnectedListenerKey, -1);
     }
     accountingLock.unlock();
 

@@ -14,6 +14,7 @@
 
 #include "ControlService.h"
 #include "ClientSession/ServerConnectionExt.h"
+#include "ListenerKey.h"
 
 #include "SelfSignedCertificate.h"
 #include "ServerController.h"
@@ -1038,6 +1039,29 @@ void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse
     }
 }
 
+namespace {
+
+/**
+ * @brief Close the address a listener serves on - its port, or its socket file.
+ *
+ * Used where a listener is dropped or rebound: removing by address has to name the address the
+ * listener actually had, and a Unix-domain listener has a path where a port would be.
+ */
+void closeListenerAddress(Server& server, const CListener& listener)
+{
+    const auto path = listener.m_path.asString();
+    if (path.empty())
+    {
+        server.removeListener({listener.m_bind_ip.asString().empty() ? String("0.0.0.0")
+                                                                    : listener.m_bind_ip.asString(),
+                               static_cast<uint16_t>(listener.m_port.asInteger())});
+        return;
+    }
+    server.removeUnixListener(path);
+}
+
+} // namespace
+
 void ControlService::ListenerControl(const CListenerControl& input, CListenerControlResponse& output, HttpAuthentication* authentication)
 {
     try
@@ -1054,7 +1078,12 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
         {
             listener.m_threads = 1;
         }
+        const auto   unixPath = listener.m_path.asString();
         const auto   port = static_cast<uint16_t>(listener.m_port.asInteger());
+        const auto   listenerKey = unixPath.empty() ? tcpListenerKey(port) : unixListenerKey(unixPath);
+        // "port 1883" or "socket /run/xmq/xmq.sock": a Unix-domain listener has neither host nor
+        // port, and every message below names it the way a person reads it.
+        const auto   listenerText = unixPath.empty() ? "port " + to_string(port) : "socket " + unixPath;
         const string bindIp = listener.m_bind_ip.asString().empty() ? string("0.0.0.0") : listener.m_bind_ip.asString().c_str();
 
         // The configuration is written whether MQTT is running. Only opening and closing
@@ -1081,7 +1110,7 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
                 if (!problems.empty())
                 {
                     const auto context = "Listener '" + listener.m_name.asString() + "' (" + protocol +
-                                         " port " + to_string(port) + "): ";
+                                         " " + listenerText + "): ";
                     string description;
                     for (const auto& problem: problems)
                     {
@@ -1090,12 +1119,34 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
                     throw Exception(description);
                 }
             }
+            // The address the listener had before this change. A modify that moves a listener from
+            // one port or path to another has to close the old address too, or that listener keeps
+            // serving - and a socket file keeps existing - until the next start. Read before the
+            // change, from the copy the settings hold, and only for an existing listener.
+            std::optional<CListener> previous;
+            if (action == "modify")
+            {
+                for (const auto& existing: settings->m_connections.m_listener)
+                {
+                    if (existing.m_id.asInt64() == listener.m_id.asInt64())
+                    {
+                        previous = existing;
+                    }
+                }
+            }
+
             settings->listenerControl(action, listener);
             if (runningServer)
             {
                 const auto connectionType = connectionTypeForProtocol(listener.m_protocol.asString());
-                runningServer->removeListener({bindIp, port});
-                // Disabling a listener takes effect at once: the port is dropped and not reopened.
+                // Rebind: whichever addresses the listener has or had are dropped and the current
+                // one is reopened with the new settings.
+                if (previous)
+                {
+                    closeListenerAddress(*runningServer, *previous);
+                }
+                closeListenerAddress(*runningServer, listener);
+                // Disabling a listener takes effect at once: the address is dropped and not reopened.
                 runningServer->rebuildListenerWhitelists();
                 runningServer->rebuildListenerProxyProtocols();
                 runningServer->rebuildListenerSecurity();
@@ -1106,9 +1157,16 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
                 // Fail closed: a port whose material could not be built is not opened with the
                 // global certificate instead; the rebuild logged why.
                 if ((listener.m_enable.isNull() || listener.m_enable.asBool()) &&
-                    !runningServer->listenerTlsFailed(port))
+                    !runningServer->listenerTlsFailed(listenerKey))
                 {
-                    runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
+                    if (unixPath.empty())
+                    {
+                        runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
+                    }
+                    else
+                    {
+                        runningServer->addUnixListener(connectionType, unixPath);
+                    }
                 }
             }
         }
@@ -1117,7 +1175,7 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
             settings->listenerControl(action, input.m_listener);
             if (runningServer)
             {
-                runningServer->removeListener({bindIp, port});
+                closeListenerAddress(*runningServer, input.m_listener);
                 runningServer->rebuildListenerWhitelists();
                 runningServer->rebuildListenerProxyProtocols();
                 runningServer->rebuildListenerSecurity();

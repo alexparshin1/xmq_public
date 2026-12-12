@@ -50,6 +50,43 @@ XMQ_EXPORT void validateListenerSecurityFields(const CListener& listener, const 
  */
 XMQ_EXPORT void validateListenerTlsFields(const CListener& listener, const std::string& keyPrefix);
 
+/**
+ * @brief Refuse a listener address the broker cannot bind.
+ *
+ * A listener is either a TCP port or a Unix-domain socket path, never both and never neither.
+ * A path must be absolute, its directory must exist, it must fit the platform's socket path
+ * limit, and it may not be combined with anything that only a network socket can carry: TLS
+ * material, the PROXY protocol or an IP allow list. Those are refused rather than ignored,
+ * because a setting that silently does nothing is worse than one that is rejected.
+ *
+ * Shared by the control API and the configuration loader so both reject the same values with the
+ * same words, and so `--check-config` answers before a port is opened.
+ *
+ * @param listener          The listener whose address is checked.
+ * @param keyPrefix         What the message names the field by, e.g. "connections.listener[0]".
+ * @throws std::invalid_argument naming the field and the value that was refused.
+ */
+XMQ_EXPORT void validateListenerAddress(const CListener& listener, const std::string& keyPrefix);
+
+/**
+ * @brief Refuse a listener list in which two enabled listeners name one address.
+ *
+ * A socket path can be served by one listener only, and a port on one address by one listener
+ * only. Checked across the list rather than per listener, because no single listener can see that
+ * another one already took its address. The message names both listeners and the address, which is
+ * what an operator needs to find the second one - `bind()` says only that the path or port is in
+ * use, and a port would say that at start, after the interface has come up.
+ *
+ * A disabled listener binds nothing and therefore collides with nothing.
+ *
+ * Shared by the configuration loader, `--check-config` and the server start, so a configuration
+ * that cannot serve is refused with one message in all three.
+ *
+ * @param listeners         The listeners to check, in configuration order.
+ * @throws std::invalid_argument naming both listeners and their shared address.
+ */
+XMQ_EXPORT void validateListenersAreDistinct(const sptk::WSArray<CListener>& listeners);
+
 class XMQ_EXPORT ListenerManager final : SerialId
 {
 public:

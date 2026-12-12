@@ -54,6 +54,7 @@ public:
     }
 
     std::unique_ptr<sptk::Host>         m_serverHost;                                          ///< Server host
+    sptk::String                        m_unixSocketPath;                                      ///< Unix-domain socket path; when set, the host and port are ignored
     sptk::Strings                       m_bindAddresses;                                       ///< Bind to local interface IP address
     std::shared_ptr<ConnectCredentials> m_credentials;                                         ///< User credentials
     client::ConnectParameters           m_connectParameters;                                   //< Connect parameters

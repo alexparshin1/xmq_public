@@ -110,6 +110,29 @@ public:
     [[nodiscard]] const std::string& getClientId() const;
 
     /**
+     * @brief Connect the client to a server over a Unix-domain socket.
+     *
+     * The same session as connect(), on a socket file instead of an address: the socket is opened
+     * here, and the connection proceeds as any other. TLS is not available on a Unix-domain socket.
+     * Automatic reconnect is neither - a reconnect plan is built from a host and a port, and a
+     * socket path is not one - so it is turned off for this connection, and a drop stays a drop.
+     *
+     * POSIX only.
+     *
+     * @param socketPath        Path of the server's socket file, e.g. /run/xmq/mqtt.sock.
+     * @param credentials       Session credentials.
+     * @param connectParameters Optional last will info; its connect timeout bounds the dial.
+     * @param protocolVersion   MQTT protocol version.
+     * @param messageProperties Optional connect message properties, MQTT5 only.
+     * @return Success or the ReasonCode.
+     */
+    ReasonCode connectUnix(const std::string&        socketPath,
+                           const ConnectCredentials& credentials,
+                           const ConnectParameters&  connectParameters,
+                           ProtocolVersion           protocolVersion = ProtocolVersion::MqttV5,
+                           const SMessageProperties& messageProperties = {});
+
+    /**
      * @return Log prefix.
      */
     [[nodiscard]] std::string prefix() const

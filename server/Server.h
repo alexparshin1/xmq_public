@@ -269,13 +269,14 @@ public:
      * @param extensionDecision  What the extensions said, or NotHandled when none was asked.
      * @param listenerSecurity   The accepting listener's policy; an absent allow_anonymous inherits
      *                           the global setting.
-     * @param listenerPort       The accepting listener's port, for the refusal log; 0 when unknown.
+     * @param listenerKey        The accepting listener's key ("tcp:1883" or "unix:<path>"), for the
+     *                           refusal log; empty when unknown.
      */
     ReasonCode authenticate(const std::string& clientId, const std::string& username, const std::string& password,
                             const std::string& remoteAddress, ProtocolVersion protocolVersion,
                             ExtensionHost::AuthDecision           extensionDecision,
                             const ListenerSecurity&               listenerSecurity,
-                            std::uint16_t                         listenerPort);
+                            const std::string&                    listenerKey);
 
     /**
      * @brief Get cluster password.
@@ -579,8 +580,10 @@ protected:
     /// On a listener behind a proxy, reads the PROXY header first and replaces peer with the
     /// client the proxy advertised, so the list, the log lines and the session all read the
     /// client's own address; a header that cannot be read refuses the connection here.
+    /// listenerPath is the path of a Unix-domain listener, empty for a TCP one: it is how the two
+    /// kinds are told apart, since a Unix socket has neither a host nor a port.
     bool allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
-                         const SocketType connectionSocket) override;
+                         const SocketType connectionSocket, const std::string& listenerPath) override;
 
 private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
@@ -611,37 +614,40 @@ private:
     /// page and set from the configuration at start.
     std::atomic_bool                  m_setTcpNoDelay {true};
 
-    /// A listener's IP allow list, keyed by its port. Read in the accept path, replaced on change.
+    /// A listener's IP allow list, keyed by its listener key ("tcp:1883" or "unix:<path>"). Read in
+    /// the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
-    std::unordered_map<std::uint16_t, IpWhitelist>    m_listenerWhitelists;
-    /// A listener's PROXY protocol requirement, keyed by its port. Same life cycle as the allow
-    /// lists: rebuilt whenever the listener list is, read before a header is taken off a connection.
+    std::unordered_map<std::string, IpWhitelist>      m_listenerWhitelists;
+    /// A listener's PROXY protocol requirement, keyed by its listener key. Same life cycle as the
+    /// allow lists: rebuilt whenever the listener list is, read before a header is taken off a
+    /// connection.
     mutable std::shared_mutex                         m_listenerProxyProtocolsMutex;
-    std::unordered_map<std::uint16_t, sptk::ProxyProtocol::Version> m_listenerProxyProtocols;
-    /// A listener's security policy, keyed by its port. Same life cycle as the allow lists: rebuilt
-    /// whenever the listener list is, read once at CONNECT. Absent ports resolve to the global policy.
+    std::unordered_map<std::string, sptk::ProxyProtocol::Version> m_listenerProxyProtocols;
+    /// A listener's security policy, keyed by its listener key. Same life cycle as the allow lists:
+    /// rebuilt whenever the listener list is, read once at CONNECT. Absent keys resolve to the
+    /// global policy.
     mutable std::shared_mutex                         m_listenerSecurityMutex;
-    std::unordered_map<std::uint16_t, ListenerSecurity> m_listenerSecurity;
-    /// A listener's resolved TLS material, keyed by its port: built when the listener list is
-    /// rebuilt, read by the accept path to answer a handshake with the certificate this port was
-    /// configured for rather than the global one. A port with no entry - a listener that names no
+    std::unordered_map<std::string, ListenerSecurity> m_listenerSecurity;
+    /// A listener's resolved TLS material, keyed by its listener key: built when the listener list is
+    /// rebuilt, read by the accept path to answer a handshake with the certificate this listener was
+    /// configured for rather than the global one. A key with no entry - a listener that names no
     /// certfile/keyfile - answers with the global set, which is the behaviour before this existed.
     mutable std::shared_mutex                         m_listenerKeysMutex;
-    std::unordered_map<std::uint16_t, std::shared_ptr<sptk::SSLKeys>> m_listenerKeys;
-    /// The listener ports whose TLS material failed to load, recorded by the same rebuild: their
-    /// ports are not opened, and the accept path never answers them. Fail closed - falling back
-    /// to the global certificate would present the wrong identity on the configured port.
-    std::unordered_map<std::uint16_t, std::string>    m_listenerTlsFailures;
-    /// Clients currently connected on each listener port, keyed by port. Incremented in
+    std::unordered_map<std::string, std::shared_ptr<sptk::SSLKeys>> m_listenerKeys;
+    /// The listeners whose TLS material failed to load, recorded by the same rebuild: they are not
+    /// opened, and the accept path never answers them. Fail closed - falling back to the global
+    /// certificate would present the wrong identity on the listener configured for another one.
+    std::unordered_map<std::string, std::string>      m_listenerTlsFailures;
+    /// Clients currently connected on each listener, keyed by listener key. Incremented in
     /// ClientSession::registerConnectedClient() and decremented in closeSession(), the exactly-once
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
     mutable std::mutex                                 m_listenerConnectionsMutex;
-    std::unordered_map<std::uint16_t, std::size_t>      m_listenerConnections;
-    /// The listener port of each accepted socket, recorded in allowConnection() and consumed in
+    std::unordered_map<std::string, std::size_t>       m_listenerConnections;
+    /// The listener key of each accepted socket, recorded in allowConnection() and consumed in
     /// createConnection(). The accept path knows the listener; createConnection() does not, and the
-    /// session needs the port to resolve its policy at CONNECT. Keyed by descriptor, erased on use.
+    /// session needs the key to resolve its policy at CONNECT. Keyed by descriptor, erased on use.
     std::mutex                                        m_connectionListenersMutex;
-    std::unordered_map<SocketType, std::uint16_t>     m_connectionListeners;
+    std::unordered_map<SocketType, std::string>       m_connectionListeners;
 
     static const sptk::String         Version;                                                   ///< Server version.
     std::chrono::milliseconds         m_waitForConnectMessageTimeout {std::chrono::seconds(30)}; ///< Wait for first CONNECT message timeout.
@@ -799,40 +805,40 @@ public:
     void rebuildListenerTls();
 
     /**
-     * @brief The TLS material for a listener port, or null when the port has none.
+     * @brief The TLS material for a listener key, or null when the listener has none.
      *
-     * A port with no entry - a listener that names no certfile/keyfile, or a connection that came
+     * A key with no entry - a listener that names no certfile/keyfile, or a connection that came
      * from no listener at all - resolves to null, which the accept path reads as the global set.
      */
-    [[nodiscard]] std::shared_ptr<sptk::SSLKeys> listenerKeysFor(std::uint16_t port) const;
+    [[nodiscard]] std::shared_ptr<sptk::SSLKeys> listenerKeysFor(const std::string& listenerKey) const;
 
     /**
-     * @brief Whether a port's TLS material failed to load, so its port must not open.
+     * @brief Whether a listener's TLS material failed to load, so it must not open.
      *
-     * A recorded failure is a fail-closed answer: the port that was configured for a certificate
+     * A recorded failure is a fail-closed answer: the listener that was configured for a certificate
      * that cannot be used is not opened with the global one instead. Read at start, after the
      * rebuild that recorded it.
      */
-    [[nodiscard]] bool listenerTlsFailed(std::uint16_t port) const;
+    [[nodiscard]] bool listenerTlsFailed(const std::string& listenerKey) const;
 
     /**
-     * @brief Resolve the certificate policy for a listener port.
+     * @brief Resolve the certificate policy for a listener key.
      *
      * Returns the policy fields (cafile, crlfile, identity_field, verify_depth) that
      * verifyCertificateIdentity reads. A listener that names a certfile/keyfile pair, or sets a
      * policy field of its own, uses its own fields with inheritance from ssl_keys where it sets
-     * none; a port with no entry or a listener that sets none resolves to the global policy. The
+     * none; a key with no entry or a listener that sets none resolves to the global policy. The
      * certificate and key themselves are resolved by the accept path, not here.
      */
-    [[nodiscard]] CSSLKeys resolveListenerCertificatePolicy(std::uint16_t port) const;
+    [[nodiscard]] CSSLKeys resolveListenerCertificatePolicy(const std::string& listenerKey) const;
 
     /**
-     * @brief The security policy for a listener port, or the inherit-everything default.
+     * @brief The security policy for a listener key, or the inherit-everything default.
      *
-     * A port with no entry - a listener that sets nothing, or a connection that came from no
+     * A key with no entry - a listener that sets nothing, or a connection that came from no
      * listener at all - resolves to the default, which is exactly the global behaviour.
      */
-    [[nodiscard]] ListenerSecurity listenerSecurityFor(std::uint16_t port) const;
+    [[nodiscard]] ListenerSecurity listenerSecurityFor(const std::string& listenerKey) const;
 
     /**
      * @brief Takes the lowest accepted TLS version from the configuration.
@@ -859,15 +865,15 @@ public:
      * @brief Count a connection against its listener's max_connections.
      *
      * delta is +1 when a counted connection begins (ClientSession::registerConnectedClient()) and
-     * -1 when it ends (closeSession()). An unknown port, or a count that would fall below zero,
-     * is ignored: the map exists to answer the CONNECT check, not to track ports.
+     * -1 when it ends (closeSession()). An unknown listener key, or a count that would fall below
+     * zero, is ignored: the map exists to answer the CONNECT check, not to track listeners.
      */
-    void registerListenerConnection(std::uint16_t port, int delta);
+    void registerListenerConnection(const std::string& listenerKey, int delta);
 
     /**
-     * @brief How many clients are currently connected on a listener port.
+     * @brief How many clients are currently connected on a listener.
      */
-    [[nodiscard]] std::size_t listenerConnectionCount(std::uint16_t port) const;
+    [[nodiscard]] std::size_t listenerConnectionCount(const std::string& listenerKey) const;
 
     /**
      * @brief Read the PROXY protocol header a listener expects.

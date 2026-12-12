@@ -155,11 +155,19 @@ size_t Utility::connectClients() const
                 paceMaker->next();
             }
 
-            const auto result = client->connect(*m_runDefinition.m_serverHost, credentials,
-                                                m_runDefinition.m_connectParameters,
-                                                m_runDefinition.m_protocolVersion,
-                                                m_runDefinition.m_connectProperties,
-                                                m_runDefinition.m_sslKeys);
+            // A socket path replaces the address: the client opens the socket file itself and the
+            // session proceeds as on any other connection.
+            const auto unixSocketPath = m_runDefinition.m_unixSocketPath;
+            const auto result = unixSocketPath.empty()
+                                    ? client->connect(*m_runDefinition.m_serverHost, credentials,
+                                                      m_runDefinition.m_connectParameters,
+                                                      m_runDefinition.m_protocolVersion,
+                                                      m_runDefinition.m_connectProperties,
+                                                      m_runDefinition.m_sslKeys)
+                                    : client->connectUnix(unixSocketPath.c_str(), credentials,
+                                                          m_runDefinition.m_connectParameters,
+                                                          m_runDefinition.m_protocolVersion,
+                                                          m_runDefinition.m_connectProperties);
 
             return result == ReasonCode::Success;
         });

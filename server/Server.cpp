@@ -13,6 +13,7 @@
 */
 
 #include "Server.h"
+#include "ListenerKey.h"
 #include "extension/webhook/SqlEngine.h"
 #ifdef XMQ_SPTK_JSON_SCHEMA
 #include <sptk5/xdoc/JsonSchema.h>
@@ -53,6 +54,7 @@
 #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__APPLE__)
 #include <sys/sysctl.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #endif
 
 #include <array>
@@ -827,6 +829,40 @@ constexpr ListenBacklogAdvice listenBacklogAdvice()
 /// Where the user manual explains receive packet steering: when it helps and how to turn it on.
 constexpr string_view receiveSteeringDocumentation = "https://xmq.sptk.net/xmq_documentation#receive-steering";
 
+/**
+ * @brief The peer's own credentials on a Unix-domain connection, for the log line.
+ *
+ * A Unix-domain socket has no peer address to log, and "unix" alone does not say who connected.
+ * The kernel knows: SO_PEERCRED on Linux, getpeereid() on the BSDs and macOS. The answer is what
+ * the socket file's permissions were checked against, so it is exactly the identity an operator
+ * needs when deciding whether a connection was the one they meant to allow.
+ *
+ * Returned for the log only. Authorization stays with the socket file's owner and mode, which the
+ * kernel enforces before accept(), and with the listener's ordinary MQTT authentication: a second
+ * UID-to-account policy would be an authorization path invisible in the file's permissions.
+ */
+string unixPeerIdentity(const SocketType connectionSocket)
+{
+#if defined(SO_PEERCRED)
+    struct ucred credentials = {};
+    socklen_t    length = sizeof(credentials);
+    if (::getsockopt(connectionSocket, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0)
+    {
+        return format("uid {} gid {} pid {}", credentials.uid, credentials.gid, credentials.pid);
+    }
+#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+    uid_t uid = 0;
+    gid_t gid = 0;
+    if (::getpeereid(connectionSocket, &uid, &gid) == 0)
+    {
+        return format("uid {} gid {}", uid, gid);
+    }
+#else
+    (void) connectionSocket;
+#endif
+    return {};
+}
+
 } // namespace
 
 void Server::createMqttListeners(const shared_ptr<Settings>& settings, const bool sslKeysLoaded, LogPriority startupMessagesLogPriority)
@@ -852,18 +888,36 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
     // itself, one per problem, before the port is skipped.
     rebuildListenerTls();
 
+    // Two listeners on one address cannot both open it, and the settings may not have been through
+    // the loader - a test or a programmatic configuration can hold such a list. Refused here, by
+    // the same check the loader and --check-config use, so the message names both listeners rather
+    // than leaving it to bind().
+    validateListenersAreDistinct(settings->m_connections.m_listener);
+
     // Every port first, before one socket opens. A listener is created with SO_REUSEPORT, so once
     // the first one is up it can be shared by a second broker without an error - and a broker that
     // shares its listeners with another loses messages while both logs look healthy. Checking the
     // whole set up front also means a refusal leaves nothing of this broker listening.
     for (const auto& listener: settings->m_connections.m_listener)
     {
-        if (listener.m_protocol.asString().empty() || listener.m_port.asInteger() <= 0)
+        if (listener.m_protocol.asString().empty() ||
+            (listener.m_port.asInteger() <= 0 && listener.m_path.asString().empty()))
         {
             continue;
         }
         if (!listener.m_enable.isNull() && !listener.m_enable.asBool())
         {
+            continue;
+        }
+
+        // A Unix-domain listener has no port to check. Its socket file is created by bind(), which
+        // refuses a path that already exists; the check here turns that refusal into a message
+        // naming the owner, before anything of this process has opened the path.
+        if (!listener.m_path.asString().empty())
+        {
+            checkUnixSocketPathFree("Listener " + listener.m_name.asString() + " (" +
+                                        listener.m_protocol.asString().toUpperCase() + ")",
+                                    listener.m_path.asString());
             continue;
         }
 
@@ -874,7 +928,7 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
             continue;
         }
         if (ServerConnection::isEncrypted(connectionType) &&
-            listenerTlsFailed(static_cast<uint16_t>(listener.m_port.asInteger())))
+            listenerTlsFailed(tcpListenerKey(static_cast<uint16_t>(listener.m_port.asInteger()))))
         {
             // The port will not be opened - its material failed to load and the failure was
             // logged by the rebuild above - so its port is not required for this start either.
@@ -911,6 +965,11 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         vector<string> bindAddresses;
         for (const auto& listener: settings->m_connections.m_listener)
         {
+            // A Unix-domain listener has no network interface and no receive queue of its own.
+            if (!listener.m_path.asString().empty())
+            {
+                continue;
+            }
             if (listener.m_protocol.asString().empty() || listener.m_port.asInteger() == 0 ||
                 (!listener.m_enable.isNull() && !listener.m_enable.asBool()))
             {
@@ -932,25 +991,35 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
 
     for (const auto& listener: settings->m_connections.m_listener)
     {
-        if (listener.m_protocol.asString().empty() || listener.m_port.asInteger() == 0)
+        const auto unixPath = listener.m_path.asString();
+        if (listener.m_protocol.asString().empty() ||
+            (unixPath.empty() && listener.m_port.asInteger() == 0))
         {
             continue;
         }
+
+        // How this listener is named in the start log: a port for TCP, a socket path for a Unix
+        // socket, which has neither host nor port.
+        const auto listenerText = unixPath.empty()
+                                      ? "port " + to_string(listener.m_port.asInteger())
+                                      : "socket " + unixPath;
 
         // A listener the configuration disables must not open its port.
         if (!listener.m_enable.isNull() && !listener.m_enable.asBool())
         {
-            stringstream disabledMessage;
-            disabledMessage << "Listener " << listener.m_name.asString()
-                << " on port " << listener.m_port.asInteger() << " is disabled.";
-            logMessage(LogSubject::ServerEvents, startupMessagesLogPriority, disabledMessage.str() + ".");
+            logMessage(LogSubject::ServerEvents, startupMessagesLogPriority,
+                       "Listener " + listener.m_name.asString() + " on " + listenerText + " is disabled.");
             continue;
         }
 
         stringstream message;
-        const auto listenerThreads = listener.m_threads.isNull() ? 1 : listener.m_threads.asInteger();
+        // A Unix-domain socket path can be bound by one socket only, so it always has one listener
+        // thread whatever the configuration says.
+        const auto listenerThreads = unixPath.empty()
+                                         ? (listener.m_threads.isNull() ? 1 : listener.m_threads.asInteger())
+                                         : 1;
         message << "Listening " << listener.m_protocol.asString().toUpperCase()
-            << " on port " << listener.m_port.asInteger()
+            << " on " << listenerText
             << " (" << listenerThreads << " thread";
         if (listenerThreads > 1)
         {
@@ -965,16 +1034,22 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
                        listener.m_protocol.asString().toUpperCase() + " listener is not created.");
         }
         else if (ServerConnection::isEncrypted(connectionType) &&
-                 listenerTlsFailed(static_cast<uint16_t>(listener.m_port.asInteger())))
+                 listenerTlsFailed(tcpListenerKey(static_cast<uint16_t>(listener.m_port.asInteger()))))
         {
-            // Fail closed: the material this port was configured for could not be loaded - the
-            // problem lines are above, one per problem - and the port is not opened. Falling back
-            // to the global certificate would present the wrong identity on the port that was
-            // configured for another one.
+            // Fail closed: the material this listener was configured for could not be loaded - the
+            // problem lines are above, one per problem - and the listener is not opened. Falling
+            // back to the global certificate would present the wrong identity on the listener that
+            // was configured for another one.
             logMessage(LogSubject::ServerEvents, LogPriority::Error,
-                       listener.m_protocol.asString().toUpperCase() + " listener on port " +
-                       to_string(listener.m_port.asInteger()) + " is not created: " +
-                       "Listener '" + listener.m_name.asString() + "' has TLS material that failed to load.");
+                       listener.m_protocol.asString().toUpperCase() + " listener on " + listenerText +
+                       " is not created: Listener '" + listener.m_name.asString() +
+                       "' has TLS material that failed to load.");
+        }
+        else if (!unixPath.empty())
+        {
+            // The socket file is bound here; a path that already exists is refused by bind() with
+            // the path in the message, and is never removed - it may belong to a running broker.
+            addUnixListener(connectionType, unixPath);
         }
         else
         {
@@ -992,19 +1067,21 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
 void Server::rebuildListenerWhitelists()
 {
     const auto                                     settings = getSettings();
-    std::unordered_map<std::uint16_t, IpWhitelist> rebuilt;
+    std::unordered_map<std::string, IpWhitelist>   rebuilt;
     if (settings)
     {
         for (const auto& listener: settings->m_connections.m_listener)
         {
-            if (listener.m_port.asInteger() <= 0)
+            if (listener.m_path.asString().empty() && listener.m_port.asInteger() <= 0)
             {
                 continue;
             }
+            const auto key = listener.m_path.asString().empty()
+                                 ? tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger()))
+                                 : unixListenerKey(listener.m_path.asString());
             try
             {
-                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
-                                IpWhitelist(listener.m_whitelist.asString()));
+                rebuilt.emplace(key, IpWhitelist(listener.m_whitelist.asString()));
             }
             catch (const std::exception& e)
             {
@@ -1025,33 +1102,37 @@ void Server::rebuildListenerWhitelists()
 void Server::rebuildListenerProxyProtocols()
 {
     const auto settings = getSettings();
-    std::unordered_map<std::uint16_t, ProxyProtocol::Version> rebuilt;
+    std::unordered_map<std::string, ProxyProtocol::Version> rebuilt;
     if (settings)
     {
         for (const auto& listener: settings->m_connections.m_listener)
         {
+            // A Unix-domain listener never reads a header: Settings refuses proxy_protocol there,
+            // because a header carries an Internet address and a Unix socket has none.
+            if (!listener.m_path.asString().empty())
+            {
+                continue;
+            }
             if (listener.m_port.asInteger() <= 0 || listener.m_proxy_protocol.isNull())
             {
                 continue;
             }
+            const auto key = tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger()));
             // The value is validated case-insensitively when the settings are read, so it is
             // matched the same way here: a configuration that says "V2" reads a header.
             const auto text = listener.m_proxy_protocol.asString().toLowerCase();
             if (text == "v1")
             {
-                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
-                                ProxyProtocol::Version::V1);
+                rebuilt.emplace(key, ProxyProtocol::Version::V1);
             }
             else if (text == "v2")
             {
-                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
-                                ProxyProtocol::Version::V2);
+                rebuilt.emplace(key, ProxyProtocol::Version::V2);
             }
             else if (text == "none")
             {
                 // Explicitly off; no entry is the same as none, but this says so in the map too.
-                rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()),
-                                ProxyProtocol::Version::None);
+                rebuilt.emplace(key, ProxyProtocol::Version::None);
             }
             else
             {
@@ -1069,15 +1150,18 @@ void Server::rebuildListenerProxyProtocols()
 void Server::rebuildListenerSecurity()
 {
     const auto settings = getSettings();
-    std::unordered_map<std::uint16_t, ListenerSecurity> rebuilt;
+    std::unordered_map<std::string, ListenerSecurity> rebuilt;
     if (settings)
     {
         for (const auto& listener: settings->m_connections.m_listener)
         {
-            if (listener.m_port.asInteger() <= 0)
+            if (listener.m_path.asString().empty() && listener.m_port.asInteger() <= 0)
             {
                 continue;
             }
+            const auto key = listener.m_path.asString().empty()
+                                 ? tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger()))
+                                 : unixListenerKey(listener.m_path.asString());
             ListenerSecurity policy;
             try
             {
@@ -1153,17 +1237,17 @@ void Server::rebuildListenerSecurity()
                            " has an invalid security setting, so it inherits the global policy: " + e.what() + ".");
                 policy = ListenerSecurity {};
             }
-            rebuilt.emplace(static_cast<std::uint16_t>(listener.m_port.asInteger()), std::move(policy));
+            rebuilt.emplace(key, std::move(policy));
         }
     }
     std::unique_lock lock(m_listenerSecurityMutex);
     m_listenerSecurity = std::move(rebuilt);
 }
 
-ListenerSecurity Server::listenerSecurityFor(const std::uint16_t port) const
+ListenerSecurity Server::listenerSecurityFor(const std::string& listenerKey) const
 {
     std::shared_lock lock(m_listenerSecurityMutex);
-    const auto       entry = m_listenerSecurity.find(port);
+    const auto       entry = m_listenerSecurity.find(listenerKey);
     if (entry != m_listenerSecurity.end())
     {
         return entry->second;
@@ -1176,13 +1260,19 @@ ListenerSecurity Server::listenerSecurityFor(const std::uint16_t port) const
 void Server::rebuildListenerTls()
 {
     const auto                                                settings = getSettings();
-    std::unordered_map<std::uint16_t, std::shared_ptr<sptk::SSLKeys>> rebuilt;
-    std::unordered_map<std::uint16_t, std::string>             failed;
+    std::unordered_map<std::string, std::shared_ptr<sptk::SSLKeys>> rebuilt;
+    std::unordered_map<std::string, std::string>              failed;
     if (settings)
     {
         const auto& globalKeys = settings->m_connections.m_ssl_keys;
         for (const auto& listener: settings->m_connections.m_listener)
         {
+            // TLS is refused on a Unix-domain listener by Settings: the socket is already confined
+            // to this machine and carries no certificate identity. Nothing to build here.
+            if (!listener.m_path.asString().empty())
+            {
+                continue;
+            }
             if (listener.m_port.asInteger() <= 0)
             {
                 continue;
@@ -1199,10 +1289,10 @@ void Server::rebuildListenerTls()
             {
                 continue;
             }
-            const auto port = static_cast<std::uint16_t>(listener.m_port.asInteger());
+            const auto key = tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger()));
             // Half a pair never reaches here through a load or the control API, which refuse it,
             // but a settings object built another way must not fall back to the global
-            // certificate on a port configured for another one: that is the same fail-open this
+            // certificate on a listener configured for another one: that is the same fail-open this
             // map exists to prevent.
             if (certfile.empty() != keyfile.empty())
             {
@@ -1210,9 +1300,9 @@ void Server::rebuildListenerTls()
                                     " without " + (certfile.empty() ? "certfile" : "keyfile");
                 logMessage(LogSubject::ServerEvents, LogPriority::Error,
                            "Listener '" + listener.m_name.asString() + "' (" +
-                           listener.m_protocol.asString().toUpperCase() + " port " + to_string(port) +
+                           listener.m_protocol.asString().toUpperCase() + " port " + to_string(listener.m_port.asInteger()) +
                            "): " + detail + "; a listener needs both its certificate and its private key, or neither.");
-                failed.emplace(port, detail);
+                failed.emplace(key, detail);
                 continue;
             }
 
@@ -1250,9 +1340,9 @@ void Server::rebuildListenerTls()
                     logMessage(LogSubject::ServerEvents, LogPriority::Error,
                                "Listener '" + listener.m_name.asString() + "' (" +
                                listener.m_protocol.asString().toUpperCase() + " port " +
-                               to_string(port) + "): " + problem);
+                               to_string(listener.m_port.asInteger()) + "): " + problem);
                 }
-                failed.emplace(port, problems.front());
+                failed.emplace(key, problems.front());
                 continue;
             }
 
@@ -1266,15 +1356,15 @@ void Server::rebuildListenerTls()
                 // Build the context now, so a set that cannot be loaded is found here rather
                 // than by the first client to connect.
                 (void)CachedSSLContext::get(*keys, SSLSocket::DefaultCipherList, false);
-                rebuilt.emplace(port, std::move(keys));
+                rebuilt.emplace(key, std::move(keys));
             }
             catch (const Exception& exception)
             {
                 logMessage(LogSubject::ServerEvents, LogPriority::Error,
                            std::string("Listener '") + listener.m_name.asString() + "' (" +
-                           listener.m_protocol.asString().toUpperCase() + " port " + to_string(port) +
-                           "): " + exception.message().c_str());
-                failed.emplace(port, exception.message().c_str());
+                           listener.m_protocol.asString().toUpperCase() + " port " +
+                           to_string(listener.m_port.asInteger()) + "): " + exception.message().c_str());
+                failed.emplace(key, exception.message().c_str());
             }
         }
     }
@@ -1285,28 +1375,28 @@ void Server::rebuildListenerTls()
     }
 }
 
-std::shared_ptr<sptk::SSLKeys> Server::listenerKeysFor(const std::uint16_t port) const
+std::shared_ptr<sptk::SSLKeys> Server::listenerKeysFor(const std::string& listenerKey) const
 {
     std::shared_lock lock(m_listenerKeysMutex);
-    const auto       entry = m_listenerKeys.find(port);
+    const auto       entry = m_listenerKeys.find(listenerKey);
     return entry != m_listenerKeys.end() ? entry->second : nullptr;
 }
 
-/// Whether a port's TLS material failed to load, so its port must not open.
-bool Server::listenerTlsFailed(const std::uint16_t port) const
+/// Whether a listener's TLS material failed to load, so it must not open.
+bool Server::listenerTlsFailed(const std::string& listenerKey) const
 {
     std::shared_lock lock(m_listenerKeysMutex);
-    return m_listenerTlsFailures.count(port) > 0;
+    return m_listenerTlsFailures.count(listenerKey) > 0;
 }
 
-/// Resolve the certificate policy for a listener port: cafile, crlfile, identity_field and
+/// Resolve the certificate policy for a listener key: cafile, crlfile, identity_field and
 /// verify_depth from the listener's own configuration when it names a certfile/keyfile pair,
 /// and from the global ssl_keys otherwise. The TLS material itself (certificate + private key)
 /// is resolved by the accept path; this returns only the policy fields that verifyCertificateIdentity
 /// reads. A listener that sets a policy field but no pair uses its own policy with the global
-/// certificate. A port with no entry (a listener that sets nothing, or a connection from no listener)
+/// certificate. A key with no entry (a listener that sets nothing, or a connection from no listener)
 /// resolves to the global policy.
-CSSLKeys Server::resolveListenerCertificatePolicy(const std::uint16_t port) const
+CSSLKeys Server::resolveListenerCertificatePolicy(const std::string& listenerKey) const
 {
     const auto settings = getSettings();
     if (!settings)
@@ -1319,34 +1409,37 @@ CSSLKeys Server::resolveListenerCertificatePolicy(const std::uint16_t port) cons
     // A listener that sets none of them uses the global policy, byte-for-byte as before.
     for (const auto& listener: settings->m_connections.m_listener)
     {
-        if (listener.m_port.asInteger() == static_cast<int>(port))
+        if (!listener.m_path.asString().empty() ||
+            listener.m_port.asInteger() != static_cast<int>(listenerKeyPort(listenerKey)))
         {
-            const auto certfile = listener.m_certfile.asString();
-            const auto keyfile = listener.m_keyfile.asString();
-            const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
-                                   !listener.m_verify_depth.isNull();
-            if ((!certfile.empty() && !keyfile.empty()) || hasPolicy)
-            {
-                // The identity_field is always the global one - listeners do not have their own.
-                const auto& globalKeys = settings->m_connections.m_ssl_keys;
-                CSSLKeys keys;
-                keys.m_cafile = listener.m_cafile.isNull() ? globalKeys.m_cafile : listener.m_cafile;
-                keys.m_crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile : listener.m_crlfile;
-                keys.m_identity_field = globalKeys.m_identity_field;
-                keys.m_verify_depth = listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth : listener.m_verify_depth;
-                return keys;
-            }
-            break;
+            continue;
         }
+        // The key names a TCP listener by its port; a listener list holds at most one with it.
+        const auto certfile = listener.m_certfile.asString();
+        const auto keyfile = listener.m_keyfile.asString();
+        const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
+                               !listener.m_verify_depth.isNull();
+        if ((!certfile.empty() && !keyfile.empty()) || hasPolicy)
+        {
+            // The identity_field is always the global one - listeners do not have their own.
+            const auto& globalKeys = settings->m_connections.m_ssl_keys;
+            CSSLKeys keys;
+            keys.m_cafile = listener.m_cafile.isNull() ? globalKeys.m_cafile : listener.m_cafile;
+            keys.m_crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile : listener.m_crlfile;
+            keys.m_identity_field = globalKeys.m_identity_field;
+            keys.m_verify_depth = listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth : listener.m_verify_depth;
+            return keys;
+        }
+        break;
     }
 
     // No listener with its own TLS material or policy, or no listener at all: use the global policy.
     return settings->sslKeysControl("get", CSSLKeys{});
 }
 
-void Server::registerListenerConnection(const std::uint16_t port, const int delta)
+void Server::registerListenerConnection(const std::string& listenerKey, const int delta)
 {
-    if (port == 0)
+    if (listenerKey.empty())
     {
         // A connection that arrived at no listener - none such can be refused by a per-listener
         // limit, so it is not counted either.
@@ -1355,11 +1448,11 @@ void Server::registerListenerConnection(const std::uint16_t port, const int delt
     const std::scoped_lock lock(m_listenerConnectionsMutex);
     if (delta > 0)
     {
-        ++m_listenerConnections[port];
+        ++m_listenerConnections[listenerKey];
         return;
     }
 
-    const auto entry = m_listenerConnections.find(port);
+    const auto entry = m_listenerConnections.find(listenerKey);
     if (entry != m_listenerConnections.end())
     {
         if (entry->second > 0)
@@ -1373,10 +1466,10 @@ void Server::registerListenerConnection(const std::uint16_t port, const int delt
     }
 }
 
-std::size_t Server::listenerConnectionCount(const std::uint16_t port) const
+std::size_t Server::listenerConnectionCount(const std::string& listenerKey) const
 {
     const std::scoped_lock lock(m_listenerConnectionsMutex);
-    const auto             entry = m_listenerConnections.find(port);
+    const auto             entry = m_listenerConnections.find(listenerKey);
     return entry != m_listenerConnections.end() ? entry->second : 0;
 }
 
@@ -1413,21 +1506,39 @@ ProxyHeader Server::readProxyHeader(const SocketType connectionSocket,
 }
 
 bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
-                             const SocketType connectionSocket)
+                             const SocketType connectionSocket, const std::string& listenerPath)
 {
     if (!peer)
     {
         return false;
     }
 
+    // A Unix-domain listener has no host and no port: its path is its identity, and a per-listener
+    // policy is looked up by the key built from that path instead.
+    const auto listenerKey = listenerPath.empty() ? tcpListenerKey(listenerHost.port())
+                                                  : unixListenerKey(listenerPath);
+
+    if (!listenerPath.empty())
+    {
+        // The peer has no address to log, and the socket file's owner and mode are what admitted it;
+        // the peer's own uid, gid and pid are the identity the kernel checked. Logged for the
+        // operator, not used for authorization - see unixPeerIdentity().
+        const auto identity = unixPeerIdentity(connectionSocket);
+        logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                   format("Unix-domain listener {}: connection from {}.", listenerPath,
+                          identity.empty() ? "a peer whose credentials are unavailable" : identity));
+    }
+
     // A PROXY header is read here, on the raw accepted socket, before anything else looks at the
     // connection: the allow list below must see the client's real address, not the proxy's, and a
     // listener that expects a header must never let an MQTT or TLS handshake start over the header
-    // bytes. A header that cannot be read refuses the connection right here.
+    // bytes. A header that cannot be read refuses the connection right here. A Unix-domain listener
+    // has no entry: the PROXY protocol is refused for it by Settings, because a header carries an
+    // Internet address and a Unix socket has none.
     std::optional<ProxyHeader> proxy;
     {
         std::shared_lock lock(m_listenerProxyProtocolsMutex);
-        const auto       iterator = m_listenerProxyProtocols.find(listenerHost.port());
+        const auto       iterator = m_listenerProxyProtocols.find(listenerKey);
         const ProxyProtocol::Version version = iterator != m_listenerProxyProtocols.end()
                                                ? iterator->second
                                                : ProxyProtocol::Version::None;
@@ -1485,20 +1596,21 @@ bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
     bool allowed;
     {
         std::shared_lock lock(m_listenerWhitelistsMutex);
-        const auto       iterator = m_listenerWhitelists.find(listenerHost.port());
-        // No allow list for this port: anyone may connect. Peer is the client's own address by now
-        // on a listener behind a proxy, and the socket's otherwise: the list judges the device whose
-        // connection it is, not the proxy that relayed it.
+        const auto       iterator = m_listenerWhitelists.find(listenerKey);
+        // No allow list for this listener: anyone may connect. Peer is the client's own address by
+        // now on a listener behind a proxy, and the socket's otherwise: the list judges the device
+        // whose connection it is, not the proxy that relayed it. A Unix-domain listener has an
+        // empty list - who may connect there is decided by the permissions on the socket file.
         allowed = iterator == m_listenerWhitelists.end() || iterator->second.allows(peer->sin_addr.s_addr);
     }
     if (allowed)
     {
         // The accept path is the only place that knows which listener accepted this socket.
-        // createConnection() takes the port from here and hands it to the session, which resolves
+        // createConnection() takes the key from here and hands it to the session, which resolves
         // the listener's security policy at CONNECT. Recorded only for an accepted connection: a
         // refused one is closed by the caller and never reaches createConnection().
         std::lock_guard guard(m_connectionListenersMutex);
-        m_connectionListeners[connectionSocket] = listenerHost.port();
+        m_connectionListeners[connectionSocket] = listenerKey;
     }
     return allowed;
 }
@@ -1668,7 +1780,9 @@ void Server::tuneSocket(const STCPSocket& socket)
     // The base class's version, with the Nagle decision made by the configuration rather than
     // always made the same way. Both calls are best-effort for the same reason: a socket that
     // refuses an option still serves, and refusing the connection over it would be worse.
-    if (m_setTcpNoDelay.load(std::memory_order_relaxed))
+    // A Unix-domain socket has no TCP options at all, so asking costs a failed syscall per
+    // connection and says nothing.
+    if (m_setTcpNoDelay.load(std::memory_order_relaxed) && !socket->isUnix())
     {
         try
         {
@@ -1685,17 +1799,17 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
 {
     try
     {
-        // Take the listener port the accept path recorded for this socket, whether or not the
+        // Take the listener key the accept path recorded for this socket, whether or not the
         // connection is built: erasing here means a failed build (a refused TLS handshake, say)
         // does not leave the entry behind. A socket with no entry came from no listener, and its
         // session resolves the global policy.
-        std::uint16_t listenerPort = 0;
+        std::string listenerKey;
         {
             std::lock_guard guard(m_connectionListenersMutex);
             const auto      entry = m_connectionListeners.find(connectionSocket);
             if (entry != m_connectionListeners.end())
             {
-                listenerPort = entry->second;
+                listenerKey = std::move(entry->second);
                 m_connectionListeners.erase(entry);
             }
         }
@@ -1716,17 +1830,17 @@ shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Ty
             enforceTlsFloor();
         }
 
-        // The key set this connection answers with: the listener's own when the accepted port was
+        // The key set this connection answers with: the listener's own when the accepted listener was
         // configured for one, the global set otherwise. The global set is the null the SPTK
         // two-argument overload reads as getSSLKeys(); passing it to the three-argument one would
         // be read as "no keys at all" and refused.
-        const auto keys = ServerConnection::isEncrypted(connectionType) ? listenerKeysFor(listenerPort) : nullptr;
+        const auto keys = ServerConnection::isEncrypted(connectionType) ? listenerKeysFor(listenerKey) : nullptr;
         const STCPSocket socket = keys
                                       ? createConnectionSocket(connectionType, connectionSocket, keys)
                                       : createConnectionSocket(connectionType, connectionSocket);
 
         auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
-        connection->setListenerPort(listenerPort);
+        connection->setListenerKey(listenerKey);
         connection->setSocket(socket);
 
         const auto newSession = ClientSession::factory(this);
@@ -2141,8 +2255,8 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
     // connecting listener's configuration when it names a certfile/keyfile pair, and from the
     // global ssl_keys otherwise. The TLS material itself is resolved by the accept path and passed
     // to createConnectionSocket(), not here.
-    const auto listenerPort = newClientSession->getConnection() ? newClientSession->getConnection()->listenerPort() : 0;
-    const auto keys = resolveListenerCertificatePolicy(listenerPort);
+    const auto listenerKey = newClientSession->getConnection() ? newClientSession->getConnection()->listenerKey() : std::string();
+    const auto keys = resolveListenerCertificatePolicy(listenerKey);
     const auto identityField = keys.m_identity_field.asString();
     const auto crlFile = keys.m_crlfile.asString();
     if (reasonCode == ReasonCode::Success &&
@@ -2150,7 +2264,7 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
     {
         newClientSession->setAuthenticationPending(true);
         // Reading trust files and verifying signatures must not stall a receive worker.
-        runConnectCompletion([this, newClientSession, connectMessage, socket, keys, crlFile, identityField, listenerPort]
+        runConnectCompletion([this, newClientSession, connectMessage, socket, keys, crlFile, identityField, listenerKey]
         {
             try
             {
@@ -2162,8 +2276,8 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
             catch (const std::exception& error)
             {
                 logMessage(LogSubject::Connect, LogPriority::Warning,
-                           std::string("Certificate policy refused CONNECT on listener port ") +
-                           to_string(listenerPort) + ": " + error.what());
+                           std::string("Certificate policy refused CONNECT on listener ") +
+                           listenerKeyName(listenerKey) + ": " + error.what());
                 m_extensions.publishError(LogSubject::Connect, "certificate_refused", error.what(),
                                           connectMessage->getParameters()->getClientId(), connectMessage->getUsername());
                 connectMessage->setReasonCode(connectMessage->getParameters()->m_protocolVersion == ProtocolVersion::MqttV5
@@ -2272,7 +2386,7 @@ bool Server::applyPskIdentity(const SClientSession& newClientSession, const SCon
     {
         return false;
     }
-    if (!listenerSecurityFor(connection->listenerPort()).useIdentityAsUsername)
+    if (!listenerSecurityFor(connection->listenerKey()).useIdentityAsUsername)
     {
         return false;
     }
@@ -2478,12 +2592,12 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
 
     auto reasonCode = connectMessage->getReasonCode();
 
-    // Resolve the accepting listener's security policy once, by the port the accept path recorded on
-    // the connection. A connection with no listener (port 0) inherits the global policy, which is
+    // Resolve the accepting listener's security policy once, by the key the accept path recorded on
+    // the connection. A connection with no listener (no key) inherits the global policy, which is
     // exactly the behaviour before per-listener security existed. This runs once per CONNECT, never
     // on a message path.
-    const auto listenerPort = pendingConnection->listenerPort();
-    const auto security = listenerSecurityFor(listenerPort);
+    const auto listenerKey = pendingConnection->listenerKey();
+    const auto security = listenerSecurityFor(listenerKey);
 
     // protocol_versions: refuse a version this listener does not accept. The CONNACK carries the
     // reason code the client's own protocol understands, and the connection is closed after it goes
@@ -2492,8 +2606,8 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         !security.protocolVersions.test(static_cast<uint8_t>(protocolVersion)))
     {
         logMessage(LogSubject::ServerConnections, LogPriority::Error,
-                   format("Listener port {}: MQTT protocol version {} is not accepted here.",
-                          listenerPort, static_cast<unsigned>(protocolVersion)));
+                   format("Listener {}: MQTT protocol version {} is not accepted here.",
+                          listenerKeyName(listenerKey), static_cast<unsigned>(protocolVersion)));
         reasonCode = protocolVersion == ProtocolVersion::MqttV5
                          ? ReasonCode::UnsupportedProtocolVersion
                          : ReasonCode::ErrorInvalidProtocol;
@@ -2516,8 +2630,8 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         if (!matches)
         {
             logMessage(LogSubject::ServerConnections, LogPriority::Error,
-                       format("Listener port {}: client id '{}' does not match the listener's prefixes.",
-                              listenerPort, clientId));
+                       format("Listener {}: client id '{}' does not match the listener's prefixes.",
+                              listenerKeyName(listenerKey), clientId));
             reasonCode = protocolVersion == ProtocolVersion::MqttV5
                              ? ReasonCode::IdentifierRejected
                              : ReasonCode::ErrorIdentifierRejected;
@@ -2545,8 +2659,8 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         connectMessageParameters->setClientId(assigned);
         connectMessageParameters->m_clientIdAssigned = true;
         logMessage(LogSubject::ServerConnections, LogPriority::Debug,
-                   format("Listener port {}: assigned client id '{}' to a connection that sent none{}.",
-                          listenerPort, assigned,
+                   format("Listener {}: assigned client id '{}' to a connection that sent none{}.",
+                          listenerKeyName(listenerKey), assigned,
                           useUsername ? " (user name)" : ""));
     }
 
@@ -2649,17 +2763,17 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         // same takeover rule apply: a node link or a bridge session must be able to come back
         // however full its listener is, and a connection that replaces one already counted is not
         // a new one.
-        if (reasonCode == ReasonCode::Success && listenerPort != 0 && security.maxConnections > 0 &&
+        if (reasonCode == ReasonCode::Success && !listenerKey.empty() && security.maxConnections > 0 &&
             !clusterLink && !bridgeSession && newLiveConnection)
         {
             // Read once: the count moves as clients come and go, and a second reading in the log
             // line could disagree with the one that decided the refusal.
-            const auto live = listenerConnectionCount(listenerPort);
+            const auto live = listenerConnectionCount(listenerKey);
             if (live >= security.maxConnections)
             {
                 logMessage(LogSubject::Connect, LogPriority::Warning,
-                           format("Client '{}': refused on listener port {}: max_connections is {}, {} already live.",
-                                  clientId, listenerPort, security.maxConnections, live));
+                           format("Client '{}': refused on listener {}: max_connections is {}, {} already live.",
+                                  clientId, listenerKeyName(listenerKey), security.maxConnections, live));
                 reasonCode = protocolVersion == ProtocolVersion::MqttV5
                                  ? ReasonCode::ServerBusy
                                  : ReasonCode::ErrorServerNotAvailable;
@@ -2681,7 +2795,7 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                                   connectMessageParameters->m_protocolVersion,
                                   extensionDecision,
                                   security,
-                                  listenerPort);
+                                  listenerKey);
     }
 
     // A live session under this client id is either taken over or refused, and only now that the
@@ -3072,13 +3186,13 @@ ReasonCode Server::authenticate(const string& clientId,
                                 const ProtocolVersion             protocolVersion,
                                 const ExtensionHost::AuthDecision extensionDecision,
                                 const ListenerSecurity&           listenerSecurity,
-                                const uint16_t                    listenerPort)
+                                const std::string&                listenerKey)
 {
     if (constexpr auto maxClientIdLength = 255;
         clientId.empty() || clientId.size() > maxClientIdLength)
     {
         logMessage(LogSubject::ServerConnections, LogPriority::Error,
-                   format("Listener port {}: {}", listenerPort,
+                   format("Listener {}: {}", listenerKeyName(listenerKey),
                           clientId.empty() ? "Empty client identifier."
                                            : "Invalid client identifier: '" + clientId + "'."));
         m_extensions.publishError(LogSubject::Connect, "invalid_client_id",
@@ -3158,8 +3272,8 @@ ReasonCode Server::authenticate(const string& clientId,
                 if (!allowAnonymous)
                 {
                     logMessage(LogSubject::ServerConnections, LogPriority::Error,
-                               format("Listener port {}: {}: anonymous connections are not allowed.",
-                                      listenerPort, clientId));
+                               format("Listener {}: {}: anonymous connections are not allowed.",
+                                      listenerKeyName(listenerKey), clientId));
                     m_extensions.publishError(
                         LogSubject::Connect, "anonymous_refused", "Anonymous connections are not allowed",
                         clientId, username, {{ExtensionHost::remoteAddressAttribute, remoteAddress}});

@@ -15,6 +15,13 @@
 #include "ListenerManager.h"
 #include "Settings.h"
 #include "common/IpWhitelist.h"
+#include "common/ListenerPort.h"
+
+#include <filesystem>
+
+#ifndef _WIN32
+#include <sys/un.h>
+#endif
 
 using namespace std;
 using namespace sptk;
@@ -153,6 +160,161 @@ void validateListenerTlsFields(const CListener& listener, const std::string& key
     }
 }
 
+void validateListenerAddress(const CListener& listener, const std::string& keyPrefix)
+{
+    const auto path = listener.m_path.asString();
+    const auto hasPath = !path.empty();
+    const auto hasPort = !listener.m_port.isNull();
+
+    if (hasPath && hasPort)
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               "' sets both port and path. A listener is either a TCP port or a "
+                               "Unix-domain socket path, not both.");
+    }
+    if (!hasPath && !hasPort)
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               "' sets neither port nor path. A listener needs one of them.");
+    }
+    if (!hasPath)
+    {
+        return;
+    }
+
+#ifdef _WIN32
+    throw invalid_argument("The configuration key '" + keyPrefix +
+                           ".path' is a Unix-domain socket path, which is not available on Windows.");
+#else
+    if (path.front() != '/')
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix + ".path' should be an absolute path: '" +
+                               path + "'.");
+    }
+
+    // The directory has to exist before the broker starts: bind() cannot create one, and a path
+    // whose parent is missing fails at run time with an error about the path rather than the
+    // directory. Refused here, where the message can name the missing directory.
+    const auto directory = std::filesystem::path(path.c_str()).parent_path();
+    std::error_code error;
+    if (!std::filesystem::is_directory(directory, error))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix + ".path': directory '" +
+                               directory.string() + "' does not exist or is not a directory. The "
+                               "Unix-domain socket file is created there at start.");
+    }
+
+    if (path.size() >= sizeof(sockaddr_un::sun_path))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix + ".path' is too long: '" + path +
+                               "' is " + to_string(path.size()) + " bytes, and a Unix-domain socket path "
+                               "is at most " + to_string(sizeof(sockaddr_un::sun_path) - 1) + ".");
+    }
+
+    // An encrypted protocol on a Unix-domain listener would ask for a TLS (or WebSocket) connection
+    // over a socket that carries neither: refuse the protocol itself, not only the files it would
+    // have used.
+    const auto protocol = listener.m_protocol.asString().toUpperCase();
+    if (protocol == "MQTT+SSL" || protocol == "MQTT+WSS")
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               "' sets protocol " + protocol +
+                               " on a Unix-domain socket listener. TLS is not available on a "
+                               "Unix-domain socket: use MQTT, and let access be decided by the "
+                               "permissions on the socket file.");
+    }
+
+    // Settings that only a network socket can honour. Refused, not ignored: an operator who set
+    // them expects them to apply, and a Unix socket both cannot present a certificate and has no
+    // Internet address to judge or to learn from a PROXY header.
+    if (!listener.m_certfile.isNull() || !listener.m_keyfile.isNull() || !listener.m_cafile.isNull() ||
+        !listener.m_crlfile.isNull() || !listener.m_verify_depth.isNull())
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               "' sets TLS material on a Unix-domain socket listener. TLS is not "
+                               "available on a Unix-domain socket: access is decided by the "
+                               "permissions on the socket file.");
+    }
+    if (!listener.m_proxy_protocol.isNull() &&
+        listener.m_proxy_protocol.asString().toLowerCase() != "none")
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".proxy_protocol' is set on a Unix-domain socket listener. The PROXY "
+                               "protocol carries an Internet address, which a Unix-domain socket "
+                               "does not have; use none or leave it out.");
+    }
+    if (!listener.m_whitelist.asString().empty())
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".whitelist' is set on a Unix-domain socket listener. An IP allow list "
+                               "cannot judge a Unix-domain connection; who may connect is decided by "
+                               "the permissions on the socket file.");
+    }
+    if (!listener.m_bind_ip.asString().empty())
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".bind_ip' is set on a Unix-domain socket listener. A Unix-domain "
+                               "socket has no IP address to bind.");
+    }
+#endif
+}
+
+void validateListenersAreDistinct(const sptk::WSArray<CListener>& listeners)
+{
+    // The address each listener claims, and the one that claimed it first - by key and by name, so
+    // the refusal can name both ends of the collision.
+    struct Claim
+    {
+        std::string key;
+        std::string name;
+    };
+    std::map<std::string, Claim> claims;
+
+    size_t index = 0;
+    for (const auto& listener: listeners)
+    {
+        const auto prefix = "connections.listener[" + to_string(index++) + "]";
+        // A disabled listener opens nothing, so it takes no address and collides with none: a
+        // configuration may keep a spare socket listener switched off beside a live one.
+        if (!listener.m_enable.isNull() && !listener.m_enable.asBool())
+        {
+            continue;
+        }
+
+        const auto path = listener.m_path.asString();
+        // A listener with neither a port nor a path opens nothing either - the start skips it -
+        // so it claims no address. Port 0 is what a suite or a template uses for "no listener on
+        // this protocol", and two of those are not a collision.
+        if (path.empty() && listener.m_port.asInteger() <= 0)
+        {
+            continue;
+        }
+
+        std::string address;
+        if (!path.empty())
+        {
+            address = "socket path '" + path + "'";
+        }
+        else
+        {
+            const auto bindIp = listener.m_bind_ip.asString().empty()
+                                    ? std::string("0.0.0.0")
+                                    : listener.m_bind_ip.asString();
+            address = "address " + bindIp + ":" + to_string(listener.m_port.asInteger());
+        }
+
+        const auto [claim, inserted] = claims.emplace(address, Claim {prefix, listener.m_name.asString()});
+        if (!inserted)
+        {
+            throw invalid_argument("The configuration keys '" + claim->second.key + "' (listener '" +
+                                   claim->second.name + "') and '" + prefix + "' (listener '" +
+                                   listener.m_name.asString() + "') name the same " + address +
+                                   ". One listener per address: the second one cannot open what the "
+                                   "first already serves.");
+        }
+    }
+}
+
 } // namespace xmq
 
 ListenerManager::ListenerManager(Settings* settings, const OnChangeEvent& onChange)
@@ -189,22 +351,44 @@ uint64_t ListenerManager::control(const string& action, const CListener& listene
         }
         validateListenerSecurityFields(listener, "listener");
         validateListenerTlsFields(listener, "listener");
+        validateListenerAddress(listener, "listener");
     }
 
     auto&      listeners = m_settings->m_connections.m_listener;
     auto       id = listener.m_id.asInt64();
-    const auto port = listener.m_port.asInteger();
+    const auto addressKey = listener.m_path.asString().empty()
+                                ? "port " + to_string(listener.m_port.asInteger())
+                                : "path " + listener.m_path.asString();
+    // "listener" is what the validation messages above call an unnamed listener; the duplicate
+    // messages below use the same shape as before but name a path where a port is not the address.
     auto       foundId = WSArray<CListener>::iterator {listeners.end()};
-    auto       foundPort = WSArray<CListener>::iterator {listeners.end()};
+    auto       foundAddress = WSArray<CListener>::iterator {listeners.end()};
     for (auto iterator = listeners.begin(); iterator != listeners.end(); ++iterator)
     {
         if (iterator->m_id.asInt64() == id)
         {
             foundId = iterator;
         }
-        if (iterator->m_port.asInteger() == port)
+        const auto sameAddress = listener.m_path.asString().empty()
+                                     ? (iterator->m_path.asString().empty() &&
+                                        iterator->m_port.asInteger() == listener.m_port.asInteger())
+                                     : iterator->m_path.asString() == listener.m_path.asString();
+        if (sameAddress)
         {
-            foundPort = iterator;
+            foundAddress = iterator;
+        }
+    }
+
+    // A socket path this broker does not already serve must be free, and is checked before the
+    // configuration is written: saving a listener that cannot bind would leave a node whose next
+    // start fails on a path this very change chose. A listener that keeps its own path - a modify
+    // that changes only its settings - owns the file already, and is not refused for it.
+    if (const auto path = listener.m_path.asString(); !path.empty())
+    {
+        const auto owned = foundId != listeners.end() && foundId->m_path.asString() == path;
+        if (!owned)
+        {
+            checkUnixSocketPathFree("Listener '" + listener.m_name.asString() + "'", path);
         }
     }
 
@@ -212,9 +396,10 @@ uint64_t ListenerManager::control(const string& action, const CListener& listene
     {
         CListener newListener(listener);
         newListener.m_id.setInt64(nextSerialId());
-        if (foundId != listeners.end() || foundPort != listeners.end())
+        if (foundId != listeners.end() || foundAddress != listeners.end())
         {
-            throw invalid_argument("Listener already exists, or port is used: " + listener.m_name.asString());
+            throw invalid_argument("Listener already exists, or " + addressKey + " is used: " +
+                                   listener.m_name.asString());
         }
         listeners.push_back(newListener);
         id = newListener.m_id.asInt64();
@@ -226,9 +411,9 @@ uint64_t ListenerManager::control(const string& action, const CListener& listene
             throw invalid_argument("Listener doesn't exist: " + listener.m_name.asString());
         }
 
-        if (foundPort != listeners.end() && foundId != foundPort)
+        if (foundAddress != listeners.end() && foundId != foundAddress)
         {
-            throw invalid_argument("Port is used by another listener: " + foundPort->m_name.asString());
+            throw invalid_argument(addressKey + " is used by another listener: " + foundAddress->m_name.asString());
         }
         *foundId = listener;
     }

@@ -727,7 +727,36 @@ administrator can still sign in and change the rules when MQTT admits nobody.
 
 ## 20. Unix-domain socket listeners
 
-**Status: open.**
+**Delivered (1.2.2).** `CListener` gained a `path` beside `port` and `bind_ip`, and a listener
+names one or the other, never both. The accept path is SPTK's: `Socket::listenUnix`,
+`FastTCPServer::addUnixListener`/`removeUnixListener`, and a four-argument `allowConnection`
+whose `listenerPath` tells the two kinds apart; the socket file is unlinked when the listening
+socket closes. No second accept loop in XMQ. Listener identity in XMQ is now a string key
+(`tcp:<port>`, `unix:<path>`) through `server/ListenerKey`, so every per-listener policy map
+whitelist, PROXY protocol, security, TLS material, `max_connections` count - works for a socket
+listener unchanged. Validation, shared by `--check-config`, the loader and the control API, refuses a
+relative path, a missing directory, an over-long path, a path on Windows, and anything a Unix
+socket cannot honour: TLS material or an encrypted protocol, `proxy_protocol`, a whitelist,
+`bind_ip`. A pre-existing file at the path is refused at start naming the path, owner and age,
+and is never unlinked: it may belong to a running broker. Peer credentials (`SO_PEERCRED`,
+`getpeereid()`) are logged at debug level for `server_connections`; they are deliberately not an
+authorization policy - the socket file's permissions are enforced by the kernel, and MQTT
+authentication still applies at CONNECT. `xmq_con`, `xmq_pub`, `xmq_sub` and `xmq_rr` take
+`--unix <path>` in place of `--host`/`--port`. Tests: `SocketTests.listenUnix*` (file created and
+removed, an existing path refused and left in place, a file another socket now owns left alone,
+over-long path refused) and `FastTcpServerTests.unixListener*` (echo, eight clients at once,
+remove/stop removing the file, a re-created file left to its new owner, duplicate path, TLS and a
+missing directory refused, a Unix and a TCP listener serving side by side) in SPTK;
+`ListenerUnixSocketTests` (MQTT publish/subscribe over the socket, the listener's own connection
+count, the file gone after the broker stops, the stale-file refusal naming the owner, two
+listeners on one path refused at start) and the `XMQ_Settings.listener*` validation tests in XMQ,
+including one address claimed twice - a path or a `bind_ip:port` - which the loader now refuses
+across the list with both listeners named. Verified end to end as well on a live broker:
+publish/subscribe over the socket, OS refusal on a socket file without write permission,
+`--check-config` accepting a valid path and refusing each bad case, the file present while serving
+and gone after SIGTERM, and a stale-file start refusing while leaving the file in place.
+
+**Status: delivered.**
 
 **Mosquitto:** a `listener` whose first argument is a path instead of a port
 (`listener 0 /run/mosquitto/mqtt.sock`) serves MQTT over a unix socket. POSIX only; the file's
@@ -821,8 +850,8 @@ absent optional statistics section is reported rather than shown as zero.
 10. **18. `xmq_signal`** — when convenient. *Done in `c85f778`.*
 11. **19. Topic permissions from the command line** — after 16, whose arguments and store it
     reuses; small, and it closes the last hole item 16 leaves.
-12. **20. Unix-domain socket listeners** — last, because it is the only item whose size is unknown
-    until SPTK is read; everything else can land without it.
+12. **20. Unix-domain socket listeners** — done in 1.2.2; it was last because it was the only
+    item whose size was unknown until SPTK was read.
 13. **21. Queryable broker state** - independent; the answer is a count of matching clients,
     subscriptions or topics, never a list. Estimate the criterion over live state, not a snapshot.
 

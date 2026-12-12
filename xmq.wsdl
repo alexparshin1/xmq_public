@@ -468,7 +468,15 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
-                    <xsd:element name="port">
+                    <!-- A listener has a port (TCP) or a path (Unix-domain socket), never both and
+                         never neither: Settings refuses any other combination. The path is absolute,
+                         and the permissions on the socket file decide who may connect. TLS and
+                         proxy_protocol are refused on a Unix-domain listener: the socket is
+                         already confined to this machine, and a PROXY header carries an Internet
+                         address a Unix socket does not have. -->
+                    <xsd:element name="path" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="port" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:int">
                                 <xsd:minExclusive value="1024"/>

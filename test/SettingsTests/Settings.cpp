@@ -1720,3 +1720,211 @@ TEST(XMQ_Settings, peerAuthoritySelectsTheNamedCertificateInsteadOfOtherCertific
     EXPECT_EQ(peers / "node1.crt", Settings::peerCertificateAuthority("node1"));
     EXPECT_NE(peers / "node1.crt", Settings::peerCertificateAuthority("../node1"));
 }
+
+namespace {
+
+/// The test configuration with its first listener turned into a Unix-domain socket listener.
+/// The address - bind_ip and port - is replaced by the path: a listener names one or the other.
+String unixListenerConfig(const String& path, const String& extra = {})
+{
+    // String::replace returns a new string; it does not mutate.
+    return String(String(g_testConfig).replace("\"bind_ip\": \"0.0.0.0\",", ""))
+        .replace("\"port\": 1880,", "\"path\": \"" + path + "\"," + extra);
+}
+
+} // namespace
+
+TEST(XMQ_Settings, listenerPathIsAnAlternativeToPort)
+{
+    // A valid absolute path in an existing directory is accepted, and the listener has a path and
+    // no port: the two are one address, not two settings.
+    Settings settings;
+    ASSERT_NO_THROW(settings.loadConfiguration(Buffer(unixListenerConfig("/tmp/xmq-settings-test.sock"))));
+    ASSERT_EQ(settings.m_connections.m_listener.size(), 2);
+    EXPECT_EQ(settings.m_connections.m_listener[0].m_path.asString(), "/tmp/xmq-settings-test.sock");
+    EXPECT_TRUE(settings.m_connections.m_listener[0].m_port.isNull());
+}
+
+TEST(XMQ_Settings, listenerRefusesBothPortAndPath)
+{
+    Settings settings;
+    EXPECT_THROW(settings.loadConfiguration(Buffer(unixListenerConfig("/tmp/xmq-settings-test.sock",
+                                                                     " \"port\": 1881,"))),
+                 invalid_argument) << "a listener with both a port and a path must be refused";
+}
+
+TEST(XMQ_Settings, listenerRefusesNeitherPortNorPath)
+{
+    // bind_ip removed by the helper, port replaced by nothing: the listener has no address at all.
+    const auto config = String(String(g_testConfig).replace("\"bind_ip\": \"0.0.0.0\",", ""))
+                          .replace("\"port\": 1880,", "");
+    Settings settings;
+    EXPECT_THROW(settings.loadConfiguration(Buffer(config)), invalid_argument)
+        << "a listener with neither a port nor a path must be refused";
+}
+
+TEST(XMQ_Settings, listenerRefusesRelativeSocketPath)
+{
+    Settings settings;
+    try
+    {
+        settings.loadConfiguration(Buffer(unixListenerConfig("run/xmq.sock")));
+        FAIL() << "a relative socket path must be refused";
+    }
+    catch (const invalid_argument& e)
+    {
+        const string message(e.what());
+        EXPECT_NE(message.find("absolute"), string::npos) << message;
+        EXPECT_NE(message.find("run/xmq.sock"), string::npos) << message;
+    }
+}
+
+TEST(XMQ_Settings, listenerRefusesSocketPathWhoseDirectoryIsMissing)
+{
+    Settings settings;
+    try
+    {
+        settings.loadConfiguration(Buffer(unixListenerConfig("/nonexistent-xmq-directory-7f3a/mqtt.sock")));
+        FAIL() << "a socket path in a missing directory must be refused";
+    }
+    catch (const invalid_argument& e)
+    {
+        const string message(e.what());
+        EXPECT_NE(message.find("/nonexistent-xmq-directory-7f3a"), string::npos) << message;
+    }
+}
+
+TEST(XMQ_Settings, listenerRefusesSettingsAUnixSocketCannotHonour)
+{
+    // Refused rather than ignored: an operator who set them expects them to apply, and a Unix
+    // socket can neither present a certificate nor have an Internet address.
+    const auto refused = [](String config)
+    {
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(Buffer(std::move(config))), invalid_argument);
+    };
+    refused(unixListenerConfig("/tmp/xmq-settings-test.sock", " \"certfile\": \"/tmp/xmq-test.crt\","));
+    refused(unixListenerConfig("/tmp/xmq-settings-test.sock", " \"proxy_protocol\": \"v1\","));
+    refused(unixListenerConfig("/tmp/xmq-settings-test.sock", " \"whitelist\": \"10.0.0.0/8\","));
+    refused(unixListenerConfig("/tmp/xmq-settings-test.sock", " \"bind_ip\": \"127.0.0.1\","));
+    // An encrypted protocol asks for TLS over a socket that carries none - refused even with no
+    // TLS files named, because the protocol itself is the mistake.
+    refused(String(unixListenerConfig("/tmp/xmq-settings-test.sock"))
+                .replace("\"protocol\": \"MQTT\",", "\"protocol\": \"MQTT+SSL\","));
+}
+
+namespace {
+
+/// One listener, as JSON, with the address it names. Written rather than patched into the shared
+/// configuration: String::replace() takes a regular expression, and "MQTT+SSL" is one - the plus
+/// means "one or more T", which quietly matched nothing.
+std::string listenerJson(const std::string& name, const std::string& protocol,
+                         const std::string& address, const bool enabled = true)
+{
+    return R"({"id": 1, "name": ")" + name + R"(", "protocol": ")" + protocol +
+           R"(", )" + address + R"(, "threads": 1, "enable": )" + (enabled ? "true" : "false") + "}";
+}
+
+/// The shared test configuration with its listener list replaced by the two given listeners.
+/// The array is found by matching brackets rather than by a closing token: the shape around it is
+/// the file's, and a test that breaks on indentation checks nothing.
+String listenerPairConfig(const std::string& first, const std::string& second)
+{
+    const std::string text = g_testConfig.c_str();
+    const auto        key = text.find("\"listener\":");
+    const auto        begin = key == std::string::npos ? std::string::npos : text.find('[', key);
+    if (begin == std::string::npos)
+    {
+        throw std::logic_error("the test configuration no longer has a listener array");
+    }
+
+    auto depth = 0;
+    auto end = begin;
+    for (; end < text.size(); ++end)
+    {
+        if (text[end] == '[')
+        {
+            ++depth;
+        }
+        else if (text[end] == ']' && --depth == 0)
+        {
+            break;
+        }
+    }
+    if (end >= text.size())
+    {
+        throw std::logic_error("the listener array in the test configuration is not closed");
+    }
+
+    auto result = text;
+    result.replace(begin, end - begin + 1, "[" + first + ", " + second + "]");
+    return String(result);
+}
+
+} // namespace
+
+TEST(XMQ_Settings, listenerRefusesTwoListenersOnTheSameSocketPath)
+{
+    // One address, one listener: a path can be bound once, so a second listener naming it can never
+    // open. Caught across the list, and the message names both listeners - bind() would say only
+    // that the path is in use, at start, with neither listener named.
+    const string path = "/tmp/xmq-settings-test.sock";
+    const auto   config = listenerPairConfig(listenerJson("First", "MQTT", R"("path": ")" + path + R"(")"),
+                                             listenerJson("Second", "MQTT", R"("path": ")" + path + R"(")"));
+    Settings settings;
+    try
+    {
+        settings.loadConfiguration(Buffer(config));
+        FAIL() << "two listeners naming one socket path must be refused";
+    }
+    catch (const invalid_argument& e)
+    {
+        const string message(e.what());
+        EXPECT_NE(message.find("connections.listener[0]"), string::npos) << message;
+        EXPECT_NE(message.find("connections.listener[1]"), string::npos) << message;
+        EXPECT_NE(message.find(path), string::npos) << message;
+        EXPECT_NE(message.find("First"), string::npos) << message;
+        EXPECT_NE(message.find("Second"), string::npos) << message;
+    }
+}
+
+TEST(XMQ_Settings, listenerRefusesTwoListenersOnTheSameAddress)
+{
+    const auto config = listenerPairConfig(listenerJson("First", "MQTT", R"("bind_ip": "0.0.0.0", "port": 1880)"),
+                                           listenerJson("Second", "MQTT", R"("bind_ip": "0.0.0.0", "port": 1880)"));
+    Settings settings;
+    try
+    {
+        settings.loadConfiguration(Buffer(config));
+        FAIL() << "two listeners naming one address must be refused";
+    }
+    catch (const invalid_argument& e)
+    {
+        const string message(e.what());
+        EXPECT_NE(message.find("0.0.0.0:1880"), string::npos) << message;
+    }
+
+    // The same port on another interface is another address, and stays allowed: binding a port to
+    // one interface is how a listener is kept off the others.
+    const auto split = listenerPairConfig(listenerJson("First", "MQTT", R"("bind_ip": "127.0.0.1", "port": 1880)"),
+                                          listenerJson("Second", "MQTT", R"("bind_ip": "0.0.0.0", "port": 1880)"));
+    Settings other;
+    EXPECT_NO_THROW(other.loadConfiguration(Buffer(split))) << "the same port on another interface is not a duplicate";
+}
+
+TEST(XMQ_Settings, listenerAllowsADisabledListenerOnTheSameAddress)
+{
+    // A spare listener kept switched off binds nothing, so it collides with nothing: the pair only
+    // has to be corrected before the spare is enabled.
+    const string path = "/tmp/xmq-settings-test.sock";
+    const auto   config = listenerPairConfig(listenerJson("Live", "MQTT", R"("path": ")" + path + R"(")"),
+                                             listenerJson("Spare", "MQTT", R"("path": ")" + path + R"(")", false));
+    Settings settings;
+    EXPECT_NO_THROW(settings.loadConfiguration(Buffer(config)));
+
+    // The same list with the spare enabled is refused, which is the point of keeping it off.
+    const auto bothLive = listenerPairConfig(listenerJson("Live", "MQTT", R"("path": ")" + path + R"(")"),
+                                             listenerJson("Spare", "MQTT", R"("path": ")" + path + R"(")", true));
+    Settings enabled;
+    EXPECT_THROW(enabled.loadConfiguration(Buffer(bothLive)), invalid_argument);
+}

@@ -15,6 +15,7 @@
 #include "ServerTests_Suite.h"
 
 #include "common/mqtt/VariableLength.h"
+#include "server/ListenerKey.h"
 
 #include <sptk5/cnet>
 
@@ -213,11 +214,11 @@ protected:
     /// registered - so an immediate read races the very event the test just caused.
     static void expectListenerCount(const uint16_t port, const size_t expected)
     {
-        for (int attempt = 0; attempt < 40 && server()->listenerConnectionCount(port) != expected; ++attempt)
+        for (int attempt = 0; attempt < 40 && server()->listenerConnectionCount(tcpListenerKey(port)) != expected; ++attempt)
         {
             this_thread::sleep_for(50ms);
         }
-        EXPECT_EQ(server()->listenerConnectionCount(port), expected) << "listener port " << port;
+        EXPECT_EQ(server()->listenerConnectionCount(tcpListenerKey(port)), expected) << "listener port " << port;
     }
 
     /// Send a CONNECT and read the CONNACK that answers it. The socket stays open so the client

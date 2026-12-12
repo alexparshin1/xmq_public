@@ -102,21 +102,22 @@ public:
     }
 
     /**
-     * @brief The port of the listener that accepted this connection, or 0 when unknown.
+     * @brief The key of the listener that accepted this connection, or empty when unknown.
      *
-     * Recorded in the accept path, where the listener is known, and read once at CONNECT to resolve
-     * the listener's security policy. It belongs to the connection rather than the session: a
-     * reconnect onto another listener is judged by that listener's policy, not the one the session
-     * was first established on. A connection with no listener (a test socket) leaves it 0, which
-     * resolves to the global policy - exactly the behaviour before per-listener security existed.
+     * "tcp:1883" or "unix:/run/xmq/xmq.sock". Recorded in the accept path, where the listener is
+     * known, and read once at CONNECT to resolve the listener's security policy. It belongs to the
+     * connection rather than the session: a reconnect onto another listener is judged by that
+     * listener's policy, not the one the session was first established on. A connection with no
+     * listener (a test socket) leaves it empty, which resolves to the global policy - exactly the
+     * behaviour before per-listener security existed.
      */
-    [[nodiscard]] std::uint16_t listenerPort() const
+    [[nodiscard]] const std::string& listenerKey() const
     {
-        return m_listenerPort;
+        return m_listenerKey;
     }
-    void setListenerPort(const std::uint16_t port)
+    void setListenerKey(std::string key)
     {
-        m_listenerPort = port;
+        m_listenerKey = std::move(key);
     }
 
     /**
@@ -170,6 +171,6 @@ private:
     std::shared_ptr<WebSocketTransport> m_webSocket;
     std::atomic_bool               m_isHangup {false}; ///< True if this connection hung up.
     std::atomic_bool               m_closing {false};  ///< Set by whichever thread claims the teardown.
-    std::uint16_t                  m_listenerPort {0}; ///< Listener port from the accept path; 0 when unknown.
+    std::string                    m_listenerKey;      ///< Listener key from the accept path; empty when unknown.
 };
 } // namespace xmq

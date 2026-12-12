@@ -69,6 +69,13 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'integer', helpKey: "listener.port"}
             },
             {
+                // A listener names a port or a socket path, never both: one of the two fields is
+                // filled and the other left empty.
+                headerName: "Socket path", field: "path", width: 220,
+                cellClass: "ViewCellLeftAligned",
+                context: {helpKey: "listener.path"}
+            },
+            {
                 headerName: "Protocol", field: "protocol", width: 150, cellClass: "ViewCellLeftAligned",
                 context: {inputType: 'select', options: ["MQTT", "MQTT+SSL", "MQTT+WS", "MQTT+WSS"],
                           helpKey: "listener.protocol"}
@@ -264,9 +271,30 @@ export default class ListenersScreen extends React.Component {
             return;
         }
 
+        // A listener has one address: the port or the socket path. The empty one is left out of
+        // the request rather than sent as 0 or "", which the server would read as a second address
+        // (or as neither) and refuse.
+        const unixPath = (data.path ?? "").trim();
+        const portText = data.port === "" || data.port == null ? "" : String(data.port).trim();
+        if (unixPath !== "" && portText !== "") {
+            errorWindow("A listener has one address.\n\nGive it either a port or a socket path, "
+                + "not both, and leave the other one empty.");
+            return;
+        }
+        if (action !== "remove" && unixPath === "" && portText === "") {
+            errorWindow("A listener has one address.\n\nGive it a port, or a socket path for a "
+                + "Unix-domain listener.");
+            return;
+        }
+        if (action !== "remove" && portText === "" && unixPath !== "" && !unixPath.startsWith("/")) {
+            errorWindow("The socket path must be absolute.\n\nFor example /run/xmq/mqtt.sock.");
+            return;
+        }
+
         const listener = {
             ...data,
-            port: parseInt(data.port),
+            ...(portText === "" ? {} : {port: parseInt(portText)}),
+            ...(unixPath === "" ? {} : {path: unixPath}),
             // Threads and max connections are optional in the listener API. Leave an empty field
             // out of the request; the server defaults threads to one accept thread and max
             // connections to no limit.

@@ -11,6 +11,14 @@
 #include <sptk5/Exception.h>
 #include <sptk5/net/TCPSocket.h>
 
+#include <ctime>
+
+#ifndef _WIN32
+#include <pwd.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
+
 using namespace std;
 using namespace sptk;
 
@@ -94,6 +102,56 @@ void checkListenerPortAvailable(const std::string& listener, const std::string& 
 
     throw Exception(format("{} cannot listen on {}:{}: the port is already in use by another process.",
                            listener, bindAddress.empty() ? "0.0.0.0" : bindAddress, port));
+}
+
+void checkUnixSocketPathFree(const std::string& listener, const std::string& path)
+{
+#ifndef _WIN32
+    // lstat, not stat: a symlink at the path is itself the obstacle bind() will refuse, and the
+    // link's own owner and time are what an operator has to look at.
+    struct stat status = {};
+    if (::lstat(path.c_str(), &status) != 0)
+    {
+        if (errno == ENOENT)
+        {
+            return;
+        }
+        throw Exception(format("{} cannot listen on socket {}: the path cannot be inspected; {}.",
+                               listener, path, strerror(errno)));
+    }
+
+    // The owner is what an operator acts on: the socket is removed by its owner, or by root, and
+    // knowing whose it is answers whether this broker started it. A uid with no name is still
+    // worth printing - the number is what chown takes. getpwuid() and localtime() return a shared
+    // static buffer, and this runs on whichever thread starts the server - the control API's, not
+    // only main's - so the re-entrant forms are the ones that can be called here.
+    string owner = format("uid {}", static_cast<unsigned long>(status.st_uid));
+    {
+        char          buffer[1024] = {};
+        struct passwd account = {};
+        struct passwd* found = nullptr;
+        if (::getpwuid_r(status.st_uid, &account, buffer, sizeof(buffer), &found) == 0 &&
+            found && found->pw_name)
+        {
+            owner += format(" ({})", found->pw_name);
+        }
+    }
+
+    char      modified[32] = {};
+    struct tm broken = {};
+    if (::localtime_r(&status.st_mtime, &broken))
+    {
+        ::strftime(modified, sizeof(modified), "%Y-%m-%dT%H:%M:%S", &broken);
+    }
+
+    throw Exception(format("{} cannot listen on socket {}: the socket file already exists, owned by {}, "
+                           "last modified {}. It may belong to a running broker; remove it yourself "
+                           "if no broker is listening on it. The file is not removed automatically.",
+                           listener, path, owner, modified[0] != '\0' ? modified : "at an unknown time"));
+#else
+    (void) listener;
+    (void) path;
+#endif
 }
 
 } // namespace xmq

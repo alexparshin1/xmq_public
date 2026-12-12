@@ -129,6 +129,11 @@ UtilityCommandLine::UtilityCommandLine(const String& programVersion, const Strin
                     "Password.");
     defineParameter("port", "p", "port #", "^\\d{2,5}$", alwaysVisible, "1883",
                     "Server port number.");
+    defineParameter("unix", "", "socket path", "^/\\S*$", alwaysVisible, "",
+                    "Path of the server's Unix-domain socket, for example /run/xmq/mqtt.sock. When it "
+                    "is set, --host and --port are ignored and the connection is made over that "
+                    "socket instead of a port. TLS and automatic reconnect are not available on a "
+                    "Unix-domain socket.");
     // The pattern has to accept what this class assembles, not what the user types: several "-D"
     // options become one value, "connect:receive-maximum=10;publish:user-property=alpha=beta". So
     // ';' separates definitions and a value may hold '=' - a user property is a pair, and its value

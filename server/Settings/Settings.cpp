@@ -1128,6 +1128,7 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     {
         const auto prefix = "connections.listener[" + to_string(listenerIndex++) + "]";
         checkPort(listener.m_port, prefix + ".port", false);
+        validateListenerAddress(listener, prefix);
         if (!listener.m_threads.isNull())
         {
             const auto threads = listener.m_threads.asInteger();
@@ -1169,6 +1170,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         validateListenerSecurityFields(listener, prefix);
         validateListenerTlsFields(listener, prefix);
     }
+
+    // Across the list, not per listener: one address, one listener. Two listeners naming one
+    // socket path, or one bind address and port, cannot both open it - and the cross check is the
+    // only place that can say which two they are.
+    validateListenersAreDistinct(configuration.m_connections.m_listener);
 
     checkPort(configuration.m_web_service.m_listener_port, "web_service.listener_port", true);
 
@@ -2528,6 +2534,12 @@ void Settings::setListenerPort(const String& protocol, const int port)
 {
     for (auto& listener: m_connections.m_listener)
     {
+        // A Unix-domain listener has no port, and giving it one would leave it with both an
+        // address it cannot bind and a path: the legacy setup fields name TCP listeners only.
+        if (!listener.m_path.asString().empty())
+        {
+            continue;
+        }
         if (String(listener.m_protocol.asString()).toUpperCase() == protocol)
         {
             listener.m_port = port;
@@ -3450,6 +3462,16 @@ String Settings::cloneNodes(const filesystem::path& sourceFile, unsigned count)
     for (const auto& listener: settings.m_connections.m_listener)
     {
         const auto protocol = listener.m_protocol.asString();
+        // A clone is a copy of the node on another port: a listener with no port has none to
+        // offset, and a node served only on a Unix-domain socket cannot be cloned this way. Named
+        // rather than left to fail below with "invalid or overlapping port ranges", which says
+        // nothing about the listener that caused it.
+        if (listener.m_port.asInteger() <= 0 && (listener.m_enable.isNull() || listener.m_enable.asBool()))
+        {
+            throw Exception("Bulk cloning requires listeners with TCP ports; listener '" +
+                            listener.m_name.asString() + "' listens on a socket path, which no clone "
+                            "can offset. Remove it before cloning, or clone the node by hand.");
+        }
         if (protocol == "MQTT" && !mqtt) mqtt = static_cast<int>(listener.m_port.asInteger());
         else if (protocol == "MQTT+SSL" && !tls) tls = static_cast<int>(listener.m_port.asInteger());
         else if (listener.m_enable.isNull() || listener.m_enable.asBool())
@@ -4027,8 +4049,18 @@ CNodeSettings Settings::nodeSettings(const bool hideSecrets) const
     bool tcp = false, tls = false;
     for (const auto& listener: m_connections.m_listener)
     {
-        if (!tcp && listener.m_protocol.asString() == "MQTT") { values.m_mqtt_port = listener.m_port; tcp = true; }
-        if (!tls && listener.m_protocol.asString() == "MQTT+SSL") { values.m_mqtt_ssl_port = listener.m_port; tls = true; }
+        // Only a port names the node's address here; a Unix-domain listener has none, and would
+        // otherwise leave the MQTT port field empty on the setup page.
+        if (!tcp && listener.m_protocol.asString() == "MQTT" && listener.m_port.asInteger() > 0)
+        {
+            values.m_mqtt_port = listener.m_port;
+            tcp = true;
+        }
+        if (!tls && listener.m_protocol.asString() == "MQTT+SSL" && listener.m_port.asInteger() > 0)
+        {
+            values.m_mqtt_ssl_port = listener.m_port;
+            tls = true;
+        }
     }
     values.m_web_service_port = m_web_service.m_listener_port;
     const string redis = m_persistence.m_enabled.asBool() ? m_persistence.m_redis_uri.asString() : "";

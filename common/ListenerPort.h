@@ -45,4 +45,18 @@ namespace xmq {
 void checkListenerPortAvailable(const std::string& listener, const std::string& bindAddress,
                                 std::uint16_t port);
 
+/**
+ * @brief Throws when a Unix-domain socket file already exists at the path a listener would bind.
+ *
+ * The file is never removed here, however stale it looks: unlinking a socket another broker is
+ * listening on takes that broker off the air, and a file with the right name is the only way to
+ * tell the two apart. The message names the path, the owner and the age so the operator can
+ * decide. Called before the listener binds, where nothing of this process holds the path.
+ *
+ * @param listener  What the error should name, such as "Listener Local (MQTT)".
+ * @param path      Absolute socket path the listener would bind.
+ * @throws sptk::Exception naming the path and its owner when the path already exists.
+ */
+void checkUnixSocketPathFree(const std::string& listener, const std::string& path);
+
 } // namespace xmq

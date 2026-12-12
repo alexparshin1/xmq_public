@@ -274,7 +274,12 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
 
     const auto clientConnectedTs = LatencyTrace::now();
 
-    socket->setOption(IPPROTO_TCP, TCP_NODELAY, 1);
+    // A Unix-domain socket has no TCP options: asking it for TCP_NODELAY fails, and the answer is
+    // not a fault of the connection. Set on Internet sockets only.
+    if (!socket->isUnix())
+    {
+        socket->setOption(IPPROTO_TCP, TCP_NODELAY, 1);
+    }
 
     setInflightLimit(connectParameters.m_maxInflightMessages);
 

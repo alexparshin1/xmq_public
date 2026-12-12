@@ -184,8 +184,17 @@ void ServerController::startService()
     // this process's sockets exists, or its own listener would make the answer pass.
     for (const auto& listener: m_settings->m_connections.m_listener)
     {
-        if (listener.m_protocol.asString().empty() || listener.m_port.asInteger() <= 0 ||
+        if (listener.m_protocol.asString().empty() ||
             (!listener.m_enable.isNull() && !listener.m_enable.asBool()))
+        {
+            continue;
+        }
+
+        // A Unix-domain listener has no port to check, and no SO_REUSEPORT to make a second bind
+        // look successful: bind() refuses an existing path with EADDRINUSE on its own, and
+        // Server::createMqttListeners() turns that into a message naming the owner before any
+        // listener of this process opens. Checked there rather than twice.
+        if (!listener.m_path.asString().empty() || listener.m_port.asInteger() <= 0)
         {
             continue;
         }
