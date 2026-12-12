@@ -15,6 +15,7 @@
 #include "ControlService.h"
 #include "ClientSession/ServerConnectionExt.h"
 #include "ListenerKey.h"
+#include "StateQuery.h"
 
 #include "SelfSignedCertificate.h"
 #include "ServerController.h"
@@ -3701,6 +3702,94 @@ void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse
             output.m_redis = redis;
         }
 
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+/**
+ * @brief Count the live state matching the query, and nothing else.
+ *
+ * The answer is one number: there is no row-returning form, so nothing here can be turned into a
+ * listing of clients or topics, and a refused query is refused before the broker is asked
+ * anything. The query is parsed first so a malformed one gets the same message whether or not a
+ * broker is running.
+ */
+void ControlService::CountState(const CCountState& input, CCountStateResponse& output, HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto query = StateQuery::parse(input.m_query.asString());
+
+        // A stopped broker has no state, which is not the same as no matches: zero would say the
+        // question was answered. The same reasoning as GetStatistics leaving its broker section
+        // out, said in the words a shell script can print.
+        const auto runningServer = server();
+        if (!runningServer)
+        {
+            throw Exception(string("The broker is not running, so it holds no ") + query.targetName() +
+                            " to count. Start it and ask again.");
+        }
+
+        size_t count = 0;
+        switch (query.target())
+        {
+        case StateTarget::Clients:
+            count = runningServer->getClientSessionManager()->countSessions(
+                [&query](const SClientSession& session)
+                {
+                    // A session outlives its connection, so the listener is the current
+                    // connection's - absent for a restored session, and then no listener criterion
+                    // matches it.
+                    const auto connection = session->getConnection();
+                    const auto queue = session->getInflightQueue();
+                    return query.matchesClient(session->getClientId(),
+                                               connection ? connection->listenerKey() : std::string(),
+                                               session->isConnected(), session->isCleanSession(),
+                                               queue ? queue->size() : 0);
+                });
+            break;
+
+        case StateTarget::Subscriptions:
+            count = runningServer->getSubscriptionManager()->countSubscriptions(
+                [&query](const std::string_view filter, const std::string_view clientId)
+                {
+                    return query.matchesSubscription(filter, clientId);
+                });
+            break;
+
+        case StateTarget::Topics:
+            count = runningServer->getTopicManager()->countTopics(
+                [&query](const Topic& topic)
+                {
+                    // The topic factory caches every name it is asked for, subscription filters
+                    // included, and the broker's own namespaces are not the tree an operator is
+                    // counting. What remains is a concrete client topic.
+                    if (topic.isWildcard() || topic.isShared() || topic.isSystem() || topic.isCluster())
+                    {
+                        return false;
+                    }
+                    return query.matchesTopic(topic.name());
+                });
+            break;
+        }
+
+        // xsd:int is what the statistics figures use; a count this large is not a broker this
+        // interface can describe anyway, and clamping keeps the reply well-formed rather than
+        // wrapping it to a negative number.
+        output.m_count = static_cast<int>(std::min(count, static_cast<size_t>(INT_MAX)));
         output.m_result.m_success = true;
     }
     catch (const Exception& e)

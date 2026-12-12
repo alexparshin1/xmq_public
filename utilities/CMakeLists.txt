@@ -38,6 +38,10 @@ ADD_EXECUTABLE(xmq_passwd PasswordToolMain.cpp)
 # so it needs no part of the server and deliberately does not link it.
 ADD_EXECUTABLE(xmq_signal SignalToolMain.cpp)
 
+# The count-only view of the broker's live state, over the Control API. It signs in and posts like
+# any other client of the interface; the query language lives in the server.
+ADD_EXECUTABLE(xmq_query QueryToolMain.cpp)
+
 # The cluster test orchestrator: the same load scenarios, run while the cluster is changed under them.
 ADD_EXECUTABLE(xmq_scn_cluster
         ClusterTestMain.cpp
@@ -51,6 +55,7 @@ TARGET_LINK_LIBRARIES(xmq_rr xmq_server_core xmq_base xmq_storage xmq_common xmq
 TARGET_LINK_LIBRARIES(xmq_con xmq_server_core xmq_base xmq_storage xmq_common xmq_utils xmq_client)
 TARGET_LINK_LIBRARIES(xmq_passwd xmq_server_core xmq_base xmq_storage xmq_common xmq_client)
 TARGET_LINK_LIBRARIES(xmq_signal xmq_base)
+TARGET_LINK_LIBRARIES(xmq_query xmq_server_core xmq_base xmq_storage xmq_common xmq_client)
 # The shared worker already carries the engine, client, service and common code. Linking those
 # archives into the executable as well would give every static (Session::keepAliveTimer, for one)
 # two copies and a double free at exit, so xmq_scn links only its own CLI utility code and the

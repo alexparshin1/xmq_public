@@ -159,6 +159,18 @@ public:
     size_t clientCount() const;
 
     /**
+     * @brief Count the client records of this subscription a predicate accepts.
+     *
+     * One record per client and filter, which is what an MQTT subscription is; a filter held by
+     * three clients is three records. The walk holds the subscription's shared lock and the
+     * records' own lock, and copies nothing out.
+     *
+     * @param predicate         Called with each client's id; returns true to count the record.
+     * @return The number of records the predicate accepted.
+     */
+    [[nodiscard]] size_t countClientSubscriptions(const FunctionRef<bool(std::string_view)>& predicate) const;
+
+    /**
      * @brief Does the subscription contain any clients?
      * @return True if the subscription contains any clients.
      */

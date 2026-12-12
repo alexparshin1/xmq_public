@@ -321,6 +321,21 @@ size_t Subscription::clientCount() const
     return m_clients.size();
 }
 
+size_t Subscription::countClientSubscriptions(const FunctionRef<bool(std::string_view)>& predicate) const
+{
+    const shared_lock lock(m_mutex);
+
+    size_t count = 0;
+    m_clients.for_each([&count, &predicate](const ISubscriptionClient* client, const SSessionSubscription&)
+                       {
+                           if (predicate(client->getClientId()))
+                           {
+                               ++count;
+                           }
+                       });
+    return count;
+}
+
 SessionSubscription* Subscription::sessionSubscription(const shared_ptr<ISubscriptionClient>& subscriptionClient) const
 {
     return m_clients.getSubscription(subscriptionClient.get()).get();

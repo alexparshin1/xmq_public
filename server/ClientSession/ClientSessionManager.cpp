@@ -190,6 +190,23 @@ size_t ClientSessionManager::clientCount() const
     return m_clientConnectionsByName.size();
 }
 
+size_t ClientSessionManager::countSessions(const std::function<bool(const SClientSession&)>& predicate) const
+{
+    const shared_lock lock(m_mutex);
+
+    // The same map every other lookup reads, under the shared lock only: a count does not change
+    // what it walks, and a reader does not keep a connect or a disconnect waiting.
+    size_t count = 0;
+    for (const auto& clientSession: views::values(m_clientConnectionsByName))
+    {
+        if (predicate(clientSession))
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
 void ClientSessionManager::remove(const SClientSession& clientSession)
 {
     const unique_lock lock(m_mutex);

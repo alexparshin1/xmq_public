@@ -581,43 +581,6 @@ void exportPasswordFile(ControlApiClient& client, const std::filesystem::path& p
 /// Where the configuration interface listens, as a broker would answer it. A command line port
 /// wins; otherwise the port, scheme and certificate come from the same configuration the broker
 /// started with.
-ControlApiClient::Options apiOptions(const CommandLine& commandLine, const filesystem::path& configuration,
-                                     const String& host, const int port, const String& username,
-                                     const String& password, const String& certificateFile, const bool insecure)
-{
-    Settings settings;
-    settings.loadConfiguration(configuration);
-    const auto configuredPort = settings.m_web_service.m_listener_port.asInteger();
-    const auto effectivePort = port > 0 ? port : static_cast<int>(configuredPort);
-    if (effectivePort < 1 || effectivePort > 65535)
-    {
-        throw Exception("No usable configuration interface port in " + configuration.string() +
-                        "; set --api-port.");
-    }
-    const bool encrypted = settings.m_web_service.m_encrypted.isNull() || settings.m_web_service.m_encrypted.asBool();
-
-    filesystem::path certificate = certificateFile.empty()
-                                       ? filesystem::path(settings.m_web_service.m_certfile.asString().c_str())
-                                       : filesystem::path(certificateFile.c_str());
-    if (certificate.empty())
-    {
-        certificate = configuration.parent_path() / "certs/node.crt";
-    }
-    if (const auto text = certificate.generic_string(); text.starts_with("${ProgramCerts}/"))
-    {
-        certificate = configuration.parent_path() / "certs" / text.substr(16);
-    }
-
-    ControlApiClient::Options options;
-    options.m_host = host;
-    options.m_port = static_cast<uint16_t>(effectivePort);
-    options.m_username = username;
-    options.m_password = password;
-    options.m_caCertificate = certificate;
-    options.m_encrypted = encrypted;
-    options.m_verifyCertificate = !insecure;
-    return options;
-}
 
 } // namespace
 
@@ -737,8 +700,8 @@ int main(int argc, const char* argv[])
             throw Exception("--api-port must be a number between 1 and 65535.");
         }
 
-        auto client = ControlApiClient(apiOptions(
-            commandLine, configurationPath, commandLine.getOptionValue("api-host"), apiPort,
+        auto client = ControlApiClient(ControlApiClient::fromConfiguration(
+            configurationPath, commandLine.getOptionValue("api-host"), apiPort,
             commandLine.getOptionValue("admin-user"), commandLine.getOptionValue("admin-password"),
             commandLine.getOptionValue("ca-file"), commandLine.hasOption("insecure")));
 

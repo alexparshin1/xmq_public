@@ -798,7 +798,7 @@ a stale file refuses and names it.
 
 ## 21. Queryable broker state
 
-**Status: open.**
+**Status: delivered in 1.2.2.**
 
 **Idea:** keep `GetStatistics` as the transport for named figures, and add a way to ask an ad-hoc
 question in the shape of an SQL query - but the answer is a **count**, never a list. How many
@@ -833,6 +833,24 @@ walks.
 a criterion, a criterion that asks for rows or writes state is refused, and an absent broker or
 absent optional statistics section is reported rather than shown as zero.
 
+**Delivered:** the `CountState` operation in `xmq.wsdl` and `server/ControlService.cpp`, the
+language in `server/StateQuery.{h,cpp}`, and `xmq_query` in `utilities/QueryToolMain.cpp`. The
+syntax chosen is the SQL-shaped one: `SELECT COUNT(clients|subscriptions|topics) [WHERE ...
+[AND ...]]`. The criterion may test `client_id`, `listener`, `connected`, `clean_session` and
+`queue_depth` on clients, `filter` and `client_id` on subscriptions, and `topic` on topics; a
+field the target does not have is refused with the ones it does. A `topic` condition is an MQTT
+filter, because that is what an operator writes; a `filter` condition compares the subscription's
+own text, because MQTT defines no containment between filters. `clients` counts sessions rather
+than connections, `subscriptions` counts client-and-filter records, and `topics` counts concrete
+names, excluding subscription filters and the broker's `$SYS`/`$cluster` namespaces.
+
+The walk is bounded by the state rather than the answer and builds no snapshot: the session
+manager, the subscription tree and the topic factory are walked under their existing shared or
+reader locks, and the request runs on the Control API's own threads. A refused query is parsed
+before the broker is asked anything, and a stopped broker is an error rather than a count of zero.
+Tests: `XMQ_StateQuery.*` for the parser and the matching, and `XMQ_ControlServiceTests.countState*`
+for the three targets, every criterion, the refusals and the stopped broker.
+
 ## Suggested order for the second pass
 
 1. **10. Server Keep Alive** — smallest, protocol-visible, no new state.
@@ -852,8 +870,8 @@ absent optional statistics section is reported rather than shown as zero.
     reuses; small, and it closes the last hole item 16 leaves.
 12. **20. Unix-domain socket listeners** — done in 1.2.2; it was last because it was the only
     item whose size was unknown until SPTK was read.
-13. **21. Queryable broker state** - independent; the answer is a count of matching clients,
-    subscriptions or topics, never a list. Estimate the criterion over live state, not a snapshot.
+13. **21. Queryable broker state** - done in 1.2.2; the answer is a count of matching clients,
+    subscriptions or topics, never a list.
 
 ## Out of scope for this pass
 

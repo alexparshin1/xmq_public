@@ -1,5 +1,6 @@
 #include "ControlApiClient.h"
 
+#include "Settings/Settings.h"
 #include "service/CLogin.h"
 #include "service/CLoginResponse.h"
 
@@ -7,6 +8,7 @@
 #include <sptk5/net/SSLSocket.h>
 #include <sptk5/xdoc/Document.h>
 
+#include <filesystem>
 #include <memory>
 
 using namespace std;
@@ -36,6 +38,45 @@ ControlApiClient::ControlApiClient(const Options& options): m_options(options)
     {
         throw Exception("The Control API needs a trusted certificate for its TLS port.");
     }
+}
+
+ControlApiClient::Options ControlApiClient::fromConfiguration(const filesystem::path& configuration,
+                                                             const String& host, const int port, const String& username,
+                                                             const String& password, const String& certificateFile,
+                                                             const bool insecure)
+{
+    Settings settings;
+    settings.loadConfiguration(configuration);
+    const auto configuredPort = settings.m_web_service.m_listener_port.asInteger();
+    const auto effectivePort = port > 0 ? port : static_cast<int>(configuredPort);
+    if (effectivePort < 1 || effectivePort > 65535)
+    {
+        throw Exception("No usable configuration interface port in " + configuration.string() +
+                        "; set --api-port.");
+    }
+    const bool encrypted = settings.m_web_service.m_encrypted.isNull() || settings.m_web_service.m_encrypted.asBool();
+
+    filesystem::path certificate = certificateFile.empty()
+                                       ? filesystem::path(settings.m_web_service.m_certfile.asString().c_str())
+                                       : filesystem::path(certificateFile.c_str());
+    if (certificate.empty())
+    {
+        certificate = configuration.parent_path() / "certs/node.crt";
+    }
+    if (const auto text = certificate.generic_string(); text.starts_with("${ProgramCerts}/"))
+    {
+        certificate = configuration.parent_path() / "certs" / text.substr(16);
+    }
+
+    Options options;
+    options.m_host = host;
+    options.m_port = static_cast<uint16_t>(effectivePort);
+    options.m_username = username;
+    options.m_password = password;
+    options.m_caCertificate = certificate;
+    options.m_encrypted = encrypted;
+    options.m_verifyCertificate = !insecure;
+    return options;
 }
 
 void ControlApiClient::post(const String& method, const WSComplexType& input, WSComplexType& output,

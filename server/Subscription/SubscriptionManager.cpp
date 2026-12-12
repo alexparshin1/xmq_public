@@ -475,3 +475,28 @@ map<const Topic*, weak_ptr<Subscription>, less<>> SubscriptionManager::getSubscr
 
     return result;
 }
+
+size_t SubscriptionManager::countSubscriptions(
+    const FunctionRef<bool(std::string_view, std::string_view)>& predicate)
+{
+    size_t count = 0;
+
+    // Every subscription, found the way a lookup finds them, but judged as it is found. The
+    // trailing wildcard names the whole tree; it is a filter the paying callers already cache.
+    find(m_topicManager->getTopic("#"),
+         [&count, &predicate](const SubscriptionGroup& subscriptionGroup)
+         {
+             for (const auto& subscription: views::values(subscriptionGroup))
+             {
+                 const auto filter = subscription->getTopic()->fullName();
+                 count += subscription->countClientSubscriptions(
+                     [filter, &predicate](const std::string_view clientId)
+                     {
+                         return predicate(filter, clientId);
+                     });
+             }
+             return Subscriptions::ActionType::Continue;
+         });
+
+    return count;
+}

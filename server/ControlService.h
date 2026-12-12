@@ -50,6 +50,7 @@ public:
     void PrometheusControl(const CPrometheusControl& input, CPrometheusControlResponse& output,
                            sptk::HttpAuthentication* auth) override;
     void GetStatistics(const CGetStatistics& input, CGetStatisticsResponse& output, sptk::HttpAuthentication* auth) override;
+    void CountState(const CCountState& input, CCountStateResponse& output, sptk::HttpAuthentication* auth) override;
     sptk::String findBridgePassword(int bridgeId) const;
     void UserControl(const CUserControl& input, CUserControlResponse& output, sptk::HttpAuthentication* authentication) override;
     void ExportUsers(const CExportUsers& input, CExportUsersResponse& output, sptk::HttpAuthentication* authentication) override;

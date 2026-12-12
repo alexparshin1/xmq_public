@@ -69,6 +69,19 @@ public:
     [[nodiscard]] size_t clientCount() const;
 
     /**
+     * @brief Count the sessions a predicate accepts.
+     *
+     * A count, not a list: the sessions are judged under the manager's shared lock, so publishing
+     * and connecting are not stopped for longer than the walk itself, and nothing is copied out.
+     * Session getters used by the predicate take the session's own locks; a predicate must not call
+     * back into this manager.
+     *
+     * @param predicate         Called for every session; returns true to count it.
+     * @return The number of sessions the predicate accepted.
+     */
+    [[nodiscard]] size_t countSessions(const std::function<bool(const SClientSession&)>& predicate) const;
+
+    /**
      * @brief Report client sessions.
      * @param matchClientName   Regular expression to match client ids.
      * @return Collection of connection information.

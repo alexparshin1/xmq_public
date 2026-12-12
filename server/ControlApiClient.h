@@ -50,6 +50,27 @@ public:
     explicit ControlApiClient(const Options& options);
 
     /**
+     * @brief Options for the configuration interface a configuration file describes.
+     *
+     * Every command-line tool that talks to the interface needs the same resolution: the port
+     * from `--api-port` or the file, whether the interface serves TLS, and the certificate the
+     * file names or the node certificate beside it. One implementation, so a tool cannot disagree
+     * with another about which port it was asking.
+     *
+     * @param configuration     The configuration file, already resolved.
+     * @param host              Host the interface listens on.
+     * @param port              Port from the command line, or zero to take the configured one.
+     * @param username          Administrator account.
+     * @param password          Administrator password.
+     * @param certificateFile   Trusted certificate, or empty to take the configured one.
+     * @param insecure          Whether to skip verifying the interface's certificate.
+     * @throws sptk::Exception naming the configuration when it names no usable interface port.
+     */
+    static Options fromConfiguration(const std::filesystem::path& configuration, const sptk::String& host,
+                                     int port, const sptk::String& username, const sptk::String& password,
+                                     const sptk::String& certificateFile, bool insecure);
+
+    /**
      * @brief Call a Control API operation with the current bearer token.
      *
      * Signs in on the first call. @p output receives the reply, whose `result` the caller checks:

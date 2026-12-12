@@ -154,6 +154,22 @@ public:
 
     std::map<const Topic*, std::weak_ptr<Subscription>, std::less<>> getSubscriptions(const std::string& topicName);
 
+    /**
+     * @brief Count client subscriptions a predicate accepts, walking the tree rather than listing it.
+     *
+     * One record per client and filter, judged as the walk passes it: no map of subscriptions is
+     * built, so the cost of an ad-hoc count is one pass and no allocation per record. The walk
+     * takes the same locks a lookup takes, so a publish is not stopped any longer than a lookup of
+     * the same tree would stop it.
+     *
+     * A filter held by cluster nodes carries no client records and contributes nothing: a bridge's
+     * subscription is a link, not a client subscription.
+     *
+     * @param predicate         Called with the filter and the client id; true counts the record.
+     * @return The number of records the predicate accepted.
+     */
+    size_t countSubscriptions(const FunctionRef<bool(std::string_view filter, std::string_view clientId)>& predicate);
+
 private:
     mutable std::mutex                    m_mutex;
     STopicManager                         m_topicManager;

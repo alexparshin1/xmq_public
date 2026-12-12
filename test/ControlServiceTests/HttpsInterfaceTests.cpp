@@ -23,6 +23,8 @@
 #include "service/CPermissionsControl.h"
 #include "service/CPermissionsControlResponse.h"
 #include "service/CUser.h"
+#include "service/CCountState.h"
+#include "service/CCountStateResponse.h"
 #include "service/CUserControl.h"
 #include "service/CUserControlResponse.h"
 #include "service/CUserGroupControl.h"
@@ -1029,6 +1031,53 @@ TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientChangesGroupMembership)
     changeMembership(false);
     const auto withoutGroup = listedGroups();
     EXPECT_EQ(withoutGroup.end(), ranges::find(withoutGroup, "operators"));
+}
+
+TEST_F(XMQ_HttpsInterfaceTests, countStateAnswersOverTheInterface)
+{
+    // The same client xmq_query uses: the count has to survive the route, the JSON and the
+    // sign-in, not only the direct call the control-service tests make.
+    auto client = passwordToolClient(certificateFile());
+
+    const auto count = [&client](const string& query)
+    {
+        CCountState         request;
+        CCountStateResponse response;
+        request.m_query = query;
+        client.call("CountState", request, response);
+        if (response.m_result.m_success.asBool() != true)
+        {
+            throw Exception(response.m_result.m_description.asString().c_str());
+        }
+        if (response.m_count.isNull())
+        {
+            throw Exception("the answer carried no count");
+        }
+        return response.m_count.asInteger();
+    };
+
+    const auto baseline = count("SELECT COUNT(clients)");
+
+    auto parameters = make_shared<ConnectMessageParameters>();
+    parameters->setClientId("count-state-interface");
+    parameters->m_cleanSession = true;
+    const auto session = ClientSession::factory(server().get(), parameters);
+    server()->getClientSessionManager()->add(session);
+
+    EXPECT_EQ(count("SELECT COUNT(clients) WHERE client_id = 'count-state-interface'"), 1);
+    EXPECT_EQ(count("SELECT COUNT(clients)"), baseline + 1);
+
+    // A refused query is an answer with the reason, not a transport failure: the caller has to be
+    // able to tell the two apart from the message.
+    CCountState         refused;
+    CCountStateResponse answer;
+    refused.m_query = "SELECT * FROM clients";
+    client.call("CountState", refused, answer);
+    EXPECT_FALSE(answer.m_result.m_success.asBool());
+    EXPECT_NE(String(answer.m_result.m_description.asString()).find("only a count can be read"), String::npos);
+    EXPECT_TRUE(answer.m_count.isNull()) << "a refusal must not be dressed up as a count";
+
+    server()->getClientSessionManager()->remove(session);
 }
 
 TEST_F(XMQ_HttpsInterfaceTests, passwordToolClientImportsAndExportsAccounts)

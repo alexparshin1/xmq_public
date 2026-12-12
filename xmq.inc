@@ -19,6 +19,8 @@ SET (xmq_files
   service/CClusterMember.cpp service/CClusterMember.h
   service/CConnectionInfo.cpp service/CConnectionInfo.h
   service/CConnections.cpp service/CConnections.h
+  service/CCountState.cpp service/CCountState.h
+  service/CCountStateResponse.cpp service/CCountStateResponse.h
   service/CExportUsers.cpp service/CExportUsers.h
   service/CExportUsersResponse.cpp service/CExportUsersResponse.h
   service/CExtension.cpp service/CExtension.h

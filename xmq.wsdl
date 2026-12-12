@@ -1833,6 +1833,30 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- A question about the live state, answered with a count and never with rows.
+                 GetStatistics carries the fixed figures an operator watches; this carries the one
+                 they think of during an incident: how many clients on this listener, how many
+                 subscriptions to this filter, how many topics under this tree. The language and
+                 its refusals are described in doc/StateQuery.md. -->
+            <xsd:element name="CountState">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <!-- SELECT COUNT(clients|subscriptions|topics) [WHERE ... AND ...]. -->
+                        <xsd:element name="query" type="xsd:string"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="CountStateResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <!-- The number of matching clients, subscription records or topics. Absent
+                             when the query was refused or the broker is not running. -->
+                        <xsd:element name="count" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:element name="ServerControlResponse">
                 <xsd:complexType>
                     <xsd:sequence>
@@ -2626,6 +2650,12 @@
     <wsdl:message name="GetStatisticsResponse">
         <wsdl:part name="parameters" element="tns:GetStatisticsResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="CountStateRequest">
+        <wsdl:part name="parameters" element="tns:CountState"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="CountStateResponse">
+        <wsdl:part name="parameters" element="tns:CountStateResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="BridgeControlRequest">
         <wsdl:part name="parameters" element="tns:BridgeControl"></wsdl:part>
     </wsdl:message>
@@ -2719,6 +2749,10 @@
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
             <wsdl:output message="tns:GetStatisticsResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="CountState">
+            <wsdl:input message="tns:CountStateRequest"></wsdl:input>
+            <wsdl:output message="tns:CountStateResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="BridgeControl">
             <wsdl:input message="tns:BridgeControlRequest"></wsdl:input>
@@ -2934,6 +2968,16 @@
         <wsdl:operation name="GetStatistics">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetStatistics"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="CountState">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/CountState"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

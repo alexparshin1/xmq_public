@@ -18,6 +18,8 @@
 #include "server/Settings/UserStore.h"
 #include "server/Settings/PasswordHash.h"
 #include "test/TestServers.h"
+#include "test/TestMqttClient.h"
+#include "test/SubscribeAndWait.h"
 #include "server/OSService.h"
 #include <sptk5/net/TCPSocket.h>
 #include "test/ClusterTests/TestCluster.h"
@@ -2016,6 +2018,205 @@ TEST_F(XMQ_ControlServiceTests, permissionsReplacePolicyKeepsTheOrderItIsGiven)
 
     // A repeated rule in one policy is refused rather than stored twice.
     EXPECT_FALSE(replace({{false, "sensors/#"}, {false, "sensors/#"}}));
+}
+
+namespace {
+
+/**
+ * @brief Ask for one count, and fail the test with the broker's own words when it refuses.
+ */
+int countState(ControlService& service, HttpAuthentication& authentication, const string& query)
+{
+    CCountState         input;
+    CCountStateResponse output;
+    input.m_query = query;
+    service.CountState(input, output, &authentication);
+    if (output.m_result.m_success.asBool() != true)
+    {
+        throw Exception(output.m_result.m_description.asString().c_str());
+    }
+    if (output.m_count.isNull())
+    {
+        throw Exception("the broker answered without a count");
+    }
+    return output.m_count.asInteger();
+}
+
+} // namespace
+
+TEST_F(XMQ_ControlServiceTests, countStateCountsClientsAndAcceptsEveryCriterion)
+{
+    string token;
+    ASSERT_NO_THROW(token = Login("admin", "admin"));
+    HttpAuthentication authentication("bearer " + token);
+
+    // One client that really connects, so its listener and connection state are the broker's and
+    // not a test double's; one restored session that has neither, which is the other half of what
+    // the criteria have to tell apart.
+    const auto names = makeTestNames();
+    const auto onlineId = "state-query-online-" + names.m_publisherClientId;
+    const auto offlineId = "state-query-offline-" + names.m_publisherClientId;
+    TestMqttClient client(logEngine(), onlineId, true);  // the connection is what is being counted
+
+    const auto manager = server()->getClientSessionManager();
+    auto       parameters = make_shared<ConnectMessageParameters>();
+    parameters->setClientId(offlineId);
+    parameters->m_cleanSession = true;
+    const auto offline = ClientSession::factory(server().get(), parameters);
+    manager->add(offline);
+
+    // Both ids share this prefix; the online and offline suffixes say which is which.
+    const string prefix = "state-query-";
+
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id LIKE '" + prefix + "%'"),
+              2);
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id = '" + onlineId + "' AND connected = true"),
+              1);
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id = '" + offlineId + "' AND connected = false"),
+              1);
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id LIKE '" + prefix + "%' AND clean_session = true"),
+              2);
+
+    // The listener is the connection's, so only the connected client has one. Both the key and
+    // the bare port name it, which is what an operator writes.
+    const auto port = to_string(TestTcpPortNumber);
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id LIKE '" + prefix +
+                             "%' AND listener = 'tcp:" + port + "'"),
+              1);
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id LIKE '" + prefix + "%' AND listener = '" + port + "'"),
+              1);
+    EXPECT_EQ(countState(*m_controlService, authentication,
+                         "SELECT COUNT(clients) WHERE client_id LIKE '" + prefix + "%' AND queue_depth >= 0"),
+              2);
+
+    // A count of everything proves the walk reaches beyond the predicate: both records are in it.
+    EXPECT_GE(countState(*m_controlService, authentication, "SELECT COUNT(clients)"), 2);
+
+    manager->remove(offline);
+}
+
+TEST_F(XMQ_ControlServiceTests, countStateCountsSubscriptionRecordsPerClientAndFilter)
+{
+    string token;
+    ASSERT_NO_THROW(token = Login("admin", "admin"));
+    HttpAuthentication authentication("bearer " + token);
+
+    const auto names = makeTestNames();
+    const auto clientId = "state-query-sub-" + names.m_publisherClientId;
+    const auto tree = "state-query/" + names.m_topicName;
+
+    const auto client = make_shared<TestMqttClient>(logEngine(), clientId, true);
+    Destination destination(client::MqttClient::getTopic(tree + "/#"), SubscriptionOptions(Qos::Qos0));
+    ASSERT_TRUE(test::subscribeAndWait(client, destination));
+
+    // An offline session holding its own filter, so the count is over records rather than over
+    // connected clients.
+    const auto subscriptionManager = server()->getSubscriptionManager();
+    auto       parameters = make_shared<ConnectMessageParameters>();
+    parameters->setClientId(clientId + "-offline");
+    parameters->m_cleanSession = false;
+    const auto offline = ClientSession::factory(server().get(), parameters);
+    const auto* otherTopic = server()->getTopic(tree + "/restored");
+    subscriptionManager->subscribe(otherTopic, offline, Qos::Qos0, 0, SubscriptionOptions());
+
+    const auto count = [&](const string& query)
+    {
+        return countState(*m_controlService, authentication, query);
+    };
+
+    EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'"), 1);
+    EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE client_id = '" + clientId + "'"), 1);
+    EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE client_id = '" + clientId + "-offline'"), 1);
+    EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE filter LIKE '" + tree + "/%'"), 2);
+
+    // The filter is compared as text, so a subscription to a subtree is not the same record as a
+    // subscription to one topic in it - the reading the manual states.
+    EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/restored'"), 1);
+
+    subscriptionManager->unsubscribe(otherTopic, offline.get());
+}
+
+TEST_F(XMQ_ControlServiceTests, countStateCountsConcreteTopicsAndNotFilters)
+{
+    string token;
+    ASSERT_NO_THROW(token = Login("admin", "admin"));
+    HttpAuthentication authentication("bearer " + token);
+
+    const auto names = makeTestNames();
+    const auto tree = "state-query-topics/" + names.m_topicName;
+
+    // The server's own topic factory is where a topic is created, whether by a publish or by a
+    // subscription; counting what it holds needs no client at all.
+    const auto count = [&](const string& query)
+    {
+        return countState(*m_controlService, authentication, query);
+    };
+
+    const auto before = count("SELECT COUNT(topics) WHERE topic = '" + tree + "/#'");
+    (void) server()->getTopic(tree + "/one");
+    (void) server()->getTopic(tree + "/two");
+    (void) server()->getTopic(tree + "/two/deep");
+    EXPECT_EQ(count("SELECT COUNT(topics) WHERE topic = '" + tree + "/#'"), before + 3);
+    EXPECT_EQ(count("SELECT COUNT(topics) WHERE topic = '" + tree + "/+'"), before + 2)
+        << "'+' takes one level, so the deeper topic is not counted";
+    EXPECT_EQ(count("SELECT COUNT(topics) WHERE topic = '" + tree + "/two/+'"), 1);
+
+    // A subscription filter is cached by the same factory but is not a topic: asking for it by
+    // name counts nothing, and it is not part of a bare count either.
+    const auto* filter = server()->getTopic(tree + "/+/leaf");
+    EXPECT_TRUE(filter->isWildcard());
+    EXPECT_EQ(count("SELECT COUNT(topics) WHERE topic = '" + tree + "/+/leaf'"), 0);
+
+    // The broker's own namespaces are outside the tree an operator counts.
+    EXPECT_EQ(count("SELECT COUNT(topics) WHERE topic = '$SYS/#'"), 0);
+    EXPECT_EQ(count("SELECT COUNT(topics) WHERE topic = '$cluster/#'"), 0);
+}
+
+TEST_F(XMQ_ControlServiceTests, countStateRefusesRowsAndWritesAndReportsAStoppedBroker)
+{
+    string token;
+    ASSERT_NO_THROW(token = Login("admin", "admin"));
+    HttpAuthentication authentication("bearer " + token);
+
+    const auto refusal = [&](const string& query)
+    {
+        CCountState         input;
+        CCountStateResponse output;
+        input.m_query = query;
+        m_controlService->CountState(input, output, &authentication);
+        EXPECT_FALSE(output.m_result.m_success.asBool()) << query;
+        return string(output.m_result.m_description.asString().c_str());
+    };
+
+    EXPECT_NE(refusal("SELECT client_id FROM clients").find("only a count can be read"), string::npos);
+    EXPECT_NE(refusal("DELETE FROM clients").find("read-only"), string::npos);
+    EXPECT_NE(refusal("SELECT COUNT(nothing)").find("not a count target"), string::npos);
+
+    // Without credentials the answer is the interface's usual refusal, not a count.
+    CCountState         input;
+    CCountStateResponse output;
+    input.m_query = "SELECT COUNT(clients)";
+    m_controlService->CountState(input, output, nullptr);
+    EXPECT_FALSE(output.m_result.m_success.asBool());
+
+    // A stopped broker holds no state, and zero would read as "nothing matched" - the one thing
+    // the answer must not say when there is nothing to count.
+    m_controller->stopServing();
+    const auto stopped = refusal("SELECT COUNT(clients)");
+    EXPECT_NE(stopped.find("The broker is not running"), string::npos) << stopped;
+    EXPECT_NE(stopped.find("clients"), string::npos) << stopped;
+
+    // A refused query says so before the broker is asked anything: the same message either way.
+    EXPECT_NE(refusal("SELECT * FROM clients").find("only a count can be read"), string::npos);
+
+    string reason;
+    EXPECT_TRUE(m_controller->startServing(reason)) << reason;
 }
 
 } // namespace xmq

@@ -14,6 +14,8 @@
 
 #include "Topic.h"
 
+#include <ranges>
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
@@ -155,6 +157,21 @@ size_t TopicManager::size()
 {
     const ReadWriteLock lock(m_factoryMutex, ReadWriteLock::Mode::Reader);
     return m_cachedTopics.size();
+}
+
+size_t TopicManager::countTopics(const std::function<bool(const Topic&)>& predicate)
+{
+    const ReadWriteLock lock(m_factoryMutex, ReadWriteLock::Mode::Reader);
+
+    size_t count = 0;
+    for (const auto& topic: views::values(m_cachedTopics))
+    {
+        if (predicate(*topic))
+        {
+            ++count;
+        }
+    }
+    return count;
 }
 
 std::shared_ptr<Topic> TopicManager::get(const std::string_view topicName)

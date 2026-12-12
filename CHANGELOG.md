@@ -128,6 +128,22 @@ Requires SPTK 5.6.24.
   notification socket and no watchdog, and no configuration setting was added - the interval is
   the unit's.
 
+- **Counting the live state: `CountState` and `xmq_query`.** Where `GetStatistics` answers the
+  fixed figures, this answers the question asked at the moment: `SELECT COUNT(clients) WHERE
+  listener = 'tcp:1883' AND connected = true`, `COUNT(subscriptions) WHERE filter LIKE
+  'sensors/%'`, `COUNT(topics) WHERE topic = 'sites/+'`. The answer is one number - there is no
+  row-returning form and nothing that writes - so the walk runs over the live state under the
+  locks it already takes, with no snapshot built: clients under the session manager's shared
+  lock, subscription records as a subscription-tree lookup passes them, topics under the topic
+  factory's reader lock. `clients` counts sessions, connected and restored; `subscriptions`
+  counts client-and-filter records, not filters; `topics` counts concrete topic names the broker
+  has seen, excluding subscription filters and its own `$SYS` and `$cluster` namespaces. A
+  `topic` condition is an MQTT filter and matches as one; a `filter` condition is the text the
+  client asked for. A write verb, a row request, an unknown field, a value of the wrong type or
+  a comparison the field cannot make is refused with the query quoted and what is accepted.
+  A stopped broker is reported as such, never as zero. `xmq_query` is the command-line client:
+  it prints the number on one line so a script can compare it.
+
 ### Changed
 
 - **Duplicate control: `allow_duplicate_messages` and `allow_duplicate_clientids`.** Two booleans

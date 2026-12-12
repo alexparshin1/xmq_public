@@ -15,6 +15,7 @@
 
 #include "MapSelection.h"
 #include "base/xmq.h"
+#include <functional>
 #include <memory>
 #include <sptk5/cutils>
 #include <vector>
@@ -230,6 +231,19 @@ public:
     const Topic* getTopic(const Topic& topic);
 
     size_t size();
+
+    /**
+     * @brief Count the cached topics a predicate accepts.
+     *
+     * A count, not a list: the walk holds the factory's reader lock and hands each topic to the
+     * predicate in turn, so a caller asking how many topics match cannot be handed a snapshot it
+     * then holds while the factory keeps changing. Readers do not exclude each other, so a
+     * publish creating a topic waits only for the write lock it needs anyway.
+     *
+     * @param predicate         Called for every cached topic; returns true to count it.
+     * @return The number of topics the predicate accepted.
+     */
+    size_t countTopics(const std::function<bool(const Topic&)>& predicate);
 
     std::shared_ptr<Topic> get(std::string_view topicName);
 

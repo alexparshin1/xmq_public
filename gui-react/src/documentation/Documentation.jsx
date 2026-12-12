@@ -17,9 +17,11 @@ import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
 import ProxyProtocolDocumentation from "./ProxyProtocolDocumentation";
 import UnixDomainSocketDocumentation from "./UnixDomainSocketDocumentation";
+import StateQueryDocumentation from "./StateQueryDocumentation";
 import SizingDocumentation from "./SizingDocumentation";
 import XmqConDocumentation from "./XmqConDocumentation";
 import XmqPubDocumentation from "./XmqPubDocumentation";
+import XmqQueryDocumentation from "./XmqQueryDocumentation";
 import XmqRrDocumentation from "./XmqRrDocumentation";
 import XmqSubDocumentation from "./XmqSubDocumentation";
 import XmqScnDocumentation from "./XmqScnDocumentation";
@@ -45,9 +47,11 @@ const screens = {
     "load-balancer": LoadBalancerDocumentation,
     "proxy-protocol": ProxyProtocolDocumentation,
     "unix-domain-socket": UnixDomainSocketDocumentation,
+    "state-query": StateQueryDocumentation,
     cli_con: XmqConDocumentation,
     cli_pub: XmqPubDocumentation,
     cli_rr: XmqRrDocumentation,
+    cli_query: XmqQueryDocumentation,
     cli_sub: XmqSubDocumentation,
     cli_scn: XmqScnDocumentation,
     cli_scn_cluster: XmqScnClusterDocumentation

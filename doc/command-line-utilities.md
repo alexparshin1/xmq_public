@@ -8,6 +8,7 @@ These four are the MQTT clients; the load-test tools (`xmq_scn`, `xmq_scn_cluste
 - [xmq_rr](#xmq_rr) - Request/response
 - [xmq_passwd](#xmq_passwd) - Accounts, from the command line
 - [xmq_signal](#xmq_signal) - Reload and statistics signals, by name
+- [xmq_query](#xmq_query) - Count clients, subscriptions or topics matching a criterion
 
 ## Quick Start
 
@@ -188,3 +189,36 @@ id, when the process does not exist (`ESRCH`), belongs to another account (`EPER
 `xmq_server` and `--force` was not given. On Windows the tool reports that signals are a POSIX
 mechanism and exits `1`: there the service control manager and the configuration interface are the
 administrative surface.
+
+## xmq_query
+
+`xmq_query` asks a running broker how many clients, subscription records or topics match a
+criterion, and prints one number. It is the shell face of the Control API's `CountState`
+operation: it signs in, posts the query and prints the answer. The query language, every refusal
+and what a count costs are described in [Broker State Query](StateQuery.md).
+
+```
+# Clients connected through one listener:
+xmq_query --admin-password "$ADMIN_PASSWORD" "SELECT COUNT(clients) WHERE listener = 'tcp:1883'"
+
+# Subscriptions to a tree, whatever the clients in it:
+xmq_query --admin-password "$ADMIN_PASSWORD" "SELECT COUNT(subscriptions) WHERE filter LIKE 'sensors/%'"
+
+# Topics under one level:
+xmq_query --admin-password "$ADMIN_PASSWORD" "SELECT COUNT(topics) WHERE topic = 'sites/+'"
+```
+
+| Option | Meaning |
+| --- | --- |
+| `-f`, `--configuration-file` | Configuration whose Control API port and certificate are used. |
+| `--api-host` | Host the configuration interface listens on (default `127.0.0.1`). |
+| `--api-port` | Its port; zero takes it from the configuration. |
+| `--admin-user` | Administrator account (default `admin`). |
+| `--admin-password` | Administrator password. Required. |
+| `--ca-file` | Trusted certificate for the interface's TLS port. |
+| `--insecure` | Do not verify the interface's certificate. |
+
+The number goes to standard output on one line, so `$(...)` is the count and nothing else. Exit
+code 0 means it was printed; 1 means the query was refused or the interface could not be reached,
+with the reason on standard error. A stopped broker is reported as such rather than as a count of
+zero.
