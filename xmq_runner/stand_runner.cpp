@@ -134,6 +134,29 @@ optional<double> field(const string& line, const string& key)
     }
 }
 
+/// Width of one reported interval, derived from the intervals themselves. Consecutive starts give
+/// it exactly; a lone interval gives it from its own count and rate (rate = count / width). Dividing
+/// the scenario duration into ten windows is only a last resort: it matches the publish phase, whose
+/// window managed_run pins to durationSec * 100, but it is wrong for a Connections scenario's
+/// connect phase, whose window is clientCount * paceMaker->interval() / connectIntervals - ten
+/// seconds for a 500K-by-5K run, not the sixty its 600-second duration suggests.
+long deriveWindowMs(const vector<Interval>& intervals, const long durationSec)
+{
+    if (intervals.size() > 1)
+    {
+        return intervals.back().timeMs - intervals[intervals.size() - 2].timeMs;
+    }
+    if (!intervals.empty() && intervals.back().rate > 0)
+    {
+        return static_cast<long>(intervals.back().count * 1000.0 / static_cast<double>(intervals.back().rate));
+    }
+    if (durationSec > 0 && !intervals.empty())
+    {
+        return durationSec * 1000 / 10;
+    }
+    return 0;
+}
+
 void parseScenario(Scenario& scenario)
 {
     scenario.intervals.clear();
@@ -209,15 +232,7 @@ void parseScenario(Scenario& scenario)
     }
     // The window width is not on the line; consecutive starts give it, and the last one is the
     // only way to know how much of the run the final line already accounts for.
-    scenario.windowMs = 0;
-    if (scenario.intervals.size() > 1)
-    {
-        scenario.windowMs = scenario.intervals.back().timeMs - scenario.intervals[scenario.intervals.size() - 2].timeMs;
-    }
-    else if (scenario.durationSec > 0 && !scenario.intervals.empty())
-    {
-        scenario.windowMs = scenario.durationSec * 1000 / 10;
-    }
+    scenario.windowMs = deriveWindowMs(scenario.intervals, scenario.durationSec);
 }
 
 vector<Scenario> scanRunDir(const filesystem::path& logDir, const filesystem::path& blockDir)
@@ -720,17 +735,10 @@ vector<Scenario> liveScenarios(const stand::ManagedRun::Snapshot& live)
             interval.rssMb = item.brokerRssMb;
             scenario.intervals.push_back(interval);
         }
-        if (scenario.durationSec > 0)
-        {
-            // The engine divides the measured duration into ten windows. Deriving the width from the
-            // first two intervals made the first row show 0s until the second one arrived and then
-            // jump to 60s; the old file-based viewer always showed 60s/600s from the start.
-            scenario.windowMs = scenario.durationSec * 100;
-        }
-        else if (scenario.intervals.size() > 1)
-        {
-            scenario.windowMs = scenario.intervals.back().timeMs - scenario.intervals[scenario.intervals.size() - 2].timeMs;
-        }
+        // The engine's own window width, not the ten-window division of the duration: a Connections
+        // scenario reports every clientCount * pace / connectIntervals seconds, so hard-coding
+        // durationSec * 100 made a 10-second cadence march past elapsed that started at 60s.
+        scenario.windowMs = deriveWindowMs(scenario.intervals, scenario.durationSec);
         result.push_back(std::move(scenario));
     }
     if (result.empty() && live.running)
