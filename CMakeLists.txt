@@ -598,6 +598,12 @@ ADD_DEPENDENCIES(xmq_service xmq_service_sources)
 
 ADD_EXECUTABLE(xmq_server server/main.cpp)
 TARGET_LINK_LIBRARIES(xmq_server xmq_base xmq_storage xmq_common xmq_service xmq_server_core)
+IF (WIN32)
+    # spwsdl5.dll exports the std::string instantiations its SP_EXPORT classes use, and the server's
+    # own objects instantiate the same symbols; MSVC reports them as LNK2005 even with one toolset
+    # and one runtime. The test binary already forces its way past the same conflict.
+    TARGET_LINK_OPTIONS(xmq_server PRIVATE /FORCE:MULTIPLE)
+ENDIF ()
 
 # SPTK is not a package dependency of XMQ. The libraries XMQ needs are part of the XMQ package and
 # installed into the prefix's lib; SPTK itself is not installed by it as a separate package. A
