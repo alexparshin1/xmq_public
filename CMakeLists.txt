@@ -236,11 +236,15 @@ IF (WIN32)
     ENDIF ()
     SET(CMAKE_INSTALL_PREFIX "${WINDIR}/XMQ" CACHE PATH "Cmake prefix" FORCE)
     SET(LIBRARY_TYPE SHARED)
-    # SPTK is linked dynamically (see FindSPTK.cmake), so its headers must mark their symbols
-    # __declspec(dllimport), which is what SP_DLL does. It was off while SPTK was linked statically,
-    # because then the same define made the linker warn (LNK4217/LNK4286) on every SPTK symbol.
-    # LIBRARY_TYPE above still controls XMQ's own libraries, whose XMQ_EXPORT is independent of it.
-    ADD_DEFINITIONS(-DSP_DLL)
+    # SP_DLL is deliberately not defined, although SPTK is linked dynamically. With it, SPTK's
+    # SP_EXPORT classes are __declspec(dllimport) here, and dllimport on a class makes MSVC treat
+    # its inline members as imported too - which includes every std::string instantiation they
+    # use. As dllimported, the import library carries those instantiations as plain definitions, so
+    # linking xmq_server failed with sixteen LNK2005 against spwsdl5.dll, and the unit tests have
+    # needed /FORCE:MULTIPLE for the same conflict since before that. Without SP_DLL the same
+    # symbols resolve through the import library's thunks, no LNK4217/LNK4286 appears, and nothing
+    # is forced. LIBRARY_TYPE above still controls XMQ's own libraries, whose XMQ_EXPORT is
+    # independent of it.
 ELSE ()
     # CMake's own default prefix is /usr/local, and installing there means changing that directory's
     # ownership or permissions. On Linux that is bad practice one can get away with. On FreeBSD
@@ -598,12 +602,6 @@ ADD_DEPENDENCIES(xmq_service xmq_service_sources)
 
 ADD_EXECUTABLE(xmq_server server/main.cpp)
 TARGET_LINK_LIBRARIES(xmq_server xmq_base xmq_storage xmq_common xmq_service xmq_server_core)
-IF (WIN32)
-    # spwsdl5.dll exports the std::string instantiations its SP_EXPORT classes use, and the server's
-    # own objects instantiate the same symbols; MSVC reports them as LNK2005 even with one toolset
-    # and one runtime. The test binary already forces its way past the same conflict.
-    TARGET_LINK_OPTIONS(xmq_server PRIVATE /FORCE:MULTIPLE)
-ENDIF ()
 
 # SPTK is not a package dependency of XMQ. The libraries XMQ needs are part of the XMQ package and
 # installed into the prefix's lib; SPTK itself is not installed by it as a separate package. A
