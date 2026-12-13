@@ -15,6 +15,7 @@
 #pragma once
 
 #include "client/MqttClient.h"
+#include "test/TestTimeout.h"
 
 #include <chrono>
 #include <memory>
@@ -53,7 +54,7 @@ namespace xmq::test {
                   });
 
     client->subscribe(destination, properties);
-    const auto acknowledged = subscribed.wait_for(timeout);
+    const auto acknowledged = subscribed.wait_for(scaledTestTimeout(timeout));
 
     // Put back as it was found: the callback above captures a semaphore that is about to go out of
     // scope, and a later ack finding it there would be a use after free.
@@ -79,7 +80,7 @@ namespace xmq::test {
                   });
 
     client->subscribe(destinations, properties);
-    const auto acknowledged = subscribed.wait_for(timeout);
+    const auto acknowledged = subscribed.wait_for(scaledTestTimeout(timeout));
 
     client->onAck({});
 

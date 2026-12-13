@@ -14,6 +14,7 @@
 
 #include "test/ClusterTests/TestCluster.h"
 #include "test/ClusterTests/ClusterTests.h"
+#include "test/TestTimeout.h"
 
 #include <gtest/gtest.h>
 
@@ -154,7 +155,10 @@ optional<string> TestCluster::retained(const size_t index, const string& topic) 
 
 bool TestCluster::waitFor(const function<bool()>& condition, const chrono::milliseconds timeout)
 {
-    const auto deadline = chrono::steady_clock::now() + timeout;
+    // Every wait requested through this helper - the defaults and the explicit ones alike -
+    // is stretched on Windows by scaledTestTimeout(), so the call sites state the wait they
+    // need on a normal machine.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(timeout);
     while (!condition())
     {
         if (chrono::steady_clock::now() >= deadline)

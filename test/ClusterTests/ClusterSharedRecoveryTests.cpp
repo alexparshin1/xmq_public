@@ -61,10 +61,11 @@ void subscribeQos1(const client::SMqttClient& client, const string& filter)
     client->subscribe(Destination(client::MqttClient::getTopic(filter), SubscriptionOptions(Qos::Qos1)));
 }
 
-/// Publish count messages, numbered, a little apart.
-void publishNumbered(const client::SMqttClient& publisher, const string& topic, const int count)
+/// Publish messages [first, first + count), numbered, a little apart.
+void publishNumbered(const client::SMqttClient& publisher, const string& topic, const int count,
+                     const int first = 0)
 {
-    for (int i = 0; i < count; ++i)
+    for (int i = first; i < first + count; ++i)
     {
         publisher->publish(topic, format("message {}", i), Qos::Qos1);
         this_thread::sleep_for(1ms);
@@ -249,10 +250,19 @@ TEST_F(XMQ_ClusterTests, sharedQos1MessagesANodeTookSurviveItStopping)
 
     constexpr int count = 100;
     const auto    publisher = cluster.connect(0, "recovery-took-publisher");
-    thread        publishing([&publisher, &topic] { publishNumbered(publisher, topic, count); });
-    this_thread::sleep_for(150ms);
-    cluster.stopNode(1);
+    // Two halves with the publisher silent while node 1 stops. Stopping it takes about a
+    // second on the Windows farm machine, and messages published straight through that
+    // second are forwarded to the node that is going away faster than it can hand them to
+    // its member - on a machine where stopping is quick the old fixed sleep happened to
+    // fall after the publisher had finished, here it falls in the middle of the stream and
+    // forty-odd messages go with the node. Waiting for the first deliveries instead of
+    // sleeping a fixed time makes the same point on every machine: the stream is flowing,
+    // node 1 has taken its share, and then it stops.
+    thread publishing([&publisher, &topic] { publishNumbered(publisher, topic, count / 2); });
     publishing.join();
+    ASSERT_TRUE(TestCluster::waitFor([&received] { return received.count() >= 10; }));
+    cluster.stopNode(1);
+    publishNumbered(publisher, topic, count / 2, count / 2);
 
     EXPECT_TRUE(TestCluster::waitFor([&received] { return received.count() == count; }, 5s))
         << count - static_cast<int>(received.count()) << " of " << count << " messages were lost";

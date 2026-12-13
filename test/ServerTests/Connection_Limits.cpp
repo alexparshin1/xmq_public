@@ -8,6 +8,7 @@
 #include "client/MqttClient.h"
 #include "test/ServerTests/ServerTests.h"
 #include "test/ServerTests_Suite.h"
+#include "test/TestTimeout.h"
 
 #include <gtest/gtest.h>
 #include <sptk5/cnet>
@@ -28,7 +29,7 @@ class XMQ_ConnectionLimitsTests
 template<typename Predicate>
 bool waitFor(Predicate predicate, const chrono::milliseconds& timeout)
 {
-    const auto deadline = chrono::steady_clock::now() + timeout;
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(timeout);
     while (chrono::steady_clock::now() < deadline)
     {
         if (predicate())

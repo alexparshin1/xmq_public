@@ -23,6 +23,7 @@
  * author would use, and includes only extension/xmq_extension.h and extension/XmqExtension.h.
  */
 
+#include "test/TestTimeout.h"
 #include "server/Extensions/ExtensionHost.h"
 #include "server/Settings/ConfigurationStore.h"
 #include "common/DirectoryNames.h"
@@ -110,7 +111,7 @@ filesystem::path uniqueTemporary(const string& suffix)
 /// queue and another thread, so "already" is never guaranteed and "eventually" always is.
 bool waitFor(const function<bool()>& condition, const chrono::milliseconds timeout = chrono::seconds(5))
 {
-    const auto deadline = chrono::steady_clock::now() + timeout;
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(timeout);
     while (chrono::steady_clock::now() < deadline)
     {
         if (condition())

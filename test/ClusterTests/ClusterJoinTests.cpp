@@ -1,3 +1,4 @@
+#include "test/TestTimeout.h"
 #include "test/ClusterTests/ClusterTests.h"
 #include "test/ClusterTests/TestCluster.h"
 #include "test/ControlServiceTests/ControlServiceTests.h"
@@ -10,6 +11,7 @@
 #include "server/NodeCommand.h"
 #include <atomic>
 #include <thread>
+#include <sptk5/net/HttpConnect.h>
 #include <sptk5/net/TCPSocket.h>
 
 using namespace std;
@@ -71,26 +73,49 @@ struct ControllerCleanup
 
 String webRequest(const String& method, const String& body, const String& token = {})
 {
-    TCPSocket socket;
-    socket.open(Host("localhost", 18886));
-    const String request = "POST /" + method + " HTTP/1.1\r\nHost: localhost\r\n"
-        "Content-Type: application/json\r\nConnection: close\r\n" +
-        (token.empty() ? String() : "Authorization: bearer " + token + "\r\n") +
-        "Content-Length: " + to_string(body.size()) + "\r\n\r\n" + body;
-    socket.write(request);
-    String response;
-    uint8_t buffer[4096];
-    while (socket.readyToRead(chrono::seconds(2)))
+    // Through HttpConnect, as NodeCommand talks to the same interface in production. The
+    // hand-rolled raw-socket version worked on Linux, but on Windows the server closes the
+    // connection before the first readyToRead() poll returns - WSAPoll reports the close
+    // without POLLRDNORM, readyToRead throws "Connection closed", and a login that should be
+    // instantaneous fails hundreds of times in a row while the listener is already up. The
+    // interface binds IPv4 only and "localhost" resolves to ::1 first on a current Windows,
+    // so the address is 127.0.0.1, as in NodeCommand and in the startup announcement.
+    //
+    // The listener is announced before it accepts, and on a slow machine the first connect
+    // can still be refused while the web service is coming up, so a failed attempt is
+    // retried until the deadline instead of failing the test at once.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(10));
+    while (true)
     {
         try
         {
-            const auto bytes = socket.read(buffer, sizeof(buffer));
-            if (bytes == 0) break;
-            response.append(reinterpret_cast<const char*>(buffer), bytes);
+            const auto remaining =
+                chrono::duration_cast<chrono::milliseconds>(deadline - chrono::steady_clock::now());
+            if (remaining <= chrono::milliseconds::zero())
+            {
+                return {};
+            }
+            const auto requestTimeout = min(remaining, test::scaledTestTimeout(chrono::seconds(5)));
+            auto socket = make_shared<TCPSocket>();
+            socket->open(Host("127.0.0.1", 18886), Socket::OpenMode::CONNECT, true, requestTimeout);
+            HttpConnect http(socket);
+            http.requestHeaders()["Content-Type"] = "application/json";
+            Buffer content(body), response;
+            const HttpConnect::BearerAuthorization auth(token);
+            const auto status = http.cmd_post("/" + method, {}, content, response, {},
+                                              token.empty() ? nullptr : &auth, requestTimeout);
+            const String text(response);
+            return "HTTP/1.1 " + to_string(status) + " OK\r\n\r\n" + text;
         }
-        catch (const Exception&) { break; }
+        catch (const Exception&)
+        {
+            if (chrono::steady_clock::now() >= deadline)
+            {
+                throw;
+            }
+        }
+        this_thread::sleep_for(100ms);
     }
-    return response;
 }
 
 String webClusterState(const String& token)
