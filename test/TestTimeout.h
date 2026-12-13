@@ -13,7 +13,16 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <string>
+
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace xmq::test {
 
@@ -32,6 +41,39 @@ inline constexpr int testTimeoutScale = 1;
 [[nodiscard]] inline std::chrono::milliseconds scaledTestTimeout(const std::chrono::milliseconds timeout)
 {
     return timeout * testTimeoutScale;
+}
+
+/// A temp path that is unique per call, not per process. The pid-keyed names the suite used
+/// to build shared one directory (or database file) across every test in a process, and on
+/// Windows removing it while the previous test's database is still open in this process
+/// throws - "being used by another process" - where the same removal is a no-op on Linux.
+/// A counter makes the collision impossible; a leftover of a killed run is a different
+/// name and is simply never touched again.
+[[nodiscard]] inline std::filesystem::path uniqueTestPath(const std::string& prefix, const std::string& suffix = {})
+{
+    static std::atomic<unsigned long long> counter {0};
+#ifdef _WIN32
+    const auto pid = _getpid();
+#else
+    const auto pid = ::getpid();
+#endif
+    return std::filesystem::temp_directory_path() /
+           (prefix + "_" + std::to_string(pid) + "_" + std::to_string(++counter) + suffix);
+}
+
+/// remove_all / remove that cannot fail a test: deleting a database file the same process
+/// still holds open (or one a scanner has momentarily grabbed) is cleanup, not behaviour
+/// under test, and on Windows both are ordinary.
+inline void removeAllQuietly(const std::filesystem::path& path)
+{
+    std::error_code ignored;
+    std::filesystem::remove_all(path, ignored);
+}
+
+inline void removeQuietly(const std::filesystem::path& path)
+{
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
 }
 
 } // namespace xmq::test

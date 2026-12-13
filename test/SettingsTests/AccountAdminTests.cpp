@@ -13,6 +13,7 @@
 
 #include "server/Settings/AccountAdmin.h"
 #include "server/Settings/Settings.h"
+#include "test/TestTimeout.h"
 
 #include <gtest/gtest.h>
 
@@ -64,9 +65,8 @@ int processId()
 /// tests sharing one directory would share the accounts as well.
 filesystem::path testDirectory(const String& name)
 {
-    const auto directory = filesystem::temp_directory_path() /
-                           ("xmq_accounts_" + string(name.c_str()) + "_" + to_string(processId()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_accounts_" + string(name.c_str()));
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
     return directory;
 }
@@ -129,7 +129,7 @@ TEST(XMQ_AccountAdmin, createsChangesListsAndRemoves)
         EXPECT_NE(string::npos, string(exception.message().c_str()).find("There is no account named"));
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 TEST(XMQ_AccountAdmin, refusesWeakPasswordAndBadName)
@@ -166,7 +166,7 @@ TEST(XMQ_AccountAdmin, refusesWeakPasswordAndBadName)
     const auto afterRefusals = admin.usernames();
     EXPECT_EQ(afterRefusals.end(), std::find(afterRefusals.begin(), afterRefusals.end(), "weak"));
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 TEST(XMQ_AccountAdmin, importsMosquittoPasswordFile)
@@ -206,7 +206,7 @@ this line is not a password
     EXPECT_EQ(0U, again.m_added);
     EXPECT_EQ(2U, again.m_skipped);
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 TEST(XMQ_AccountAdmin, exportsAndReimports)
@@ -241,8 +241,8 @@ TEST(XMQ_AccountAdmin, exportsAndReimports)
     const auto importedNames = other.usernames();
     EXPECT_NE(importedNames.end(), std::find(importedNames.begin(), importedNames.end(), "alice"));
 
-    filesystem::remove_all(directory);
-    filesystem::remove_all(otherDirectory);
+    test::removeAllQuietly(directory);
+    test::removeAllQuietly(otherDirectory);
 }
 
 TEST(XMQ_AccountAdmin, reloadAccountsPicksUpAChangeMadeElsewhere)
@@ -273,5 +273,5 @@ TEST(XMQ_AccountAdmin, reloadAccountsPicksUpAChangeMadeElsewhere)
         EXPECT_FALSE(settings.userManager().authenticate("dave", "Dave-pass-1"));
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }

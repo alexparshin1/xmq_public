@@ -56,14 +56,23 @@ vector<uint8_t> mqttConnect(const string& clientId)
 size_t readFully(TCPSocket& socket, uint8_t* buffer, const size_t size)
 {
     size_t received = 0;
-    while (received < size)
+    // A refused connection reaches the read as a Connection closed throw on Windows
+    // (WSAPoll reporting POLLHUP alone) where Linux returns a zero read - to a caller
+    // counting how many bytes arrived before the close, both are the same answer.
+    try
     {
-        const auto bytes = socket.read(buffer + received, size - received);
-        if (bytes == 0)
+        while (received < size)
         {
-            break;
+            const auto bytes = socket.read(buffer + received, size - received);
+            if (bytes == 0)
+            {
+                break;
+            }
+            received += bytes;
         }
-        received += bytes;
+    }
+    catch (const ConnectionException&)
+    {
     }
     return received;
 }

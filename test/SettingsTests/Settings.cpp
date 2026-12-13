@@ -1634,7 +1634,11 @@ TEST(XMQ_Settings, bulkCloneMovesTheOriginalAndOffsetsPortsWithoutChangingItsIde
             }
         }
         EXPECT_EQ(18880 + index - 1, node.m_web_service.m_listener_port.asInteger());
-        EXPECT_EQ((nodeDirectory / "certs/node.crt").string(), node.m_connections.m_ssl_keys.m_certfile.asString());
+        // Compared as paths, not strings: the clone writes the certfile with the native
+        // separator, and on Windows the expected side and the written side disagree on
+        // slash direction while naming the same file.
+        EXPECT_EQ(nodeDirectory / "certs/node.crt",
+                  filesystem::path(node.m_connections.m_ssl_keys.m_certfile.asString().c_str()));
     }
     EXPECT_EQ(3U, identities.size());
     vector<String> previous;
@@ -1736,6 +1740,12 @@ String unixListenerConfig(const String& path, const String& extra = {})
 
 TEST(XMQ_Settings, listenerPathIsAnAlternativeToPort)
 {
+#ifdef _WIN32
+    // The validator refuses a Unix-domain socket path outright on Windows ("not available
+    // on Windows"), before any of the checks below get to speak - these tests are about
+    // those checks, which only exist where the feature does.
+    GTEST_SKIP() << "Unix-domain socket listeners are not available on Windows";
+#endif
     // A valid absolute path in an existing directory is accepted, and the listener has a path and
     // no port: the two are one address, not two settings.
     Settings settings;
@@ -1765,6 +1775,12 @@ TEST(XMQ_Settings, listenerRefusesNeitherPortNorPath)
 
 TEST(XMQ_Settings, listenerRefusesRelativeSocketPath)
 {
+#ifdef _WIN32
+    // The validator refuses a Unix-domain socket path outright on Windows ("not available
+    // on Windows"), before any of the checks below get to speak - these tests are about
+    // those checks, which only exist where the feature does.
+    GTEST_SKIP() << "Unix-domain socket listeners are not available on Windows";
+#endif
     Settings settings;
     try
     {
@@ -1781,6 +1797,12 @@ TEST(XMQ_Settings, listenerRefusesRelativeSocketPath)
 
 TEST(XMQ_Settings, listenerRefusesSocketPathWhoseDirectoryIsMissing)
 {
+#ifdef _WIN32
+    // The validator refuses a Unix-domain socket path outright on Windows ("not available
+    // on Windows"), before any of the checks below get to speak - these tests are about
+    // those checks, which only exist where the feature does.
+    GTEST_SKIP() << "Unix-domain socket listeners are not available on Windows";
+#endif
     Settings settings;
     try
     {
@@ -1865,6 +1887,12 @@ String listenerPairConfig(const std::string& first, const std::string& second)
 
 TEST(XMQ_Settings, listenerRefusesTwoListenersOnTheSameSocketPath)
 {
+#ifdef _WIN32
+    // The validator refuses a Unix-domain socket path outright on Windows ("not available
+    // on Windows"), before any of the checks below get to speak - these tests are about
+    // those checks, which only exist where the feature does.
+    GTEST_SKIP() << "Unix-domain socket listeners are not available on Windows";
+#endif
     // One address, one listener: a path can be bound once, so a second listener naming it can never
     // open. Caught across the list, and the message names both listeners - bind() would say only
     // that the path is in use, at start, with neither listener named.
@@ -1914,6 +1942,12 @@ TEST(XMQ_Settings, listenerRefusesTwoListenersOnTheSameAddress)
 
 TEST(XMQ_Settings, listenerAllowsADisabledListenerOnTheSameAddress)
 {
+#ifdef _WIN32
+    // The validator refuses a Unix-domain socket path outright on Windows ("not available
+    // on Windows"), before any of the checks below get to speak - these tests are about
+    // those checks, which only exist where the feature does.
+    GTEST_SKIP() << "Unix-domain socket listeners are not available on Windows";
+#endif
     // A spare listener kept switched off binds nothing, so it collides with nothing: the pair only
     // has to be corrected before the spare is enabled.
     const string path = "/tmp/xmq-settings-test.sock";

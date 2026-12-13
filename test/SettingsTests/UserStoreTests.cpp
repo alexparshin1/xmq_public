@@ -19,6 +19,7 @@
 #include "server/Settings/Settings.h"
 #include "server/Settings/ClusterStore.h"
 #include "test/TestServers.h"
+#include "test/TestTimeout.h"
 
 #include <gtest/gtest.h>
 
@@ -39,7 +40,7 @@ vector<pair<String, String>> reachableDatabases()
 
     const auto sqlite = filesystem::temp_directory_path() /
                         ("xmq_user_store_" + to_string(::getpid()) + ".db");
-    filesystem::remove(sqlite);
+    test::removeQuietly(sqlite);
     databases.emplace_back("SQLite3", DirectoryNames::sqliteUri(sqlite));
 
     vector<pair<String, String>> candidates {
@@ -323,7 +324,7 @@ TEST_F(XMQ_UserStoreTests, nodeSettingsUpdateAndRollbackOnlyTheirOwnSharedRow)
         const auto directory = filesystem::temp_directory_path() / ("xmq_node_edit_" + to_string(::getpid()) + name);
         filesystem::create_directories(directory);
         const auto path = directory / "node.conf";
-        filesystem::remove(path);
+        test::removeQuietly(path);
         Settings::createConfiguration(path, directory / "missing-template");
         Buffer bytes;
         bytes.loadFromFile(path);
@@ -568,7 +569,7 @@ TEST_F(XMQ_UserStoreTests, importsTheAccountsOfAnOldUsersFile)
         EXPECT_EQ(2U, store.users().size()) << name;
     }
 
-    filesystem::remove(usersFile);
+    test::removeQuietly(usersFile);
 }
 
 // No file is the ordinary case - a fresh installation - and not something to fail on.
@@ -697,7 +698,7 @@ TEST_F(XMQ_UserStoreTests, theClusterPasswordCanStillBeReadWhileTheFileExists)
     EXPECT_TRUE(PasswordHash::verify("shared-between-nodes", cluster->m_password))
         << "peers could no longer be checked against it";
 
-    filesystem::remove(usersFile);
+    test::removeQuietly(usersFile);
 }
 
 // The first-start administrator has no password at all, and that has to survive being written and
@@ -785,9 +786,8 @@ TEST_F(XMQ_UserStoreTests, everyChangeRaisesTheVersionOtherNodesPoll)
  */
 TEST(XMQ_UserStoreAtomicImport, rollsBackAccountsWhenARulesWriteFails)
 {
-    const auto file = filesystem::temp_directory_path() /
-                      ("xmq_atomic_import_" + to_string(::getpid()) + ".db");
-    filesystem::remove(file);
+    const auto file = test::uniqueTestPath("xmq_atomic_import", ".db");
+    test::removeQuietly(file);
     const auto pool = make_shared<DatabaseConnectionPool>(DirectoryNames::sqliteUri(file), 2);
     UserStore  store(pool);
     store.createSchema();
@@ -815,5 +815,5 @@ TEST(XMQ_UserStoreAtomicImport, rollsBackAccountsWhenARulesWriteFails)
     EXPECT_FALSE(store.findUser(username)) << "the account outlived the failed transaction";
     EXPECT_TRUE(store.aclRules().empty());
     EXPECT_FALSE(store.defaultDeny());
-    filesystem::remove(file);
+    test::removeQuietly(file);
 }

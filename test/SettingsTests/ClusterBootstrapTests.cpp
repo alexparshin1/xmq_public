@@ -13,6 +13,7 @@
 */
 
 #include "test/TestServers.h"
+#include "test/TestTimeout.h"
 #include "common/DirectoryNames.h"
 #include "server/Cluster/NodeIdentity.h"
 #include "server/Settings/ClusterStore.h"
@@ -91,8 +92,8 @@ TEST(XMQ_ClusterBootstrapTests, theNodeRowIsCreatedOnceAndReadAfterwards)
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_bootstrap_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_bootstrap");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -217,7 +218,7 @@ TEST(XMQ_ClusterBootstrapTests, theNodeRowIsCreatedOnceAndReadAfterwards)
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -233,8 +234,8 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_queue_limits_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_queue_limits");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -318,7 +319,7 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -332,8 +333,8 @@ TEST(XMQ_ClusterBootstrapTests, persistenceAndBridgesAreReadFromTheNodeRowAndWri
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_persist_bridges_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_persist_bridges");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -409,7 +410,7 @@ TEST(XMQ_ClusterBootstrapTests, persistenceAndBridgesAreReadFromTheNodeRowAndWri
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -423,8 +424,8 @@ TEST(XMQ_ClusterBootstrapTests, theWebInterfaceIsReadFromTheNodeRowAndWrittenBac
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_web_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_web");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -500,7 +501,7 @@ TEST(XMQ_ClusterBootstrapTests, theWebInterfaceIsReadFromTheNodeRowAndWrittenBac
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -510,8 +511,8 @@ TEST(XMQ_ClusterBootstrapTests, theWebInterfaceIsReadFromTheNodeRowAndWrittenBac
  */
 TEST(XMQ_ClusterBootstrapTests, listenersFromAnOlderStartupFileAreKept)
 {
-    const auto directory = filesystem::temp_directory_path() / ("xmq_legacy_listeners_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_legacy_listeners");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto path = directory / "xmq_server.conf";
@@ -542,7 +543,7 @@ TEST(XMQ_ClusterBootstrapTests, listenersFromAnOlderStartupFileAreKept)
     EXPECT_EQ(18883, settings.m_web_service.m_listener_port.asInteger())
         << "the web port an older StartupSettings file still carries was dropped";
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -583,8 +584,8 @@ TEST(XMQ_ClusterBootstrapTests, theClusterDatabaseIsAtTheRootAndAnOlderClusterSe
 
 TEST(XMQ_ClusterBootstrapTests, aFullFileWithTheDatabaseInTheClusterSectionIsRewrittenWithItAtTheRoot)
 {
-    const auto directory = filesystem::temp_directory_path() / ("xmq_cluster_root_db_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_cluster_root_db");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto path = directory / "xmq_server.conf";
@@ -632,7 +633,7 @@ TEST(XMQ_ClusterBootstrapTests, aFullFileWithTheDatabaseInTheClusterSectionIsRew
     // the database address inside cluster, only the root address a start reads first.
     EXPECT_EQ(nullptr, document.root()->findFirst("cluster"));
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -646,8 +647,8 @@ TEST(XMQ_ClusterBootstrapTests, listenersAreReadFromTheNodeRowAndWrittenBackToIt
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_listeners_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_listeners");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -731,7 +732,7 @@ TEST(XMQ_ClusterBootstrapTests, listenersAreReadFromTheNodeRowAndWrittenBackToIt
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -747,8 +748,8 @@ TEST(XMQ_ClusterBootstrapTests, theRowsListenersReachTheDetailTableWhenTheFileNo
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_listener_rows_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_listener_rows");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -812,7 +813,7 @@ TEST(XMQ_ClusterBootstrapTests, theRowsListenersReachTheDetailTableWhenTheFileNo
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -829,8 +830,8 @@ TEST(XMQ_ClusterBootstrapTests, theDefaultListenerOfABootstrapFileStaysEnabledTh
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_enable_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_enable");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -882,7 +883,7 @@ TEST(XMQ_ClusterBootstrapTests, theDefaultListenerOfABootstrapFileStaysEnabledTh
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -891,8 +892,8 @@ TEST(XMQ_ClusterBootstrapTests, theDefaultListenerOfABootstrapFileStaysEnabledTh
  */
 TEST(XMQ_ClusterBootstrapTests, aNodeWithLocalAccountsKeepsEverySectionInTheFile)
 {
-    const auto directory = filesystem::temp_directory_path() / ("xmq_sqlite_file_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_sqlite_file");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -900,8 +901,15 @@ TEST(XMQ_ClusterBootstrapTests, aNodeWithLocalAccountsKeepsEverySectionInTheFile
     const std::string from = TestServers::sharedDatabaseUri("dbhost_pg").c_str();
     const auto at = text.find(from);
     ASSERT_NE(std::string::npos, at);
-    text.replace(at, from.size(),
-                 string(DirectoryNames::sqliteUri(directory / "xmq_users.db").c_str()));
+    // The SQLite URI is written into the JSON text by hand, so its backslashes must be
+    // escaped as JSON escapes - a Windows temp path otherwise reads as \x, \U and
+    // friends, and the configuration is refused for its syntax, not its contents.
+    std::string sqliteUri(DirectoryNames::sqliteUri(directory / "xmq_users.db").c_str());
+    for (auto at = sqliteUri.find('\\'); at != std::string::npos; at = sqliteUri.find('\\', at + 2))
+    {
+        sqliteUri.replace(at, 1, "\\\\");
+    }
+    text.replace(at, from.size(), sqliteUri);
     Buffer(text).saveToFile(configurationPath);
 
     Buffer before;
@@ -923,7 +931,7 @@ TEST(XMQ_ClusterBootstrapTests, aNodeWithLocalAccountsKeepsEverySectionInTheFile
     const String written(after.c_str(), after.bytes());
     EXPECT_EQ(String::npos, written.find("\"queue_limits\""));
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -937,8 +945,8 @@ TEST(XMQ_ClusterBootstrapTests, loggingIsReadFromTheNodeRowAndWrittenBackToIt)
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_logging_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_logging");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -1017,13 +1025,13 @@ TEST(XMQ_ClusterBootstrapTests, loggingIsReadFromTheNodeRowAndWrittenBackToIt)
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 TEST(XMQ_ClusterBootstrapStatic, aCreatedConfigurationSerialisesItsLoggingSectionAsJson)
 {
-    const auto directory = filesystem::temp_directory_path() / ("xmq_logging_text_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_logging_text");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
     const auto configurationPath = directory / "xmq_server.conf";
 
@@ -1061,8 +1069,8 @@ TEST(XMQ_ClusterBootstrapTests, serverLimitsFollowTheFileUntilTheRowIsCreatedFro
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_server_limits_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_server_limits");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -1186,7 +1194,7 @@ TEST(XMQ_ClusterBootstrapTests, serverLimitsFollowTheFileUntilTheRowIsCreatedFro
     }
 
     removeRow(nodeId);
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -1203,8 +1211,8 @@ TEST(XMQ_ClusterBootstrapTests, resettingTheConfigurationRetiresTheNodesRow)
         GTEST_SKIP() << "PostgreSQL does not answer here";
     }
 
-    const auto directory = filesystem::temp_directory_path() / ("xmq_reset_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_reset");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -1252,7 +1260,7 @@ TEST(XMQ_ClusterBootstrapTests, resettingTheConfigurationRetiresTheNodesRow)
         remove.exec();
     }
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 /**
@@ -1261,8 +1269,8 @@ TEST(XMQ_ClusterBootstrapTests, resettingTheConfigurationRetiresTheNodesRow)
  */
 TEST(XMQ_ClusterBootstrapTests, aResetThatCannotRetireTheRowChangesNothing)
 {
-    const auto directory = filesystem::temp_directory_path() / ("xmq_reset_unreachable_" + to_string(::getpid()));
-    filesystem::remove_all(directory);
+    const auto directory = test::uniqueTestPath("xmq_reset_unreachable");
+    test::removeAllQuietly(directory);
     filesystem::create_directories(directory);
 
     const auto configurationPath = directory / "xmq_server.conf";
@@ -1285,7 +1293,7 @@ TEST(XMQ_ClusterBootstrapTests, aResetThatCannotRetireTheRowChangesNothing)
         << "the file was replaced even though the row could not be retired";
     EXPECT_FALSE(filesystem::exists(filesystem::path(configurationPath.string() + ".old")));
 
-    filesystem::remove_all(directory);
+    test::removeAllQuietly(directory);
 }
 
 TEST(XMQ_ClusterBootstrap, publishesTheConfiguredMqttCertificateAndRefreshesNewPeers)
