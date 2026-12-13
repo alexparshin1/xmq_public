@@ -15,6 +15,7 @@
 #include "common/mqtt/PublishMessage.h"
 #include "test/ServerTests/ExternalClient/ExternalClient.h"
 #include "test/ServerTests/ServerTests.h"
+#include "test/TestTimeout.h"
 #include "test/TestMqttClient.h"
 #include "test/SubscribeAndWait.h"
 #include "test/TestServers.h"
@@ -199,11 +200,15 @@ TEST_F(XMQ_ServerTests, Session_Expiration)
     auto clientSession = server()->getClientSession(subscriberClientId);
     ASSERT_TRUE(clientSession);
 
-    this_thread::sleep_for(1100ms);
-
-    clientSession = server()->getClientSession(subscriberClientId);
-    if (clientSession)
+    // Poll for the expiry instead of sleeping just past the 1 s interval: the interval
+    // starts when the broker processes the disconnect, and on the Windows farm machine
+    // that processing plus the expiry timer's own granularity runs well past a fixed
+    // 1100 ms - the session was still there when the fixed sleep ended.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(5s);
+    while (server()->getClientSession(subscriberClientId) && chrono::steady_clock::now() < deadline)
     {
-        FAIL() << "Session " << subscriberClientId << " should be expired";
+        this_thread::sleep_for(50ms);
     }
+    EXPECT_EQ(nullptr, server()->getClientSession(subscriberClientId))
+        << "Session " << subscriberClientId << " should be expired";
 }
