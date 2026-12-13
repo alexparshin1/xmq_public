@@ -3,6 +3,7 @@
 #include "server/Settings/PasswordImport.h"
 #include "server/Settings/PermissionsImport.h"
 #include "server/Settings/UserStore.h"
+#include "test/TestTimeout.h"
 
 #include <gtest/gtest.h>
 
@@ -333,9 +334,8 @@ TEST(MosquittoImportCorpus, dynamicSecurityPrioritiesProduceMosquittoOrder)
 
 TEST(MosquittoImportCorpus, everyFileSurvivesPlanApplyAndTheStore)
 {
-    const auto file = filesystem::temp_directory_path() /
-                      ("xmq_mosquitto_corpus_" + to_string(processId()) + ".db");
-    filesystem::remove(file);
+    const auto file = test::uniqueTestPath("xmq_mosquitto_corpus", ".db");
+    test::removeQuietly(file);
     const auto pool = make_shared<DatabaseConnectionPool>(DirectoryNames::sqliteUri(file), 2);
     UserStore  store(pool);
     store.createSchema();

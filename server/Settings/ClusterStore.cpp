@@ -438,6 +438,28 @@ void ClusterStore::executeStatement(const AutoDatabaseConnection& connection, co
 
 void ClusterStore::createSchema()
 {
+    // Two starts against a fresh database create the same tables at the same moment, and
+    // PostgreSQL answers one of them with a duplicate-key error on its own catalog
+    // (pg_type_typname_nsp_index) despite every CREATE being IF NOT EXISTS - the check and
+    // the create are not atomic there. The winner's tables are committed by the time the
+    // loser is told, so one retry sees the schema it wanted and completes the upgrades.
+    // A failure with no node table to show for it is a real one and is not retried.
+    try
+    {
+        createSchemaOnce();
+    }
+    catch (const Exception&)
+    {
+        if (!tableExists(String(nodeTable)))
+        {
+            throw;
+        }
+        createSchemaOnce();
+    }
+}
+
+void ClusterStore::createSchemaOnce()
+{
     // Every question about what exists is asked before the transaction opens: the pool may hold a
     // single connection, and a second one taken while the first is busy would wait forever.
     const auto nodeTableExists = tableExists(String(nodeTable));

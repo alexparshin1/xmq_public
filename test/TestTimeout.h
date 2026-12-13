@@ -33,7 +33,7 @@ namespace xmq::test {
 /// on a normal machine and every waitFor-style helper stretches it on Windows by the same
 /// factor; non-Windows timing is exactly as written.
 #ifdef _WIN32
-inline constexpr int testTimeoutScale = 4;
+inline constexpr int testTimeoutScale = 6;
 #else
 inline constexpr int testTimeoutScale = 1;
 #endif

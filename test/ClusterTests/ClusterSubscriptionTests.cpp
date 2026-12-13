@@ -46,11 +46,9 @@ TEST_F(XMQ_ClusterTests, effectiveSubscriptionsAreSharedAndDeduplicated)
         return local.contains(sharedFilter) && local.contains(removedFilter) &&
                filters.contains(sharedFilter) && filters.contains(removedFilter);
     };
-    for (int i = 0; i < 100 && !hasFilter(); ++i)
-    {
-        this_thread::sleep_for(20ms);
-    }
-    ASSERT_TRUE(hasFilter()) << "Subscription snapshot did not reach the peer";
+    // Through waitFor, whose timeout is scaled on Windows: a fixed 100 x 20 ms budget expired
+    // there while the snapshot was still in flight.
+    ASSERT_TRUE(TestCluster::waitFor(hasFilter)) << "Subscription snapshot did not reach the peer";
 
     first->unsubscribe(Destination(client::MqttClient::getTopic(sharedFilter)));
     first->unsubscribe(Destination(client::MqttClient::getTopic(removedFilter)));
@@ -59,22 +57,14 @@ TEST_F(XMQ_ClusterTests, effectiveSubscriptionsAreSharedAndDeduplicated)
         const auto filters = secondary->getCluster()->getNodeSubscriptions("primary");
         return filters.contains(sharedFilter) && !filters.contains(removedFilter);
     };
-    for (int i = 0; i < 100 && !removedExplicitly(); ++i)
-    {
-        this_thread::sleep_for(20ms);
-    }
-    ASSERT_TRUE(removedExplicitly()) << "Unsubscribe did not update the shared filter set";
+    ASSERT_TRUE(TestCluster::waitFor(removedExplicitly)) << "Unsubscribe did not update the shared filter set";
 
     second->disconnect();
     const auto persistedOffline = [&]
     {
         return secondary->getCluster()->getNodeSubscriptions("primary").contains(sharedFilter);
     };
-    for (int i = 0; i < 100 && !persistedOffline(); ++i)
-    {
-        this_thread::sleep_for(20ms);
-    }
-    EXPECT_TRUE(persistedOffline()) << "Offline persistent session lost its effective subscription";
+    EXPECT_TRUE(TestCluster::waitFor(persistedOffline)) << "Offline persistent session lost its effective subscription";
 }
 
 namespace {

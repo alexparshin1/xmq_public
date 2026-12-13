@@ -24,7 +24,15 @@ public:
     static const sptk::Host m_primaryServerHost;
     static const sptk::Host m_secondaryServerHost;
 
+#ifdef _WIN32
+    // Longer than the 2 s every other platform uses: creating a node on the farm's Windows
+    // machine takes longer than that, so a lease recorded for a node that is not there yet
+    // (the absent member of nodeMayNotTakeAnotherNodesName) has already run out by the time
+    // the new node asks for the name, and the refusal the test expects never happens.
+    static constexpr int TestLeaseSeconds = 6; ///< cluster.lease_seconds of every test node.
+#else
     static constexpr int TestLeaseSeconds = 2; ///< cluster.lease_seconds of every test node.
+#endif
 
     void SetUp() override;
     void TearDown() override;

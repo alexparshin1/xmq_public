@@ -254,6 +254,9 @@ public:
     [[nodiscard]] bool isLocalSettingsDatabase() const { return true; }
 
 private:
+    /// One run of createSchema(); the public one retries it once when a concurrent start
+    /// wins the race to create the same table (see the definition).
+    void                        createSchemaOnce();
     [[nodiscard]] sptk::String tableSuffix() const;
 
     /// The database's own clock, in milliseconds. Taken from the database rather than from this
