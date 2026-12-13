@@ -308,10 +308,7 @@ String listenersToJson(const optional<String>& storedListeners, const WSArray<CL
     // before it stores the column.
     for (auto& listener: connections.m_listener)
     {
-        if (listener.m_enable.isNull())
-        {
-            listener.m_enable = true;
-        }
+        normalizeStoredListener(listener);
     }
 
     xdoc::Document document;
@@ -481,6 +478,35 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
 }
 
 } // namespace
+
+void normalizeStoredListener(CListener& listener)
+{
+    if (listener.m_enable.isNull())
+    {
+        listener.m_enable = true;
+    }
+
+    // The three elements this build defaults rather than stores. An older build reads this text as
+    // its whole configuration for the node, and its schema takes proxy_protocol from an
+    // enumeration: the empty value is not "none" to it but a value it refuses, so the node does
+    // not start, and a rollback becomes impossible on a node that has run this build.
+    if (listener.m_proxy_protocol.isNull() || listener.m_proxy_protocol.asString().empty())
+    {
+        listener.m_proxy_protocol = String("none");
+    }
+    if (listener.m_protocol_versions.isNull() || listener.m_protocol_versions.asString().empty())
+    {
+        // No restriction is the same set of ports as every version these builds speak.
+        listener.m_protocol_versions = String("3,4,5");
+    }
+    if (listener.m_auto_id_prefix.isNull())
+    {
+        // An empty prefix is a choice - names the broker generates carry no prefix - and only the
+        // absent element takes the default.
+        listener.m_auto_id_prefix = String("auto-");
+    }
+}
+
 
 ClusterStore::ClusterStore(shared_ptr<DatabaseConnectionPool> database)
     : m_database(std::move(database))
