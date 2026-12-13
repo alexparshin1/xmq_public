@@ -80,7 +80,7 @@ vector<pair<String, String>> reachableClusterDatabases()
 void dropClusterTables(DatabaseConnectionPool& pool)
 {
     for (const auto* table: {"xmq_user_to_user_group", "xmq_user_group", "xmq_user",
-                             "xmq_node"})
+                             "xmq_listener", "xmq_node"})
     {
         try
         {

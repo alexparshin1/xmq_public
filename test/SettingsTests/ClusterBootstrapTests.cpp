@@ -667,6 +667,22 @@ TEST(XMQ_ClusterBootstrapTests, listenersAreReadFromTheNodeRowAndWrittenBackToIt
         ASSERT_TRUE(row.has_value());
         ASSERT_TRUE(row->m_listeners.has_value()) << "the row was created without the listeners the file had";
         EXPECT_NE(String::npos, row->m_listeners->find("18886")) << row->m_listeners->c_str();
+
+        // The detail table is where they now live. It existed before this node did - the schema is
+        // created at every start - so the move cannot be tied to creating it: it is this node's
+        // first start with the section still in its file, and its rows, which decide.
+        DatabaseConnectionPool       pool(pgUri, 1);
+        const AutoDatabaseConnection connection(pool);
+        Query                        listeners(connection.connection(),
+                                                "SELECT name, port FROM xmq_listener"
+                                                " WHERE node_id = :node_id ORDER BY position");
+        listeners.param("node_id") = nodeId;
+        listeners.open();
+        ASSERT_FALSE(listeners.eof()) << "the listeners never reached the detail table";
+        EXPECT_EQ(18886, listeners["port"].asInteger());
+        listeners.next();
+        EXPECT_TRUE(listeners.eof()) << "the table holds more listeners than the file declared";
+        listeners.close();
     }
 
     {
@@ -705,6 +721,87 @@ TEST(XMQ_ClusterBootstrapTests, listenersAreReadFromTheNodeRowAndWrittenBackToIt
         EXPECT_EQ(listenerId, settings.m_connections.m_listener[0].m_id.asInt64());
         EXPECT_EQ("10.1.1.0/24,127.0.0.1", settings.m_connections.m_listener[0].m_whitelist.asString())
             << "a restart did not take the listener's allow list from the row";
+    }
+
+    {
+        DatabaseConnectionPool       cleanup(pgUri, 1);
+        const AutoDatabaseConnection connection(cleanup);
+        Query                        remove(connection.connection(), "DELETE FROM xmq_node WHERE node_id = :node_id");
+        remove.param("node_id") = nodeId;
+        remove.exec();
+    }
+
+    filesystem::remove_all(directory);
+}
+
+/**
+ * A node whose file was already rewritten by a build that kept the listeners in the row only: the
+ * file has no `listener` section and the row is the only place they are. The detail table is new,
+ * or lost - either way it has no rows for this node - and the start has to fill it from the row, or
+ * the node would keep reading the column and the table would stay empty for ever.
+ */
+TEST(XMQ_ClusterBootstrapTests, theRowsListenersReachTheDetailTableWhenTheFileNoLongerHasThem)
+{
+    if (!pgAnswers())
+    {
+        GTEST_SKIP() << "PostgreSQL does not answer here";
+    }
+
+    const auto directory = filesystem::temp_directory_path() / ("xmq_listener_rows_" + to_string(::getpid()));
+    filesystem::remove_all(directory);
+    filesystem::create_directories(directory);
+
+    const auto configurationPath = directory / "xmq_server.conf";
+    Buffer(configurationText()).saveToFile(configurationPath);
+
+    String nodeId;
+
+    // A start of the build whose table this is: the row and the rows are written, and the file
+    // stops carrying the section.
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        nodeId = cluster::NodeIdentity::load(filesystem::path(configurationPath).replace_filename(cluster::NodeIdentity::FileName));
+
+        ClusterStore store(make_shared<DatabaseConnectionPool>(pgUri, 1));
+        ASSERT_TRUE(store.hasListenerRows(nodeId)) << "the first start did not write the rows";
+    }
+
+    {
+        Buffer trimmed;
+        trimmed.loadFromFile(configurationPath);
+        const String text(trimmed.c_str(), trimmed.bytes());
+        ASSERT_EQ(String::npos, text.find("\"listener\"")) << "the section is still in the file; this test needs it gone";
+    }
+
+    // The detail table is gone, as it is on a database of a build that kept the listeners in the
+    // column only. The row still has them.
+    {
+        DatabaseConnectionPool       pool(pgUri, 1);
+        const AutoDatabaseConnection connection(pool);
+        Query                        drop(connection.connection(), "DROP TABLE xmq_listener");
+        drop.exec();
+    }
+
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        ASSERT_FALSE(settings.m_connections.m_listener.empty());
+
+        ClusterStore store(make_shared<DatabaseConnectionPool>(pgUri, 1));
+        ASSERT_TRUE(store.hasListenerRows(nodeId)) << "the row's listeners never reached the detail table";
+
+        DatabaseConnectionPool       pool(pgUri, 1);
+        const AutoDatabaseConnection connection(pool);
+        Query                        listeners(connection.connection(),
+                                                "SELECT name, port FROM xmq_listener"
+                                                " WHERE node_id = :node_id ORDER BY position");
+        listeners.param("node_id") = nodeId;
+        listeners.open();
+        ASSERT_FALSE(listeners.eof()) << "the detail table was created empty beside a row that has listeners";
+        EXPECT_EQ(18886, listeners["port"].asInteger());
+        listeners.next();
+        EXPECT_TRUE(listeners.eof()) << "the table holds more listeners than the row declared";
     }
 
     {

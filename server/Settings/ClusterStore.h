@@ -93,10 +93,11 @@ public:
         /// credentials, and the set changes with the release.
         std::optional<sptk::String> m_bridges;
 
-        /// The listener array, as the JSON the configuration file would hold for it - the same
-        /// treatment the logging section gets, and for the same reason: a listener carries several
-        /// fields and the set of them changes with the release. Null when the row has none, and the
-        /// file decides - which is also how a row written before listeners moved here is migrated.
+        /// The listener array, as the JSON the configuration file would hold for it. The rows live
+        /// in `xmq_listener`, one per listener, keyed by the node and their position; this text is
+        /// the shape the settings layer hands over and reads back, and the copy written into the
+        /// node row's own `listeners_json` column so that a node of an older build still finds it.
+        /// Null when the node has none, and then the file decides.
         std::optional<sptk::String> m_listeners;
 
         /// The whole logging section, as the JSON the configuration file would hold for it: a
@@ -189,6 +190,11 @@ public:
     /// Every declared node, for the Cluster Configuration screen.
     [[nodiscard]] std::vector<Node> nodes();
 
+    /// Whether the node has listener rows of its own in the detail table. False on a database
+    /// that has no such table yet, which is how a row written before it existed is told apart
+    /// from a node that has genuinely no listeners to store.
+    [[nodiscard]] bool hasListenerRows(const sptk::String& nodeId);
+
     /// The node's stored state only, with the error text of its last attempt; both empty when
     /// there is no row. The states that come from Redis - Clustered, Offline - are not here.
     [[nodiscard]] std::pair<sptk::String, sptk::String> stateOf(const sptk::String& nodeId);
@@ -240,7 +246,34 @@ private:
     /// process, because the cursor is compared against stamps the database writes.
     [[nodiscard]] int64_t databaseNowMs() const;
     [[nodiscard]] bool          tableExists(const sptk::String& tableName);
+    /// The same question on a connection the caller already holds: a second connection out of a
+    /// one-connection pool is a deadlock, not a wait.
+    [[nodiscard]] bool          tableExists(const sptk::AutoDatabaseConnection& connection,
+                                            const sptk::String&                  tableName);
     void                        executeStatement(const sptk::String& sql);
+    /// The same on a connection the caller already holds - a statement of a transaction cannot
+    /// open a second connection out of a one-connection pool.
+    void                        executeStatement(const sptk::AutoDatabaseConnection& connection,
+                                                 const sptk::String&                  sql);
+
+    /// The listeners of one node from the detail table, merged into the JSON the node row already
+    /// holds, so that the elements that are not theirs - the TLS key paths of the machine - survive
+    /// the round trip. Null when the node has no rows there: then the column is what remains, and a
+    /// node that has no listeners at all has no JSON either.
+    [[nodiscard]] std::optional<sptk::String> listenerRowsJson(const sptk::AutoDatabaseConnection& connection,
+                                                               const sptk::String&                  nodeId,
+                                                               const std::optional<sptk::String>&  storedListeners);
+
+    /// The same read with the table's existence already established, for a caller that reads many
+    /// nodes and asks once - the check is a query of its own, not a catalogue lookup.
+    [[nodiscard]] std::optional<sptk::String> listenerRowsJsonFromTable(const sptk::AutoDatabaseConnection& connection,
+                                                                        const sptk::String&                  nodeId,
+                                                                        const std::optional<sptk::String>&  storedListeners);
+
+    /// Replaces the node's listener rows with what the JSON holds, and removes every row when it
+    /// holds no JSON. Called after the node row is written, never instead of it.
+    void replaceListenerRows(const sptk::AutoDatabaseConnection& connection, const sptk::String& nodeId,
+                             const std::optional<sptk::String>& listeners);
 
     std::shared_ptr<sptk::DatabaseConnectionPool> m_database;
 };

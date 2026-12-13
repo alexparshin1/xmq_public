@@ -680,6 +680,13 @@ void Settings::loadConfigurationUnlocked(const Buffer& config)
     const auto clusterNode = document.root()->findFirst("cluster");
     const bool hasClusterPassword = clusterNode && clusterNode->findFirst("password");
 
+    // Whether the file still carries the listeners. A node that has never run a build which keeps
+    // them in the table has them here, and they move into the table during this start; after it the
+    // file no longer has the section. A node whose file was rewritten by a build that kept them in
+    // the row only has them in the row, which is the other source - see below.
+    const auto connectionsNode = document.root()->findFirst("connections");
+    const bool fileHasListeners = connectionsNode && connectionsNode->findFirst("listener");
+
     loadEitherShape(*this, document.root());
 
     // Values the field types cannot bound, and keys nothing reads. The first stops a start with
@@ -763,7 +770,7 @@ void Settings::loadConfigurationUnlocked(const Buffer& config)
 
     // After the accounts: the cluster's settings come from the same database, through the same
     // pool, and one that cannot be read stops the start rather than being guessed at.
-    applyClusterConfigurationUnlocked();
+    applyClusterConfigurationUnlocked(fileHasListeners);
 
     m_bridgeManager.initialize(m_changed);
     m_listenerManager.initialize(m_changed);
@@ -1481,7 +1488,7 @@ void Settings::openUserDatabaseUnlocked()
     }
 }
 
-void Settings::applyClusterConfigurationUnlocked()
+void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
 {
     const auto uri = userDatabaseUriUnlocked();
     if (uri.empty())
@@ -1576,9 +1583,13 @@ void Settings::applyClusterConfigurationUnlocked()
             if (row->m_allowDuplicateClientIds) m_server_limits.m_allow_duplicate_clientids = *row->m_allowDuplicateClientIds;
             if (row->m_protocolPolicy) applyProtocolPolicyJson(*row->m_protocolPolicy, m_server_limits);
 
-            // The logging section, stored whole: a column per log subject would be a schema change
-            // every time a subject is added. Parsed through the same loader the file goes through,
-            // so a stored section means exactly what the same text in the file would.
+            // One copy of the row collects whatever a row written by an older build is missing
+            // below, and it is written once at the end: two updates built from the same stale row
+            // would each undo the other's migration, and a reader in between would see the row go
+            // backwards.
+            auto updated = *row;
+            auto changed = false;
+
             // The web interface: the port it listens on and whether it is served over TLS. A row
             // written before they moved here has neither, and the file's copy is taken once.
             if (row->m_webPort)
@@ -1602,12 +1613,11 @@ void Settings::applyClusterConfigurationUnlocked()
             }
             if (!row->m_webPort || !row->m_webEncrypted || !row->m_webWhitelist.has_value() || !row->m_webSettings)
             {
-                auto updated = *row;
                 if (!updated.m_webPort) updated.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
                 if (!updated.m_webEncrypted) updated.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
                 if (!updated.m_webWhitelist.has_value()) updated.m_webWhitelist = m_web_service.m_whitelist.asString();
                 if (!updated.m_webSettings) updated.m_webSettings = webServiceJson(*this);
-                store.updateNode(updated);
+                changed = true;
             }
 
             // The listeners: the ports and threads this node serves on. A row written before they
@@ -1619,9 +1629,20 @@ void Settings::applyClusterConfigurationUnlocked()
             }
             else
             {
-                auto updated = *row;
                 updated.m_listeners = listenersJson(m_connections);
-                store.updateNode(updated);
+                changed = true;
+            }
+
+            // The detail table. A node whose table has no rows of its own has never stored its
+            // listeners there, and this is where they move, from the set the node actually serves:
+            // the row's `listeners_json` if it has one, otherwise the file's section. Either is a
+            // set this build has read, so a node that already has rows keeps them - even on a
+            // database where another node created the table first, which is the case a schema-wide
+            // copy would get wrong because the other node's start would decide for this one.
+            if (!store.hasListenerRows(row->m_nodeId) && (row->m_listeners || fileHasListeners))
+            {
+                updated.m_listeners = listenersJson(m_connections);
+                changed = true;
             }
 
             // The rest of persistence, and the bridges. The row decides once it has a value, and a
@@ -1637,16 +1658,18 @@ void Settings::applyClusterConfigurationUnlocked()
                 !row->m_persistMaxRedisConnections.has_value() || !row->m_persistMaxQueuedWrites.has_value() ||
                 !row->m_bridges)
             {
-                auto updated = *row;
                 if (!updated.m_persistEnabled.has_value()) updated.m_persistEnabled = m_persistence.m_enabled.asBool();
                 if (!updated.m_persistAckAfterStore.has_value()) updated.m_persistAckAfterStore = m_persistence.m_ack_after_store.asBool();
                 if (!updated.m_persistCleanStart.has_value()) updated.m_persistCleanStart = m_persistence.m_clean_start.asBool();
                 if (!updated.m_persistMaxRedisConnections.has_value()) updated.m_persistMaxRedisConnections = static_cast<int>(m_persistence.m_max_redis_connections.asInteger());
                 if (!updated.m_persistMaxQueuedWrites.has_value()) updated.m_persistMaxQueuedWrites = static_cast<int>(m_persistence.m_max_queued_writes.asInteger());
                 if (!updated.m_bridges) updated.m_bridges = bridgesJson(*this);
-                store.updateNode(updated);
+                changed = true;
             }
 
+            // The logging section, stored whole: a column per log subject would be a schema change
+            // every time a subject is added. Parsed through the same loader the file goes through,
+            // so a stored section means exactly what the same text in the file would.
             if (row->m_logging && !row->m_logging->empty())
             {
                 xdoc::Document document;
@@ -1663,12 +1686,17 @@ void Settings::applyClusterConfigurationUnlocked()
                 Buffer pem;
                 pem.loadFromFile(certFile);
                 if (const String pemContent(pem.c_str(), pem.size());
-                    row->m_certificate != pemContent)
+                    updated.m_certificate != pemContent)
                 {
-                    auto updated = *row;
                     updated.m_certificate = pemContent;
-                    store.updateNode(updated);
+                    changed = true;
                 }
+            }
+
+            // One write for everything the row was missing, before the file is rewritten from it.
+            if (changed)
+            {
+                store.updateNode(updated);
             }
 
             // The file is the bootstrap from here on: rewrite it without the sections this row

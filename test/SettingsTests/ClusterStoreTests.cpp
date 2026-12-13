@@ -72,10 +72,11 @@ vector<pair<String, String>> reachableClusterDatabases()
     return databases;
 }
 
-/// Nothing of an earlier run, so that "created" means created.
+/// Nothing of an earlier run, so that "created" means created. The detail table goes first: it
+/// references xmq_node.
 void dropClusterTables(DatabaseConnectionPool& pool)
 {
-    for (const auto* table: {"xmq_node"})
+    for (const auto* table: {"xmq_listener", "xmq_node"})
     {
         try
         {
@@ -371,6 +372,189 @@ TEST_F(XMQ_ClusterStoreTests, removeNodeRemovesItsRow)
 
         EXPECT_FALSE(store.node(nodeId).has_value()) << name << ": the node is still declared";
         EXPECT_EQ(0U, store.nodes().size()) << name << ": the node is still listed";
+
+        DatabaseConnectionPool     pool(uri, 2);
+        const AutoDatabaseConnection connection(pool);
+        Query count(connection.connection(), "SELECT count(*) AS count FROM xmq_listener");
+        count.open();
+        EXPECT_EQ(0, count["count"].asInteger()) << name << ": a listener row outlived its node";
+    }
+}
+
+/// The listeners are rows in their own table, and the JSON in the node row is what an older build
+/// still reads - it has to survive the trip in both directions, key paths included.
+TEST_F(XMQ_ClusterStoreTests, listenersAreRowsBesideTheNode)
+{
+    const String listeners =
+        R"({"listener":[)"
+        R"({"id":1,"name":"Not Encrypted","bind_ip":"0.0.0.0","port":1883,"threads":4,"protocol":"MQTT","enable":true},)"
+        R"({"id":2,"name":"Encrypted","bind_ip":"0.0.0.0","port":8883,"threads":4,"protocol":"MQTT+SSL","enable":false})"
+        R"(],"ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
+
+    for (const auto& [name, uri]: m_databases)
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        store.createSchema();
+
+        const String nodeId = "4d9e8f7a-1b2c-4d3e-9f40-5a6b7c8d9e01";
+        auto         node = sampleNode(nodeId);
+        node.m_listeners = listeners;
+        store.insertNode(node);
+
+        DatabaseConnectionPool pool(uri, 2);
+
+        // The table has one row per listener, in the order the array declared them.
+        {
+            const AutoDatabaseConnection connection(pool);
+            Query query(connection.connection(),
+                        "SELECT name, port, enable, protocol FROM xmq_listener"
+                        " WHERE node_id = :node_id ORDER BY position");
+            query.param("node_id") = nodeId;
+            query.open();
+
+            ASSERT_FALSE(query.eof()) << name << ": no listener row was written";
+            EXPECT_EQ(String("Not Encrypted"), query["name"].asString()) << name;
+            EXPECT_EQ(1883, query["port"].asInteger()) << name;
+            EXPECT_EQ(1, query["enable"].asInteger()) << name;
+            EXPECT_EQ(String("MQTT"), query["protocol"].asString()) << name;
+
+            query.next();
+            ASSERT_FALSE(query.eof()) << name << ": the second listener is missing";
+            EXPECT_EQ(String("Encrypted"), query["name"].asString()) << name;
+            EXPECT_EQ(8883, query["port"].asInteger()) << name;
+            EXPECT_EQ(0, query["enable"].asInteger()) << name;
+            EXPECT_EQ(String("MQTT+SSL"), query["protocol"].asString()) << name;
+
+            query.next();
+            EXPECT_TRUE(query.eof()) << name << ": a third listener row appeared";
+            query.close();
+        }
+
+        // Read back: the array is the table's, and the key paths - which the table does not hold,
+        // because they name files on this machine - are still in the JSON.
+        const auto stored = store.node(nodeId);
+        ASSERT_TRUE(stored.has_value()) << name;
+        ASSERT_TRUE(stored->m_listeners.has_value()) << name << ": the listeners were lost";
+        EXPECT_NE(String::npos, stored->m_listeners->find("8883")) << name << ": the table's rows were not read";
+        EXPECT_NE(String::npos, stored->m_listeners->find("node.key"))
+            << name << ": the TLS key paths were dropped from the JSON";
+
+        // A save replaces the set: one listener now, and no row left over from the two.
+        auto changed = *stored;
+        changed.m_listeners = R"({"listener":[{"id":1,"name":"Only","bind_ip":"0.0.0.0","port":1884,"threads":2,"protocol":"MQTT","enable":true}],"ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
+        store.updateNode(changed);
+        {
+            const AutoDatabaseConnection connection(pool);
+            Query count(connection.connection(),
+                        "SELECT count(*) AS count FROM xmq_listener WHERE node_id = :node_id");
+            count.param("node_id") = nodeId;
+            count.open();
+            EXPECT_EQ(1, count["count"].asInteger()) << name << ": a removed listener left its row behind";
+            count.close();
+        }
+
+        // A row written before the table existed: the rows are gone, the column still holds the
+        // listeners, and reading the node has to keep working.
+        {
+            const AutoDatabaseConnection connection(pool);
+            Query remove(connection.connection(), "DELETE FROM xmq_listener WHERE node_id = :node_id");
+            remove.param("node_id") = nodeId;
+            remove.exec();
+        }
+        const auto legacy = store.node(nodeId);
+        ASSERT_TRUE(legacy.has_value()) << name;
+        ASSERT_TRUE(legacy->m_listeners.has_value()) << name << ": a legacy row lost its listeners";
+        EXPECT_NE(String::npos, legacy->m_listeners->find("1884")) << name;
+
+        // And the next save moves them into the table, which is the whole migration.
+        store.updateNode(*legacy);
+        {
+            const AutoDatabaseConnection connection(pool);
+            Query count(connection.connection(),
+                        "SELECT count(*) AS count FROM xmq_listener WHERE node_id = :node_id");
+            count.param("node_id") = nodeId;
+            count.open();
+            EXPECT_EQ(1, count["count"].asInteger()) << name << ": a legacy row was not migrated into the table";
+            count.close();
+        }
+
+        // The other way round: rows only, no column - an administrator editing the table directly,
+        // or a database where the column has been retired. The node still reads, and what it reads
+        // has to be text the settings layer can parse.
+        {
+            const AutoDatabaseConnection connection(pool);
+            Query clear(connection.connection(),
+                        "UPDATE xmq_node SET listeners_json = NULL WHERE node_id = :node_id");
+            clear.param("node_id") = nodeId;
+            clear.exec();
+        }
+        const auto fromRows = store.node(nodeId);
+        ASSERT_TRUE(fromRows.has_value()) << name;
+        ASSERT_TRUE(fromRows->m_listeners.has_value()) << name << ": the rows were not read without the column";
+        EXPECT_NE(String::npos, fromRows->m_listeners->find("1884")) << name;
+        EXPECT_NE(String::npos, fromRows->m_listeners->find("ssl_keys"))
+            << name << ": the JSON is missing an element the reader requires";
+    }
+}
+
+TEST_F(XMQ_ClusterStoreTests, hasListenerRowsTellsANodeWithListenersFromOneWithout)
+{
+    for (const auto& [name, uri]: m_databases)
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        store.createSchema();
+
+        const String withListeners = "6c1f8e44-2b3a-4d55-8f7e-1a2b3c4d5e6f";
+        auto         node = sampleNode(withListeners);
+        node.m_name = "node-with-listeners";
+        node.m_listeners =
+            R"({"listener":[{"id":1,"name":"Only","bind_ip":"0.0.0.0","port":1883,"threads":1,"protocol":"MQTT","enable":true}],)"
+            R"("ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
+        store.insertNode(node);
+        EXPECT_TRUE(store.hasListenerRows(withListeners)) << name;
+
+        const String without = "7d2f9e55-3c4b-4e66-9a8f-2b3c4d5e6f70";
+        auto         bare = sampleNode(without);
+        bare.m_name = "node-without-listeners";
+        store.insertNode(bare);
+        EXPECT_FALSE(store.hasListenerRows(without)) << name;
+
+        // A node whose listeners are removed keeps no row behind, so the next start may take them
+        // from the file again.
+        auto cleared = *store.node(withListeners);
+        cleared.m_listeners = nullopt;
+        store.updateNode(cleared);
+        EXPECT_FALSE(store.hasListenerRows(withListeners)) << name;
+    }
+}
+
+/// The node row and its listener rows are one change, in one transaction: a listener set the store
+/// cannot read must not leave the new row behind, saying one thing while the table says another.
+TEST_F(XMQ_ClusterStoreTests, aListenerWriteThatFailsLeavesTheNodeRowAsItWas)
+{
+    for (const auto& [name, uri]: m_databases)
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        store.createSchema();
+
+        const String nodeId = "1e6b4a72-9c34-4f18-b7d2-3a5c8e0f1d69";
+        auto         node = sampleNode(nodeId);
+        node.m_listeners =
+            R"({"listener":[{"id":1,"name":"Only","bind_ip":"0.0.0.0","port":1883,"threads":1,)"
+            R"("protocol":"MQTT","enable":true}],"ssl_keys":{"keyfile":"/etc/xmq/node.key",)"
+            R"("certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
+        store.insertNode(node);
+        ASSERT_TRUE(store.hasListenerRows(nodeId)) << name;
+
+        auto broken = *store.node(nodeId);
+        broken.m_name = "renamed";
+        broken.m_listeners = "this is not a listener document";
+        EXPECT_THROW(store.updateNode(broken), Exception) << name << ": an unreadable set was accepted";
+
+        const auto kept = store.node(nodeId);
+        ASSERT_TRUE(kept.has_value()) << name;
+        EXPECT_EQ(String("node-1"), kept->m_name) << name << ": the row change survived a failed listener write";
+        EXPECT_TRUE(store.hasListenerRows(nodeId)) << name << ": the old rows were removed by a failed write";
     }
 }
 

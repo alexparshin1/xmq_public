@@ -1073,6 +1073,15 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
         const auto   action = input.m_action.asString();
         const auto   settings = getSettings();
         auto         listener = input.m_listener;
+        // The protocol is stored as the enumeration the schema says: MQTT, MQTT+SSL, MQTT+WS or
+        // MQTT+WSS. A caller that spells it in lower case - the test and any hand-built request -
+        // is normalised here, at the interface, so the value the listener holds and the value the
+        // node's row stores are the same word. The comparisons below and the settings layer read
+        // the protocol in upper case already; this makes the stored one agree.
+        if (!listener.m_protocol.isNull())
+        {
+            listener.m_protocol = listener.m_protocol.asString().toUpperCase();
+        }
         // Thread count is optional on the wire. One accept thread is the safe default for a
         // listener added through the control API when the caller does not specify it.
         if (listener.m_threads.isNull())
@@ -1173,10 +1182,10 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
         }
         else if (action == "remove")
         {
-            settings->listenerControl(action, input.m_listener);
+            settings->listenerControl(action, listener);
             if (runningServer)
             {
-                closeListenerAddress(*runningServer, input.m_listener);
+                closeListenerAddress(*runningServer, listener);
                 runningServer->rebuildListenerWhitelists();
                 runningServer->rebuildListenerProxyProtocols();
                 runningServer->rebuildListenerSecurity();

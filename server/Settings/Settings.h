@@ -555,7 +555,7 @@ private:
      * reason - unlike the accounts, which fall back to the file in memory, there is no safe
      * guess about whether this node belongs to a cluster.
      */
-    void applyClusterConfigurationUnlocked();
+    void applyClusterConfigurationUnlocked(bool fileHasListeners);
 
     /**
      * @brief Synchronises peer certificates from the shared database to the trust store.

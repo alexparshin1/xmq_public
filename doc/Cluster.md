@@ -446,8 +446,25 @@ SQLite holds exactly one row — this machine's — and refuses a second node's 
 that held the name before is dropped when the schema is created — nothing reads it any more. The
 configuration is:
 `node_id` (the GUID, primary key), `name`, `host_port`, `state`, `last_error`, and the settings that used to be in
-the file - the Redis URI, the users database URI, the listeners and TLS key paths, `cluster_enabled`,
-`cluster_lease_seconds`, `cluster_links`.
+the file - the Redis URI, the users database URI, `cluster_enabled`, `cluster_lease_seconds`,
+`cluster_links`. The listeners are the one section that is a table of its own, `xmq_listener`, because
+there are several of them per node and each carries twenty-odd fields.
+
+Listeners live in `xmq_listener`, one row per listener, keyed by the node's `node_id` and the position
+the node declares them in. The columns are the elements of `connections.listener`: `listener_id`,
+`name`, `bind_ip`, `path`, `port`, `threads`, `protocol`, `enable`, `whitelist`, `proxy_protocol`,
+`allow_anonymous`, `protocol_versions`, `clientid_prefixes`, `allow_zero_length_clientid`,
+`auto_id_prefix`, `use_identity_as_username`, `max_connections`, `certfile`, `keyfile`, `cafile`,
+`crlfile` and `verify_depth`, and a NULL column means the element is absent rather than empty. The
+foreign key to `xmq_node` is `ON DELETE CASCADE`, so a node's listeners go with the node. The
+`listeners_json` column of the node row stays, written from the same set: it is what a node of an
+older build reads. The rows are filled on the first start of a node that has no rows of its own: from
+the `listener` section of its configuration file, or, for a file a previous build already rewrote
+without it, from the node's `listeners_json`. Either start writes the rows and rewrites the file
+without the section. A node whose table already has rows of its own keeps them; the column keeps its
+copy either way. The node row and its listener rows are written in one transaction, and the schema's
+tables are created in one, so a start that failed halfway leaves neither a row without its listeners
+nor a listener table without the node table.
 
 Data integrations — the export and import settings sets configured on the Extensions screen — live in
 `xmq_extension_instance` in the same database. Each row carries the node's `node_id` as a foreign key to
@@ -556,8 +573,15 @@ In this order - each step leaves the system working:
   the file stops carrying them: it is rewritten in the `StartupSettings` shape, which holds only
   what the file still decides - the TLS keys beside the listeners, bridges, the rest of
   `persistence`, and `authentication.database_uri` - and the loader accepts either shape. The
-  listeners themselves (`connections.listener`, one JSON column, `listeners_json`) moved with them,
-  because their ports are what the interface changes and what the next start has to read. So did the
+  listeners themselves (`connections.listener`) moved with them, into `xmq_listener`, one row per
+  listener keyed by `node_id` and its position, because their ports are what the interface changes
+  and what the next start has to read. The node row still carries the same set as `listeners_json`,
+  for a node of an older build; the first start of a build that keeps them in rows moves them into
+  the table, once - from the file's section, or from the column when an earlier build already
+  removed it - and the file loses the section the row holds.
+  The node-wide default key paths (`connections.ssl_keys`) are not in the table - they are not a
+  listener's - and stay in the file and in that JSON, which is why the JSON is kept as the carrier
+  when the rows are read back. So did the
   whole web interface section (`web_settings_json`): its port, scheme, whitelist and its certificate
   and key file names, because they are what the interface edits and what the next start reads; the
   three columns it used before (`web_listener_port`, `web_encrypted`, `web_whitelist`) stay for rows
