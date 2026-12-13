@@ -960,6 +960,18 @@ void Cluster::disconnectNode(const SNode& node)
                {
                    return "Disconnected node '" + node->getName() + "'.";
                });
+
+    // The broker sessions that carried the node's links end with it, and closing them is how the
+    // shared deliveries they took and never acknowledged reach another member: closeSession()
+    // collects those and offers them again. Waiting for the socket itself to fail is not enough -
+    // a connection to a process that is gone can stay half-open for minutes, and the deliveries
+    // queued in it reached nobody in the meantime.
+    const auto linkBase = "node_" + node->getName() + "_" + string(m_server->getNodeName());
+    const auto links = node->linkCount();
+    for (size_t index = 0; index < links; ++index)
+    {
+        m_server->closeSession(index == 0 ? linkBase : linkBase + "#" + to_string(index));
+    }
 }
 
 void Cluster::logMessage(const LogPriority logPriority, const Logger::OutputString& output) const
