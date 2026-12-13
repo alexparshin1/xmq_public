@@ -94,7 +94,7 @@ public:
         std::optional<sptk::String> m_bridges;
 
         /// The listener array, as the JSON the configuration file would hold for it. The rows live
-        /// in `xmq_listener`, one per listener, keyed by the node and their position; this text is
+        /// in `xmq_listener`, one per listener, keyed by the listener's own id; this text is
         /// the shape the settings layer hands over and reads back, and the copy written into the
         /// node row's own `listeners_json` column so that a node of an older build still finds it.
         /// Null when the node has none, and then the file decides.
@@ -195,6 +195,11 @@ public:
     /// from a node that has genuinely no listeners to store.
     [[nodiscard]] bool hasListenerRows(const sptk::String& nodeId);
 
+    /// The ids of the node's listener rows, in the order the node declares its listeners in. What
+    /// the settings layer needs after a save, because an inserted row's id is assigned by the
+    /// database rather than by the caller.
+    [[nodiscard]] std::vector<int64_t> listenerIds(const sptk::String& nodeId);
+
     /// The node's stored state only, with the error text of its last attempt; both empty when
     /// there is no row. The states that come from Redis - Clustered, Offline - are not here.
     [[nodiscard]] std::pair<sptk::String, sptk::String> stateOf(const sptk::String& nodeId);
@@ -270,10 +275,14 @@ private:
                                                                         const sptk::String&                  nodeId,
                                                                         const std::optional<sptk::String>&  storedListeners);
 
-    /// Replaces the node's listener rows with what the JSON holds, and removes every row when it
-    /// holds no JSON. Called after the node row is written, never instead of it.
-    void replaceListenerRows(const sptk::AutoDatabaseConnection& connection, const sptk::String& nodeId,
-                             const std::optional<sptk::String>& listeners);
+    /// Replaces the node's listener rows with what the JSON holds: a listener that carries the id
+    /// of a row of this node is updated in place, one that carries no such id is inserted and gets
+    /// the id the database assigns, and a row the set no longer holds is removed by its id. Called
+    /// after the node row is written, never instead of it. Returns the ids in the order the node
+    /// declares its listeners in.
+    std::vector<int64_t> replaceListenerRows(const std::shared_ptr<sptk::AutoDatabaseConnection>& connection,
+                                             const sptk::String& nodeId,
+                                             const std::optional<sptk::String>& listeners);
 
     std::shared_ptr<sptk::DatabaseConnectionPool> m_database;
 };

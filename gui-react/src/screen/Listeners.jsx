@@ -248,6 +248,7 @@ export default class ListenersScreen extends React.Component {
             <DataTable objectName="Listener" paging={false} headers={this.state.headers}
                        rows={this.state.rows}
                        onRowDataChange={this.onRowDataChange}
+                       height={280}
                        editorWidth={"450px"} editorHeight={"320px"}/>
         </div>;
     }

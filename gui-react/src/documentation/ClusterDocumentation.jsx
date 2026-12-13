@@ -35,12 +35,14 @@ export default function ClusterDocumentation() {
                     configuration and the shared accounts. Every node keeps its settings in <code>xmq_node</code>. PostgreSQL and MySQL may hold several nodes; SQLite holds only this machine's row, keyed by its local GUID. The table <code>xmq_node</code> holds
                     what an administrator edits: a row is a node, a column is a setting. A node's
                     listeners are a detail table of it, <code>xmq_listener</code> - one row per
-                    listener, keyed by the node and its position, with a foreign key to
-                    <code>xmq_node</code>. The first start of a node that has no listener rows of
-                    its own copies them into that table - from the file's section, or from the
-                    node's stored set when an earlier build already removed it - and the section
-                    then leaves the file. The node row and its listener rows are written in one
-                    transaction. A node
+                    listener, keyed by its own generated <code>listener_id</code>, with
+                    <code>node_id</code> as a foreign key to <code>xmq_node</code>. A change to a
+                    listener addresses it by that id, and the order a node declares its listeners
+                    in is the order of their ids. The first start of a node that has no listener
+                    rows of its own copies them into that table - from the file's section, or from
+                    the node's stored set when an earlier build already removed it - and the
+                    section then leaves the file. The node row and its listener rows are written
+                    in one transaction. A node
                     that cannot reach the database does not start.</li>
                 <li><b>Redis</b> reachable from both nodes - membership, leases, sessions and
                     retained messages. Initial Setup and Settings offer Redis database numbers
