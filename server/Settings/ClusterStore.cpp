@@ -20,8 +20,11 @@
 #include <sptk5/db/Transaction.h>
 #include <sptk5/xdoc/Document.h>
 
+#include <chrono>
+#include <mutex>
 #include <set>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 using namespace std;
@@ -88,6 +91,111 @@ String nowUtc()
 {
     return DateTime::Now().isoDateTimeString(DateTime::PrintAccuracy::MILLISECONDS, true);
 }
+
+/// How long a start waits for another node to finish with the shared schema before it says why it
+/// did not get there. An upgrade is a handful of statements; a minute of silence is a stuck writer,
+/// not a busy one.
+constexpr int schemaLockTimeoutSeconds = 60;
+
+/// The advisory lock the schema's writers take. PostgreSQL names a lock by a number and nothing else
+/// in the database uses this one; MySQL names it by a string.
+constexpr int64_t clusterSchemaLockKey = 4210013;
+const char* const  clusterSchemaLockName = "xmq_cluster_schema";
+
+/**
+ * @brief The shared schema's writer lock, held for as long as it is created or upgraded.
+ *
+ * The statements that bring the schema into being are not atomic with the questions that precede
+ * them: two nodes starting together both ask "is xmq_node there", both are told it is not, and both
+ * create it. PostgreSQL answers one of them with a duplicate key in its own catalog
+ * (pg_type_typname_nsp_index) and MySQL with "table already exists", which is what a start against
+ * a fresh shared database used to do. A process mutex cannot help - the other node is another
+ * process on another machine - so the exclusion is the database's own.
+ *
+ * A session-scoped lock belongs to the session that took it, which is why this holds the connection
+ * the upgrade runs on: releasing it, or taking it on a connection returned to the pool, would leave
+ * the statements it was meant to guard unguarded. SQLite gets nothing here - a cluster refuses a
+ * SQLite file, and one process is one writer - so the mutex in createSchema() is all the exclusion
+ * there is.
+ */
+class SchemaLock
+{
+public:
+    SchemaLock(const String& driver, const AutoDatabaseConnection& connection)
+        : m_driver(driver), m_connection(connection)
+    {
+        if (driver.starts_with("postgres"))
+        {
+            m_takeSql = "SELECT pg_try_advisory_lock(" + std::to_string(clusterSchemaLockKey) + ")::int AS granted";
+            m_releaseSql = "SELECT pg_advisory_unlock(" + std::to_string(clusterSchemaLockKey) + ")";
+        }
+        else if (driver.starts_with("mysql") || driver.starts_with("mariadb"))
+        {
+            m_takeSql = String("SELECT IFNULL(GET_LOCK('") + clusterSchemaLockName + "', 0), 0) AS granted";
+            m_releaseSql = String("SELECT RELEASE_LOCK('") + clusterSchemaLockName + "')";
+        }
+        else
+        {
+            return;
+        }
+
+        const auto deadline = chrono::steady_clock::now() + chrono::seconds(schemaLockTimeoutSeconds);
+        while (!take())
+        {
+            if (chrono::steady_clock::now() >= deadline)
+            {
+                throw Exception("Cluster schema: " + m_takeSql + " was not granted within " +
+                                std::to_string(schemaLockTimeoutSeconds) + " s on " + m_driver +
+                                ": another session is upgrading the schema and has not finished");
+            }
+            this_thread::sleep_for(chrono::milliseconds(50));
+        }
+        m_held = true;
+    }
+
+    ~SchemaLock() { release(); }
+
+    SchemaLock(const SchemaLock&) = delete;
+    SchemaLock& operator=(const SchemaLock&) = delete;
+    SchemaLock(SchemaLock&&) = delete;
+    SchemaLock& operator=(SchemaLock&&) = delete;
+
+private:
+    bool take()
+    {
+        Query      probe(m_connection.connection(), m_takeSql);
+        probe.open();
+        const auto granted = probe.eof() ? 0 : probe[uint32_t {0}].asInteger();
+        probe.close();
+        return granted == 1;
+    }
+
+    void release() noexcept
+    {
+        if (!m_held)
+        {
+            return;
+        }
+        m_held = false;
+        try
+        {
+            Query unlock(m_connection.connection(), m_releaseSql);
+            unlock.exec();
+        }
+        catch (const Exception&)
+        {
+            // The connection goes back to the pool with the lock still on it, and the server drops
+            // it with the session. Failing the schema over the release of a lock whose work is
+            // done would report the wrong problem.
+        }
+    }
+
+    String                        m_driver;
+    String                        m_takeSql;
+    String                        m_releaseSql;
+    const AutoDatabaseConnection& m_connection;
+    bool                          m_held {false};
+};
 
 ClusterStore::Node readNode(Query& query)
 {
@@ -438,6 +546,13 @@ void ClusterStore::executeStatement(const AutoDatabaseConnection& connection, co
 
 void ClusterStore::createSchema()
 {
+    // One schema writer at a time inside this process: the settings layer asks for the schema from
+    // several threads during a start - the server, the control service, and every settings path
+    // that needs the node row - and each of them would otherwise race the others for the same
+    // tables. Across processes it is SchemaLock, taken below.
+    static std::mutex schemaMutex;
+    const std::lock_guard<std::mutex> processLock(schemaMutex);
+
     // Two starts against a fresh database create the same tables at the same moment, and
     // PostgreSQL answers one of them with a duplicate-key error on its own catalog
     // (pg_type_typname_nsp_index) despite every CREATE being IF NOT EXISTS - the check and
@@ -520,6 +635,11 @@ void ClusterStore::createSchemaOnce()
     // column exists.
     {
         auto connection = std::make_shared<AutoDatabaseConnection>(*m_database);
+        // Taken before the transaction and released after the commit: MySQL commits implicitly
+        // around every DDL statement, so a lock that lasted for the transaction would end at the
+        // first one. On the connection the statements run on, because that is whose session holds
+        // it.
+        const SchemaLock schemaLock(m_database->driverName().toLowerCase(), *connection);
         Transaction transaction(connection);
         transaction.begin();
 
@@ -543,7 +663,7 @@ void ClusterStore::createSchemaOnce()
             // One row per node, one column per setting, the GUID as the key: the shape the interface
             // edits, and the same row a node reads to learn what it is and what it joins.
             executeStatement(*connection,
-                "CREATE TABLE " + String(nodeTable) + " ("
+                "CREATE TABLE IF NOT EXISTS " + String(nodeTable) + " ("
                 "  node_id               varchar(36) NOT NULL,"
                 "  name                  varchar(80) NOT NULL,"
                 "  host_port             varchar(255) NOT NULL,"
@@ -628,7 +748,7 @@ void ClusterStore::createSchemaOnce()
                 idColumn = "listener_id           serial NOT NULL PRIMARY KEY,";
             }
 
-            executeStatement(*connection, "CREATE TABLE " + String(listenerTable) +
+            executeStatement(*connection, "CREATE TABLE IF NOT EXISTS " + String(listenerTable) +
                              " ("
                              + idColumn +
                              "  node_id               varchar(36) NOT NULL,"
@@ -657,9 +777,27 @@ void ClusterStore::createSchemaOnce()
                              "    REFERENCES " + String(nodeTable) + "(node_id) ON DELETE CASCADE)" + tableSuffix());
 
             // Not a key, so nothing indexes it for us: every read, every replacement and the
-            // cascade of a removed node ask for one node's rows.
-            executeStatement(*connection, "CREATE INDEX " + String(listenerTable) + "_node_id ON " +
-                             String(listenerTable) + " (node_id)");
+            // cascade of a removed node ask for one node's rows. MySQL has no IF NOT EXISTS for an
+            // index, so there the second creator - an older build, which takes no schema lock - is
+            // told the index is there already, which is what it wanted.
+            const String indexSql = "CREATE INDEX " + String(listenerTable) + "_node_id ON " +
+                                    String(listenerTable) + " (node_id)";
+            if (driver.starts_with("mysql") || driver.starts_with("mariadb"))
+            {
+                try
+                {
+                    executeStatement(*connection, indexSql);
+                }
+                catch (const Exception&)
+                {
+                    // The index came with the table somebody else created.
+                }
+            }
+            else
+            {
+                executeStatement(*connection, "CREATE INDEX IF NOT EXISTS " + String(listenerTable) +
+                                              "_node_id ON " + String(listenerTable) + " (node_id)");
+            }
         }
 
         // Pre-shared keys shared by the cluster, so a device is added once rather than copied into a
@@ -667,7 +805,7 @@ void ClusterStore::createSchemaOnce()
         // node's setting but the cluster's, and one device is one row for all of them.
         if (!pskTableExists)
         {
-            executeStatement(*connection, "CREATE TABLE " + String(pskTable) +
+            executeStatement(*connection, "CREATE TABLE IF NOT EXISTS " + String(pskTable) +
                              " ("
                              "  identity      varchar(255) NOT NULL,"
                              "  key_hex       TEXT,"

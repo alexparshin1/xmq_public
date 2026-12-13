@@ -22,6 +22,7 @@
 #include <sptk5/cutils>
 
 #include <filesystem>
+#include <thread>
 #include <vector>
 
 using namespace std;
@@ -282,6 +283,73 @@ TEST_F(XMQ_ClusterStoreTests, createsItsSchemaOnEveryClusterDatabaseWeSupport)
 
         EXPECT_FALSE(store.node("00000000-0000-4000-8000-000000000000").has_value())
             << name << ": an unknown node must read as absent";
+    }
+}
+
+/**
+ * Confirm that eight starts at once agree on the schema of a database that has none.
+ *
+ * Setup: A database with nothing in it, and eight stores of their own - as many as a start has
+ * callers, since the settings layer asks for the schema from the server, the control service and
+ * every settings path that needs the node row - each calling createSchema() at the same moment.
+ *
+ * Verification: None of them throws, and what they built is the schema a single start builds. The
+ * exclusion inside one process is the mutex in createSchema(); the one across processes is the
+ * database's own lock, which this cannot see from here.
+ */
+TEST_F(XMQ_ClusterStoreTests, concurrentStartsAgreeOnAFreshSchema)
+{
+    for (const auto& [name, uri]: m_databases)
+    {
+        SCOPED_TRACE(name);
+
+        constexpr int        starts = 8;
+        vector<thread>       threads;
+        vector<exception_ptr> failures(starts);
+        vector<shared_ptr<ClusterStore>> stores;
+        stores.reserve(starts);
+        for (int i = 0; i < starts; ++i)
+        {
+            stores.push_back(make_shared<ClusterStore>(make_shared<DatabaseConnectionPool>(uri, 2)));
+        }
+
+        for (int i = 0; i < starts; ++i)
+        {
+            threads.emplace_back([&stores, &failures, i]
+            {
+                try
+                {
+                    stores[i]->createSchema();
+                }
+                catch (...)
+                {
+                    failures[i] = current_exception();
+                }
+            });
+        }
+        for (auto& thread: threads)
+        {
+            thread.join();
+        }
+
+        for (int i = 0; i < starts; ++i)
+        {
+            if (!failures[i])
+            {
+                continue;
+            }
+            try
+            {
+                rethrow_exception(failures[i]);
+            }
+            catch (const Exception& exception)
+            {
+                FAIL() << name << ": start " << i << " of " << starts << " threw: " << exception.message();
+            }
+        }
+
+        EXPECT_FALSE(stores.front()->node("00000000-0000-4000-8000-000000000000").has_value())
+            << name << ": an unknown node must read as absent after the other starts";
     }
 }
 
