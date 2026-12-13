@@ -3586,6 +3586,23 @@ String Settings::cloneNodes(const filesystem::path& sourceFile, unsigned count)
                     node->set(to + value.substr(from.size()));
                     break;
                 }
+            if (node->getString() == value)
+            {
+                // A path written with one separator and read back with the other - on
+                // Windows a native path joined with a "/" literal is exactly that - matches
+                // neither spelling above. Compare and rewrite in the generic form instead;
+                // Windows accepts forward slashes in every path it is handed here.
+                string        normalized = value;
+                for (auto& symbol: normalized)
+                    if (symbol == '\\') symbol = '/';
+                const string from = oldDirectory.generic_string();
+                const string to = first.generic_string();
+                if (normalized == from ||
+                    (normalized.starts_with(from) && normalized.size() > from.size() && normalized[from.size()] == '/'))
+                {
+                    node->set(to + normalized.substr(from.size()));
+                }
+            }
         }
         for (const auto& child: node->nodes()) self(self, child);
     };
