@@ -171,6 +171,15 @@ public:
     void updateNode(const Node& node);
 
     /**
+     * @brief Moves a node's row to another key, keeping what it holds.
+     *
+     * A declaration another node placed for this one carries a GUID that node invented; the node
+     * itself joins under the GUID of its own identity file, and its row has to follow. The detail
+     * rows are written again from the row's listeners, which keep their values but not their ids.
+     */
+    void rekeyNode(const sptk::String& existingNodeId, const Node& node);
+
+    /**
      * @brief Writes the logging section alone.
      *
      * Kept out of updateNode() on purpose: each writer says what it owns, and a statement that
@@ -260,6 +269,10 @@ private:
     /// open a second connection out of a one-connection pool.
     void                        executeStatement(const sptk::AutoDatabaseConnection& connection,
                                                  const sptk::String&                  sql);
+
+    /// Writes the row and its listener rows on a connection the caller holds, inside the caller's
+    /// transaction.
+    void writeNode(const std::shared_ptr<sptk::AutoDatabaseConnection>& connection, const Node& node);
 
     /// The listeners of one node from the detail table, merged into the JSON the node row already
     /// holds, so that the elements that are not theirs - the TLS key paths of the machine - survive

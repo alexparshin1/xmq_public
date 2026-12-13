@@ -1782,7 +1782,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                     updated.m_certificate = String(pem.c_str(), pem.size());
                 }
             }
-            store.updateNode(updated);
+            store.rekeyNode(existing->m_nodeId, updated);
 
             // Populate in-memory state from the re-keyed row.
             m_persistence.m_redis_uri = updated.m_redisUri;

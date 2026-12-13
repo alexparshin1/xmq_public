@@ -604,6 +604,47 @@ TEST_F(XMQ_ClusterStoreTests, anEarlierListenerTableIsRebuiltWithItsOwnKey)
     }
 }
 
+/// A row another node placed for this one carries a GUID that node invented. The joining node
+/// brings the GUID of its own identity file, so the row changes key - its listeners with it -
+/// rather than being duplicated or left behind under the old one.
+TEST_F(XMQ_ClusterStoreTests, aPlacedRowIsReKeyedToTheJoiningNodesIdentity)
+{
+    const String placedId = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+    const String joiningId = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+
+    for (const auto& [name, uri]: m_databases)
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        store.createSchema();
+
+        auto placed = sampleNode(placedId);
+        placed.m_name = "joining-node";
+        placed.m_listeners =
+            R"({"listener":[)"
+            R"({"name":"Not Encrypted","bind_ip":"0.0.0.0","port":1883,"threads":4,"protocol":"MQTT","enable":true},)"
+            R"({"name":"Encrypted","bind_ip":"0.0.0.0","port":8883,"threads":4,"protocol":"MQTT+SSL","enable":true})"
+            R"(],"ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
+        store.insertNode(placed);
+        ASSERT_TRUE(store.hasListenerRows(placedId)) << name;
+
+        auto joining = *store.node(placedId);
+        joining.m_nodeId = joiningId;
+        joining.m_hostPort = "localhost:1884";
+        store.rekeyNode(placedId, joining);
+
+        EXPECT_FALSE(store.node(placedId).has_value()) << name << ": the row is still under the placed key";
+        EXPECT_FALSE(store.hasListenerRows(placedId)) << name << ": the listeners stayed under the placed key";
+
+        const auto rekeyed = store.node(joiningId);
+        ASSERT_TRUE(rekeyed.has_value()) << name << ": the row did not move to the joining node's key";
+        EXPECT_EQ(String("joining-node"), rekeyed->m_name) << name;
+        EXPECT_EQ(String("localhost:1884"), rekeyed->m_hostPort) << name;
+        ASSERT_TRUE(rekeyed->m_listeners.has_value()) << name;
+        EXPECT_NE(String::npos, rekeyed->m_listeners->find("8883")) << name << ": the listeners were lost";
+        EXPECT_TRUE(store.hasListenerRows(joiningId)) << name;
+    }
+}
+
 TEST_F(XMQ_ClusterStoreTests, hasListenerRowsTellsANodeWithListenersFromOneWithout)
 {
     for (const auto& [name, uri]: m_databases)

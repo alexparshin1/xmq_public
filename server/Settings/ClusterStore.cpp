@@ -858,7 +858,46 @@ void ClusterStore::updateNode(const Node& node)
     auto        connection = std::make_shared<AutoDatabaseConnection>(*m_database);
     Transaction transaction(connection);
     transaction.begin();
+    writeNode(connection, node);
+    transaction.commit();
+}
 
+void ClusterStore::rekeyNode(const String& existingNodeId, const Node& node)
+{
+    if (existingNodeId == node.m_nodeId)
+    {
+        updateNode(node);
+        return;
+    }
+
+    // A row another node placed for this one is keyed by the GUID that node invented for it; this
+    // node joins under the GUID of its own identity file, so the row changes its key. The detail
+    // rows go first - they reference the key that is about to change, and nothing else may hold it
+    // in the same statement - and come back from the row's listeners, which keep their values but
+    // not their ids.
+    auto        connection = std::make_shared<AutoDatabaseConnection>(*m_database);
+    Transaction transaction(connection);
+    transaction.begin();
+
+    {
+        Query removeListeners(connection->connection(),
+                              "DELETE FROM " + String(listenerTable) + " WHERE node_id = :node_id");
+        removeListeners.param("node_id") = existingNodeId;
+        removeListeners.exec();
+    }
+
+    Query rekey(connection->connection(),
+                "UPDATE " + String(nodeTable) + " SET node_id = :new_node_id WHERE node_id = :old_node_id");
+    rekey.param("new_node_id") = node.m_nodeId;
+    rekey.param("old_node_id") = existingNodeId;
+    rekey.exec();
+
+    writeNode(connection, node);
+    transaction.commit();
+}
+
+void ClusterStore::writeNode(const std::shared_ptr<AutoDatabaseConnection>& connection, const Node& node)
+{
     Query update(connection->connection(),
                  "UPDATE " + String(nodeTable) +
                  " SET name = :name, host_port = :host_port, state = :state, last_error = :last_error,"
@@ -912,8 +951,6 @@ void ClusterStore::updateNode(const Node& node)
     // The listener rows are the storage; the column in the row above is the mirror an older node
     // still reads. Written in the same transaction as the row it belongs to.
     replaceListenerRows(connection, node.m_nodeId, node.m_listeners);
-
-    transaction.commit();
 }
 
 void ClusterStore::removeNode(const String& nodeId)
