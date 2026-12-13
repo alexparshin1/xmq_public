@@ -2128,7 +2128,7 @@ TEST_F(XMQ_ControlServiceTests, countStateCountsSubscriptionRecordsPerClientAndF
     const auto clientId = "state-query-sub-" + names.m_publisherClientId;
     const auto tree = "state-query/" + names.m_topicName;
 
-    const auto client = make_shared<TestMqttClient>(logEngine(), clientId, true);
+    auto client = make_shared<TestMqttClient>(logEngine(), clientId, true);
     Destination destination(client::MqttClient::getTopic(tree + "/#"), SubscriptionOptions(Qos::Qos0));
     ASSERT_TRUE(test::subscribeAndWait(client, destination));
 
@@ -2149,11 +2149,17 @@ TEST_F(XMQ_ControlServiceTests, countStateCountsSubscriptionRecordsPerClientAndF
 
     // The subscribe above can be refused while the user-database extension is still
     // coming up on a slow machine ("Client not authorized to connect") - its SUBACK
-    // still satisfies subscribeAndWait. Re-subscribe until the record the counts below
-    // assert on actually exists, rather than asserting on its absence.
-    for (int attempt = 0; attempt < 50 && count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'") == 0;
-         ++attempt)
+    // still satisfies subscribeAndWait, and re-subscribing on the same connection does
+    // not help: the session's identity is settled at connect, before the authenticator
+    // was ready to vouch for it, so every retry on it is refused the same way (the
+    // debian-13 farm log shows fifty refusals in five seconds). Reconnect instead -
+    // a fresh client under the same id, once the extension has had its scaled say -
+    // until the record the counts below assert on actually exists.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(10));
+    while (count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'") == 0 &&
+           chrono::steady_clock::now() < deadline)
     {
+        client = make_shared<TestMqttClient>(logEngine(), clientId, true);
         test::subscribeAndWait(client, destination);
         this_thread::sleep_for(100ms);
     }
