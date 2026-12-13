@@ -96,7 +96,19 @@ map<Property, int64_t> connectAndReadAck(const string& clientId, ProtocolVersion
     const auto deadline = chrono::steady_clock::now() + 3000ms;
     while (chrono::steady_clock::now() < deadline)
     {
-        if (!socket.readyToRead(100ms))
+        // On Windows the broker's close reaches WSAPoll as POLLHUP without POLLRDNORM and
+        // readyToRead throws Connection closed rather than reporting the read end - to this
+        // loop that is the same EOF as a zero-length read.
+        bool ready = false;
+        try
+        {
+            ready = socket.readyToRead(100ms);
+        }
+        catch (const ConnectionException&)
+        {
+            break;
+        }
+        if (!ready)
         {
             continue;
         }
@@ -355,7 +367,20 @@ TEST_F(XMQ_ServerKeepAliveTests, EnforcementClosesTheSilentClient)
     bool       closed = false;
     while (chrono::steady_clock::now() < deadline)
     {
-        if (!socket.readyToRead(100ms))
+        // The broker's close is the outcome this test waits for; on Windows it arrives as a
+        // Connection closed throw from readyToRead (WSAPoll reporting POLLHUP alone), which
+        // is the same EOF as the zero-length read below.
+        bool ready = false;
+        try
+        {
+            ready = socket.readyToRead(100ms);
+        }
+        catch (const ConnectionException&)
+        {
+            closed = true;
+            break;
+        }
+        if (!ready)
         {
             continue;
         }

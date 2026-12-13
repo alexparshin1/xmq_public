@@ -54,16 +54,25 @@ string request(const uint16_t port, const string& path, const string& extraHeade
     client.write(String("GET " + path + " HTTP/1.1\r\nHost: localhost\r\n" + extraHeaders +
                         "Connection: close\r\n\r\n"));
 
+    // The server answers and closes (Connection: close above). On Windows WSAPoll then
+    // reports the close without POLLRDNORM and readyToRead throws Connection closed
+    // instead of returning false - the close is the end of the reply, not a failure.
     string response;
-    while (client.readyToRead(2s))
+    try
     {
-        array<uint8_t, 4096> buffer {};
-        const auto received = client.read(buffer.data(), buffer.size());
-        if (received == 0)
+        while (client.readyToRead(2s))
         {
-            break;
+            array<uint8_t, 4096> buffer {};
+            const auto received = client.read(buffer.data(), buffer.size());
+            if (received == 0)
+            {
+                break;
+            }
+            response.append(reinterpret_cast<const char*>(buffer.data()), received);
         }
-        response.append(reinterpret_cast<const char*>(buffer.data()), received);
+    }
+    catch (const ConnectionException&)
+    {
     }
     return response;
 }

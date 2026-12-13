@@ -67,9 +67,17 @@ int processId()
 
 filesystem::path testDirectory()
 {
+    // Unique per call, not per process: the name used to be the pid alone, so every test in
+    // this file shared one directory, and on Windows remove_all of the previous test's
+    // directory throws while its database files are still open in this process ("being used
+    // by another process") - and the leftover of a killed run fails the same way before the
+    // test starts. A fresh name per call sidesteps both; the non-throwing remove is for the
+    // leftovers, which nobody is obliged to collect.
+    static unsigned long long counter = 0;
     const auto directory = filesystem::temp_directory_path() /
-                           ("xmq_extension_instance_" + to_string(processId()));
-    filesystem::remove_all(directory);
+                           ("xmq_extension_instance_" + to_string(processId()) + "_" + to_string(++counter));
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
     filesystem::create_directories(directory);
     return directory;
 }
@@ -97,7 +105,7 @@ TEST(XMQ_ConfigurationFile, zeroLeaseSecondsMeansTheDefaultAndANegativeOneIsRefu
     const auto error = Settings::checkConfiguration(path, warnings);
     EXPECT_NE(error.find("cluster.lease_seconds"), String::npos) << error.c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, protocolPolicyValuesAreCheckedAndDefaulted)
@@ -133,7 +141,7 @@ TEST(XMQ_ConfigurationFile, protocolPolicyValuesAreCheckedAndDefaulted)
     Buffer(text).saveToFile(path);
     EXPECT_NE(Settings::checkConfiguration(path, warnings).find("server_limits.retain_expiry_interval"), String::npos);
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, tlsVersionFloorIsCheckedBeforeARestart)
@@ -152,7 +160,7 @@ TEST(XMQ_ConfigurationFile, tlsVersionFloorIsCheckedBeforeARestart)
     const auto error = Settings::checkConfiguration(path, warnings);
     EXPECT_NE(error.find("connections.ssl_keys.tls_version"), String::npos) << error.c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, includeDirMergesFilesOverTheMainConfiguration)
@@ -187,7 +195,7 @@ TEST(XMQ_ConfigurationFile, includeDirMergesFilesOverTheMainConfiguration)
     const auto missing = Settings::checkConfiguration(path, warnings);
     EXPECT_NE(missing.find("include_dir"), String::npos) << missing.c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, sysIntervalIsBounded)
@@ -206,7 +214,7 @@ TEST(XMQ_ConfigurationFile, sysIntervalIsBounded)
     Buffer(text).saveToFile(path);
     EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 /// The bridge's connection options survive a file: the address list as an array of strings, and
@@ -254,7 +262,7 @@ TEST(XMQ_ConfigurationFile, bridgeConnectionOptionsRoundTrip)
     const auto bad = Settings::checkConfiguration(path, warnings);
     EXPECT_NE(bad.find("addresses"), String::npos) << bad.c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, brokenTlsMaterialMakesTheConfigurationUnusable)
@@ -297,8 +305,11 @@ TEST(XMQ_ConfigurationFile, brokenTlsMaterialMakesTheConfigurationUnusable)
     Buffer("this is not a certificate").saveToFile(certificate);
     Buffer("this is not a key").saveToFile(privateKey);
     std::string json = configurationText().c_str();
-    for (const auto& [placeholder, replacement]: {std::pair{"${ProgramCerts}/node.crt", certificate.string()},
-                                                  std::pair{"${ProgramCerts}/node.key", privateKey.string()}})
+    // generic_string: a Windows path's backslashes are not JSON escapes, and the configuration
+    // would then be refused for its syntax rather than for the broken material it names.
+    for (const auto& [placeholder, replacement]:
+         {std::pair{"${ProgramCerts}/node.crt", certificate.generic_string()},
+          std::pair{"${ProgramCerts}/node.key", privateKey.generic_string()}})
     {
         const auto position = json.find(placeholder);
         ASSERT_NE(position, std::string::npos) << placeholder;
@@ -313,7 +324,7 @@ TEST(XMQ_ConfigurationFile, brokenTlsMaterialMakesTheConfigurationUnusable)
     EXPECT_NE(brokenGlobal.front().find("no PEM certificate in the file"), String::npos)
         << brokenGlobal.front().c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, checkConfigurationNamesWhatIsWrong)
@@ -336,7 +347,7 @@ TEST(XMQ_ConfigurationFile, checkConfigurationNamesWhatIsWrong)
     ASSERT_FALSE(warnings.empty());
     EXPECT_NE(warnings.front().find("queue_limits.max_sizee"), String::npos) << warnings.front().c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 /**
@@ -363,7 +374,7 @@ TEST(XMQ_ConfigurationFile, checkConfigurationNamesABadAllowList)
     const auto error = Settings::checkConfiguration(path, warnings);
     EXPECT_NE(error.find("connections.listener[0].whitelist"), String::npos) << error.c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 /**
@@ -394,7 +405,7 @@ TEST(XMQ_ConfigurationFile, saveRefusesAValueTheLoadWouldRefuse)
     after.loadFromFile(path);
     EXPECT_EQ(String(before), String(after));
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 /**
@@ -430,7 +441,7 @@ TEST(XMQ_ConfigurationFile, theSettingsScreenSavesCleanStart)
     restored.loadConfiguration(path, usersPath);
     EXPECT_FALSE(restored.m_persistence.m_clean_start.asBool());
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 /**
@@ -463,7 +474,7 @@ TEST(XMQ_ConfigurationFile, lastGoodCopyIsReadAndTheConfiguredPathIsKept)
     EXPECT_FALSE(fallback.startupWarning().empty());
     EXPECT_EQ(fallback.m_connections.m_listener[0].m_port.asInteger(), 18886);
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
 TEST(XMQ_ConfigurationFile, acceptsTheTrimmedShapeTheBrokerWrites)
@@ -489,5 +500,5 @@ TEST(XMQ_ConfigurationFile, acceptsTheTrimmedShapeTheBrokerWrites)
     const auto error = Settings::checkConfiguration(path, warnings);
     EXPECT_TRUE(error.empty()) << error.c_str();
 
-    filesystem::remove_all(directory);
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
 }

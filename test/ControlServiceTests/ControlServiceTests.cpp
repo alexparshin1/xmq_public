@@ -261,13 +261,21 @@ TEST_F(XMQ_ControlServiceTests, prometheusEndpointStartsAndStopsWithoutRestartin
     TCPSocket client;
     client.open(Host("127.0.0.1", port), Socket::OpenMode::CONNECT, true, chrono::seconds(2));
     client.write(String("GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"));
+    // As in PrometheusExporterTests::request: on Windows the close after the reply makes
+    // readyToRead throw instead of returning false, and that close is the end of the reply.
     string reply;
     array<uint8_t, 4096> buffer {};
-    while (client.readyToRead(chrono::seconds(2)))
+    try
     {
-        const auto received = client.read(buffer.data(), buffer.size());
-        if (received == 0) break;
-        reply.append(reinterpret_cast<const char*>(buffer.data()), received);
+        while (client.readyToRead(chrono::seconds(2)))
+        {
+            const auto received = client.read(buffer.data(), buffer.size());
+            if (received == 0) break;
+            reply.append(reinterpret_cast<const char*>(buffer.data()), received);
+        }
+    }
+    catch (const ConnectionException&)
+    {
     }
     EXPECT_NE(string::npos, reply.find("HTTP/1.1 200 OK")) << reply;
     // The controller owns no MQTT server here, so the endpoint says so rather than disappearing.
@@ -1206,8 +1214,14 @@ namespace {
  */
 void giveTheAccountsADatabase(const std::shared_ptr<Settings>& settings)
 {
-    const auto file = filesystem::temp_directory_path() / format("xmq_control_groups_{}.db", getpid());
-    filesystem::remove(file);
+    // Unique per call: the previous test's store still holds its database open (see
+    // ConfigurationFileTests::testDirectory), and on Windows removing an open file throws
+    // where deleting it under a live process is a no-op everywhere else.
+    static unsigned long long counter = 0;
+    const auto file =
+        filesystem::temp_directory_path() / format("xmq_control_groups_{}_{}.db", getpid(), ++counter);
+    error_code ignored;
+    filesystem::remove(file, ignored);
 
     auto store = make_shared<UserStore>(
         make_shared<DatabaseConnectionPool>(DirectoryNames::sqliteUri(file), 2));
