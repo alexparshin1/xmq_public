@@ -41,6 +41,36 @@ void XMQ_ControlServiceTests::SetUp()
     m_controlService = make_shared<ControlService>(m_controller.get());
 }
 
+void XMQ_ControlServiceTests::TearDown()
+{
+    // One accounts database serves the whole suite, and importing ACL rules puts the broker under
+    // ACL control - default deny - until something turns it back. Each test that imports restores
+    // the policy itself, but a failed assertion skips the rest of that test, cleanup included, and
+    // then every later test in the suite has its subscriptions refused for a rule set it never
+    // made: the 2026-12-13 farm run failed countStateCountsSubscriptionRecordsPerClientAndFilter
+    // exactly that way, because permissionsImportPlansAppliesAndRefusesConflicts ran an import
+    // and left default deny on. Restoring here covers the failed-cleanup case as well.
+    try
+    {
+        if (const auto running = server())
+        {
+            const auto store = running->getSettings()->userManager().store();
+            if (store)
+            {
+                store->setDefaultDeny(false);
+                // Unconditionally: the rule set is also held in the server's memory, and only a
+                // reload takes the change below into it.
+                running->accountsChanged();
+            }
+        }
+    }
+    catch (const Exception&)
+    {
+        // A stopped server or a database that is already gone: there is nothing left to restore.
+    }
+    XMQ_ServerTests::TearDown();
+}
+
 namespace {
 uint16_t freePrometheusPort()
 {
@@ -1621,7 +1651,11 @@ TEST_F(XMQ_ControlServiceTests, permissionsImportPlansAppliesAndRefusesConflicts
     ASSERT_TRUE(run("import-plan", denied.c_str()));
     EXPECT_EQ(0, output.m_conflict_count.asInteger()) << "the conflicting allow is gone";
 
-    // Leave the shared accounts database as it was found.
+    // Leave the shared accounts database as it was found. An apply that carries rules turns the
+    // broker under ACL control - default deny - and this suite's server keeps that database for
+    // every test that follows: without this the next test's own subscriptions are refused
+    // (countStateCountsSubscriptionRecordsPerClientAndFilter failed exactly that way).
+    server()->getSettings()->userManager().store()->setDefaultDeny(false);
     input.m_action = "list";
     m_controlService->PermissionsControl(input, output, &authentication);
     for (const auto& rule: output.m_rules)
@@ -2128,7 +2162,7 @@ TEST_F(XMQ_ControlServiceTests, countStateCountsSubscriptionRecordsPerClientAndF
     const auto clientId = "state-query-sub-" + names.m_publisherClientId;
     const auto tree = "state-query/" + names.m_topicName;
 
-    auto client = make_shared<TestMqttClient>(logEngine(), clientId, true);
+    const auto client = make_shared<TestMqttClient>(logEngine(), clientId, true);
     Destination destination(client::MqttClient::getTopic(tree + "/#"), SubscriptionOptions(Qos::Qos0));
     ASSERT_TRUE(test::subscribeAndWait(client, destination));
 
@@ -2146,23 +2180,6 @@ TEST_F(XMQ_ControlServiceTests, countStateCountsSubscriptionRecordsPerClientAndF
     {
         return countState(*m_controlService, authentication, query);
     };
-
-    // The subscribe above can be refused while the user-database extension is still
-    // coming up on a slow machine ("Client not authorized to connect") - its SUBACK
-    // still satisfies subscribeAndWait, and re-subscribing on the same connection does
-    // not help: the session's identity is settled at connect, before the authenticator
-    // was ready to vouch for it, so every retry on it is refused the same way (the
-    // debian-13 farm log shows fifty refusals in five seconds). Reconnect instead -
-    // a fresh client under the same id, once the extension has had its scaled say -
-    // until the record the counts below assert on actually exists.
-    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(10));
-    while (count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'") == 0 &&
-           chrono::steady_clock::now() < deadline)
-    {
-        client = make_shared<TestMqttClient>(logEngine(), clientId, true);
-        test::subscribeAndWait(client, destination);
-        this_thread::sleep_for(100ms);
-    }
 
     EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'"), 1);
     EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE client_id = '" + clientId + "'"), 1);

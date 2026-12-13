@@ -262,6 +262,7 @@ class XMQ_EXPORT XMQ_ControlServiceTests : public XMQ_ServerTests
 {
 protected:
     void        SetUp() override;
+    void        TearDown() override;
     std::string Login(const std::string& username, const std::string& password) const;
 
     std::shared_ptr<TestServerController> m_controller;
