@@ -24,6 +24,21 @@
 
 namespace xmq {
 
+class CListener;
+
+/**
+ * @brief Normalises a listener for the JSON a node row carries beside the detail table.
+ *
+ * That text is the mirror an older build reads - the detail table is newer than they are - and
+ * their schema validates it against enumerations this build leaves open. `proxy_protocol` is the
+ * one that bites: empty is not "none" to them but a value they refuse, and a node whose row does
+ * not load does not start. The mirror therefore carries what this build would apply, spelled out.
+ *
+ * `enable` is normalised for the same reason in the other direction: an absent boolean is written
+ * as false, which would come back as a listener turned off in a mirror only meant to be read.
+ */
+XMQ_EXPORT void normalizeStoredListener(CListener& listener);
+
 /**
  * @brief The cluster's own configuration, in the shared SQL database.
  *

@@ -329,10 +329,7 @@ String listenersJson(const CConnections& connections)
     stored.m_ssl_keys = connections.m_ssl_keys;
     for (auto& listener: stored.m_listener)
     {
-        if (listener.m_enable.isNull())
-        {
-            listener.m_enable = true;
-        }
+        normalizeStoredListener(listener);
     }
 
     xdoc::Document document;

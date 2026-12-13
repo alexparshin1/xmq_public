@@ -1360,3 +1360,48 @@ TEST(XMQ_ClusterBootstrap, publishesTheConfiguredMqttCertificateAndRefreshesNewP
     trusted.loadFromFile(peerFile);
     EXPECT_EQ(String(pem), String(trusted));
 }
+
+/**
+ * A node's listeners are stored twice: in the detail table, and in the text of the row beside it.
+ * That text is the only carrier an older build has - one from before the table - and its schema
+ * takes proxy_protocol from an enumeration, where the empty value is not "none" but a
+ * configuration it refuses. A node that cannot load its row does not start, so a rollback needs
+ * the value spelled out rather than inherited.
+ */
+TEST(XMQ_ClusterBootstrapTests, theRowSpellsOutTheDefaultsAnOlderBuildValidates)
+{
+    if (!pgAnswers())
+    {
+        GTEST_SKIP() << "PostgreSQL does not answer here";
+    }
+
+    // The fixture's listener names none of the three elements, which is what a file written before
+    // they existed looks like.
+    const auto directory = filesystem::temp_directory_path() / ("xmq_mirror_" + to_string(::getpid()));
+    filesystem::remove_all(directory);
+    filesystem::create_directories(directory);
+
+    const auto configurationPath = directory / "xmq_server.conf";
+    Buffer(configurationText()).saveToFile(configurationPath);
+
+    String nodeId;
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        nodeId = cluster::NodeIdentity::load(
+            filesystem::path(configurationPath).replace_filename(cluster::NodeIdentity::FileName));
+    }
+
+    ClusterStore store(make_shared<DatabaseConnectionPool>(pgUri, 1));
+    const auto   row = store.node(nodeId);
+    ASSERT_TRUE(row.has_value());
+    ASSERT_TRUE(row->m_listeners.has_value()) << "the row was created without the listeners the file had";
+    EXPECT_NE(String::npos, row->m_listeners->find("\"proxy_protocol\":\"none\""))
+        << "an older build reads this as an empty proxy_protocol and refuses the row: " << row->m_listeners->c_str();
+    EXPECT_NE(String::npos, row->m_listeners->find("\"protocol_versions\":\"3,4,5\""))
+        << "the row leaves the version set open to a reader that stores it as it stands: " << row->m_listeners->c_str();
+    EXPECT_NE(String::npos, row->m_listeners->find("\"auto_id_prefix\":\"auto-\""))
+        << "the generated-client-id prefix is absent where an older build reads a value: " << row->m_listeners->c_str();
+
+    filesystem::remove_all(directory);
+}

@@ -313,25 +313,67 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     }
 
     // The record still carries the broker's CPU and RSS. A small sampler updates the figures
-    // outside the engine thread; the callback only copies the latest value.
+    // outside the engine thread; the interval callback takes the mean of the samples since the
+    // previous interval and starts the next one from zero.
+    //
+    // CPU is differenced from /proc/<pid>/stat between samples, not asked of ps. ps reports an
+    // average over the whole life of the process: a broker that ran the previous scenario drags
+    // its history into this one's table, and one started for this run climbs from zero through the
+    // whole run - the 1.2.3 set carried exactly that, 54% in the first interval rising to 182% in
+    // the last while the broker was burning 437%. The two readings are not the same quantity, and
+    // a series recorded with either cannot be compared with one recorded with the other.
     struct BrokerStats { double cpu {0}; long rss {0}; };
-    mutex statsMutex;
-    BrokerStats stats;
-    atomic<bool> sampling {true};
-    const auto process = spec.broker == "FlashMQ" ? string("flashmq") : string("xmq_server");
+    struct Sample { int pid {0}; long long ticks {0}; steady_clock::time_point at {}; };
+    mutex             statsMutex;
+    BrokerStats       stats;
+    Sample            previous;
+    double            cpuSum = 0;
+    long              cpuSamples = 0;
+    long              rssPeak = 0;
+    atomic<bool>      sampling {true};
+    const auto        process = spec.broker == "FlashMQ" ? string("flashmq") : string("xmq_server");
+    // hz from the broker's own clock ticks, since the ticks in /proc/pid/stat are in those.
     const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(spec.server) +
-                              " 'ps -o pcpu=,rss= -C " + process + " | head -1'";
+                              " 'pid=$(pgrep -x " + process + " | head -1); [ -n \"$pid\" ] || exit 0;"
+                              " echo $pid;"
+                              " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
+                              " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
+                              " getconf CLK_TCK'";
     thread sampler([&]
     {
         while (sampling)
         {
             if (FILE* pipe = popen(statsCommand.c_str(), "r"); pipe != nullptr)
             {
-                double cpu = 0; long rss = 0;
-                if (fscanf(pipe, "%lf %ld", &cpu, &rss) == 2)
+                int       pid = 0;
+                int       hz = 0;
+                long long ticks = 0;
+                long      rssKb = 0;
+                if (fscanf(pipe, "%d %lld %ld %d", &pid, &ticks, &rssKb, &hz) == 4 && hz > 0)
                 {
+                    const auto now = steady_clock::now();
                     lock_guard<mutex> lock(statsMutex);
-                    stats = {cpu, rss / 1024};
+                    if (previous.pid != pid)
+                    {
+                        // A restarted broker has its own history; this interval starts from here.
+                        cpuSum = 0;
+                        cpuSamples = 0;
+                        rssPeak = 0;
+                    }
+                    else if (now > previous.at)
+                    {
+                        const auto elapsedMs = duration_cast<milliseconds>(now - previous.at).count();
+                        if (elapsedMs >= 500)
+                        {
+                            const auto rate = static_cast<double>(ticks - previous.ticks) * 100.0 /
+                                              (static_cast<double>(hz) * static_cast<double>(elapsedMs) / 1000.0);
+                            cpuSum += rate;
+                            ++cpuSamples;
+                        }
+                    }
+                    previous = {pid, ticks, now};
+                    rssPeak = max(rssPeak, rssKb / 1024);
+                    stats = {cpuSamples > 0 ? cpuSum / static_cast<double>(cpuSamples) : stats.cpu, rssPeak};
                 }
                 pclose(pipe);
             }
@@ -430,6 +472,10 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 lock_guard<mutex> lock(statsMutex);
                 cpu = stats.cpu;
                 rss = stats.rss;
+                // The next interval measures itself, not this interval's samples carried into it.
+                cpuSum = 0;
+                cpuSamples = 0;
+                rssPeak = 0;
             }
             lock_guard<mutex> lock(queueMutex);
             rows.push(Row {data, cpu, rss});
