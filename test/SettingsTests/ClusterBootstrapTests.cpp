@@ -675,7 +675,7 @@ TEST(XMQ_ClusterBootstrapTests, listenersAreReadFromTheNodeRowAndWrittenBackToIt
         const AutoDatabaseConnection connection(pool);
         Query                        listeners(connection.connection(),
                                                 "SELECT name, port FROM xmq_listener"
-                                                " WHERE node_id = :node_id ORDER BY position");
+                                                " WHERE node_id = :node_id ORDER BY listener_id");
         listeners.param("node_id") = nodeId;
         listeners.open();
         ASSERT_FALSE(listeners.eof()) << "the listeners never reached the detail table";
@@ -795,7 +795,7 @@ TEST(XMQ_ClusterBootstrapTests, theRowsListenersReachTheDetailTableWhenTheFileNo
         const AutoDatabaseConnection connection(pool);
         Query                        listeners(connection.connection(),
                                                 "SELECT name, port FROM xmq_listener"
-                                                " WHERE node_id = :node_id ORDER BY position");
+                                                " WHERE node_id = :node_id ORDER BY listener_id");
         listeners.param("node_id") = nodeId;
         listeners.open();
         ASSERT_FALSE(listeners.eof()) << "the detail table was created empty beside a row that has listeners";

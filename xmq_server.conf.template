@@ -23,6 +23,12 @@
         "port": 8883,
         "threads": 4,
         "protocol": "MQTT+SSL",
+        "proxy_protocol": "none",
+        "allow_anonymous": false,
+        "protocol_versions": "3,4,5",
+        "clientid_prefixes": "",
+        "allow_zero_length_clientid": false,
+        "auto_id_prefix": "auto-",
         "enable": true
       }
     ],

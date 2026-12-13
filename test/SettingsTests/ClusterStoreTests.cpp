@@ -408,7 +408,7 @@ TEST_F(XMQ_ClusterStoreTests, listenersAreRowsBesideTheNode)
             const AutoDatabaseConnection connection(pool);
             Query query(connection.connection(),
                         "SELECT name, port, enable, protocol FROM xmq_listener"
-                        " WHERE node_id = :node_id ORDER BY position");
+                        " WHERE node_id = :node_id ORDER BY listener_id");
             query.param("node_id") = nodeId;
             query.open();
 
@@ -439,7 +439,8 @@ TEST_F(XMQ_ClusterStoreTests, listenersAreRowsBesideTheNode)
         EXPECT_NE(String::npos, stored->m_listeners->find("node.key"))
             << name << ": the TLS key paths were dropped from the JSON";
 
-        // A save replaces the set: one listener now, and no row left over from the two.
+        // A save leaves nothing behind: one listener now, and the row of the one that is gone is
+        // deleted by its id.
         auto changed = *stored;
         changed.m_listeners = R"({"listener":[{"id":1,"name":"Only","bind_ip":"0.0.0.0","port":1884,"threads":2,"protocol":"MQTT","enable":true}],"ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
         store.updateNode(changed);
@@ -494,6 +495,112 @@ TEST_F(XMQ_ClusterStoreTests, listenersAreRowsBesideTheNode)
         EXPECT_NE(String::npos, fromRows->m_listeners->find("1884")) << name;
         EXPECT_NE(String::npos, fromRows->m_listeners->find("ssl_keys"))
             << name << ": the JSON is missing an element the reader requires";
+    }
+}
+
+/// The row's key is the listener's own id, and a save keeps it: a listener that carries the id of
+/// its row is updated in place - so the interface keeps the id it shows - a new listener is
+/// inserted with the id the database assigns, and a listener that is gone is deleted by its id.
+TEST_F(XMQ_ClusterStoreTests, aListenerKeepsItsRowIdWhenItIsChanged)
+{
+    const auto listenerText = [](const String& id, const char* name, const char* protocol, const int port)
+    {
+        return String("{") + (id.empty() ? String() : String("\"id\":") + id + String(",")) +
+               String("\"name\":\"") + name + String("\",\"bind_ip\":\"0.0.0.0\",\"port\":") +
+               to_string(port) + String(",\"threads\":4,\"protocol\":\"") + protocol +
+               String("\",\"enable\":true}");
+    };
+    const auto listeners = [&listenerText](const String& first, const String& second)
+    {
+        auto array = first;
+        if (!second.empty())
+        {
+            array += String(",") + second;
+        }
+        return String(R"({"listener":[)") + array +
+               String(R"(],"ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})");
+    };
+
+    for (const auto& [name, uri]: m_databases)
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        store.createSchema();
+
+        const String nodeId = "9a7b5c3d-2e1f-4a6b-8c9d-0e1f2a3b4c5d";
+        auto         node = sampleNode(nodeId);
+        node.m_name = "node-listener-ids";
+        node.m_listeners = listeners(listenerText("", "Not Encrypted", "MQTT", 1883),
+                                     listenerText("", "Encrypted", "MQTT+SSL", 8883));
+        store.insertNode(node);
+
+        const auto ids = store.listenerIds(nodeId);
+        ASSERT_EQ(2U, ids.size()) << name << ": the rows were not written";
+        EXPECT_LT(ids[0], ids[1]) << name << ": the rows are not in the order the node declares them";
+
+        // The first listener changes its port. Its id is the row, so the row and the id stay.
+        node.m_listeners = listeners(listenerText(to_string(ids[0]), "Not Encrypted", "MQTT", 1884),
+                                     listenerText(to_string(ids[1]), "Encrypted", "MQTT+SSL", 8883));
+        store.updateNode(node);
+        EXPECT_EQ(ids, store.listenerIds(nodeId)) << name << ": an edited listener was given a new id";
+
+        {
+            DatabaseConnectionPool       pool(uri, 2);
+            const AutoDatabaseConnection connection(pool);
+            Query                        query(connection.connection(),
+                                               "SELECT port FROM xmq_listener WHERE listener_id = :listener_id");
+            query.param("listener_id") = ids[0];
+            query.open();
+            ASSERT_FALSE(query.eof()) << name << ": the row of the edited listener is gone";
+            EXPECT_EQ(1884, query["port"].asInteger()) << name << ": the edit did not reach the row";
+            query.close();
+        }
+
+        // The second listener is removed: its row goes by its id, and the first keeps hers.
+        node.m_listeners = listeners(listenerText(to_string(ids[0]), "Not Encrypted", "MQTT", 1884), "");
+        store.updateNode(node);
+
+        const auto left = store.listenerIds(nodeId);
+        ASSERT_EQ(1U, left.size()) << name << ": the removed listener left its row behind";
+        EXPECT_EQ(ids[0], left[0]) << name << ": the remaining listener lost its id";
+    }
+}
+
+/// A listener table of the earlier shape - its key was (node_id, position), so the key was a
+/// foreign key and the order was a column - is rebuilt: the key is the listener's own generated id
+/// now, and `position` is gone.
+TEST_F(XMQ_ClusterStoreTests, anEarlierListenerTableIsRebuiltWithItsOwnKey)
+{
+    for (const auto& [name, uri]: m_databases)
+    {
+        {
+            DatabaseConnectionPool       pool(uri, 2);
+            const AutoDatabaseConnection connection(pool);
+            Query drop(connection.connection(), "DROP TABLE IF EXISTS xmq_listener");
+            drop.exec();
+            Query create(connection.connection(),
+                         "CREATE TABLE xmq_listener ("
+                         " node_id varchar(36) NOT NULL,"
+                         " position int NOT NULL,"
+                         " listener_id int,"
+                         " name varchar(80),"
+                         " CONSTRAINT pk_xmq_listener PRIMARY KEY (node_id, position))");
+            create.exec();
+        }
+
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        EXPECT_NO_THROW(store.createSchema()) << name << ": the earlier table was not rebuilt";
+
+        {
+            DatabaseConnectionPool       pool(uri, 2);
+            const AutoDatabaseConnection connection(pool);
+
+            Query key(connection.connection(), "SELECT listener_id, name FROM xmq_listener LIMIT 1");
+            EXPECT_NO_THROW(key.open()) << name << ": the rebuilt table has no listener_id";
+            key.close();
+
+            Query position(connection.connection(), "SELECT position FROM xmq_listener LIMIT 1");
+            EXPECT_THROW(position.open(), Exception) << name << ": position is still a column";
+        }
     }
 }
 

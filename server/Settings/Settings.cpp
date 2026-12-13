@@ -374,6 +374,23 @@ void applyListenersJson(const String& text, CConnections& connections)
     connections.m_listener = loaded.m_listener;
 }
 
+/// Takes the ids of the node's listener rows into the settings. An inserted row's id is assigned by
+/// the database, so the copy this process runs with has to be told what it is: the interface
+/// addresses a listener by that id, and so does the next save.
+void adoptListenerIds(ClusterStore& store, const String& nodeId, WSArray<CListener>& listeners)
+{
+    const auto ids = store.listenerIds(nodeId);
+    if (ids.size() != listeners.size())
+    {
+        return;
+    }
+    size_t index = 0;
+    for (auto& listener: listeners)
+    {
+        listener.m_id = ids[index++];
+    }
+}
+
 /// Writes the web service section as JSON: the port, TLS, the whitelist, and the certificate and
 /// key file names. The file paths are the names of files on this machine, so they are stored as
 /// text like the rest - the row is what a cluster node starts from, and it has to carry what the
@@ -1699,6 +1716,10 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                 store.updateNode(updated);
             }
 
+            // The ids of the listeners are the rows', and an inserted row's id is the database's:
+            // the set this node now serves has to name the rows that were just written.
+            adoptListenerIds(store, row->m_nodeId, m_connections.m_listener);
+
             // The file is the bootstrap from here on: rewrite it without the sections this row
             // holds, so a file that says one thing cannot sit beside a broker running another.
             m_configurationInDatabase = true;
@@ -1837,6 +1858,10 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             }
         }
         store.insertNode(row);
+
+        // The rows were inserted, and their ids are the database's: the set this node now serves,
+        // and the interface with it, has to name the rows that were just written.
+        adoptListenerIds(store, nodeId, m_connections.m_listener);
 
         // What was just written to the row, in memory too: the bootstrap file's root database_uri
         // is written from here, and it has to say what the row says.
@@ -2423,6 +2448,13 @@ uint64_t Settings::listenerControl(const string& action, const CListener& listen
 
     const auto id = m_listenerManager.control(action, listener);
     saveListenersToNodeRow();
+
+    // "add" answers with the id of the row that was written. The value the manager generated is a
+    // placeholder: with a database behind it, the id is the row's, and only the database knows it.
+    if (action == "add" && !m_connections.m_listener.empty())
+    {
+        return static_cast<uint64_t>(m_connections.m_listener.back().m_id.asInt64());
+    }
     return id;
 }
 
@@ -2455,6 +2487,8 @@ void Settings::saveListenersToNodeRow()
     auto updated = *row;
     updated.m_listeners = listenersJson(m_connections);
     store.updateNode(updated);
+
+    adoptListenerIds(store, nodeId, m_connections.m_listener);
 }
 
 void Settings::saveWebServiceToNodeRow()
@@ -3169,6 +3203,13 @@ xdoc::SNode listenerFor(const xdoc::SNode& listeners, const char* protocol)
     listener->set("protocol", String(protocol));
     listener->set("bind_ip", String("0.0.0.0"));
     listener->set("threads", defaultListenerThreads);
+    // The same defaults the template's own listeners carry: a setup that creates a listener here
+    // rather than finding it in the template must not produce one that reads the PROXY header off
+    // the wire, refuses a client over a protocol version this broker serves, or names a client that
+    // arrives without one in a way the interface cannot recognise.
+    listener->set("proxy_protocol", String("none"));
+    listener->set("protocol_versions", String("3,4,5"));
+    listener->set("auto_id_prefix", String("auto-"));
     listener->set("enable", true);
     return listener;
 }

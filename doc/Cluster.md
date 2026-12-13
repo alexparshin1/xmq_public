@@ -450,21 +450,26 @@ the file - the Redis URI, the users database URI, `cluster_enabled`, `cluster_le
 `cluster_links`. The listeners are the one section that is a table of its own, `xmq_listener`, because
 there are several of them per node and each carries twenty-odd fields.
 
-Listeners live in `xmq_listener`, one row per listener, keyed by the node's `node_id` and the position
-the node declares them in. The columns are the elements of `connections.listener`: `listener_id`,
-`name`, `bind_ip`, `path`, `port`, `threads`, `protocol`, `enable`, `whitelist`, `proxy_protocol`,
-`allow_anonymous`, `protocol_versions`, `clientid_prefixes`, `allow_zero_length_clientid`,
-`auto_id_prefix`, `use_identity_as_username`, `max_connections`, `certfile`, `keyfile`, `cafile`,
-`crlfile` and `verify_depth`, and a NULL column means the element is absent rather than empty. The
-foreign key to `xmq_node` is `ON DELETE CASCADE`, so a node's listeners go with the node. The
+Listeners live in `xmq_listener`, one row per listener. The primary key is the listener's own
+`listener_id`, which the database generates; `node_id` is a foreign key to `xmq_node` and nothing
+more, so a listener is identified by its row rather than by the node it belongs to, and a change to
+one addresses it by `listener_id`. The order a node declares its listeners in is the order of their
+ids. The other columns are the elements of `connections.listener`: `name`, `bind_ip`, `path`, `port`,
+`threads`, `protocol`, `enable`, `whitelist`, `proxy_protocol`, `allow_anonymous`,
+`protocol_versions`, `clientid_prefixes`, `allow_zero_length_clientid`, `auto_id_prefix`,
+`use_identity_as_username`, `max_connections`, `certfile`, `keyfile`, `cafile`, `crlfile` and
+`verify_depth`, and a NULL column means the element is absent rather than empty. The foreign key to
+`xmq_node` is `ON DELETE CASCADE`, so a node's listeners go with the node. The
 `listeners_json` column of the node row stays, written from the same set: it is what a node of an
 older build reads. The rows are filled on the first start of a node that has no rows of its own: from
 the `listener` section of its configuration file, or, for a file a previous build already rewrote
 without it, from the node's `listeners_json`. Either start writes the rows and rewrites the file
 without the section. A node whose table already has rows of its own keeps them; the column keeps its
-copy either way. The node row and its listener rows are written in one transaction, and the schema's
-tables are created in one, so a start that failed halfway leaves neither a row without its listeners
-nor a listener table without the node table.
+copy either way. A save reconciles the rows rather than replacing them: a listener that carries the
+id of one of the node's rows is updated in place, a new one is inserted and takes the id the database
+assigns, and a listener that is gone is deleted by its id. The node row and its listener rows are
+written in one transaction, and the schema's tables are created in one, so a start that failed
+halfway leaves neither a row without its listeners nor a listener table without the node table.
 
 Data integrations — the export and import settings sets configured on the Extensions screen — live in
 `xmq_extension_instance` in the same database. Each row carries the node's `node_id` as a foreign key to
@@ -574,8 +579,9 @@ In this order - each step leaves the system working:
   what the file still decides - the TLS keys beside the listeners, bridges, the rest of
   `persistence`, and `authentication.database_uri` - and the loader accepts either shape. The
   listeners themselves (`connections.listener`) moved with them, into `xmq_listener`, one row per
-  listener keyed by `node_id` and its position, because their ports are what the interface changes
-  and what the next start has to read. The node row still carries the same set as `listeners_json`,
+  listener - keyed by its own generated id, with `node_id` as a foreign key - because their ports
+  are what the interface changes and what the next start has to read. The node row still carries the
+  same set as `listeners_json`,
   for a node of an older build; the first start of a build that keeps them in rows moves them into
   the table, once - from the file's section, or from the column when an earlier build already
   removed it - and the file loses the section the row holds.
