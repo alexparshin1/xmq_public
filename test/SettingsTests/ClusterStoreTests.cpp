@@ -30,11 +30,117 @@ using namespace xmq;
 
 namespace {
 
-/// The databases a cluster can use, where a server answers. SQLite is deliberately not among them:
-/// the store reports it as not a cluster database, which is a test of its own.
-vector<pair<String, String>> reachableClusterDatabases()
+int processId()
 {
-    vector<pair<String, String>> databases;
+#ifdef _WIN32
+    return _getpid();
+#else
+    return ::getpid();
+#endif
+}
+
+/// PostgreSQL's search_path is taken from PGOPTIONS at connect time, so this is set for the whole
+/// suite and restored when it ends.
+void setPostgresOptions(const char* value)
+{
+#ifdef _WIN32
+    _putenv_s("PGOPTIONS", value ? value : "");
+#else
+    if (value) setenv("PGOPTIONS", value, 1);
+    else unsetenv("PGOPTIONS");
+#endif
+}
+
+/// A cluster database made private to this process.
+///
+/// The farm builds nine images at once, and every one of them runs this suite: against one shared
+/// database they drop and create the same two tables under each other - on 2026-12-13 an fc43 run
+/// failed nine of these tests with "xmq_node does not exist" immediately after a createSchema()
+/// that had just built it, while the other eight images were doing the same thing. The tables have
+/// fixed names and the store has no prefix to give them, so the isolation goes one level up: a
+/// schema of this process's own on PostgreSQL - selected through search_path, since the store names
+/// its tables unqualified - and a database of its own on MySQL.
+struct IsolatedDatabase
+{
+    String name;     ///< PostgreSQL or MySQL, as the report names it.
+    String uri;      ///< What the store is given.
+    String baseUri;  ///< The shared one, for creating and dropping the isolation itself.
+    String schema;   ///< PostgreSQL schema the connections search; the database name on MySQL.
+    bool   postgres {false};
+};
+
+/// The database a test can use, made private to this process; nothing when the server does not
+/// answer.
+optional<IsolatedDatabase> prepareIsolatedDatabase(const String& name, const String& baseUri)
+{
+    const auto postgres = name == "PostgreSQL";
+    const auto suffix = "_store_" + to_string(processId());
+    const auto slash = baseUri.rfind('/');
+    if (slash == String::npos)
+    {
+        return nullopt;
+    }
+    IsolatedDatabase database {name, baseUri, baseUri, "xmq" + suffix, postgres};
+    if (!postgres)
+    {
+        database.uri = baseUri.substr(0, slash + 1) + database.schema;
+    }
+
+    try
+    {
+        DatabaseConnectionPool       pool(baseUri, 1);
+        const AutoDatabaseConnection connection(pool);
+        if (postgres)
+        {
+            Query drop(connection.connection(), "DROP SCHEMA IF EXISTS " + database.schema + " CASCADE");
+            drop.exec();
+            Query create(connection.connection(), "CREATE SCHEMA " + database.schema);
+            create.exec();
+        }
+        else
+        {
+            Query create(connection.connection(), "CREATE DATABASE " + database.schema);
+            create.exec();
+        }
+    }
+    catch (const Exception&)
+    {
+        // No server, or no right to make one: a test that cannot run is not a test that failed.
+        return nullopt;
+    }
+
+    if (postgres)
+    {
+        setPostgresOptions(("-c search_path=" + database.schema).c_str());
+    }
+    return database;
+}
+
+void releaseIsolatedDatabase(const IsolatedDatabase& database)
+{
+    if (database.postgres)
+    {
+        setPostgresOptions(nullptr);
+    }
+    try
+    {
+        DatabaseConnectionPool       pool(database.baseUri, 1);
+        const AutoDatabaseConnection connection(pool);
+        Query drop(connection.connection(), database.postgres
+                                                ? "DROP SCHEMA IF EXISTS " + database.schema + " CASCADE"
+                                                : "DROP DATABASE IF EXISTS " + database.schema);
+        drop.exec();
+    }
+    catch (const Exception&)
+    {
+        // Left behind, which the next run drops again.
+    }
+}
+
+/// The databases a cluster can use, where a server answers, each made private to this process.
+vector<IsolatedDatabase> reachableClusterDatabases()
+{
+    vector<IsolatedDatabase> databases;
 
     vector<pair<String, String>> candidates {
         {"PostgreSQL", TestServers::sharedDatabaseUri("dbhost_pg")}};
@@ -45,28 +151,30 @@ vector<pair<String, String>> reachableClusterDatabases()
     candidates.emplace_back("MySQL", TestServers::sharedDatabaseUri("dbhost_mysql", "mysql"));
 #endif
 
+    String covered;
     for (const auto& [name, uri]: candidates)
     {
-        try
+        if (const auto database = prepareIsolatedDatabase(name, uri); database)
         {
-            DatabaseConnectionPool       pool(uri, 1);
-            const AutoDatabaseConnection connection(pool);
-            Query                        probe(connection.connection(), "SELECT 1");
-            probe.open();
-            probe.close();
-            databases.emplace_back(name, uri);
-        }
-        catch (const Exception&)
-        {
-            // No server here; a test that cannot run is not a test that failed.
+            try
+            {
+                DatabaseConnectionPool       pool(database->uri, 1);
+                const AutoDatabaseConnection connection(pool);
+                Query                        probe(connection.connection(), "SELECT 1");
+                probe.open();
+                probe.close();
+            }
+            catch (const Exception&)
+            {
+                // No server here; a test that cannot run is not a test that failed.
+                releaseIsolatedDatabase(*database);
+                continue;
+            }
+            databases.push_back(*database);
+            covered += (covered.empty() ? "" : ", ") + name;
         }
     }
 
-    String covered;
-    for (const auto& [name, uri]: databases)
-    {
-        covered += (covered.empty() ? "" : ", ") + name;
-    }
     COUT("            Cluster databases reached: " << covered << endl);
 
     return databases;
@@ -98,16 +206,23 @@ class XMQ_ClusterStoreTests
 protected:
     static void SetUpTestSuite()
     {
-        m_databases = reachableClusterDatabases();
+        m_isolation = reachableClusterDatabases();
+        for (const auto& database: m_isolation)
+        {
+            m_databases.emplace_back(database.name, database.uri);
+        }
     }
 
     static void TearDownTestSuite()
     {
-        for (const auto& [name, uri]: m_databases)
+        for (const auto& database: m_isolation)
         {
-            DatabaseConnectionPool pool(uri, 1);
+            DatabaseConnectionPool pool(database.uri, 1);
             dropClusterTables(pool);
+            releaseIsolatedDatabase(database);
         }
+        m_isolation.clear();
+        m_databases.clear();
     }
 
     void SetUp() override
@@ -120,9 +235,11 @@ protected:
     }
 
     static vector<pair<String, String>> m_databases;
+    static vector<IsolatedDatabase>     m_isolation;
 };
 
 vector<pair<String, String>> XMQ_ClusterStoreTests::m_databases;
+vector<IsolatedDatabase>     XMQ_ClusterStoreTests::m_isolation;
 
 ClusterStore::Node sampleNode(const String& nodeId)
 {
