@@ -420,7 +420,10 @@ TEST_F(XMQ_ControlServiceTests, settingsApplyOnControllerThreadAndRecoverFromFai
     ASSERT_TRUE(controller.isServing());
     EXPECT_EQ(1885, settings->nodeSettings().m_mqtt_port.asInteger());
     EXPECT_EQ("settings-renamed", settings->nodeSettings().m_node_name.asString());
-    EXPECT_NE(nullptr, controller.getServer()->getClientSession("settings-persist-client"));
+    // The restored session is registered by the restarted server's own thread, not by
+    // the apply that restarted it: wait for it instead of reading it straight back.
+    EXPECT_TRUE(TestCluster::waitFor(
+        [&] { return controller.getServer()->getClientSession("settings-persist-client") != nullptr; }));
     EXPECT_EQ(adminHash, users.findUser("admin")->m_password);
     request.m_settings = settings->nodeSettings();
     // Below the ephemeral range of every platform (FreeBSD starts it at 10000, Linux at 32768),
@@ -2143,6 +2146,17 @@ TEST_F(XMQ_ControlServiceTests, countStateCountsSubscriptionRecordsPerClientAndF
     {
         return countState(*m_controlService, authentication, query);
     };
+
+    // The subscribe above can be refused while the user-database extension is still
+    // coming up on a slow machine ("Client not authorized to connect") - its SUBACK
+    // still satisfies subscribeAndWait. Re-subscribe until the record the counts below
+    // assert on actually exists, rather than asserting on its absence.
+    for (int attempt = 0; attempt < 50 && count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'") == 0;
+         ++attempt)
+    {
+        test::subscribeAndWait(client, destination);
+        this_thread::sleep_for(100ms);
+    }
 
     EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE filter = '" + tree + "/#'"), 1);
     EXPECT_EQ(count("SELECT COUNT(subscriptions) WHERE client_id = '" + clientId + "'"), 1);

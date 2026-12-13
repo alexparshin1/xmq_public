@@ -383,5 +383,7 @@ TEST(MosquittoImportCorpus, everyFileSurvivesPlanApplyAndTheStore)
             EXPECT_EQ(original->m_order, rule.m_order) << entry.path().filename();
         }
     }
-    filesystem::remove(file);
+    // The pool above is still in scope and holds the file open; on Windows removing it
+    // here throws where the same removal is a no-op on Linux.
+    test::removeQuietly(file);
 }

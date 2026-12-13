@@ -14,6 +14,7 @@
 
 #include "common/ConnectAckMessage.h"
 #include "test/ServerTests/ServerTests.h"
+#include "test/TestTimeout.h"
 
 using namespace std;
 using namespace sptk;
@@ -128,7 +129,9 @@ TEST_P(XMQ_ServerTests, Connection_KeepAlive_BetweenMessages)
     client->publish("test/1", "Test Message");
 
     this_thread::sleep_for(expirationTimeout);
-    EXPECT_TRUE(pingResponseSemaphore.wait_for(chrono::milliseconds(1500)));
+    // Scaled: the ping round trip plus two 1.1 s sleeps above run well past 1.5 s of
+    // wall clock on the Windows farm machine, timer granularity included.
+    EXPECT_TRUE(pingResponseSemaphore.wait_for(test::scaledTestTimeout(chrono::milliseconds(1500))));
 
     client->disconnect();
 }
