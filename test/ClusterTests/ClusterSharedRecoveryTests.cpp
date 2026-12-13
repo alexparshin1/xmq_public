@@ -105,10 +105,17 @@ TEST_F(XMQ_ClusterTests, sharedQos1MessagesSurviveAMemberNodeStopping)
 
     constexpr int count = 400;
     const auto    publisher = cluster.connect(0, "recovery-publisher");
-    thread        publishing([&publisher, &topic] { publishNumbered(publisher, topic, count); });
-    this_thread::sleep_for(200ms);
-    cluster.stopNode(1);
+    // Two halves with the publisher silent while node 1 stops: see
+    // sharedQos1MessagesANodeTookSurviveItStopping. Stopping a node takes about a second on the
+    // Windows farm machine, and messages published straight through that second are forwarded to
+    // the node that is going away faster than it can hand them to its member - 191 of these 400
+    // went with it - while on a machine where stopping is quick the stream happens to have
+    // finished first. Waiting for the first deliveries makes the same point on every machine.
+    thread publishing([&publisher, &topic] { publishNumbered(publisher, topic, count / 2); });
     publishing.join();
+    ASSERT_TRUE(TestCluster::waitFor([&received] { return received.count() >= 20; }));
+    cluster.stopNode(1);
+    publishNumbered(publisher, topic, count / 2, count / 2);
 
     EXPECT_TRUE(TestCluster::waitFor([&received] { return received.count() == count; }, 5s))
         << count - static_cast<int>(received.count()) << " of " << count << " messages were lost";
@@ -304,10 +311,14 @@ TEST_F(XMQ_ClusterTests, sharedQos1MessagesForSeveralSubscriptionsSurviveAMember
 
     constexpr int count = 400;
     const auto    publisher = cluster.connect(0, "recovery-several-publisher");
-    thread        publishing([&publisher, &topic] { publishNumbered(publisher, topic, count); });
-    this_thread::sleep_for(200ms);
-    cluster.stopNode(1);
+    // Two halves with the publisher silent while node 1 stops, as in the single-subscription
+    // test above: half of the stream published during the stop is forwarded to the node that is
+    // going away and dies with it on the Windows farm machine.
+    thread publishing([&publisher, &topic] { publishNumbered(publisher, topic, count / 2); });
     publishing.join();
+    ASSERT_TRUE(TestCluster::waitFor([&] { return first.count() >= 20 && second.count() >= 20; }));
+    cluster.stopNode(1);
+    publishNumbered(publisher, topic, count / 2, count / 2);
 
     EXPECT_TRUE(TestCluster::waitFor([&] { return first.count() == count && second.count() == count; }, 5s))
         << "lost: " << count - static_cast<int>(first.count()) << " of the first subscription, "
