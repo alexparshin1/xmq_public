@@ -181,11 +181,11 @@ vector<IsolatedDatabase> reachableClusterDatabases()
     return databases;
 }
 
-/// Nothing of an earlier run, so that "created" means created. The detail table goes first: it
-/// references xmq_node.
+/// Nothing of an earlier run, so that "created" means created. The tables that reference xmq_node go
+/// first: the detail listener table, and the extension instances the broker keeps per node.
 void dropClusterTables(DatabaseConnectionPool& pool)
 {
-    for (const auto* table: {"xmq_listener", "xmq_node"})
+    for (const auto* table: {"xmq_listener", "xmq_extension_instance", "xmq_node"})
     {
         try
         {

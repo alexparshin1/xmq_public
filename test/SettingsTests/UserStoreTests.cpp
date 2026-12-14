@@ -95,7 +95,8 @@ void dropEverything(DatabaseConnectionPool& pool)
     // Left in place, the next run inherits a node with somebody else's name, state and limits - and
     // a row from an older build carries whatever columns that build had.
     for (const auto* table: {"xmq_acl_rule", "xmq_cluster_credential", "xmq_user_to_user_group",
-                             "xmq_user", "xmq_user_group", "xmq_store_version", "xmq_node"})
+                             "xmq_user", "xmq_user_group", "xmq_extension_instance",
+                             "xmq_store_version", "xmq_node"})
     {
         try
         {
