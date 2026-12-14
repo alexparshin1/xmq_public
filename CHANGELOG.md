@@ -221,6 +221,17 @@ Requires SPTK 5.6.24.
   (SPTK 5.6.24). The extension also reports the pool's state when it does fail, so the log no
   longer blames a database that was never asked.
 
+- **The record's CPU column was the process's average over its whole life, not the interval's.**
+  `xmq_runner` asked `ps -o pcpu`, which reports CPU since the process started: a broker left
+  running across a set drags the previous scenario into the next table, and one started for the
+  run climbs from zero through it - the 1.2.3-labelled set shows exactly that, 255% in the first
+  interval rising to 321% in the last, a mean of 290% over nine intervals, while the same scenario
+  on the same stand recorded 516% mean in 1.2.2. The sampler now differences `/proc/<pid>/stat`
+  between its own two-second samples and the interval takes the mean of them, restarting from zero
+  when the broker's pid changes; that is the quantity `run_scenario_set.py` has always read, so a
+  record written in-process and one written through the runner are now the same measurement. A
+  series recorded with either reading cannot be compared with one recorded with the other.
+
 ### Limitations
 
 - **A PROXY-protocol listener is IPv4 only.** The listeners and their allow lists are IPv4, and
