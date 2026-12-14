@@ -137,6 +137,18 @@ public:
                         const ISubscriptionClient* endedSession);
 
     /**
+     * @brief Offer QoS 1 messages a node took and left unacknowledged to the members this node can
+     *        still reach - its own as well as those on other nodes.
+     *
+     * For a node that left the cluster: the members that lived there went with it, but this node's
+     * own are very much alive and are the only ones left in a two-node cluster. Unlike
+     * handOffSharedToOtherNodes, which is for a node that is stopping and would only loop back into
+     * its own doomed queues, a local member is a valid recipient here.
+     * @param messages          Each message, with the shared subscription that chose the session.
+     */
+    void reassignSharedToMembers(const std::vector<std::pair<std::weak_ptr<Subscription>, SMessage>>& messages);
+
+    /**
      * @brief This node is stopping: offer QoS 1 messages its members have not acknowledged to the
      *        members on other nodes, before the cluster links close.
      * @param messages          Each message, with the shared subscription that chose the session.

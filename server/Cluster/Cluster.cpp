@@ -961,16 +961,33 @@ void Cluster::disconnectNode(const SNode& node)
                    return "Disconnected node '" + node->getName() + "'.";
                });
 
-    // The broker sessions that carried the node's links end with it, and closing them is how the
-    // shared deliveries they took and never acknowledged reach another member: closeSession()
-    // collects those and offers them again. Waiting for the socket itself to fail is not enough -
-    // a connection to a process that is gone can stay half-open for minutes, and the deliveries
-    // queued in it reached nobody in the meantime.
+    // What the node's links took from a shared subscription and never acknowledged goes to the
+    // members that are left, now: a connection to a process that is gone can stay half-open for
+    // minutes, and until it fails those deliveries reach nobody - nor does anything else re-offer
+    // them, because only closeSession() collects them. Taking them from the queue rather than
+    // closing the session keeps the link's ordinary traffic where it is: a node that is only
+    // momentarily detached must still get what its queue owes it when it comes back.
     const auto linkBase = "node_" + node->getName() + "_" + string(m_server->getNodeName());
     const auto links = node->linkCount();
     for (size_t index = 0; index < links; ++index)
     {
-        m_server->closeSession(index == 0 ? linkBase : linkBase + "#" + to_string(index));
+        const auto session = m_server->getClientSession(index == 0 ? linkBase : linkBase + "#" + to_string(index));
+        if (!session)
+        {
+            continue;
+        }
+        session->detachFromSharedSubscriptions();
+        const auto messages = session->takeUnacknowledgedShared();
+        if (messages.empty())
+        {
+            continue;
+        }
+        logMessage(LogPriority::Info, [&messages, &node]
+                   {
+                       return format("Node '{}' was disconnected: {} shared message(s) it took go to the members left.",
+                                     node->getName(), messages.size());
+                   });
+        m_server->getSubscriptionManager()->reassignSharedToMembers(messages);
     }
 }
 

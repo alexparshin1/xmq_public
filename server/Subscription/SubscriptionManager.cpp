@@ -311,6 +311,11 @@ void SubscriptionManager::reassignShared(const vector<pair<weak_ptr<Subscription
     reassign(*this, messages, [endedSession](const ISubscriptionClient* session) { return session != endedSession; });
 }
 
+void SubscriptionManager::reassignSharedToMembers(const vector<pair<weak_ptr<Subscription>, SMessage>>& messages)
+{
+    reassign(*this, messages, [](const ISubscriptionClient*) { return true; });
+}
+
 void SubscriptionManager::handOffSharedToOtherNodes(const vector<pair<weak_ptr<Subscription>, SMessage>>& messages)
 {
     reassign(*this, messages, [](const ISubscriptionClient* session) { return session->isClusterLink(); });

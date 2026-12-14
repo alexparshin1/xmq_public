@@ -389,6 +389,24 @@ public:
     [[nodiscard]] std::vector<std::pair<std::weak_ptr<Subscription>, SMessage>> unacknowledgedShared() const;
 
     /**
+     * @brief The same, taken out of the queue: for a session whose node is gone.
+     *
+     * The caller offers them to another member of each shared subscription. Removing them here
+     * keeps them from being sent again if the link comes back, and leaves the rest of the queue
+     * alone - an ordinary delivery still owed to that link is not the caller's to drop.
+     */
+    std::vector<std::pair<std::weak_ptr<Subscription>, SMessage>> takeUnacknowledgedShared();
+
+    /**
+     * @brief Stop offering this session's node any shared subscription, keeping the session.
+     *
+     * A node that has left the cluster must not be chosen for another shared delivery: the
+     * deliveries would be forwarded to a process that is not there. Its other subscriptions stay
+     * - the cluster's own traffic is what a node that comes back needs - and so does its queue.
+     */
+    size_t detachFromSharedSubscriptions();
+
+    /**
      * @brief Send a message for this session, which was let go to another node, on to that node.
      * @return False when it could not be sent.
      */

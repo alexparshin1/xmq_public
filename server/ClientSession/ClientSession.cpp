@@ -947,6 +947,43 @@ vector<pair<weak_ptr<Subscription>, SMessage>> ClientSession::unacknowledgedShar
     return queue ? unacknowledgedSharedIn(*queue) : vector<pair<weak_ptr<Subscription>, SMessage>>{};
 }
 
+size_t ClientSession::detachFromSharedSubscriptions()
+{
+    const unique_lock lock(m_mutex);
+    return unsubscribeFromSharedFiltersUnlocked();
+}
+
+vector<pair<weak_ptr<Subscription>, SMessage>> ClientSession::takeUnacknowledgedShared()
+{
+    vector<pair<weak_ptr<Subscription>, SMessage>> messages;
+
+    const unique_lock lock(m_mutex);
+    const auto&       queue = getInflightQueueUnlocked();
+    if (!queue)
+    {
+        return messages;
+    }
+
+    for (const auto& dispatch: queue->takeDeliveries(
+             [](const SMessageDispatch& candidate)
+             {
+                 const auto delivery = dynamic_pointer_cast<MessageDelivery>(candidate);
+                 return delivery && !delivery->sharedSubscriptions().empty();
+             }))
+    {
+        const auto delivery = dynamic_pointer_cast<MessageDelivery>(dispatch);
+        if (!delivery)
+        {
+            continue;
+        }
+        for (const auto& sharedSubscription: delivery->sharedSubscriptions())
+        {
+            messages.emplace_back(sharedSubscription, delivery->message());
+        }
+    }
+    return messages;
+}
+
 MessageId ClientSession::postMessage(const SMessage& message, const Qos qos, const SubscriptionIdSet& subscriptionIds, const bool retain)
 {
     return postMessage(message, qos, subscriptionIds, retain, {});
@@ -1121,11 +1158,20 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
     {
         MessageId deliveryId = 0;
         bool      gone = false;
+        bool      stopping = false;
         bool      droppedDelivery = false;
         {
             const unique_lock lock(m_mutex);
 
-            if (sessionState() == SessionState::Gone)
+            // A node that is stopping hands what its members took to the other nodes once, at the
+            // start of the shutdown, and then drops the queues. A delivery that arrives after that
+            // handoff - the peers keep forwarding for as long as their links to this node are up,
+            // which is most of a second on a slow machine - would sit in a queue nothing sends and
+            // die with it. It is offered to another node instead, by the same path the handoff
+            // uses. The cluster links keep taking messages (this node still owes the others what
+            // was published here), and so do persistent sessions, whose queue moves with them.
+            stopping = serverUnlocked().isStopping() && !isClusterLink() && isCleanSession();
+            if (sessionState() == SessionState::Gone || stopping)
             {
                 gone = true;
             }
@@ -1171,7 +1217,14 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
             {
                 messages.emplace_back(sharedSubscription, message);
             }
-            serverUnlocked().getSubscriptionManager()->reassignShared(messages, this);
+            if (stopping)
+            {
+                serverUnlocked().getSubscriptionManager()->handOffSharedToOtherNodes(messages);
+            }
+            else
+            {
+                serverUnlocked().getSubscriptionManager()->reassignShared(messages, this);
+            }
         }
         else
         {

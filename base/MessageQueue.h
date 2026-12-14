@@ -103,6 +103,17 @@ public:
     MessageId queueCommittedMessage(const SMessageDispatch& messageDispatch);
     MessageId restoreMessage(SMessageDispatch& messageDispatch);
     void      receiveAck(MessageId messageId, Message::Type ackType);
+
+    /**
+     * @brief Remove and return every delivery the predicate accepts, in flight and waiting.
+     *
+     * Used for the QoS 1 deliveries a shared subscription chose for this session: they have to
+     * reach a member of that subscription and nobody else (MQTT 5, section 4.8.2), so a caller
+     * that knows the session's node is gone takes them and offers them to another member. What
+     * the predicate refuses stays where it is - a link that reconnects still owes its ordinary
+     * queue.
+     */
+    std::vector<SMessageDispatch> takeDeliveries(const std::function<bool(const SMessageDispatch&)>& matches);
     void      sendWaitingMessages(const ForwardMessage& forwardMessage);
     void      rescheduleMessagesWaitingForAck();
     void      clear();

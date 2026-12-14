@@ -223,6 +223,24 @@ void ClientSessionData::unsubscribeAllUnlocked()
     m_subscribedTo.clear();
 }
 
+size_t ClientSessionData::unsubscribeFromSharedFiltersUnlocked()
+{
+    auto*  clientSession = dynamic_cast<ClientSession*>(this);
+    size_t removed = 0;
+    for (auto it = m_subscribedTo.begin(); it != m_subscribedTo.end();)
+    {
+        if (!it->first.starts_with("$share/"))
+        {
+            ++it;
+            continue;
+        }
+        it->second.subscription->removeSubscriptionClient(clientSession);
+        it = m_subscribedTo.erase(it);
+        ++removed;
+    }
+    return removed;
+}
+
 void ClientSessionData::unsubscribeAll()
 {
     const std::unique_lock lock(m_mutex);

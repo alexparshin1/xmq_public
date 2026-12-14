@@ -268,6 +268,9 @@ protected:
      */
     void unsubscribeAllUnlocked();
 
+    /// Drop every subscription to a shared filter, keeping the session and its queue.
+    size_t unsubscribeFromSharedFiltersUnlocked();
+
     /**
      * @brief Get the map of the session's subscriptions.
      * Should be called from locked context.

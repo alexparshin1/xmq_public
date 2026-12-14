@@ -338,6 +338,40 @@ void MessageQueue::receiveAck(MessageId messageId, Message::Type ackType)
     }
 }
 
+std::vector<SMessageDispatch> MessageQueue::takeDeliveries(const std::function<bool(const SMessageDispatch&)>& matches)
+{
+    const scoped_lock lock(m_mutex);
+
+    std::vector<SMessageDispatch> taken;
+
+    for (auto it = m_inflightMessages.begin(); it != m_inflightMessages.end();)
+    {
+        if (!matches(it->second))
+        {
+            ++it;
+            continue;
+        }
+        removeQueuedBytes(messageBytes(it->second));
+        taken.push_back(it->second);
+        it = m_inflightMessages.erase(it);
+    }
+
+    if (m_waitingMessages)
+    {
+        for (const auto& dispatch: *m_waitingMessages)
+        {
+            if (matches(dispatch))
+            {
+                removeQueuedBytes(messageBytes(dispatch));
+                taken.push_back(dispatch);
+            }
+        }
+        erase_if(*m_waitingMessages, matches);
+    }
+
+    return taken;
+}
+
 void MessageQueue::clear()
 {
     const scoped_lock lock(m_mutex);
