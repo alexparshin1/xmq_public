@@ -113,6 +113,13 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   it through is an SPTK change touching two repositories, for one mutex and one hash lookup per
   connection. Not planned unless the items above leave it visible in the profile.
 
+## Status
+
+Connections setup is the subject of 1.2.3; 1.2.2 (Mosquitto parity) is still open at this writing,
+and this plan is the next release once it ships. Nothing in this list has landed yet except the
+socket-options item, which shipped early inside 1.2.2. The plan stands as written: item 0 first,
+then the ordered items, and the measured figures above are the gate every one of them must pass.
+
 ## Out of scope
 
 - TLS handshake cost, and the cluster/Redis connection path beyond the pool sizing above.
