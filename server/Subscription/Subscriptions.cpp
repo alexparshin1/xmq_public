@@ -83,6 +83,49 @@ void Subscriptions::unsubscribe(const Topic* topic, ClientSession* clientSession
              }
              return ActionType::Remove;
          });
+
+    // The subscription is gone; the levels that carried it are not. Only the wildcard walks prune
+    // them today, so a tree that served one run of fifty thousand topics keeps an empty node for
+    // each of them for as long as the process lives - and the next run's names are new, so they
+    // add another fifty thousand beside them.
+    if (destroyed)
+    {
+        pruneEmptyLevels(topic->path());
+    }
+}
+
+void Subscriptions::pruneEmptyLevels(const std::vector<std::string_view>& path)
+{
+    // Deepest first: a level is empty only once the level below it has been dropped.
+    std::vector<Subscriptions*> levels;
+    levels.reserve(path.size());
+    auto* current = this;
+    for (const auto levelName: path)
+    {
+        const auto iterator = current->m_subscriptions.find(levelName);
+        if (iterator == current->m_subscriptions.end())
+        {
+            return;
+        }
+        levels.push_back(current);
+        current = iterator->second.get();
+    }
+
+    for (size_t index = levels.size(); index-- > 0;)
+    {
+        auto*      parent = levels[index];
+        const auto iterator = parent->m_subscriptions.find(path[index]);
+        if (iterator == parent->m_subscriptions.end())
+        {
+            continue;
+        }
+        const auto& node = iterator->second;
+        if (!node->m_subscriptionGroup.empty() || !node->m_subscriptions.empty())
+        {
+            continue;
+        }
+        parent->m_subscriptions.erase(iterator);
+    }
 }
 
 shared_ptr<Subscription> Subscriptions::add(const Topic*                                topic,

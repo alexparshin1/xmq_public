@@ -158,6 +158,17 @@ private:
     std::shared_ptr<Subscription> add(const Topic* topic, const std::shared_ptr<ISubscriptionClient>& subscriptionClient, Qos qos, uint32_t subscriptionId, SubscriptionOptions options);
 
     /**
+     * @brief Drops the levels along a path that hold neither a subscription group nor a child.
+     *
+     * The tree is built from topic names, and a topic nobody is subscribed to leaves behind
+     * nothing but the levels that spelled it. Called with the writer lock held, from unsubscribe()
+     * once the group is gone.
+     *
+     * @param path              Topic path, root first.
+     */
+    void pruneEmptyLevels(const std::vector<std::string_view>& path);
+
+    /**
      * Find all subscriptions under the current level
      * @param currentLevel      Current subscription level.
      * @param action            Callback function.
