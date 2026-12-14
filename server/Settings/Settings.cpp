@@ -371,21 +371,18 @@ void applyListenersJson(const String& text, CConnections& connections)
     connections.m_listener = loaded.m_listener;
 }
 
-/// Takes the ids of the node's listener rows into the settings. An inserted row's id is assigned by
-/// the database, so the copy this process runs with has to be told what it is: the interface
-/// addresses a listener by that id, and so does the next save.
-void adoptListenerIds(ClusterStore& store, const String& nodeId, WSArray<CListener>& listeners)
+/// Re-reads the node's listeners from its rows once the migration into them is written. An inserted
+/// row's id is assigned by the database, and the rows are what a save addresses, so the copy this
+/// process runs with is the table's: the ids the interface holds are the rows' ids, and the next
+/// start reads the same rows and finds the same listeners.
+void reloadListenerRows(ClusterStore& store, const String& nodeId, CConnections& connections)
 {
-    const auto ids = store.listenerIds(nodeId);
-    if (ids.size() != listeners.size())
+    const auto row = store.node(nodeId);
+    if (!row || !row->m_listeners || row->m_listeners->empty())
     {
         return;
     }
-    size_t index = 0;
-    for (auto& listener: listeners)
-    {
-        listener.m_id = ids[index++];
-    }
+    applyListenersJson(*row->m_listeners, connections);
 }
 
 /// Writes the web service section as JSON: the port, TLS, the whitelist, and the certificate and
@@ -1713,9 +1710,9 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                 store.updateNode(updated);
             }
 
-            // The ids of the listeners are the rows', and an inserted row's id is the database's:
-            // the set this node now serves has to name the rows that were just written.
-            adoptListenerIds(store, row->m_nodeId, m_connections.m_listener);
+            // The listeners are the rows now, and an inserted row's id is the database's: the set
+            // this node serves is read back from them, so its ids are the rows' ids.
+            reloadListenerRows(store, row->m_nodeId, m_connections);
 
             // The file is the bootstrap from here on: rewrite it without the sections this row
             // holds, so a file that says one thing cannot sit beside a broker running another.
@@ -1780,6 +1777,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                 }
             }
             store.rekeyNode(existing->m_nodeId, updated);
+            reloadListenerRows(store, nodeId, m_connections);
 
             // Populate in-memory state from the re-keyed row.
             m_persistence.m_redis_uri = updated.m_redisUri;
@@ -1857,8 +1855,8 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
         store.insertNode(row);
 
         // The rows were inserted, and their ids are the database's: the set this node now serves,
-        // and the interface with it, has to name the rows that were just written.
-        adoptListenerIds(store, nodeId, m_connections.m_listener);
+        // and the interface with it, is read back from the rows that were just written.
+        reloadListenerRows(store, nodeId, m_connections);
 
         // What was just written to the row, in memory too: the bootstrap file's root database_uri
         // is written from here, and it has to say what the row says.
@@ -2485,7 +2483,7 @@ void Settings::saveListenersToNodeRow()
     updated.m_listeners = listenersJson(m_connections);
     store.updateNode(updated);
 
-    adoptListenerIds(store, nodeId, m_connections.m_listener);
+    reloadListenerRows(store, nodeId, m_connections);
 }
 
 void Settings::saveWebServiceToNodeRow()
