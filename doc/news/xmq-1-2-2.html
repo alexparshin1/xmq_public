@@ -1,0 +1,95 @@
+<!--
+  News item for the website. The body below is what goes in the "News" field; the title and date
+  are the other two fields on the form.
+
+  Title: XMQ 1.2.2: clients behind a load balancer, keys instead of certificates, and the broker you can ask
+  Date:  2026-12-14 (the date of the release - change it if the release moves)
+
+  Kept here as the record of what was published, and when. It is not the changelog: CHANGELOG.md is
+  written for someone upgrading and lists every change with its measurement, while this is written
+  for a reader who is not upgrading anything.
+-->
+
+<p>
+    XMQ 1.2.2 closes most of the gap to Mosquitto's configuration: a broker can now sit behind a
+    load balancer and still see who really connected, accept devices that hold a key instead of a
+    certificate, and answer a question about its own live state without a monitoring stack.
+    <a href='/downloads'>Download XMQ 1.2.2</a>.
+</p>
+
+<ul>
+    <li>
+        <b>Behind a load balancer, the real client address.</b> A listener can be marked with
+        <code>proxy_protocol</code> (v1 or v2): the broker reads the PROXY header before the MQTT
+        and TLS handshake and uses the address it names for whitelists, per-IP permissions, session
+        statistics and the log. Without it every client behind the balancer looks like the
+        balancer, so every permission and every statistic is about one machine. The header is
+        parsed without guessing - a listener names the version it expects - and the address
+        replaces the connection's own instead of being kept in a side table, so a connection that
+        times out cannot leave its address for the next one. A PROXY listener is IPv4 only, and
+        the port should be firewalled to the proxy: with this on, the allow list checks the
+        address in the header, not the proxy's.
+    </li>
+    <li>
+        <b>Keys instead of certificates, and keys in the database.</b> A device that cannot carry
+        an X.509 certificate can prove itself with a pre-shared key: <code>psk_file</code> reads
+        the same <code>identity:hex-key</code> lines Mosquitto uses, so a file already in service
+        is uploaded unchanged, and a listener can admit key clients alongside certificate ones.
+        For a cluster the keys can live in the shared database instead of a file on every node -
+        one row per device, added and removed on the SSL Keys page, with changes reaching the
+        other nodes as a message that says the table moved on and never the keys themselves. A
+        listener can also turn the proved identity into the client's username, so no password is
+        asked for and topic permissions apply to that name.
+    </li>
+    <li>
+        <b>Ask the broker what it holds right now.</b> <code>xmq_query</code> answers one question
+        at a time about live state -
+        <code>SELECT COUNT(clients) WHERE listener = 'tcp:1883' AND connected = true</code>,
+        <code>COUNT(subscriptions) WHERE filter LIKE 'sensors/%'</code> - with no snapshot built
+        and no row-returning form. It prints a single number, so a script can compare it; a
+        stopped broker is reported as stopped, never as zero.
+    </li>
+    <li>
+        <b>MQTT over a Unix-domain socket.</b> A listener can name a <code>path</code> instead of
+        a port, for a client on the same host or a sidecar container that should not need a network
+        port at all. The socket file's permissions are the access control: the kernel refuses a
+        process that may not write to it. <code>xmq_con</code>, <code>xmq_pub</code>,
+        <code>xmq_sub</code> and <code>xmq_rr</code> take <code>--unix</code> for it.
+    </li>
+    <li>
+        <b>Every listener carries its own policy.</b> A broker can hold an internal trusted port
+        and an edge port for untrusted devices at the same time: <code>allow_anonymous</code>,
+        <code>protocol_versions</code>, <code>clientid_prefixes</code>, zero-length client ids and
+        the generated-name prefix are now per-listener settings, each optional and inherited from
+        the global setting when absent. A refusal is sent as an MQTT reason code and logged with
+        the listener port.
+    </li>
+    <li>
+        <b>A delayed will, and the details that make a session behave.</b> An MQTT 5 client can ask
+        its last will to wait: the interval set in CONNECT is honoured, and a client that
+        reconnects inside it cancels the will - a device that was away for a moment has not
+        failed. Duplicate handling is configurable in both directions: a retransmitted publication
+        can be acknowledged without being delivered twice, and a second connection carrying a live
+        client id can be refused instead of silently taking the session over. The packaged unit
+        reports readiness to systemd and a heartbeat with it, so <code>systemctl start</code>
+        waits for a broker that can be connected to and a hung one is restarted with the reason in
+        the journal.
+    </li>
+    <li>
+        <b>What this fixed on the way.</b> A busy connection pool used to stall authentication for
+        a minute: the wait for a free connection held the lock that returning one needed, which
+        showed as 185 000 refused connections in a single run while PostgreSQL answered in
+        microseconds, and connection setup taking 1.8 ms instead of 0.4 ms. The wait now happens
+        outside the lock. The same pass gave a bridge the three options Mosquitto has and this one
+        did not - <code>receive_maximum</code>, <code>session_expiry_interval</code> and
+        <code>tls_use_os_certs</code> - and let an operator bound the broker the way Mosquitto is
+        bounded: limits on clients, on connections, on the bytes held in session queues, and a cap
+        on the keep alive a client may ask for. Latency on the home bench set held where it was -
+        point-to-point 260 µs average against 256 µs in 1.2.1, median 219 µs against 220 µs.
+    </li>
+</ul>
+
+<p>
+    XMQ 1.2.2 requires SPTK 5.6.24. See the <a href='/changelog'>changelog</a> for the full list
+    of changes.
+</p>
