@@ -1403,5 +1403,16 @@ TEST(XMQ_ClusterBootstrapTests, theRowSpellsOutTheDefaultsAnOlderBuildValidates)
     EXPECT_NE(String::npos, row->m_listeners->find("\"auto_id_prefix\":\"auto-\""))
         << "the generated-client-id prefix is absent where an older build reads a value: " << row->m_listeners->c_str();
 
+    // The row is not this test's to leave: every test in this suite starts a node called
+    // "bootstrap-node", and a row left under that name is taken over by the next one, which
+    // inherits the values written here - a web port of 0 among them - instead of its own.
+    {
+        DatabaseConnectionPool       cleanup(pgUri, 1);
+        const AutoDatabaseConnection connection(cleanup);
+        Query                        remove(connection.connection(), "DELETE FROM xmq_node WHERE node_id = :node_id");
+        remove.param("node_id") = nodeId;
+        remove.exec();
+    }
+
     filesystem::remove_all(directory);
 }
