@@ -987,7 +987,16 @@ void Cluster::disconnectNode(const SNode& node)
                        return format("Node '{}' was disconnected: {} shared message(s) it took go to the members left.",
                                      node->getName(), messages.size());
                    });
-        m_server->getSubscriptionManager()->reassignSharedToMembers(messages);
+        if (m_server->isStopping())
+        {
+            // This node is on its way down too: its own members are going with it, and offering to
+            // them only comes back here. Whatever link is still up is the way out.
+            m_server->getSubscriptionManager()->handOffSharedToOtherNodes(messages);
+        }
+        else
+        {
+            m_server->getSubscriptionManager()->reassignSharedToMembers(messages);
+        }
     }
 }
 

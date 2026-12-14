@@ -1653,13 +1653,21 @@ void Server::stopServer()
         // While the links are up: what this node's members took from shared subscriptions and have
         // not acknowledged goes to the members on other nodes - stopping, this node delivers it to
         // nobody. A clean session's messages only: a persistent session's stay in its queue, which the
-        // cluster hands to another node with it.
+        // cluster hands to another node with it. The links' own queues carry deliveries this node
+        // took for members on the other nodes and has not handed over yet: a link that closes in
+        // the shutdown takes them with it, and the peer's disconnect takes what is left of them
+        // only to find no link to send on, so they are taken out here with the rest.
         if (const auto cluster = m_cluster.load(); cluster && cluster->hasNodes())
         {
             vector<pair<weak_ptr<Subscription>, SMessage>> unacknowledged;
             getClientSessionManager()->forEach([&unacknowledged](const SClientSession& session)
             {
-                if (session->isCleanSession() && !session->isClusterLink())
+                if (session->isClusterLink())
+                {
+                    auto messages = session->takeUnacknowledgedShared();
+                    unacknowledged.insert(unacknowledged.end(), messages.begin(), messages.end());
+                }
+                else if (session->isCleanSession())
                 {
                     auto messages = session->unacknowledgedShared();
                     unacknowledged.insert(unacknowledged.end(), messages.begin(), messages.end());
@@ -1668,7 +1676,7 @@ void Server::stopServer()
             if (!unacknowledged.empty())
             {
                 logMessage(LogSubject::ClusterEvents, LogPriority::Info,
-                           format("Stopping: {} shared message(s) this node's members have not acknowledged go to other nodes.",
+                           format("Stopping: {} shared message(s) not yet delivered go to other nodes.",
                                   unacknowledged.size()));
             }
             if (!unacknowledged.empty())
