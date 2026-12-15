@@ -286,7 +286,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     const auto setFile = loadTest / spec.setFile;
     if (!filesystem::exists(setFile))
     {
-        cerr << "xmq_runner: no scenario set at " << setFile << endl;
+        out << "xmq_runner: no scenario set at " << setFile << endl;
         return 2;
     }
     const auto outDir = filesystem::path(outOverride.empty() ? runOutputDirectory(spec) : outOverride);
@@ -299,7 +299,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     {
         if (call("python3 " + shellQuote((loadTest / "preflight.py").string()), out, logFile) != 0)
         {
-            cerr << "xmq_runner: preflight reported a problem" << endl;
+            out << "xmq_runner: preflight reported a problem" << endl;
         }
     }
     const auto ipCommand = "python3 " + shellQuote((loadTest / "make_ip_addresses.py").string()) +
@@ -308,7 +308,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                            " --count " + shellQuote(spec.count);
     if (call(ipCommand, out, logFile) != 0)
     {
-        cerr << "xmq_runner: source address setup failed" << endl;
+        out << "xmq_runner: source address setup failed" << endl;
         return 1;
     }
 
@@ -416,7 +416,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         if (!filesystem::exists(scenarioFile))
         {
             failureOut = "no scenario file " + scenarioFile.string();
-            cerr << "xmq_runner: " << failureOut << endl;
+            out << "xmq_runner: " << failureOut << endl;
             return 1;
         }
         if (spec.restartBroker)
@@ -426,7 +426,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             if (call(restart, out, logFile) != 0 || !waitForPort(spec.server, 1883, seconds(60)))
             {
                 failureOut = "broker did not come back on " + spec.server;
-                cerr << "xmq_runner: " << failureOut << endl;
+                out << "xmq_runner: " << failureOut << endl;
                 return 1;
             }
         }
@@ -549,7 +549,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                              " " + shellQuote(record.string());
         if (call(command, out, logFile) != 0)
         {
-            cerr << "xmq_runner: filing the record failed" << endl;
+            out << "xmq_runner: filing the record failed" << endl;
             return 1;
         }
     }
