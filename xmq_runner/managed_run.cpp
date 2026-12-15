@@ -343,7 +343,10 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     {
         while (sampling)
         {
-            if (FILE* pipe = popen(statsCommand.c_str(), "r"); pipe != nullptr)
+            // stderr is the terminal the TUI draws on: when the broker is between its stop and its
+            // start, awk's "cannot open /proc/<pid>/status" lands in the middle of the frame. Only
+            // stdout is the sample.
+            if (FILE* pipe = popen((statsCommand + " 2>/dev/null").c_str(), "r"); pipe != nullptr)
             {
                 int       pid = 0;
                 int       hz = 0;
