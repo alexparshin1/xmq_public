@@ -301,6 +301,15 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         {
             out << "xmq_runner: preflight reported a problem" << endl;
         }
+        if (spec.restartBroker && !spec.server.empty())
+        {
+            const auto serverPreflight = "python3 " + shellQuote((loadTest / "preflight.py").string()) +
+                                         " -H " + shellQuote(spec.server) + " -r server";
+            if (call(serverPreflight, out, logFile) != 0)
+            {
+                out << "xmq_runner: server preflight reported a problem" << endl;
+            }
+        }
     }
     const auto ipCommand = "python3 " + shellQuote((loadTest / "make_ip_addresses.py").string()) +
                            " --iface " + shellQuote(spec.nic) + " --subnet " + shellQuote(spec.subnet) +

@@ -856,8 +856,25 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
     // e.g. a dropped SYN/ACK or a ConnectAck that never arrived - that will never resolve on
     // its own. Bound the wait so one straggler out of a huge client count can't hang the run
     // forever (see incident: 100K-connection run that never exited).
-    if (constexpr seconds allConnectedTimeout{60};
-        !allConnected.wait_for(allConnectedTimeout))
+    constexpr seconds allConnectedTimeout{60};
+    bool              allConnectedInTime = false;
+    const auto        allConnectedDeadline = steady_clock::now() + allConnectedTimeout;
+    while (!m_stopRequested.load() && steady_clock::now() < allConnectedDeadline)
+    {
+        if (allConnected.wait_for(100ms))
+        {
+            allConnectedInTime = true;
+            break;
+        }
+    }
+    if (m_stopRequested.load())
+    {
+        // Stopping is not a broker that failed to admit clients: leave the clients to the caller's
+        // disconnectClients() and return without waiting out the handshake timeout.
+        progress.stopAndJoin();
+        return clients;
+    }
+    if (!allConnectedInTime)
     {
         // A few clients the broker never answered do not change what the others measure: the run
         // goes on without them, and says so. More than one in a hundred is a broker that does not
@@ -937,6 +954,10 @@ void ScenarioEngine::subscribeClients(size_t subscriberCount, const size_t total
     auto nextSubscription = steady_clock::now();
     for (size_t clientIndex = 0; clientIndex < subscriberCount; clientIndex++)
     {
+        if (m_stopRequested.load())
+        {
+            break;
+        }
         auto subscriber = m_subscribers[clientIndex];
         if (!answered(subscriber))
         {
@@ -1026,8 +1047,18 @@ void ScenarioEngine::subscribeClients(size_t subscriberCount, const size_t total
     }
 
     // Wait until every subscription is acknowledged before returning, so the subsequent publish()
-    // cannot outrun subscription registration.
-    if (!allSubscribed->wait_for(m_subscriptionTimeout))
+    // cannot outrun subscription registration. A stop request ends the wait at once.
+    bool       subscribedInTime = false;
+    const auto subscribedDeadline = steady_clock::now() + m_subscriptionTimeout;
+    while (!m_stopRequested.load() && steady_clock::now() < subscribedDeadline)
+    {
+        if (allSubscribed->wait_for(100ms))
+        {
+            subscribedInTime = true;
+            break;
+        }
+    }
+    if (!m_stopRequested.load() && !subscribedInTime)
     {
         throw Exception(format("Only {} of {} subscriptions were acknowledged within the timeout",
                                subscribedCount->load(), subscriberCount));
@@ -1308,7 +1339,7 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
     }
     stopwatch.stop();
 
-    if (typeFromString(m_scenario.m_type) == Type::Connections)
+    if (m_stopRequested.load() || typeFromString(m_scenario.m_type) == Type::Connections)
     {
         return;
     }
@@ -1329,6 +1360,11 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
                                        groupProperties(m_scenario.m_subscribers.m_connect_properties,
                                                        m_connectProperties, subscriberProtocolVersion, "connect"),
                                        subscriberKeys);
+
+    if (m_stopRequested.load())
+    {
+        return;
+    }
 
     m_publishPairing = make_shared<PublishPairing>();
     m_scenarioCompleted = true;
@@ -1778,6 +1814,10 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     {
         while (true)
         {
+            if (m_stopRequested.load())
+            {
+                break;
+            }
             const auto now = steady_clock::now();
             slotLate = microseconds(0);
 
@@ -1955,16 +1995,22 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         progressBar.update(current, progressTotal);
         progressBar.finish();
     }
-    else
+    else if (!m_stopRequested.load())
     {
         // Never block indefinitely waiting for the receiving side to signal completion. If delivery stalls
         // (or a duration-based run publishes its whole window without a message arriving past testEndTime),
         // fall back to a bounded grace period so the test returns and reports what it received instead of
         // hanging. A duration-based run has already spent its window publishing, so its grace is short.
+        // A stopped run has nothing left to wait for: the caller asked to stop, and the delivery grace
+        // was 5-30 seconds of the screen still saying "running".
         const auto deliveryGrace = publishDeadline ? seconds(5) : seconds(30);
         m_allMessagesReceived.wait_for(deliveryGrace);
 
         progressBar.update(progressTotal, progressTotal);
+        progressBar.finish();
+    }
+    else
+    {
         progressBar.finish();
     }
 

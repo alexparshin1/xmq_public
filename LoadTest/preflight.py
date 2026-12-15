@@ -153,6 +153,16 @@ else:
         "profile ulimit -n", prof if prof else "not set"))
 
 if role == "server":
+    # Other work on the broker host steals CPU and cache from the measurement: an orphaned VM
+    # (VBoxHeadless) at 25% added about 200 us to Fan-Out latency, the size of a regression being
+    # chased. ps %CPU is the average over the process lifetime and misses that; top's second batch
+    # sample is the last second.
+    busy = run("top -b -n2 -d1 | awk 'BEGIN { n = 0 } /^ *PID/ { n++; next } "
+               "n == 2 && $9 + 0 > 10 { printf \"%s %.1f%% %s; \", $1, $9, $12 }'")
+    if busy:
+        note("processes over 10% CPU", busy.rstrip("; "))
+    else:
+        sys.stdout.write("  ok    %-34s %s\n" % ("processes over 10% CPU", "none"))
     if port:
         bl = run("ss -ltn | awk '$4 ~ /:" + port + "$/ {print $3; exit}'")
         info("listen backlog on :" + port, bl if bl else "not listening")

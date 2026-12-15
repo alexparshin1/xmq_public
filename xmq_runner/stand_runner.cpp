@@ -918,14 +918,14 @@ void printBroker(const BrokerLoad& broker)
     }
     if (broker.state == "live" && broker.ageSec <= 5)
     {
-        printf("broker: CPU %d%%, RSS %.1fGb   (its own $SYS figures)\n",
-               broker.cpuPct, broker.rssMb / 1024.0);
+        printf("broker: CPU %d%%, RSS %ldMb   (its own $SYS figures)\n",
+               broker.cpuPct, broker.rssMb);
         return;
     }
     if (broker.state == "live")
     {
-        printf("broker: last figures %ds ago, CPU %d%%, RSS %.1fGb\n",
-               broker.ageSec, broker.cpuPct, broker.rssMb / 1024.0);
+        printf("broker: last figures %ds ago, CPU %d%%, RSS %ldMb\n",
+               broker.ageSec, broker.cpuPct, broker.rssMb);
         return;
     }
     if (broker.state == "waiting")
@@ -1647,8 +1647,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
         // says the same thing the record carries, in the same colour as the rest of the text: an
         // old sample is still a figure, not a fault.
         ostringstream broker;
-        broker << "broker: CPU " << report.sampledCpuPct << "%, RSS " << fixed << setprecision(1)
-               << report.sampledRssMb / 1024.0 << "Gb";
+        broker << "broker: CPU " << report.sampledCpuPct << "%, RSS " << report.sampledRssMb << "Mb";
         lines.push_back({broker.str(), theme::desktop});
     }
     else switch (report.broker.state == "live" ? (report.broker.ageSec <= 5 ? 0 : 1) : 2)
@@ -1656,8 +1655,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
         case 0:
         {
             ostringstream broker;
-            broker << "broker: CPU " << report.broker.cpuPct << "%, RSS " << fixed << setprecision(1)
-                   << report.broker.rssMb / 1024.0 << "Gb   (its own $SYS figures)";
+            broker << "broker: CPU " << report.broker.cpuPct << "%, RSS " << report.broker.rssMb << "Mb   (its own $SYS figures)";
             lines.push_back({broker.str(), theme::desktop});
             break;
         }
@@ -2714,7 +2712,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                     else if (pending.kind == Pending::Kind::Exit && control && control->canStop())
                     {
                         control->stop();
-                        exitAfterStop = control->state().lastAction == "stopping (SIGTERM)";
+                        exitAfterStop = true;
                     }
                 }
                 if (yes || no)

@@ -233,6 +233,9 @@ public:
         m_scenarioCompleted = true;
     }
 
+    /// Whether a stop has been requested; callers about to start another phase check before it.
+    [[nodiscard]] bool stopRequested() const { return m_stopRequested.load(); }
+
     void                      connectClients(std::vector<RoundTripLatency>& clientPublishLatencies, const std::string& scenarioTitle);
     void                      disconnectClients();
     static const Topic*       substituteTopic(const sptk::String& topicTemplate, size_t clientIndex, std::string_view clientId);

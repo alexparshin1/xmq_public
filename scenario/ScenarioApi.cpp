@@ -140,7 +140,8 @@ int ScenarioRunner::run()
     std::vector<RoundTripLatency> clientPublishLatencies;
     const auto scenarioTitle = m_engine->name() + " [" + m_engine->topicNamespace() + "]";
     m_engine->connectClients(clientPublishLatencies, scenarioTitle);
-    if (ScenarioEngine::typeFromString(m_engine->type()) != ScenarioEngine::Type::Connections)
+    if (!m_engine->stopRequested() &&
+        ScenarioEngine::typeFromString(m_engine->type()) != ScenarioEngine::Type::Connections)
     {
         m_engine->publish(clientPublishLatencies, scenarioTitle);
     }
