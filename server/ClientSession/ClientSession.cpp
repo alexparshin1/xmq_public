@@ -799,6 +799,18 @@ void ClientSession::scheduleIdleDisconnect()
     // came back to a session that was waiting for it. The state changes even when keep-alive is
     // switched off, and then the session simply waits for nothing.
     const unique_lock lock(m_mutex);
+
+    // A session that was still waiting for its CONNECT has a timer event for that timeout. Now
+    // that the session is active that event must not fire: leaving it in the queue makes it run
+    // once per connection at the CONNECT timeout only to re-arm at the keep-alive deadline, and
+    // with thousands of connects a second that timer work lands in the middle of the benchmark.
+    // Cancel it and let the Active state arm the event that actually applies.
+    if (m_connectDeadline != noDeadline && m_sessionTimerEvent)
+    {
+        m_sessionTimerEvent->cancel();
+        m_sessionTimerEvent.reset();
+        m_sessionTimerTime = noDeadline;
+    }
     m_connectDeadline = noDeadline;
     setSessionStateUnlocked(SessionState::Active);
 }
