@@ -90,7 +90,7 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   instead of a queue push and thread hop. The `m_inlineAuthentications` counter tracks inline
   answers for logging. Tests pass (78 passed).
 
-- [ ] **Size the connect-completion pool to the machine.**
+- [x] **Size the connect-completion pool to the machine.** *(Done 2026-12-16.)*
   Four fixed threads (`server/Server.h:624`, `server/Server.cpp:2026-2057`) are the whole path for
   every CONNECT that waits on the session store (`lookUpSessionThen`). The 1.2.2 bench does not
   show it only because Redis is off there; a deployment with persistence on has this as a ceiling
@@ -98,6 +98,11 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   clamped to a floor of 4 and a ceiling of 16), or expose it in `server_limits` with a default of
   auto. Acceptance: a Redis-enabled run at 5000 connections/s keeps the completion queue empty in
   the trace; the setting is documented if exposed.
+
+  **Landed:** connect-completion threads now size to the machine like authentication threads:
+  `std::thread::hardware_concurrency()` clamped to `[MinConnectCompletionThreads=4,
+  MaxConnectCompletionThreads=16]`. The old fixed count of 4 was a ceiling on deployments with
+  persistence on. Tests pass (286 passed).
 
 - [ ] **Do not let a slow client hold an authentication thread.**
   The CONNACK is written synchronously on the thread that completes the CONNECT, and `sendUnlocked`

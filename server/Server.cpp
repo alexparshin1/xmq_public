@@ -2534,7 +2534,13 @@ void Server::runConnectCompletion(std::function<void()> work)
 {
     std::call_once(m_connectCompletionsStarted, [this]
     {
-        for (size_t i = 0; i < ConnectCompletionThreads; ++i)
+        // Sized to the machine, because this is on every connection that waits on Redis. Four was
+        // the figure from when persistence was rare; a deployment with it on has this as a ceiling
+        // no matter what the authentication path does.
+        const auto cores = std::thread::hardware_concurrency();
+        const auto threads = std::clamp<size_t>(cores == 0 ? MinConnectCompletionThreads : cores,
+                                                MinConnectCompletionThreads, MaxConnectCompletionThreads);
+        for (size_t i = 0; i < threads; ++i)
         {
             m_connectCompletionThreads.emplace_back(&Server::connectCompletionThread, this);
         }

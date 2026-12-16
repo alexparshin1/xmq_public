@@ -670,8 +670,10 @@ private:
     std::atomic<bool>                 m_aclRulesLoaded {false};
     std::mutex                        m_aclRulesMutex;
     /// Where a CONNECT is finished once Redis has answered its session lookup: see
-    /// lookUpSessionThen(). A handful is enough - the waiting is Redis's, not theirs.
-    static constexpr size_t                          ConnectCompletionThreads = 4;
+    /// lookUpSessionThen(). Sized to the machine like the authentication threads, because the work
+    /// is on every connection and a fixed handful puts a ceiling on the whole broker.
+    static constexpr size_t           MinConnectCompletionThreads = 4;
+    static constexpr size_t           MaxConnectCompletionThreads = 16;
     sptk::SynchronizedQueue<std::function<void()>>   m_connectCompletions;
     std::vector<std::thread>                         m_connectCompletionThreads;
     std::once_flag                                   m_connectCompletionsStarted;
