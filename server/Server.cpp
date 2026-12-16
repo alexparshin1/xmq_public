@@ -58,7 +58,9 @@
 #endif
 
 #include <array>
+#include <format>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <random>
 
@@ -2193,7 +2195,7 @@ std::string generateClientId(const std::string& prefix)
     std::string id;
     id.reserve(prefix.size() + 16);
     id += prefix;
-    id += format("{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+    format_to(std::back_inserter(id), "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
         bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
     return id;
 }

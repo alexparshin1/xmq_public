@@ -146,9 +146,10 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
 
   **Landed:** `generateClientId` now keeps one `std::random_device` per completion worker thread
   (`static thread_local`) instead of constructing one per connection, and the eight random bytes
-  are formatted into a single reserved string with one `format` call. The id stays 8 random bytes
-  as 16 hex characters — same length, same collision behaviour, MQTT-legal. `ListenerSecurityTests`
-  (13 passed) verify the generated id: prefix, length, hex-only suffix.
+  are formatted directly into a single reserved string with one `format_to` call (no temporary
+  `std::string` allocation). The id stays 8 random bytes as 16 hex characters — same length, same
+  collision behaviour, MQTT-legal. `ListenerSecurityTests` (13 passed) verify the generated id:
+  prefix, length, hex-only suffix.
 
 - [x] **Only if the profile asks for it: take the listener port from the accept callback.**
   `createConnection` reads and erases the port from `m_connectionListeners` under a mutex
@@ -168,9 +169,8 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
 ## Status
 
 Connections setup is the subject of 1.2.3; 1.2.2 (Mosquitto parity) is still open at this writing,
-and this plan is the next release once it ships. The plan's items 0-5 and the listener-port item
-have landed on the 1.2.3 branch; generating an empty client id without `random_device` remains
-open.
+and this plan is the next release once it ships. The plan's items 0-5, the listener-port item and
+the generated-client-id item have landed on the 1.2.3 branch.
 
 The published home-stand set was run 2026-12-17 (`LoadTest/stand_run.py --version 1.2.3
 --managed-profile --nic enp87s0`, raw record
