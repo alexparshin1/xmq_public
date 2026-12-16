@@ -43,6 +43,7 @@
 #include "Subscription/Subscriptions.h"
 #include "SystemStatistics.h"
 #include "base/MessageProperties.h"
+#include "service/CSSLKeys.h"
 
 namespace xmq {
 
@@ -78,6 +79,24 @@ struct ListenerSecurity
     bool                     useIdentityAsUsername {false};
     /// Most clients connected on this port at once; 0 (the default) means no limit.
     std::uint32_t            maxConnections {0};
+};
+
+/**
+ * @brief A listener's resolved certificate policy, cached beside its TLS material.
+ *
+ * Built when the listener list or the global key set changes, so a CONNECT only checks a boolean
+ * instead of copying CSSLKeys (and constructing its field index) on the receive worker.
+ */
+struct ListenerCertificatePolicy
+{
+    CSSLKeys    keys;
+    std::string identityField;
+    std::string crlFile;
+
+    [[nodiscard]] bool requiresIdentityVerification() const
+    {
+        return (!identityField.empty() && identityField != "off") || !crlFile.empty();
+    }
 };
 
 /**
@@ -631,7 +650,8 @@ private:
     /// rebuilt whenever the listener list is, read once at CONNECT. Absent keys resolve to the
     /// global policy.
     mutable std::shared_mutex                         m_listenerSecurityMutex;
-    std::unordered_map<std::string, ListenerSecurity> m_listenerSecurity;
+    std::unordered_map<std::string, std::shared_ptr<const ListenerSecurity>> m_listenerSecurity;
+    std::shared_ptr<const ListenerSecurity>           m_defaultListenerSecurity {std::make_shared<ListenerSecurity>()};
     /// A listener's resolved TLS material, keyed by its listener key: built when the listener list is
     /// rebuilt, read by the accept path to answer a handshake with the certificate this listener was
     /// configured for rather than the global one. A key with no entry - a listener that names no
@@ -642,6 +662,11 @@ private:
     /// opened, and the accept path never answers them. Fail closed - falling back to the global
     /// certificate would present the wrong identity on the listener configured for another one.
     std::unordered_map<std::string, std::string>      m_listenerTlsFailures;
+    /// The certificate identity policy resolved per listener; built with the TLS material and when
+    /// the global ssl_keys change, read per CONNECT without copying CSSLKeys.
+    mutable std::shared_mutex                         m_listenerCertificatePoliciesMutex;
+    std::unordered_map<std::string, std::shared_ptr<const ListenerCertificatePolicy>> m_listenerCertificatePolicies;
+    std::shared_ptr<const ListenerCertificatePolicy>  m_defaultCertificatePolicy {std::make_shared<ListenerCertificatePolicy>()};
     /// Clients currently connected on each listener, keyed by listener key. Incremented in
     /// ClientSession::registerConnectedClient() and decremented in closeSession(), the exactly-once
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
@@ -811,6 +836,19 @@ public:
     void rebuildListenerTls();
 
     /**
+     * @brief Rebuilds the per-listener certificate identity policies from the current settings.
+     *
+     * Called with the TLS material and whenever the global ssl_keys change, so a CONNECT reads the
+     * resolved policy by reference instead of copying CSSLKeys for every connection.
+     */
+    void rebuildListenerCertificatePolicies();
+
+    /**
+     * @brief Set SSL keys for SSL connections, updating the cached listener certificate policies.
+     */
+    void setSSLKeys(std::shared_ptr<sptk::SSLKeys> sslKeys);
+
+    /**
      * @brief The TLS material for a listener key, or null when the listener has none.
      *
      * A key with no entry - a listener that names no certfile/keyfile, or a connection that came
@@ -836,7 +874,7 @@ public:
      * none; a key with no entry or a listener that sets none resolves to the global policy. The
      * certificate and key themselves are resolved by the accept path, not here.
      */
-    [[nodiscard]] CSSLKeys resolveListenerCertificatePolicy(const std::string& listenerKey) const;
+    [[nodiscard]] std::shared_ptr<const ListenerCertificatePolicy> resolveListenerCertificatePolicy(const std::string& listenerKey) const;
 
     /**
      * @brief The security policy for a listener key, or the inherit-everything default.
@@ -844,7 +882,7 @@ public:
      * A key with no entry - a listener that sets nothing, or a connection that came from no
      * listener at all - resolves to the default, which is exactly the global behaviour.
      */
-    [[nodiscard]] ListenerSecurity listenerSecurityFor(const std::string& listenerKey) const;
+    [[nodiscard]] std::shared_ptr<const ListenerSecurity> listenerSecurityFor(const std::string& listenerKey) const;
 
     /**
      * @brief Takes the lowest accepted TLS version from the configuration.

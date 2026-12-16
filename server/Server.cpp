@@ -1150,7 +1150,7 @@ void Server::rebuildListenerProxyProtocols()
 void Server::rebuildListenerSecurity()
 {
     const auto settings = getSettings();
-    std::unordered_map<std::string, ListenerSecurity> rebuilt;
+    std::unordered_map<std::string, std::shared_ptr<const ListenerSecurity>> rebuilt;
     if (settings)
     {
         for (const auto& listener: settings->m_connections.m_listener)
@@ -1162,12 +1162,12 @@ void Server::rebuildListenerSecurity()
             const auto key = listener.m_path.asString().empty()
                                  ? tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger()))
                                  : unixListenerKey(listener.m_path.asString());
-            ListenerSecurity policy;
+            auto policy = std::make_shared<ListenerSecurity>();
             try
             {
                 if (!listener.m_allow_anonymous.isNull())
                 {
-                    policy.allowAnonymous = listener.m_allow_anonymous.asBool();
+                    policy->allowAnonymous = listener.m_allow_anonymous.asBool();
                 }
                 if (!listener.m_protocol_versions.isNull())
                 {
@@ -1179,7 +1179,7 @@ void Server::rebuildListenerSecurity()
                         const auto token = text.substr(begin, comma == string::npos ? string::npos : comma - begin);
                         if (!token.empty())
                         {
-                            policy.protocolVersions.set(static_cast<size_t>(stoul(token)));
+                            policy->protocolVersions.set(static_cast<size_t>(stoul(token)));
                         }
                         if (comma == string::npos)
                         {
@@ -1201,7 +1201,7 @@ void Server::rebuildListenerSecurity()
                         token = first == string::npos ? string() : token.substr(first, last - first + 1);
                         if (!token.empty())
                         {
-                            policy.clientIdPrefixes.push_back(token);
+                            policy->clientIdPrefixes.push_back(token);
                         }
                         if (comma == string::npos)
                         {
@@ -1212,19 +1212,19 @@ void Server::rebuildListenerSecurity()
                 }
                 if (!listener.m_allow_zero_length_clientid.isNull())
                 {
-                    policy.allowZeroLengthClientId = listener.m_allow_zero_length_clientid.asBool();
+                    policy->allowZeroLengthClientId = listener.m_allow_zero_length_clientid.asBool();
                 }
                 if (!listener.m_auto_id_prefix.isNull())
                 {
-                    policy.autoIdPrefix = listener.m_auto_id_prefix.asString();
+                    policy->autoIdPrefix = listener.m_auto_id_prefix.asString();
                 }
                 if (!listener.m_use_identity_as_username.isNull())
                 {
-                    policy.useIdentityAsUsername = listener.m_use_identity_as_username.asBool();
+                    policy->useIdentityAsUsername = listener.m_use_identity_as_username.asBool();
                 }
                 if (!listener.m_max_connections.isNull())
                 {
-                    policy.maxConnections = static_cast<std::uint32_t>(listener.m_max_connections.asInteger());
+                    policy->maxConnections = static_cast<std::uint32_t>(listener.m_max_connections.asInteger());
                 }
             }
             catch (const std::exception& e)
@@ -1235,7 +1235,7 @@ void Server::rebuildListenerSecurity()
                 logMessage(LogSubject::ServerEvents, LogPriority::Error,
                            std::string("Listener ") + listener.m_name.asString() +
                            " has an invalid security setting, so it inherits the global policy: " + e.what() + ".");
-                policy = ListenerSecurity {};
+                policy = std::make_shared<ListenerSecurity>();
             }
             rebuilt.emplace(key, std::move(policy));
         }
@@ -1244,7 +1244,7 @@ void Server::rebuildListenerSecurity()
     m_listenerSecurity = std::move(rebuilt);
 }
 
-ListenerSecurity Server::listenerSecurityFor(const std::string& listenerKey) const
+std::shared_ptr<const ListenerSecurity> Server::listenerSecurityFor(const std::string& listenerKey) const
 {
     std::shared_lock lock(m_listenerSecurityMutex);
     const auto       entry = m_listenerSecurity.find(listenerKey);
@@ -1254,7 +1254,7 @@ ListenerSecurity Server::listenerSecurityFor(const std::string& listenerKey) con
     }
     // No entry: a listener that sets nothing, or a connection that came from no listener at all.
     // The default inherits everything, which is the behaviour before per-listener security existed.
-    return {};
+    return m_defaultListenerSecurity;
 }
 
 void Server::rebuildListenerTls()
@@ -1373,6 +1373,7 @@ void Server::rebuildListenerTls()
         m_listenerKeys = std::move(rebuilt);
         m_listenerTlsFailures = std::move(failed);
     }
+    rebuildListenerCertificatePolicies();
 }
 
 std::shared_ptr<sptk::SSLKeys> Server::listenerKeysFor(const std::string& listenerKey) const
@@ -1389,52 +1390,77 @@ bool Server::listenerTlsFailed(const std::string& listenerKey) const
     return m_listenerTlsFailures.count(listenerKey) > 0;
 }
 
-/// Resolve the certificate policy for a listener key: cafile, crlfile, identity_field and
+/// Rebuild the resolved certificate identity policies: cafile, crlfile, identity_field and
 /// verify_depth from the listener's own configuration when it names a certfile/keyfile pair,
 /// and from the global ssl_keys otherwise. The TLS material itself (certificate + private key)
-/// is resolved by the accept path; this returns only the policy fields that verifyCertificateIdentity
+/// is resolved by the accept path; this keeps only the policy fields that verifyCertificateIdentity
 /// reads. A listener that sets a policy field but no pair uses its own policy with the global
 /// certificate. A key with no entry (a listener that sets nothing, or a connection from no listener)
 /// resolves to the global policy.
-CSSLKeys Server::resolveListenerCertificatePolicy(const std::string& listenerKey) const
+void Server::rebuildListenerCertificatePolicies()
 {
     const auto settings = getSettings();
-    if (!settings)
+    std::unordered_map<std::string, std::shared_ptr<const ListenerCertificatePolicy>> rebuilt;
+    const auto makePolicy = [](CSSLKeys keys) -> std::shared_ptr<const ListenerCertificatePolicy>
     {
-        return CSSLKeys();
-    }
-
-    // A listener with its own pair, or with a policy field of its own, resolves its policy here:
-    // the policy fields are the listener's own where it sets them, the global ssl_keys otherwise.
-    // A listener that sets none of them uses the global policy, byte-for-byte as before.
-    for (const auto& listener: settings->m_connections.m_listener)
+        auto policy = std::make_shared<ListenerCertificatePolicy>();
+        policy->identityField = keys.m_identity_field.asString();
+        policy->crlFile = keys.m_crlfile.asString();
+        policy->keys = std::move(keys);
+        return policy;
+    };
+    std::shared_ptr<const ListenerCertificatePolicy> defaultPolicy;
+    if (settings)
     {
-        if (!listener.m_path.asString().empty() ||
-            listener.m_port.asInteger() != static_cast<int>(listenerKeyPort(listenerKey)))
+        defaultPolicy = makePolicy(settings->sslKeysControl("get", CSSLKeys {}));
+        const auto& globalKeys = settings->m_connections.m_ssl_keys;
+        for (const auto& listener: settings->m_connections.m_listener)
         {
-            continue;
+            if (!listener.m_path.asString().empty() || listener.m_port.asInteger() <= 0)
+            {
+                continue;
+            }
+            const auto certfile = listener.m_certfile.asString();
+            const auto keyfile = listener.m_keyfile.asString();
+            const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
+                                   !listener.m_verify_depth.isNull();
+            if ((!certfile.empty() && !keyfile.empty()) || hasPolicy)
+            {
+                // The identity_field is always the global one - listeners do not have their own.
+                CSSLKeys keys;
+                keys.m_cafile = listener.m_cafile.isNull() ? globalKeys.m_cafile : listener.m_cafile;
+                keys.m_crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile : listener.m_crlfile;
+                keys.m_identity_field = globalKeys.m_identity_field;
+                keys.m_verify_depth = listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth : listener.m_verify_depth;
+                rebuilt.emplace(tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger())),
+                                makePolicy(std::move(keys)));
+            }
         }
-        // The key names a TCP listener by its port; a listener list holds at most one with it.
-        const auto certfile = listener.m_certfile.asString();
-        const auto keyfile = listener.m_keyfile.asString();
-        const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
-                               !listener.m_verify_depth.isNull();
-        if ((!certfile.empty() && !keyfile.empty()) || hasPolicy)
-        {
-            // The identity_field is always the global one - listeners do not have their own.
-            const auto& globalKeys = settings->m_connections.m_ssl_keys;
-            CSSLKeys keys;
-            keys.m_cafile = listener.m_cafile.isNull() ? globalKeys.m_cafile : listener.m_cafile;
-            keys.m_crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile : listener.m_crlfile;
-            keys.m_identity_field = globalKeys.m_identity_field;
-            keys.m_verify_depth = listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth : listener.m_verify_depth;
-            return keys;
-        }
-        break;
     }
+    else
+    {
+        defaultPolicy = makePolicy(CSSLKeys());
+    }
+    const std::unique_lock lock(m_listenerCertificatePoliciesMutex);
+    m_listenerCertificatePolicies = std::move(rebuilt);
+    m_defaultCertificatePolicy = std::move(defaultPolicy);
+}
 
-    // No listener with its own TLS material or policy, or no listener at all: use the global policy.
-    return settings->sslKeysControl("get", CSSLKeys{});
+std::shared_ptr<const ListenerCertificatePolicy> Server::resolveListenerCertificatePolicy(const std::string& listenerKey) const
+{
+    const std::shared_lock lock(m_listenerCertificatePoliciesMutex);
+    if (const auto entry = m_listenerCertificatePolicies.find(listenerKey);
+        entry != m_listenerCertificatePolicies.end())
+    {
+        return entry->second;
+    }
+    return m_defaultCertificatePolicy;
+}
+
+void Server::setSSLKeys(std::shared_ptr<sptk::SSLKeys> sslKeys)
+{
+    FastTCPServer::setSSLKeys(std::move(sslKeys));
+    rebuildListenerCertificatePolicies();
 }
 
 void Server::registerListenerConnection(const std::string& listenerKey, const int delta)
@@ -2297,23 +2323,24 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
     // connecting listener's configuration when it names a certfile/keyfile pair, and from the
     // global ssl_keys otherwise. The TLS material itself is resolved by the accept path and passed
     // to createConnectionSocket(), not here.
-    const auto listenerKey = newClientSession->getConnection() ? newClientSession->getConnection()->listenerKey() : std::string();
+    std::string listenerKey;
+    if (const auto connection = newClientSession->getConnection())
+    {
+        listenerKey = connection->listenerKey();
+    }
     const auto keys = resolveListenerCertificatePolicy(listenerKey);
-    const auto identityField = keys.m_identity_field.asString();
-    const auto crlFile = keys.m_crlfile.asString();
-    if (reasonCode == ReasonCode::Success &&
-        ((!identityField.empty() && identityField != "off") || !crlFile.empty()))
+    if (reasonCode == ReasonCode::Success && keys && keys->requiresIdentityVerification())
     {
         newClientSession->setAuthenticationPending(true);
         // Reading trust files and verifying signatures must not stall a receive worker.
-        runConnectCompletion([this, newClientSession, connectMessage, socket, keys, crlFile, identityField, listenerKey]
+        runConnectCompletion([this, newClientSession, connectMessage, socket, keys, listenerKey]
         {
             try
             {
                 const auto tls = dynamic_pointer_cast<SSLSocket>(socket);
                 verifyCertificateIdentity(tls ? std::string(tls->peerCertificateChainPem()) : std::string{},
-                                          keys.m_cafile.asString(), crlFile, identityField,
-                                          connectMessage->getUsername(), keys.m_verify_depth.asInteger());
+                                          keys->keys.m_cafile.asString(), keys->crlFile, keys->identityField,
+                                          connectMessage->getUsername(), keys->keys.m_verify_depth.asInteger());
             }
             catch (const std::exception& error)
             {
@@ -2428,7 +2455,7 @@ bool Server::applyPskIdentity(const SClientSession& newClientSession, const SCon
     {
         return false;
     }
-    if (!listenerSecurityFor(connection->listenerKey()).useIdentityAsUsername)
+    if (!listenerSecurityFor(connection->listenerKey())->useIdentityAsUsername)
     {
         return false;
     }
@@ -2650,8 +2677,8 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
     // protocol_versions: refuse a version this listener does not accept. The CONNACK carries the
     // reason code the client's own protocol understands, and the connection is closed after it goes
     // out (below), so the client sees why rather than a silent drop.
-    if (reasonCode == ReasonCode::Success && security.protocolVersions.any() &&
-        !security.protocolVersions.test(static_cast<uint8_t>(protocolVersion)))
+    if (reasonCode == ReasonCode::Success && security->protocolVersions.any() &&
+        !security->protocolVersions.test(static_cast<uint8_t>(protocolVersion)))
     {
         logMessage(LogSubject::ServerConnections, LogPriority::Error,
                    format("Listener {}: MQTT protocol version {} is not accepted here.",
@@ -2664,10 +2691,10 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
     // clientid_prefixes: a named client must carry one of the listener's prefixes. Checked on the id
     // the client sent, before any generation, so a broker-assigned id is not judged against it and an
     // empty id is left to the zero-length rule below.
-    if (reasonCode == ReasonCode::Success && !clientId.empty() && !security.clientIdPrefixes.empty())
+    if (reasonCode == ReasonCode::Success && !clientId.empty() && !security->clientIdPrefixes.empty())
     {
         bool matches = false;
-        for (const auto& prefix: security.clientIdPrefixes)
+        for (const auto& prefix: security->clientIdPrefixes)
         {
             if (clientId.starts_with(prefix))
             {
@@ -2693,7 +2720,7 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
     // empty id that is not generated here is left for authenticate() to refuse, exactly as before,
     // with the same reason code and in the same order relative to the cluster checks.
     if (reasonCode == ReasonCode::Success && clientId.empty() &&
-        security.allowZeroLengthClientId && connectMessageParameters->m_cleanSession != 0 &&
+        security->allowZeroLengthClientId && connectMessageParameters->m_cleanSession != 0 &&
         protocolVersion != ProtocolVersion::MqttV31)
     {
         const auto username = connectMessage->getUsername();
@@ -2703,7 +2730,7 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         // migration from a broker that identified clients by account expects. Still an assigned id
         // (the CONNACK says so), still subject to the listener's zero-length and clean-session
         // rules, and still a generated one if the CONNECT carried no user name at all.
-        const auto assigned = useUsername ? string(username) : generateClientId(security.autoIdPrefix);
+        const auto assigned = useUsername ? string(username) : generateClientId(security->autoIdPrefix);
         connectMessageParameters->setClientId(assigned);
         connectMessageParameters->m_clientIdAssigned = true;
         logMessage(LogSubject::ServerConnections, LogPriority::Debug,
@@ -2811,17 +2838,17 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         // same takeover rule apply: a node link or a bridge session must be able to come back
         // however full its listener is, and a connection that replaces one already counted is not
         // a new one.
-        if (reasonCode == ReasonCode::Success && !listenerKey.empty() && security.maxConnections > 0 &&
+        if (reasonCode == ReasonCode::Success && !listenerKey.empty() && security->maxConnections > 0 &&
             !clusterLink && !bridgeSession && newLiveConnection)
         {
             // Read once: the count moves as clients come and go, and a second reading in the log
             // line could disagree with the one that decided the refusal.
             const auto live = listenerConnectionCount(listenerKey);
-            if (live >= security.maxConnections)
+            if (live >= security->maxConnections)
             {
                 logMessage(LogSubject::Connect, LogPriority::Warning,
                            format("Client '{}': refused on listener {}: max_connections is {}, {} already live.",
-                                  clientId, listenerKeyName(listenerKey), security.maxConnections, live));
+                                  clientId, listenerKeyName(listenerKey), security->maxConnections, live));
                 reasonCode = protocolVersion == ProtocolVersion::MqttV5
                                  ? ReasonCode::ServerBusy
                                  : ReasonCode::ErrorServerNotAvailable;
@@ -2842,7 +2869,7 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                                   remoteAddress,
                                   connectMessageParameters->m_protocolVersion,
                                   extensionDecision,
-                                  security,
+                                  *security,
                                   listenerKey);
     }
 
