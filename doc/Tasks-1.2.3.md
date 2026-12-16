@@ -138,11 +138,28 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   the field from the auth request struct directly, not through the event attribute system, so it
   must continue to be populated. Tests pass.
 
-- [ ] **Generate an empty client id without constructing a `random_device`.**
-  `server/Server.cpp:1638-1652` constructs `std::random_device` on every call and formats the eight
+- [x] **Generate an empty client id without constructing a `random_device`.** *(Done 2026-12-17.)*
+  `server/Server.cpp` constructed `std::random_device` on every call and formatted the eight
   bytes one at a time. Use a thread-local device (or one `getrandom` into a static buffer) and a
   single format call. Acceptance: 10k connections with an empty client id keep the generator under
   1 % of the connect CPU; generated ids stay unique in the test and MQTT-legal.
+
+  **Landed:** `generateClientId` no longer touches `std::random_device` per connection. A
+  thread-local buffer is filled with 256 bytes by one OpenSSL `RAND_bytes` call per 32 generated
+  ids, and each id takes its eight bytes from it and formats them directly into the reserved string
+  with `format_to` (no temporary `std::string` allocation). The id stays 8 random bytes as 16 hex
+  characters — same length, same collision behaviour, MQTT-legal. `ListenerSecurityTests`
+  (14 passed) verify the generated id: prefix, length, hex-only suffix, and 200 generated ids are
+  all distinct.
+
+  **Measured (2026-12-17, thinker10 loopback, not a published set):** 10000 MQTT 5 connects with an
+  empty client id, 8 client threads, `allow_zero_length_clientid true`, prefix `auto-`, broker CPU
+  read from `/proc/<pid>/stat`: 1.2.3 baseline (`~/.local/bin/xmq_server`) 62–65 µs/connect
+  (two runs), this branch 53–54 µs/connect (two runs). Generator microbenchmark over 10000 calls
+  (`std::random_device` old path): 16.0 µs/call — about 26 % of the baseline connect CPU; a
+  thread-local `std::random_device` was still 16.0 µs/call because each `operator()` is a read of
+  its own; buffered `RAND_bytes` is 8.3 ns/call = 0.083 ms for 10000 ids, 0.015 % of the 540 ms
+  connect CPU (under the 1 % target).
 
 - [x] **Only if the profile asks for it: take the listener port from the accept callback.**
   `createConnection` reads and erases the port from `m_connectionListeners` under a mutex
@@ -162,9 +179,8 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
 ## Status
 
 Connections setup is the subject of 1.2.3; 1.2.2 (Mosquitto parity) is still open at this writing,
-and this plan is the next release once it ships. The plan's items 0-5 and the listener-port item
-have landed on the 1.2.3 branch; generating an empty client id without `random_device` remains
-open.
+and this plan is the next release once it ships. The plan's items 0-5, the listener-port item and
+the generated-client-id item have landed on the 1.2.3 branch.
 
 The published home-stand set was run 2026-12-17 (`LoadTest/stand_run.py --version 1.2.3
 --managed-profile --nic enp87s0`, raw record

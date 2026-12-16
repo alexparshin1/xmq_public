@@ -58,9 +58,12 @@
 #endif
 
 #include <array>
+#include <format>
 #include <fstream>
+#include <iterator>
 #include <optional>
-#include <random>
+
+#include <openssl/rand.h>
 
 using namespace std;
 using namespace sptk;
@@ -2175,24 +2178,35 @@ void fillConnectAckProperties(MessageProperties& properties, const Settings& set
 /**
  * @brief A client id for a client that sent none: the listener's prefix plus 16 hex characters.
  *
- * The suffix comes from std::random_device, the same cryptographically secure source the node
- * identity uses (SPTK 5.6.24 ships no Guid/RandomGenerator of its own). 8 random bytes rendered as
- * 16 hex characters keep the generated id short enough to be a client id and unlikely to collide.
+ * The suffix comes from OpenSSL's CSPRNG in thread-local batches: a single RAND_bytes call fills
+ * 256 bytes once per 32 generated ids, so a connection does not pay for a CSPRNG call (or a
+ * random_device read) of its own. The eight bytes are formatted directly into the reserved id.
+ * 8 random bytes rendered as 16 hex characters keep the generated id short enough to be a client
+ * id and unlikely to collide.
  */
 std::string generateClientId(const std::string& prefix)
 {
-    std::random_device                      device;
-    std::uniform_int_distribution<uint32_t> byte(0, 255);
-    std::array<uint8_t, 8>                  bytes {};
-    for (auto& value: bytes)
+    struct SBatch
     {
-        value = static_cast<uint8_t>(byte(device));
-    }
-    std::string id = prefix;
-    for (const auto value: bytes)
+        std::array<uint8_t, 256> bytes {};
+        size_t                   offset = 256;
+    };
+    static thread_local SBatch batch;
+    if (batch.offset + 8 > batch.bytes.size())
     {
-        id += format("{:02x}", value);
+        if (RAND_bytes(batch.bytes.data(), static_cast<int>(batch.bytes.size())) != 1)
+        {
+            throw Exception("Can't generate an automatic client id: OpenSSL has no entropy");
+        }
+        batch.offset = 0;
     }
+    const uint8_t* bytes = batch.bytes.data() + batch.offset;
+    batch.offset += 8;
+    std::string id;
+    id.reserve(prefix.size() + 16);
+    id += prefix;
+    format_to(std::back_inserter(id), "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
     return id;
 }
 
