@@ -83,6 +83,7 @@
 #include <thread>
 #include <charconv>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -408,8 +409,8 @@ std::string tableSuffix(const std::string& driver)
  * KDF each time, which is a way to spend the broker's cores from outside. A corrected password
  * hashes to a different entry and is verified properly, so keeping refusals delays no repair.
  *
- * Nothing here holds a password. An entry is found by an HMAC of the credentials under a key made
- * when the process starts and never written anywhere, so a core file yields nothing replayable.
+ * Nothing here holds a password. An entry is found by a SipHash-2-4 of the credentials under a key
+ * made when the process starts and never written anywhere, so a core file yields nothing replayable.
  *
  * Direct-mapped and fixed in size: a collision overwrites, and a miss is not a failure - it falls
  * through to a real verification, which is correct and merely slower.
@@ -508,7 +509,9 @@ public:
     }
 
 private:
-    using Digest = std::array<unsigned char, 32>;
+    /// SipHash-2-4 over the credentials under the per-process key: fast for the short inputs a
+    /// CONNECT carries, keyed so a memory dump still yields no password or precomputed digest.
+    using Digest = uint64_t;
 
     struct Slot
     {
@@ -516,6 +519,69 @@ private:
         int64_t m_expiresAtMs {};
         bool    m_allowed {false};
     };
+
+    static uint64_t read64(const unsigned char* bytes)
+    {
+        uint64_t value = 0;
+        for (int index = 0; index < 8; ++index)
+        {
+            value |= static_cast<uint64_t>(bytes[index]) << (8 * index);
+        }
+        return value;
+    }
+
+    static uint64_t sipHash24(const unsigned char* key, const unsigned char* data, const size_t length)
+    {
+        const auto rotate = [](const uint64_t value, const int bits)
+        {
+            return (value << bits) | (value >> (64 - bits));
+        };
+        const auto k0 = read64(key);
+        const auto k1 = read64(key + 8);
+        auto v0 = 0x736f6d6570736575ULL ^ k0;
+        auto v1 = 0x646f72616e646f6dULL ^ k1;
+        auto v2 = 0x6c7967656e657261ULL ^ k0;
+        auto v3 = 0x7465646279746573ULL ^ k1;
+        const auto round = [&]()
+        {
+            v0 += v1; v1 = rotate(v1, 13); v1 ^= v0; v0 = rotate(v0, 32);
+            v2 += v3; v3 = rotate(v3, 16); v3 ^= v2;
+            v0 += v3; v3 = rotate(v3, 21); v3 ^= v0;
+            v2 += v1; v1 = rotate(v1, 17); v1 ^= v2; v2 = rotate(v2, 32);
+        };
+        const auto* cursor = data;
+        const auto* const end = data + (length & ~size_t {7});
+        for (; cursor != end; cursor += 8)
+        {
+            const auto block = read64(cursor);
+            v3 ^= block;
+            round();
+            round();
+            v0 ^= block;
+        }
+        auto tail = static_cast<uint64_t>(length & 0xff) << 56;
+        switch (length & 7)
+        {
+            case 7: tail |= static_cast<uint64_t>(cursor[6]) << 48; [[fallthrough]];
+            case 6: tail |= static_cast<uint64_t>(cursor[5]) << 40; [[fallthrough]];
+            case 5: tail |= static_cast<uint64_t>(cursor[4]) << 32; [[fallthrough]];
+            case 4: tail |= static_cast<uint64_t>(cursor[3]) << 24; [[fallthrough]];
+            case 3: tail |= static_cast<uint64_t>(cursor[2]) << 16; [[fallthrough]];
+            case 2: tail |= static_cast<uint64_t>(cursor[1]) << 8; [[fallthrough]];
+            case 1: tail |= static_cast<uint64_t>(cursor[0]);
+            case 0: break;
+        }
+        v3 ^= tail;
+        round();
+        round();
+        v0 ^= tail;
+        v2 ^= 0xff;
+        round();
+        round();
+        round();
+        round();
+        return v0 ^ v1 ^ v2 ^ v3;
+    }
 
     /// Steady, not wall: a lifetime is a duration, and must not be lengthened or cut short by
     /// somebody correcting the clock.
@@ -529,29 +595,28 @@ private:
     Digest tag(const std::string& username, const std::string& password) const
     {
         // The separator matters: without it ("ab", "c") and ("a", "bc") are the same bytes, and one
-        // account's password would answer for another's.
-        std::string material;
-        material.reserve(username.size() + password.size() + 1);
-        material.append(username);
-        material.push_back('\0');
-        material.append(password);
-
-        Digest       digest {};
-        unsigned int length = 0;
-        HMAC(EVP_sha256(), m_key.data(), static_cast<int>(m_key.size()),
-             reinterpret_cast<const unsigned char*>(material.data()), material.size(), digest.data(),
-             &length);
-        return digest;
+        // account's password would answer for another's. Almost every name and password fit on the
+        // stack; the heap path is only for unusually long credentials.
+        const auto total = username.size() + password.size() + 1;
+        if (total <= 256)
+        {
+            unsigned char material[256];
+            std::memcpy(material, username.data(), username.size());
+            material[username.size()] = 0;
+            std::memcpy(material + username.size() + 1, password.data(), password.size());
+            return sipHash24(m_key.data(), material, total);
+        }
+        std::vector<unsigned char> material;
+        material.reserve(total);
+        material.insert(material.end(), username.begin(), username.end());
+        material.push_back(0);
+        material.insert(material.end(), password.begin(), password.end());
+        return sipHash24(m_key.data(), material.data(), material.size());
     }
 
-    static size_t index(const Digest& digest)
+    static size_t index(const Digest digest)
     {
-        size_t value = 0;
-        for (size_t at = 0; at < sizeof(value); ++at)
-        {
-            value = (value << 8U) | digest[at];
-        }
-        return value % slotCount;
+        return static_cast<size_t>(digest) % slotCount;
     }
 
     static constexpr size_t  slotCount = 4096;
