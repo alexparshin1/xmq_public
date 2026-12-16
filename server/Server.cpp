@@ -1637,15 +1637,6 @@ bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
         // empty list - who may connect there is decided by the permissions on the socket file.
         allowed = iterator == m_listenerWhitelists.end() || iterator->second.allows(peer->sin_addr.s_addr);
     }
-    if (allowed)
-    {
-        // The accept path is the only place that knows which listener accepted this socket.
-        // createConnection() takes the key from here and hands it to the session, which resolves
-        // the listener's security policy at CONNECT. Recorded only for an accepted connection: a
-        // refused one is closed by the caller and never reaches createConnection().
-        std::lock_guard guard(m_connectionListenersMutex);
-        m_connectionListeners[connectionSocket] = listenerKey;
-    }
     return allowed;
 }
 
@@ -1842,23 +1833,25 @@ void Server::tuneSocket(const STCPSocket& socket)
 
 shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Type connectionType, const SocketType connectionSocket, const sockaddr_in* peer)
 {
+    return createConnectionWithListenerKey(connectionType, connectionSocket, peer, std::string());
+}
+
+shared_ptr<ServerConnection> Server::createConnection(const ServerConnection::Type connectionType, const SocketType connectionSocket,
+                                                      const sockaddr_in* peer, const Host& listenerHost,
+                                                      const std::string& listenerPath)
+{
+    const auto listenerKey = !listenerPath.empty()
+                                 ? unixListenerKey(listenerPath)
+                                 : (listenerHost.port() != 0 ? tcpListenerKey(listenerHost.port()) : std::string());
+    return createConnectionWithListenerKey(connectionType, connectionSocket, peer, listenerKey);
+}
+
+shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const ServerConnection::Type connectionType,
+                                                                     const SocketType connectionSocket, const sockaddr_in* peer,
+                                                                     const std::string& listenerKey)
+{
     try
     {
-        // Take the listener key the accept path recorded for this socket, whether or not the
-        // connection is built: erasing here means a failed build (a refused TLS handshake, say)
-        // does not leave the entry behind. A socket with no entry came from no listener, and its
-        // session resolves the global policy.
-        std::string listenerKey;
-        {
-            std::lock_guard guard(m_connectionListenersMutex);
-            const auto      entry = m_connectionListeners.find(connectionSocket);
-            if (entry != m_connectionListeners.end())
-            {
-                listenerKey = std::move(entry->second);
-                m_connectionListeners.erase(entry);
-            }
-        }
-
         // The peer is what the accept path decided the connection's address is: the socket's own,
         // or the client a PROXY header advertised, already in place when allowConnection() saw it.
         logMessage(LogSubject::ServerConnections, LogPriority::Debug,

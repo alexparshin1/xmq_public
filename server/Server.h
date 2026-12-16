@@ -218,6 +218,13 @@ public:
      */
     std::shared_ptr<sptk::ServerConnection> createConnection(sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer) override;
 
+    /**
+     * @brief Creates the connection knowing which listener accepted it, without a side table.
+     */
+    std::shared_ptr<sptk::ServerConnection> createConnection(sptk::ServerConnection::Type connectionType, SocketType connectionSocket,
+                                                             const sockaddr_in* peer, const sptk::Host& listenerHost,
+                                                             const std::string& listenerPath) override;
+
     ClientSessionThreads getClientSessionThreads();
 
     /// Queue depth above which an idle session is steered to an empty receive worker.
@@ -674,11 +681,7 @@ private:
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
     mutable std::mutex                                 m_listenerConnectionsMutex;
     std::unordered_map<std::string, std::size_t>       m_listenerConnections;
-    /// The listener key of each accepted socket, recorded in allowConnection() and consumed in
-    /// createConnection(). The accept path knows the listener; createConnection() does not, and the
-    /// session needs the key to resolve its policy at CONNECT. Keyed by descriptor, erased on use.
-    std::mutex                                        m_connectionListenersMutex;
-    std::unordered_map<SocketType, std::string>       m_connectionListeners;
+
 
     static const sptk::String         Version;                                                   ///< Server version.
     std::chrono::milliseconds         m_waitForConnectMessageTimeout {std::chrono::seconds(30)}; ///< Wait for first CONNECT message timeout.
@@ -735,6 +738,9 @@ private:
     void runConnectCompletion(std::function<void()> work);
     void connectCompletionThread();
     void stopConnectCompletions();
+    [[nodiscard]] std::shared_ptr<sptk::ServerConnection> createConnectionWithListenerKey(
+        sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer,
+        const std::string& listenerKey);
     std::shared_ptr<RedisStorage> initializeRedis(const Settings& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
                                                    const std::optional<bool>& cleanStart);
     SStorage                      initializeStorage(const Settings& settings, const std::optional<bool>& cleanStart);
