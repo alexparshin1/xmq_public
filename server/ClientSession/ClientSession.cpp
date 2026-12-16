@@ -611,14 +611,22 @@ void ClientSession::armSessionTimerUnlocked()
         return;
     }
 
+    const auto timer = serverUnlocked().getTimer();
     if (m_sessionTimerEvent && m_sessionTimerTime != noDeadline)
     {
         // Still in the timer's queue and moving closer, so what is out there would fire too late
         // to be of any use. An event that has already fired is not in the queue and needs nothing.
-        m_sessionTimerEvent->cancel();
+        if (timer)
+        {
+            timer->cancel(m_sessionTimerEvent);
+        }
+        else
+        {
+            m_sessionTimerEvent->cancel();
+        }
     }
 
-    if (const auto timer = serverUnlocked().getTimer())
+    if (timer)
     {
         // The callback captures the weak pointer and nothing besides. That still allocates - a
         // libstdc++ std::function only stores a callable inside itself when it is trivially
@@ -807,7 +815,17 @@ void ClientSession::scheduleIdleDisconnect()
     // Cancel it and let the Active state arm the event that actually applies.
     if (m_connectDeadline != noDeadline && m_sessionTimerEvent)
     {
-        m_sessionTimerEvent->cancel();
+        // Drop it from the timer queue now: left only cancelled, it stays in the multimap until
+        // its deadline comes due, and the timer thread wakes every connect-timeout interval to
+        // sweep the accumulated cancelled nodes while holding the queue lock.
+        if (const auto timer = serverUnlocked().getTimer())
+        {
+            timer->cancel(m_sessionTimerEvent);
+        }
+        else
+        {
+            m_sessionTimerEvent->cancel();
+        }
         m_sessionTimerEvent.reset();
         m_sessionTimerTime = noDeadline;
     }
