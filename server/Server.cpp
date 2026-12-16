@@ -2153,7 +2153,7 @@ std::string generateClientId(const std::string& prefix)
 
 } // namespace
 
-Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession) const
+Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession)
 {
     const auto& protocol = clientSession->protocol();
     const auto& messageWriter = protocol.messageWriter();
@@ -2211,19 +2211,45 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
         // the session is not yet being read for publishes.
         const auto connection = clientSession->getConnection();
         const auto webSocket = connection ? connection->getWebSocket() : nullptr;
-        if (webSocket)
+
+        // Bound the write by a deadline so a client that stops reading cannot park this thread
+        // forever. The CONNACK is small (a few dozen bytes); five seconds is generous.
+        constexpr auto writeDeadline = std::chrono::seconds(5);
+        socket->setWriteDeadline(std::chrono::steady_clock::now() + writeDeadline);
+
+        try
         {
-            Buffer wire;
-            webSocket->send(messageBuffer.data(), messageBuffer.bytes(), wire);
-            if (!wire.empty())
+            if (webSocket)
             {
-                socket->write(wire);
+                Buffer wire;
+                webSocket->send(messageBuffer.data(), messageBuffer.bytes(), wire);
+                if (!wire.empty())
+                {
+                    socket->write(wire);
+                }
+            }
+            else
+            {
+                socket->write(messageBuffer);
             }
         }
-        else
+        catch (const TimeoutException& e)
         {
-            socket->write(messageBuffer);
+            // The client's receive window is full and stayed that way for the whole deadline.
+            // Log the reason and close; the connect-completion thread is freed.
+            const auto& clientId = connectMessage->getParameters()->getClientId();
+            logMessage(LogSubject::Connect, LogPriority::Warning,
+                       [&clientId]
+                       {
+                           return format("Client '{}': CONNACK write timeout, closing connection.", clientId);
+                       });
+            socket->setWriteDeadline(std::nullopt);
+            closeSession(clientSession);
+            // Return an empty buffer to signal the write failed; the caller will not use it.
+            return Buffer();
         }
+
+        socket->setWriteDeadline(std::nullopt);
     }
     return messageBuffer;
 }

@@ -104,13 +104,20 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   MaxConnectCompletionThreads=16]`. The old fixed count of 4 was a ceiling on deployments with
   persistence on. Tests pass (286 passed).
 
-- [ ] **Do not let a slow client hold an authentication thread.**
+- [x] **Do not let a slow client hold an authentication thread.** *(Done 2026-12-16.)*
   The CONNACK is written synchronously on the thread that completes the CONNECT, and `sendUnlocked`
   waits up to 10 s in `readyToWriteUnlocked` when the socket is not writable
   (`sptk5/code/src/sputil/net/SocketVirtualMethods.cpp:777-807`). A client that stops reading can
   therefore park one of the machine's authentication threads for seconds. Acceptance: with a
   client whose receive window is full, the thread is not held beyond the bounded wait and the
   connection is closed with a logged reason; the bench p99 does not regress.
+
+  **Landed:** SPTK gained `Socket::setWriteDeadline()` and `SocketVirtualMethods::writeWaitTimeout()`;
+  `sendUnlocked()` in both `SocketVirtualMethods` and `SSLSocket` now caps every wait by the
+  deadline. In XMQ, `sendConnectAckMessage()` sets a five-second deadline on the socket before
+  writing the CONNACK; on `TimeoutException` it logs the reason, closes the session, and returns
+  an empty buffer so the caller knows the write failed. The connect-completion thread is freed
+  within the bounded wait instead of parking indefinitely.
 
 - [ ] **Measure the per-connection allocation, then cut it.**
   Every accepted connection costs `make_shared<ServerConnectionExt>`, a `ClientSession`, a

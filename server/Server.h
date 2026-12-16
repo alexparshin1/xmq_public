@@ -717,7 +717,7 @@ private:
     [[nodiscard]] static bool cleanStartFor(const Settings& settings, const std::optional<bool>& cleanStart);
     static void                   handleMqtt5ConnectProperties(const SClientSession& clientSession, const SConnectMessage& connectMessage, ReasonCode& reasonCode);
     SClientSession                takeOverExistingClientSession(const SClientSession& newSession, const SClientSession& existingSession) const;
-    sptk::Buffer                  sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession) const;
+    sptk::Buffer                  sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession);
     void                          createMqttListeners(const std::shared_ptr<Settings>& settings, bool sslKeysLoaded, sptk::LogPriority startupMessagesLogPriority);
     bool                          loadSslKeys(const std::shared_ptr<Settings>& settings);
 
