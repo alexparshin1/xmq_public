@@ -2155,6 +2155,12 @@ std::string generateClientId(const std::string& prefix)
 
 Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession)
 {
+    // A CONNACK is small and only the thread completing this CONNECT touches this buffer. Keeping
+    // one per completion worker avoids a 256-byte allocation for every connection while preserving
+    // the buffer's lifetime through the synchronous socket write below.
+    static thread_local Buffer messageBuffer(256);
+    messageBuffer.bytes(0);
+
     const auto& protocol = clientSession->protocol();
     const auto& messageWriter = protocol.messageWriter();
 
@@ -2200,7 +2206,6 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
         Latency::COPY_LATENCY(connectProperties, ackProperties);
     }
 
-    Buffer messageBuffer(256);
     messageWriter->appendConnectAckToBuffer(messageBuffer, ackProperties, reasonCode, existingClientSession != nullptr);
     // The client may already be gone (e.g. concurrent disconnect cleared the socket) by the time
     // the CONNACK is ready to go out.

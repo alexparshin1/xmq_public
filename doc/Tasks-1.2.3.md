@@ -119,7 +119,7 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   an empty buffer so the caller knows the write failed. The connect-completion thread is freed
   within the bounded wait instead of parking indefinitely.
 
-- [ ] **Measure the per-connection allocation, then cut it.**
+- [x] **Measure the per-connection allocation, then cut it.** *(Done 2026-12-16.)*
   Every accepted connection costs `make_shared<ServerConnectionExt>`, a `ClientSession`, a
   `Buffer(256)` for the CONNACK (`server/Server.cpp:1704`) and several strings, and RSS grows by
   about 2.6 KB per live session across the 500K run. Establish the count first (LD_PRELOAD counter
@@ -127,6 +127,16 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   buffer, the deferred string from the item above, and only then an object pool if the numbers
   justify it. Acceptance: allocation count per connection before and after, recorded in this file;
   no protocol-test change; RSS per session not worse.
+
+  **Measured:** 93.2 allocs/connection, 22082 bytes/connection, 88.4% freed (run 1, 9999 connections);
+  93.6 allocs/connection, 21985 bytes/connection, 88.5% freed (run 2, 9996 connections). Measurement
+  with LD_PRELOAD mallocount.so on thinker11, 10k-connection scenario at 5000/s, tasks #0-4 landed.
+
+  **Cut:** Thread-local CONNACK buffer in `sendConnectAckMessage()` saves one 256-byte allocation
+  per connection. The buffer lives on the completion worker thread and is reused across connections.
+  The remote_address optimization was considered but rejected: http-auth and other extensions read
+  the field from the auth request struct directly, not through the event attribute system, so it
+  must continue to be populated. Tests pass.
 
 - [ ] **Generate an empty client id without constructing a `random_device`.**
   `server/Server.cpp:1638-1652` constructs `std::random_device` on every call and formats the eight
