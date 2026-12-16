@@ -39,7 +39,7 @@ REMOTE_PERSIST = (
     '\n'
     '        set -a; . "$HOME/xmq-stand.env"; set +a\n'
     '        psql "$XMQ_DATABASE_URI" -Atc \\\n'
-    '            "select persist_enabled from xmq_node where name=\'$XMQ_NODE_NAME\'"\n'
+    '            "select persist_enabled from xmq_node where name=\'{node}\'"\n'
     '    '
 )
 
@@ -48,10 +48,11 @@ fails = 0
 
 def usage():
     lines = [
-        "Usage: {0} [--server HOST] [--set FILE]".format(os.path.basename(sys.argv[0])),
+        "Usage: {0} [--server HOST] [--set FILE] [--node NAME]".format(os.path.basename(sys.argv[0])),
         "",
         "  --server HOST   broker host (default: thinker11)",
         "  --set FILE      scenario set; a name containing 'persist' skips the persistence-off check",
+        "  --node NAME     xmq_node row whose persist_enabled is read (default: the remote node name)",
         "  -h, --help      this",
         "",
         "Called by stand_run.py/agent_run.py before a set starts; can also be run by hand.",
@@ -63,6 +64,7 @@ def usage():
 def parse_args(argv):
     server = "thinker11"
     set_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Scenario-Set-Bench.txt")
+    node = ""
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -78,13 +80,19 @@ def parse_args(argv):
                 sys.stderr.write("stand_readiness: missing value for --set\n")
                 sys.exit(1)
             set_file = argv[i]
+        elif a == "--node":
+            i += 1
+            if i >= len(argv):
+                sys.stderr.write("stand_readiness: missing value for --node\n")
+                sys.exit(1)
+            node = argv[i]
         elif a in ("-h", "--help"):
             usage()
         else:
             sys.stderr.write("stand_readiness: unknown option {0}\n".format(a))
             sys.exit(1)
         i += 1
-    return server, set_file
+    return server, set_file, node
 
 
 def capture(argv):
@@ -145,7 +153,7 @@ def release_binary(label, path):
     ok("{0}: Release build ({1})".format(label, path))
 
 
-server, set_file = parse_args(sys.argv[1:])
+server, set_file, node = parse_args(sys.argv[1:])
 
 sys.stdout.write("== readiness checks ==\n")
 
@@ -187,7 +195,11 @@ elif remote_type.startswith("cache:"):
 if "persist" in os.path.basename(set_file).lower():
     sys.stdout.write("  NOTE  persistence-enabled set: persistence-off check skipped\n")
 else:
-    persisted = strip_space(run_remote(server, REMOTE_PERSIST))
+    # The bench set restarts a dedicated profile whose node identity comes from the xmq_node.id
+    # beside its conf, not from $XMQ_NODE_NAME - the systemd node's name. Without --node the
+    # query answers about the wrong row. stand_run.py passes the profile directory; without it the
+    # remote node name is used.
+    persisted = strip_space(run_remote(server, REMOTE_PERSIST.format(node=node or "$XMQ_NODE_NAME")))
     if persisted in ("f", "0", "false"):
         ok("broker persistence: off")
     elif persisted in ("t", "1", "true"):

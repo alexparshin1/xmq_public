@@ -123,7 +123,8 @@ def main():
 
     # Persistence and both build types must be right before forty minutes are spent.
     if subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", SERVER,
-                        "--set", os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt")]) != 0:
+                        "--set", os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt"),
+                        "--node", os.path.basename(bench_dir)]) != 0:
         return 1
 
     stamp = time.strftime("%Y-%m-%d-%H%M")
