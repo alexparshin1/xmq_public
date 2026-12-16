@@ -39,7 +39,7 @@ public:
      */
     explicit ClientConnection(Server*                          server,
                               const STopicManager&             topicManager,
-                              const SConnectMessageParameters& connectParameters = std::make_shared<ConnectMessageParameters>(),
+                              const SConnectMessageParameters& connectParameters = {},
                               const SMessageProperties&        connectMessageProperties = {});
 
     /**

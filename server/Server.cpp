@@ -2130,17 +2130,16 @@ namespace {
  * how many unacknowledged publications it will take, how large a packet it will accept, how high a
  * topic alias it understands - so a value that came from the client is never the right answer.
  */
-SMessageProperties connectAckProperties(const Settings& settings)
+void fillConnectAckProperties(MessageProperties& properties, const Settings& settings)
 {
     using enum Property;
 
-    auto properties = make_shared<MessageProperties>();
-    properties->setProperty(ReceiveMaximum, settings.m_queue_limits.m_max_inflight_messages.asInteger());
-    properties->setProperty(MaximumPacketSize, settings.m_server_limits.m_max_packet_size.asInteger());
-    properties->setProperty(TopicAliasMaximum, settings.m_server_limits.m_max_topic_alias.asInteger());
-    properties->setProperty(RetainAvailable, 1);
-    properties->setProperty(WildcardSubscriptionAvailable, 1);
-    properties->setProperty(SubscriptionIdentifierAvailable, 1);
+    properties.setProperty(ReceiveMaximum, settings.m_queue_limits.m_max_inflight_messages.asInteger());
+    properties.setProperty(MaximumPacketSize, settings.m_server_limits.m_max_packet_size.asInteger());
+    properties.setProperty(TopicAliasMaximum, settings.m_server_limits.m_max_topic_alias.asInteger());
+    properties.setProperty(RetainAvailable, 1);
+    properties.setProperty(WildcardSubscriptionAvailable, 1);
+    properties.setProperty(SubscriptionIdentifierAvailable, 1);
 
     // A durable broker keeps every QoS 1 publication until its subscriber acknowledges it, so the
     // client's acknowledgement batch is a flow-control window here, not a syscall optimisation.
@@ -2148,9 +2147,8 @@ SMessageProperties connectAckProperties(const Settings& settings)
     // on anything: the client cannot see what storage the messages are going into.
     if (settings.m_persistence.m_enabled.asBool())
     {
-        properties->setUserProperty(ConnectAckMessage::PersistenceProperty, "durable");
+        properties.setUserProperty(ConnectAckMessage::PersistenceProperty, "durable");
     }
-    return properties;
 }
 
 /**
@@ -2193,8 +2191,13 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
     SMessageProperties ackProperties;
     if (reasonCode == ReasonCode::Success && protocol.version() == ProtocolVersion::MqttV5)
     {
-        // Per-connection copy: CONNACK properties must never be shared between clients.
-        ackProperties = connectAckProperties(*getSettings());
+        // One properties block per worker thread, cleared before every use: the CONNACK is
+        // encoded into the message buffer before the next connection on this thread can touch it,
+        // and a thread-local instance never shares a block between two clients.
+        static thread_local auto connectAckPropertiesBuffer = make_shared<MessageProperties>();
+        connectAckPropertiesBuffer->clear();
+        fillConnectAckProperties(*connectAckPropertiesBuffer, *getSettings());
+        ackProperties = connectAckPropertiesBuffer;
 
         // The broker generated this client's id because it sent an empty one with Clean Start=1.
         // MQTT 5 requires the assigned name back in the CONNACK so the client knows what to use on

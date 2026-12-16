@@ -137,7 +137,7 @@ std::shared_ptr<ClientSession> ClientSession::factory(Server*                   
                                                       const SMessageProperties&        connectMessageProperties)
 {
     auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);
-    if (!connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
+    if (connectMessageParameters && !connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
     {
         session->persist();
     }
@@ -152,7 +152,7 @@ std::shared_ptr<ClientSession> ClientSession::factory(Server*                   
                                                       std::vector<std::string>         qos2Keys)
 {
     auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);
-    if (!connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
+    if (connectMessageParameters && !connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
     {
         session->setPrefetchedSession(std::move(sessionRecord));
         session->setPrefetchedMessages(std::move(messages));
@@ -2406,18 +2406,36 @@ void ClientSession::closeSessionIfNoConnectMessageAfter(const std::chrono::milli
 void ClientSession::setProtocol(const GenericProtocol& protocol)
 {
     BaseClientSession::setProtocol(protocol);
+    const std::scoped_lock lock(m_socketWriteBufferMutex);
     m_packetReader = protocol.packetReader().get();
     m_messageReader = protocol.messageReader().get();
     m_messageWriter = protocol.messageWriter().get();
-    // Stored, not swapped in place: a thread already inside the previous buffer keeps it alive
-    // through its own shared_ptr until it is done with it.
+    // Drop the buffer built for the previous protocol; the next write builds one for this writer.
+    // A thread already inside the old buffer keeps it alive through its own shared_ptr until it
+    // is done with it.
     //
     // Small on purpose. Every connected session holds one of these whether it ever receives a
     // message or not, and 1024 bytes of it was a fifth of an idle session's heap. It does not
     // have to be large: the send thread swaps buffers with the session instead of freeing them,
     // so a buffer that once grew for a busy flow keeps its capacity and travels on, and only a
     // session that has never needed more than a CONNACK stays this small.
-    m_socketWriteBuffer.store(make_shared<SocketWriteBuffer>(this, m_messageWriter, initialWriteBufferSize), std::memory_order_release);
+    m_socketWriteBuffer.store(nullptr, std::memory_order_release);
+}
+
+SSocketWriteBuffer ClientSession::socketWriteBuffer() const
+{
+    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_acquire))
+    {
+        return buffer;
+    }
+    const std::scoped_lock lock(m_socketWriteBufferMutex);
+    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_relaxed))
+    {
+        return buffer;
+    }
+    auto buffer = make_shared<SocketWriteBuffer>(const_cast<ClientSession*>(this), m_messageWriter, initialWriteBufferSize);
+    m_socketWriteBuffer.store(buffer, std::memory_order_release);
+    return buffer;
 }
 
 bool ClientSession::queueSendMessage(const MessageDispatch& messageDispatch)

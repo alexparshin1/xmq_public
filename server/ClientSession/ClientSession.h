@@ -82,7 +82,7 @@ public:
      * @param connectMessageProperties  Connect message properties.
      */
     explicit ClientSession(Server*                          server,
-                           const SConnectMessageParameters& connectMessageParameters = std::make_shared<ConnectMessageParameters>(),
+                           const SConnectMessageParameters& connectMessageParameters = {},
                            const SMessageProperties&        connectMessageProperties = {});
 
     /**
@@ -93,7 +93,7 @@ public:
      * @param connectMessageProperties  Connect message properties.
      */
     static std::shared_ptr<ClientSession> factory(Server*                          server,
-                                                  const SConnectMessageParameters& connectMessageParameters = std::make_shared<ConnectMessageParameters>(),
+                                                  const SConnectMessageParameters& connectMessageParameters = {},
                                                   const SMessageProperties&        connectMessageProperties = {});
 
     /**
@@ -437,10 +437,7 @@ public:
      * Returned by value so the caller keeps it alive: setProtocol() replaces it on takeover, and a
      * reference into the member would be left pointing at a destroyed buffer.
      */
-    [[nodiscard]] SSocketWriteBuffer socketWriteBuffer() const
-    {
-        return m_socketWriteBuffer.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] SSocketWriteBuffer socketWriteBuffer() const;
 
     /**
      * @brief Take over bytes that arrived on this session's new connection before it owned it.
@@ -655,7 +652,8 @@ private:
     PacketReader*                           m_packetReader {nullptr};     ///< Packet reader.
     MessageReader*                          m_messageReader {nullptr};    ///< Message reader.
     MessageWriter*                          m_messageWriter {nullptr};    ///< Message writer.
-    AtomicSharedPtr<SocketWriteBuffer>      m_socketWriteBuffer;          ///< Socket write buffer; replaced on takeover.
+    AtomicSharedPtr<SocketWriteBuffer>      m_socketWriteBuffer;          ///< Socket write buffer; made on first write, replaced on takeover.
+    mutable std::mutex                      m_socketWriteBufferMutex;     ///< Serialises creating and replacing m_socketWriteBuffer.
     sptk::Buffer                            m_readBuffer;                 ///< Per-session inbound read buffer (drained in batches.)
     ReadBufferSizer                         m_readBufferSizer;            ///< Keeps m_readBuffer about the size of what is read.
     AtomicSharedPtr<sptk::Buffer>              m_adoptedBytes;            ///< Bytes handed over by a takeover; see adoptPendingBytes().

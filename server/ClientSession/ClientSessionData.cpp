@@ -30,7 +30,7 @@ ClientSessionData::ClientSessionData(Server*                   server,
     : BaseClientSession(SessionType::Server)
     , m_xmqServer(server)
     , m_connectProperties(std::move(connectMessageProperties))
-    , m_nodeName(SharedStringTable::instance().intern(server->getNodeName()))
+    , m_nodeName(server->getNodeNameShared())
 {
     applyConnectParametersUnlocked(connectMessageParameters, 0);
 }

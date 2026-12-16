@@ -51,7 +51,7 @@ public:
      * @param connectMessageProperties  Connect message properties.
      */
     explicit ClientSessionData(Server*                   server,
-                               SConnectMessageParameters connectMessageParameters = std::make_shared<ConnectMessageParameters>(),
+                               SConnectMessageParameters connectMessageParameters = {},
                                SMessageProperties        connectMessageProperties = {});
 
     /**
