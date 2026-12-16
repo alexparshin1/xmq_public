@@ -2419,7 +2419,7 @@ void ClientSession::setProtocol(const GenericProtocol& protocol)
     // have to be large: the send thread swaps buffers with the session instead of freeing them,
     // so a buffer that once grew for a busy flow keeps its capacity and travels on, and only a
     // session that has never needed more than a CONNACK stays this small.
-    m_socketWriteBuffer.store(nullptr, std::memory_order_release);
+    m_socketWriteBuffer.store(SSocketWriteBuffer{}, std::memory_order_release);
 }
 
 SSocketWriteBuffer ClientSession::socketWriteBuffer() const
