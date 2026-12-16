@@ -1,0 +1,213 @@
+{
+  "generated": "2026-12-09",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5060 Ti, 16311 MiB, compute capability 12.0 (sm_120)",
+    "driver": "620.70.10",
+    "cuda_runtime": "cuda-cudart-13-1 (13.1.80), libcublas-13-1 (13.2.2.2)",
+    "cpu": "Intel Core Ultra 9 288V, 8 threads, AVX2, no AVX-512",
+    "ram_gib": 30,
+    "os": "Debian forky/sid, glibc 2.43, GCC 16.2",
+    "models_disk": "/dev/sda USB 10 Gbit/s (uas), ext4, 487 MB/s write, 522 MB/s read (direct I/O)"
+  },
+  "ollama": {
+    "version": "0.40.19",
+    "model": "qwen4-35b-128k:latest (Qwen4-35B-A3B, 56.4B, IQ2_XXS, 11.9 GiB)",
+    "env": {
+      "OLLAMA_CONTEXT_LENGTH": 65536,
+      "OLLAMA_FLASH_ATTENTION": "true"
+    },
+    "runs": {
+      "kv_q4_0_ctx131072_think_off": {
+        "ctx": 131072,
+        "vram_before_mib": 729,
+        "vram_after_mib": 13067,
+        "ps": [
+          {
+            "name": "qwen4-35b-128k:latest",
+            "size_gib": 11.13,
+            "vram_gib": 11.13,
+            "ctx": 131072
+          }
+        ],
+        "decode": {
+          "decode_tps": 88.2580400316405,
+          "prefill_tps": 65.80575194916636,
+          "gen_tokens": 400,
+          "wall": 13.068666219711304
+        },
+        "needle": {
+          "decode_tps": 62.65278609108149,
+          "prefill_tps": 2527.6186003317316,
+          "prompt_tokens": 47576,
+          "hit": true,
+          "answer": "QX-7741-B"
+        },
+        "loops": {
+          "ru-long": {
+            "words": 0,
+            "rep8": null,
+            "distinct_ratio": null,
+            "max_run": 0,
+            "decode_tps": 87.50907381586397,
+            "gen_tokens": 2500,
+            "done_reason": "length"
+          },
+          "code-refactor": {
+            "words": 43,
+            "rep8": 0.0,
+            "distinct_ratio": 1.0,
+            "max_run": 1,
+            "decode_tps": 87.67578644479035,
+            "gen_tokens": 2500,
+            "done_reason": "length"
+          }
+        }
+      },
+      "kv_q8_0_ctx131072_think_off": {
+        "ctx": 131072,
+        "vram_before_mib": 729,
+        "vram_after_mib": 13867,
+        "ps": [
+          {
+            "name": "qwen4-35b-128k:latest",
+            "size_gib": 11.28,
+            "vram_gib": 11.28,
+            "ctx": 131072
+          }
+        ],
+        "decode": {
+          "decode_tps": 89.88469142360722,
+          "prefill_tps": 71.00057914197887,
+          "gen_tokens": 400,
+          "wall": 12.938790321350098
+        },
+        "needle": {
+          "decode_tps": 68.03698187948382,
+          "prefill_tps": 2563.509593723305,
+          "prompt_tokens": 47577,
+          "hit": true,
+          "answer": "QX-7741-B"
+        },
+        "loops": {
+          "ru-long": {
+            "words": 908,
+            "rep8": 0.0078,
+            "distinct_ratio": 0.9922,
+            "max_run": 1,
+            "decode_tps": 88.51200242225487,
+            "gen_tokens": 2500,
+            "thinking_chars": 0,
+            "done_reason": "length"
+          },
+          "code-refactor": {
+            "words": 479,
+            "rep8": 0.0042,
+            "distinct_ratio": 0.9958,
+            "max_run": 1,
+            "decode_tps": 89.15418876664027,
+            "gen_tokens": 1048,
+            "thinking_chars": 0,
+            "done_reason": "stop"
+          }
+        }
+      }
+    },
+    "kv_comparison_delta": {
+      "decode_tps": {
+        "q4_0": 88.2580400316405,
+        "q8_0": 89.88469142360722
+      },
+      "prefill_tps_47k": {
+        "q4_0": 2527.6186003317316,
+        "q8_0": 2563.509593723305
+      },
+      "vram_gib": {
+        "q4_0": 12.76,
+        "q8_0": 13.54
+      },
+      "note": "q8_0 fits whole in VRAM (size_vram == size); 0.75 GiB more, no measurable slowdown"
+    },
+    "known_defect": "with think=true both long prompts returned 2500 reasoning tokens and empty content"
+  },
+  "basalt": {
+    "version": "v0.7.2 (release 2026-12-09)",
+    "pack": "Qwen4-35B-A3B-NVFP4.basalt, 34.4 GB on disk, sha256 09bc931b1a7b...",
+    "config": {
+      "kv": "int8",
+      "max_context": 65536,
+      "ple_io": "direct",
+      "gpu": "0",
+      "max_running": 1,
+      "vram_reserve_mib": 300,
+      "conversation_cache_disk_mib": 4096
+    },
+    "startup": {
+      "weights_gib": 19.6,
+      "vram_placed_gib": 13.2,
+      "ram_placed_gib": 6.4,
+      "load_seconds": 65.5,
+      "auto_line": "ram-experts=15.0GB pool-affinity=auto pool=5",
+      "warning": "this CPU has no AVX-512: the expert kernels run on AVX-2"
+    },
+    "battery": {
+      "decode": {
+        "gen": 400,
+        "prompt": 51,
+        "decode_tps": 151.7,
+        "prefill_tps": 65.3,
+        "wall": 2.7,
+        "finish": "length"
+      },
+      "needle": {
+        "prompt": 47577,
+        "prefill_tps": 8116.3,
+        "wall": 6.0,
+        "hit": true,
+        "answer": "QX-7741-B"
+      },
+      "loops": {
+        "ru-long": {
+          "words": 726,
+          "rep8": 0.0014,
+          "max_run": 1,
+          "gen": 2500,
+          "decode_tps": 164.0,
+          "finish": "length",
+          "wall": 18.2
+        },
+        "code-refactor": {
+          "words": 316,
+          "rep8": 0.0,
+          "max_run": 1,
+          "gen": 715,
+          "decode_tps": 138.3,
+          "finish": "stop",
+          "wall": 6.2
+        }
+      }
+    },
+    "tool_calling": {
+      "verdict": "works",
+      "openai_chat_completions_tool_calls": {
+        "plain": "ok",
+        "enable_thinking_true": "ok",
+        "reasoning_effort_low": "ok",
+        "enable_thinking_false": "ok"
+      },
+      "failure_mode": "when the prompt invites answering from memory ('What is in /etc/hostname?') the model skipped the call and answered as text with a broken <tool_call> tag",
+      "opencode": "full loop verified: read sample.txt -> BETA-2024"
+    }
+  },
+  "method": {
+    "order": "sequential; the other engine stopped, model unloaded before each run",
+    "warmup": "one request per engine discarded",
+    "thinking": "off on both (Ollama think=false, Basalt enable_thinking=false + reasoning_budget=0)",
+    "temperature": {
+      "speed": 0.0,
+      "loops": 0.7
+    },
+    "decode_metric": "engine-reported (Ollama eval_count/eval_duration, Basalt timings.predicted_per_second)",
+    "repetition_metric": "1 - distinct 8-grams / 8-grams, plus longest run of identical consecutive sentences",
+    "needle": "single fact at the middle of a ~47.5k-token prompt, exact match on the code"
+  }
+}

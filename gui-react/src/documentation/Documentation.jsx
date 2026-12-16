@@ -2,6 +2,8 @@ import React from "react";
 import DocumentationIndex from "./DocumentationIndex";
 import InstallDocumentation from "./InstallDocumentation";
 import SetupDocumentation from "./SetupDocumentation";
+import ListenersDocumentation from "./ListenersDocumentation";
+import SSLKeysDocumentation from "./SSLKeysDocumentation";
 import PersistenceDocumentation from "./PersistenceDocumentation";
 import TestingDocumentation from "./TestingDocumentation";
 import PermissionsDocumentation from "./PermissionsDocumentation";
@@ -31,6 +33,8 @@ const screens = {
     index: DocumentationIndex,
     install: InstallDocumentation,
     setup: SetupDocumentation,
+    listeners: ListenersDocumentation,
+    "ssl-keys": SSLKeysDocumentation,
     persistence: PersistenceDocumentation,
     testing: TestingDocumentation,
     permissions: PermissionsDocumentation,

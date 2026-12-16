@@ -23,11 +23,11 @@
         <code>proxy_protocol</code> (v1 or v2): the broker reads the PROXY header before the MQTT
         and TLS handshake and uses the address it names for whitelists, per-IP permissions, session
         statistics and the log. Without it every client behind the balancer looks like the
-        balancer, so every permission and every statistic is about one machine. The header is
-        parsed without guessing - a listener names the version it expects - and the address
+        balancer, so every permission and every statistic is about the balance machine itself. The header is
+        parsed without guessing (a listener names the version it expects) and the address
         replaces the connection's own instead of being kept in a side table, so a connection that
         times out cannot leave its address for the next one. A PROXY listener is IPv4 only, and
-        the port should be firewalled to the proxy: with this on, the allow list checks the
+        the port should be firewalled to the proxy: with this on, the allow list checks the client
         address in the header, not the proxy's.
     </li>
     <li>
@@ -37,9 +37,11 @@
         is uploaded unchanged, and a listener can admit key clients alongside certificate ones.
         For a cluster the keys can live in the shared database instead of a file on every node -
         one row per device, added and removed on the SSL Keys page, with changes reaching the
-        other nodes as a message that says the table moved on and never the keys themselves. A
-        listener can also turn the proved identity into the client's username, so no password is
-        asked for and topic permissions apply to that name.
+        other nodes as a message that says the table moved on and never the keys themselves. The
+        table is filled on the SSL Keys page, one identity at a time: a key file is not imported
+        into it. Adding an identity that is already there replaces its key, which is how a rotation
+        is done. A listener can also turn the proved identity into the client's username, so no
+        password is asked for and topic permissions apply to that name.
     </li>
     <li>
         <b>Ask the broker what it holds right now.</b> <code>xmq_query</code> answers one question
@@ -75,8 +77,12 @@
         waits for a broker that can be connected to and a hung one is restarted with the reason in
         the journal.
     </li>
+</ul>
+
+<b>Important bugs fixed in this version</b>
+<ul>
     <li>
-        <b>What this fixed on the way.</b> A busy connection pool used to stall authentication for
+        A busy connection pool used to stall authentication for
         a minute: the wait for a free connection held the lock that returning one needed, which
         showed as 185 000 refused connections in a single run while PostgreSQL answered in
         microseconds, and connection setup taking 1.8 ms instead of 0.4 ms. The wait now happens
@@ -84,8 +90,7 @@
         did not - <code>receive_maximum</code>, <code>session_expiry_interval</code> and
         <code>tls_use_os_certs</code> - and let an operator bound the broker the way Mosquitto is
         bounded: limits on clients, on connections, on the bytes held in session queues, and a cap
-        on the keep alive a client may ask for. Latency on the home bench set held where it was -
-        point-to-point 260 µs average against 256 µs in 1.2.1, median 219 µs against 220 µs.
+        on the keep alive a client may ask for.
     </li>
 </ul>
 
