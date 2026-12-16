@@ -58,6 +58,21 @@ using namespace xmq;
 
 namespace {
 /**
+ * @brief Hold the calling thread until the deadline passes.
+ *
+ * Busy-waiting rather than sleeping: the caller measures what a wait costs, and a sleep adds
+ * scheduler wake-up latency - tens of microseconds on a loaded machine - on top of the requested
+ * interval, which is more than the check that validates the measurement hook tolerates. A spin
+ * overshoots by a single clock read.
+ */
+void spinWaitUntil(const steady_clock::time_point deadline)
+{
+    while (steady_clock::now() < deadline)
+    {
+    }
+}
+
+/**
  * @brief This process's own CPU time, in microseconds.
  *
  * getrusage() is POSIX-only, and the INTERVAL and MEASUREMENT reports carry cpu_pct on every
@@ -510,16 +525,26 @@ client::SMqttClient ScenarioEngine::connectClientAsync(const Host&              
     }
 
     auto client = make_shared<client::MqttClient>(m_logEngine, "", bindAddress);
-    progress->latency.sent();
+    const auto key = progress->takeKey();
+    progress->latency.sent(key);
+    // Validation hook: hold the connect here so the injected wait lands inside the measured
+    // window and the reported percentiles must move by exactly it. Off by default.
+    if (m_connectDelay > microseconds(0))
+    {
+        spinWaitUntil(chrono::steady_clock::now() + m_connectDelay);
+    }
     // Own the completion state, rather than capturing the caller's stack. Timeout cleanup and
     // late CONNACKs may race, and reconnects can invoke this same callback again.
     const auto reasonCode = client->connectAsync(serverHost, connectCredentials, connectParameters, protocolVersion, connectProperties, sslKeys,
-                                                 progress->completion(clientCount, static_cast<bool>(m_paceMaker), counted));
+                                                 progress->completion(key, clientCount, static_cast<bool>(m_paceMaker), counted));
     if (reasonCode != ReasonCode::Success)
     {
         // A synchronous failure (e.g. socket/DNS error) never calls the completion callback
         // above, so without this check the client would neither count as connected nor as
         // failed - it would just silently stall until the caller's 60s watchdog times out.
+        // The start time it left behind must go too: a later completion of another key would
+        // otherwise be measured against a connect that was never issued.
+        progress->latency.cancel(key);
         throw Exception(toString(reasonCode));
     }
     return client;

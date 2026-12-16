@@ -76,6 +76,10 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
                     "width instead (--result-interval); the connect phase cannot, because it ends "
                     "when the last client is connected and its length is not known in advance. Raise "
                     "it to see where within the connect phase something happens.");
+    defineParameter("connect-delay", "", "microseconds", R"(^\d+$)", alwaysVisible, "0",
+                    "Hold every connect this long before it is issued, so the wait lands inside "
+                    "the measured connect window. A validation hook: a run with the delay set "
+                    "must report percentiles moved by exactly it. 0 disables it.");
     defineParameter("id-prefix", "", "prefix", "", alwaysVisible, "",
                     "Prepend to both publishers' and subscribers' id_prefix from the scenario file "
                     "(unlike other overrides, this is prepended rather than replacing the scenario "

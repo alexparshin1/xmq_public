@@ -99,8 +99,6 @@ public:
 
     void stop();
 
-    void sent();
-
     /**
      * @brief Record the send time of a message by its sequence number.
      *
@@ -111,8 +109,6 @@ public:
     void sent(uint32_t sequence);
 
     void storeCurrentInterval();
-
-    void received();
 
     /**
      * @brief Pair a delivery with the send recorded under @p sequence, if there is one.
@@ -241,7 +237,6 @@ private:
 
     void addDirect(Clock::time_point now, std::chrono::microseconds latency);
     mutable std::mutex                                 m_mutex;
-    sptk::SynchronizedQueue<std::chrono::microseconds> m_started;
     std::chrono::microseconds                          m_summaryLatency {0};
     size_t                                             m_count {0};
     HistogramCounts                                    m_histogram;    ///< The interval being collected.

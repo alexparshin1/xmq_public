@@ -100,6 +100,11 @@ void ScenarioRunner::subscriptionTimeout(std::chrono::seconds value)
     m_engine->subscriptionTimeout(value);
 }
 
+void ScenarioRunner::connectDelay(std::chrono::microseconds delay)
+{
+    m_engine->connectDelay(delay);
+}
+
 void ScenarioRunner::runOutput(const bool enable)
 {
     m_engine->runnerOutput(enable);

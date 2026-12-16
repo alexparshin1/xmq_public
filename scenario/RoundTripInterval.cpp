@@ -249,12 +249,6 @@ void RoundTripLatency::recordDelivery(const optional<Clock::time_point> sentAt)
     addDirect(now, duration_cast<microseconds>(now - *sentAt));
 }
 
-void RoundTripLatency::sent()
-{
-    const std::scoped_lock lock(m_mutex);
-    m_started.push_back(duration_cast<microseconds>(Clock::now().time_since_epoch()));
-}
-
 void RoundTripLatency::sent(const uint32_t sequence)
 {
     const std::scoped_lock lock(m_mutex);
@@ -357,36 +351,6 @@ const RoundTripLatency::Interval* RoundTripLatency::closedInterval(const microse
     }
     const auto it = m_intervals.find(intervalStart);
     return it != m_intervals.end() ? &it->second : nullptr;
-}
-
-void RoundTripLatency::received()
-{
-    const std::scoped_lock lock(m_mutex);
-
-    // Non-blocking pop: on paths that never call sent() (e.g. message delivery, where
-    // latency is measured via LatencyTrace instead) the queue is empty, and waiting here
-    // would stall every delivery callback for the full timeout while holding m_mutex.
-    if (microseconds started;
-        m_started.pop_front(started, milliseconds(0)))
-    {
-        const auto now = Clock::now();
-
-        const auto latency = duration_cast<microseconds>(now.time_since_epoch()) - started;
-        if (m_directIntervals)
-        {
-            addDirect(now, latency);
-            return;
-        }
-        while (m_groupIntervalDuration.count() > 0 && now > m_nextIntervalTime)
-        {
-            storeCurrentInterval();
-        }
-
-        m_summaryLatency += latency;
-        histogramAdd(m_histogram, latency);
-        histogramAdd(m_totalHistogram, latency);
-        ++m_count;
-    }
 }
 
 void RoundTripLatency::received(const uint32_t sequence)
