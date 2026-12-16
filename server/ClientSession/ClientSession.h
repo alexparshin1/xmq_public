@@ -652,7 +652,7 @@ private:
     PacketReader*                           m_packetReader {nullptr};     ///< Packet reader.
     MessageReader*                          m_messageReader {nullptr};    ///< Message reader.
     MessageWriter*                          m_messageWriter {nullptr};    ///< Message writer.
-    AtomicSharedPtr<SocketWriteBuffer>      m_socketWriteBuffer;          ///< Socket write buffer; made on first write, replaced on takeover.
+    mutable AtomicSharedPtr<SocketWriteBuffer> m_socketWriteBuffer;          ///< Socket write buffer; made on first write, replaced on takeover.
     mutable std::mutex                      m_socketWriteBufferMutex;     ///< Serialises creating and replacing m_socketWriteBuffer.
     sptk::Buffer                            m_readBuffer;                 ///< Per-session inbound read buffer (drained in batches.)
     ReadBufferSizer                         m_readBufferSizer;            ///< Keeps m_readBuffer about the size of what is read.
