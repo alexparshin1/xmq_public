@@ -1159,6 +1159,9 @@ private:
     std::atomic_size_t                   m_maxQueuedAuthentications {
         std::min<size_t>(MinAuthenticationThreads * QueuedAuthenticationsPerThread, MaxQueuedAuthentications)};
     std::atomic<uint64_t>                m_refusedAuthentications {0};
+
+    /// How many authentications were answered inline on the receive worker (ABI 1.9), for logging.
+    std::atomic<uint64_t>                m_inlineAuthentications {0};
     std::vector<std::thread>             m_authenticationThreads;
 
     /// One AclGroup per group name, shared by every session in it - which is what makes the cache

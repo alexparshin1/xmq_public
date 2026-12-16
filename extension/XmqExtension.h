@@ -187,6 +187,26 @@ public:
         return XMQ_AUTH_NOT_HANDLED;
     }
 
+    /**
+     * @brief ABI 1.9: an inline answer on the broker's receive worker, for cache hits.
+     *
+     * Called on the thread that read the CONNECT, before the request is queued to an
+     * authentication thread. Answer here when the extension already knows the outcome -
+     * a verification-cache hit - without the queue push, condition wake and thread hop
+     * that authenticate() costs.
+     *
+     * **Must not block and must not do I/O.** Read a prepared table and return. Answer
+     * XMQ_AUTH_NOT_HANDLED when the extension cannot answer inline; the broker then
+     * falls through to the asynchronous authenticate() path as usual.
+     *
+     * The default abstains, which keeps today's path for every extension that does not
+     * override this.
+     */
+    virtual xmq_auth_decision authenticateInline(const xmq_auth_request& /*request*/)
+    {
+        return XMQ_AUTH_NOT_HANDLED;
+    }
+
     /// ABI 1.4: opt in with static constexpr bool NativeGroups = true in the extension class.
     /// Group names are native broker subjects, not extension-owned policy/cache keys.
     virtual xmq_auth_decision authenticateWithGroups(const xmq_auth_request& request,
@@ -537,6 +557,17 @@ inline xmq_event_type eventType(const xmq_event& event)
             return XMQ_AUTH_DENY;                                                                   \
         }                                                                                           \
     }                                                                                               \
+    xmq_auth_decision xmqExtensionAuthenticateInline(void* instance, const xmq_auth_request* request) \
+    {                                                                                               \
+        try                                                                                         \
+        {                                                                                           \
+            return static_cast<ExtensionClass*>(instance)->authenticateInline(*request);            \
+        }                                                                                           \
+        catch (...)                                                                                 \
+        {                                                                                           \
+            return XMQ_AUTH_DENY;                                                                   \
+        }                                                                                           \
+    }                                                                                               \
     xmq_auth_decision xmqExtensionIdentity(void* instance, const xmq_auth_request* request,           \
                                            const xmq_identity_sink* sink)                            \
     {                                                                                               \
@@ -597,7 +628,8 @@ inline xmq_event_type eventType(const xmq_event& event)
     constexpr xmq_observer      xmqExtensionObserver {.on_event = xmqExtensionOnEvent};             \
     constexpr xmq_message_tap   xmqExtensionMessageTap {.on_message = xmqExtensionOnMessage};        \
     constexpr xmq_log_tap       xmqExtensionLogTap {.on_record = xmqExtensionOnLog};                 \
-    constexpr xmq_authenticator xmqExtensionAuthenticator {.authenticate = xmqExtensionAuthenticate}; \
+    constexpr xmq_authenticator xmqExtensionAuthenticator {.authenticate = xmqExtensionAuthenticate,     \
+                                                            .authenticate_inline = xmqExtensionAuthenticateInline}; \
     constexpr xmq_authorizer    xmqExtensionAuthorizer {.resolve_group = xmqExtensionResolveGroup,  \
                                                         .authorize = xmqExtensionAuthorize};        \
     constexpr xmq_extension xmqExtensionTable {                                                     \

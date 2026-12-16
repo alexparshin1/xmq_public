@@ -92,7 +92,7 @@ extern "C" {
  * both of which carry their own size - so each side can tell how much of the other's table exists.
  */
 #define XMQ_EXTENSION_ABI_MAJOR 1
-#define XMQ_EXTENSION_ABI_MINOR 8
+#define XMQ_EXTENSION_ABI_MINOR 9
 
 /** @brief Outcome of a call into an extension. */
 typedef enum xmq_status
@@ -576,6 +576,23 @@ typedef struct xmq_auth_request
 typedef struct xmq_authenticator
 {
     xmq_auth_decision (*authenticate)(void* instance, const xmq_auth_request* request);
+
+    /**
+     * @brief ABI 1.9: an inline answer on the broker's receive worker, for cache hits.
+     *
+     * Called on the thread that read the CONNECT, before the request is queued to an
+     * authentication thread. The extension may answer here when it already knows the
+     * outcome - a verification-cache hit, for example - without the queue push, condition
+     * wake and thread hop that the blocking authenticate() costs.
+     *
+     * **Must not block and must not do I/O.** Read a prepared table and return. Answer
+     * XMQ_AUTH_NOT_HANDLED when the extension cannot answer inline; the broker then
+     * falls through to the asynchronous authenticate() path as usual.
+     *
+     * NULL when the extension does not implement this, and then every request takes the
+     * asynchronous path, which is the behaviour every earlier version had.
+     */
+    xmq_auth_decision (*authenticate_inline)(void* instance, const xmq_auth_request* request);
 } xmq_authenticator;
 
 /** ABI 1.4: synchronous sink for authenticated native XMQ group names, not ACL decisions.

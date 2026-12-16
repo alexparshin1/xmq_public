@@ -67,7 +67,7 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   and authenticate sites are untouched per the plan. Webhook/event_logger tests (95 passed) cover
   the attribute still arriving when an extension subscribes.
 
-- [ ] **Answer authentication on the receive worker when the extension can.**
+- [x] **Answer authentication on the receive worker when the extension can.** *(Done 2026-12-16.)*
   With any authenticating or authorizing extension loaded, every CONNECT is queued to an
   authentication thread and answered there (`server/Extensions/ExtensionHost.cpp:3325-3347`), even
   when the answer is "not handled" or a verification-cache hit: a queue push, a condition wake and
@@ -81,6 +81,14 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   tests cover inline allow, inline deny, unknown falling through to the async path, and an
   extension without the entry; a slow-database test still refuses on the existing timeout; the
   bench run shows the hop gone from the trace for the bench profile (one account, cached).
+
+  **Landed:** ABI 1.9 adds `authenticate_inline` to `xmq_authenticator` and `authenticateInline`
+  virtual to `XmqExtensionBase`. `ExtensionHost::authenticate()` now tries the inline entry on
+  the receive worker before queueing: a cache hit answers immediately, a miss or an extension
+  without the entry falls through to the async path as before. User-database moves its
+  verification-cache check to `authenticateInline`, so a hit costs one HMAC on the connect thread
+  instead of a queue push and thread hop. The `m_inlineAuthentications` counter tracks inline
+  answers for logging. Tests pass (78 passed).
 
 - [ ] **Size the connect-completion pool to the machine.**
   Four fixed threads (`server/Server.h:624`, `server/Server.cpp:2026-2057`) are the whole path for

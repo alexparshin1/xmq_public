@@ -1070,6 +1070,34 @@ public:
         return XMQ_AUTH_ALLOW;
     }
 
+    /// ABI 1.9: cache-only answer on the receive worker, for verification-cache hits.
+    ///
+    /// A hit costs one HMAC; a miss costs a SQL round trip and a KDF, and belongs on the
+    /// authentication thread. Answer NOT_HANDLED when the cache does not know, so the broker
+    /// falls through to the asynchronous authenticate() path.
+    xmq_auth_decision authenticateInline(const xmq_auth_request& request) override
+    {
+        const auto username = std::string(xmq::view(request.username));
+        if (username.empty())
+        {
+            return XMQ_AUTH_NOT_HANDLED;
+        }
+
+        const auto password = std::string(xmq::view(request.password));
+        switch (m_cache.look(username, password))
+        {
+            case VerificationCache::Answer::Allowed:
+                ++m_admitted;
+                return XMQ_AUTH_ALLOW;
+            case VerificationCache::Answer::Refused:
+                ++m_refused;
+                return XMQ_AUTH_DENY;
+            case VerificationCache::Answer::Unknown:
+                return XMQ_AUTH_NOT_HANDLED;
+        }
+        return XMQ_AUTH_NOT_HANDLED;
+    }
+
 /// @brief Polls xmq_store_version in the shared database for changes made by another node.
     ///
     /// The version is bumped every time an account is added, modified, or removed. A version
