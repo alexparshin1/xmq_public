@@ -1788,6 +1788,26 @@ void Server::stopServer()
 
         clear();
 
+        {
+            const scoped_lock lock(m_connectTimeoutsMutex);
+            for (auto* session = m_connectTimeoutsHead; session;)
+            {
+                auto* next = session->m_connectTimeoutNext;
+                session->m_connectTimeoutPrev = nullptr;
+                session->m_connectTimeoutNext = nullptr;
+                session->m_connectTimeoutWatched = false;
+                session = next;
+            }
+            m_connectTimeoutsHead = nullptr;
+            m_connectTimeoutsTail = nullptr;
+            if (m_connectTimeoutEvent)
+            {
+                m_connectTimeoutTimer.cancel(m_connectTimeoutEvent);
+                m_connectTimeoutEvent.reset();
+            }
+            m_connectTimeoutScheduled = {};
+        }
+
         if (m_reliableMessageStore) m_reliableMessageStore->drain();
 
         if (m_systemStatistics)
@@ -3771,6 +3791,167 @@ systemChecks:
         return Success;
     }
     return refusalFor(client);
+}
+
+void Server::scheduleConnectTimeoutTimerUnlocked()
+{
+    constexpr sptk::DateTime::time_point noDeadline{};
+    if (m_connectTimeoutsHead == nullptr || m_isStopped.get())
+    {
+        return;
+    }
+    const auto deadline = m_connectTimeoutsHead->m_connectDeadline;
+    if (deadline == noDeadline)
+    {
+        return;
+    }
+    if (m_connectTimeoutEvent && m_connectTimeoutScheduled <= deadline)
+    {
+        return;
+    }
+    if (m_connectTimeoutEvent)
+    {
+        m_connectTimeoutTimer.cancel(m_connectTimeoutEvent);
+    }
+    m_connectTimeoutScheduled = deadline;
+    m_connectTimeoutEvent = m_connectTimeoutTimer.fireAt(deadline, [this]
+    {
+        onConnectTimeoutTimer();
+    });
+}
+
+void Server::watchConnectTimeout(ClientSession* session, const sptk::DateTime::time_point deadline)
+{
+    constexpr sptk::DateTime::time_point noDeadline{};
+    if (session == nullptr || deadline == noDeadline)
+    {
+        return;
+    }
+    const scoped_lock lock(m_connectTimeoutsMutex);
+    if (m_isStopped.get() || session->m_connectTimeoutWatched)
+    {
+        return;
+    }
+    session->m_connectTimeoutWatched = true;
+    session->m_connectTimeoutWeak = session->weak_from_this();
+    session->m_connectTimeoutPrev = nullptr;
+    session->m_connectTimeoutNext = nullptr;
+
+    // Deadlines are almost always non-decreasing, so this appends in one step. The walk keeps
+    // the list ordered if the wall clock moved backwards between accepts.
+    auto* insertAfter = m_connectTimeoutsTail;
+    while (insertAfter && insertAfter->m_connectDeadline > deadline)
+    {
+        insertAfter = insertAfter->m_connectTimeoutPrev;
+    }
+    if (insertAfter)
+    {
+        session->m_connectTimeoutPrev = insertAfter;
+        session->m_connectTimeoutNext = insertAfter->m_connectTimeoutNext;
+        if (insertAfter->m_connectTimeoutNext)
+        {
+            insertAfter->m_connectTimeoutNext->m_connectTimeoutPrev = session;
+        }
+        else
+        {
+            m_connectTimeoutsTail = session;
+        }
+        insertAfter->m_connectTimeoutNext = session;
+    }
+    else
+    {
+        session->m_connectTimeoutNext = m_connectTimeoutsHead;
+        if (m_connectTimeoutsHead)
+        {
+            m_connectTimeoutsHead->m_connectTimeoutPrev = session;
+        }
+        else
+        {
+            m_connectTimeoutsTail = session;
+        }
+        m_connectTimeoutsHead = session;
+    }
+    scheduleConnectTimeoutTimerUnlocked();
+}
+
+void Server::unwatchConnectTimeout(const ClientSession* session)
+{
+    if (session == nullptr)
+    {
+        return;
+    }
+    const scoped_lock lock(m_connectTimeoutsMutex);
+    if (!session->m_connectTimeoutWatched)
+    {
+        return;
+    }
+    auto* mutableSession = const_cast<ClientSession*>(session);
+    if (mutableSession->m_connectTimeoutPrev)
+    {
+        mutableSession->m_connectTimeoutPrev->m_connectTimeoutNext = mutableSession->m_connectTimeoutNext;
+    }
+    else
+    {
+        m_connectTimeoutsHead = mutableSession->m_connectTimeoutNext;
+    }
+    if (mutableSession->m_connectTimeoutNext)
+    {
+        mutableSession->m_connectTimeoutNext->m_connectTimeoutPrev = mutableSession->m_connectTimeoutPrev;
+    }
+    else
+    {
+        m_connectTimeoutsTail = mutableSession->m_connectTimeoutPrev;
+    }
+    mutableSession->m_connectTimeoutPrev = nullptr;
+    mutableSession->m_connectTimeoutNext = nullptr;
+    mutableSession->m_connectTimeoutWatched = false;
+    // The pending one-shot event is left where it is: it is due no later than the new head, so
+    // the thread wakes at the removed head's deadline, finds the next one, and re-arms. That is
+    // at most one wake per CONNECT time instead of one per accepted connection.
+    scheduleConnectTimeoutTimerUnlocked();
+}
+
+void Server::onConnectTimeoutTimer()
+{
+    vector<SClientSession> due;
+    {
+        const scoped_lock lock(m_connectTimeoutsMutex);
+        m_connectTimeoutEvent.reset();
+        m_connectTimeoutScheduled = {};
+        if (m_isStopped.get())
+        {
+            return;
+        }
+        const auto now = sptk::DateTime::clock::now();
+        while (m_connectTimeoutsHead && m_connectTimeoutsHead->m_connectDeadline <= now)
+        {
+            auto* session = m_connectTimeoutsHead;
+            m_connectTimeoutsHead = session->m_connectTimeoutNext;
+            if (m_connectTimeoutsHead)
+            {
+                m_connectTimeoutsHead->m_connectTimeoutPrev = nullptr;
+            }
+            else
+            {
+                m_connectTimeoutsTail = nullptr;
+            }
+            session->m_connectTimeoutPrev = nullptr;
+            session->m_connectTimeoutNext = nullptr;
+            session->m_connectTimeoutWatched = false;
+            if (const auto base = session->m_connectTimeoutWeak.lock())
+            {
+                if (const auto clientSession = std::dynamic_pointer_cast<ClientSession>(base))
+                {
+                    due.push_back(std::move(clientSession));
+                }
+            }
+        }
+        scheduleConnectTimeoutTimerUnlocked();
+    }
+    for (const auto& session: due)
+    {
+        session->expireConnectTimeout();
+    }
 }
 
 void Server::watchSession(const SClientSession& clientSession, const bool rearmOneShot)

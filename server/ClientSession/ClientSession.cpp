@@ -167,12 +167,17 @@ ClientSession::~ClientSession() noexcept
     const unique_lock lock(m_mutex);
 
     m_sessionState.store(SessionState::Gone, std::memory_order_relaxed);
+    serverUnlocked().unwatchConnectTimeout(this);
     if (m_sessionTimerEvent)
     {
-        // Clears the callback, and with it the weak pointer it holds. The event itself is left for
-        // the timer to drop when it reaches the head of the queue: searching the queue for it would
-        // cost more than the wait.
-        m_sessionTimerEvent->cancel();
+        if (const auto timer = serverUnlocked().getTimer())
+        {
+            timer->cancel(m_sessionTimerEvent);
+        }
+        else
+        {
+            m_sessionTimerEvent->cancel();
+        }
     }
 
     if (isCleanSession())
@@ -429,6 +434,7 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
             clearConnection();
         }
 
+        serverUnlocked().unwatchConnectTimeout(this);
         scheduleExpiration();
         setSessionStateUnlocked(isCleanSession() ? SessionState::Gone : SessionState::Detached);
     }
@@ -589,13 +595,47 @@ void ClientSession::setSessionStateUnlocked(const SessionState newState)
 
 void ClientSession::armSessionTimerUnlocked()
 {
+    const auto state = m_sessionState.load(std::memory_order_relaxed);
+    if (state == SessionState::Accepted || state == SessionState::Authenticating)
+    {
+        // Before a CONNECT is accepted the session waits only for the CONNECT timeout: there is
+        // no queue and no delayed will yet. The Server owns the deadline in one ordered list
+        // with a single timer event, so a CONNECT that arrives in microseconds never creates,
+        // inserts or cancels a timer event and never wakes the timer thread.
+        if (m_sessionTimerEvent)
+        {
+            if (const auto timer = serverUnlocked().getTimer())
+            {
+                timer->cancel(m_sessionTimerEvent);
+            }
+            else
+            {
+                m_sessionTimerEvent->cancel();
+            }
+            m_sessionTimerEvent.reset();
+            m_sessionTimerTime = noDeadline;
+        }
+        if (m_connectDeadline != noDeadline)
+        {
+            serverUnlocked().watchConnectTimeout(this, m_connectDeadline);
+        }
+        return;
+    }
+
     const auto deadline = armingDeadlineUnlocked();
 
     if (deadline == noDeadline)
     {
         if (m_sessionTimerEvent)
         {
-            m_sessionTimerEvent->cancel();
+            if (const auto timer = serverUnlocked().getTimer())
+            {
+                timer->cancel(m_sessionTimerEvent);
+            }
+            else
+            {
+                m_sessionTimerEvent->cancel();
+            }
             m_sessionTimerEvent.reset();
             m_sessionTimerTime = noDeadline;
         }
@@ -786,6 +826,36 @@ void ClientSession::onSessionTimerEvent()
     pruneExpiredMessages(!isConnected());
 }
 
+void ClientSession::expireConnectTimeout()
+{
+    auto    connectTimeout = chrono::milliseconds{0};
+    const auto now = DateTime::clock::now();
+    {
+        const unique_lock lock(m_mutex);
+        const auto state = m_sessionState.load(std::memory_order_relaxed);
+        if ((state != SessionState::Accepted && state != SessionState::Authenticating) ||
+            m_connectDeadline == noDeadline || m_connectDeadline > now)
+        {
+            return;
+        }
+        connectTimeout = m_waitForConnectTimeout;
+        m_connectDeadline = noDeadline;
+    }
+
+    const auto   connection = getConnection();
+    const String address = connection ? connection->address() : String("unknown");
+    server().logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                        [&address, connectTimeout]
+                        {
+                            return format("Connection from {} didn't send the CONNECT message within {} ms and was terminated.",
+                                          address.c_str(),
+                                          connectTimeout.count());
+                        });
+    server().unwatchSession(shared());
+    noteCloseSite(4);
+    closeSession();
+}
+
 void ClientSession::resumeAfterWriteCapacity()
 {
     touchLastClientMessageTimestamp();
@@ -808,26 +878,25 @@ void ClientSession::scheduleIdleDisconnect()
     // switched off, and then the session simply waits for nothing.
     const unique_lock lock(m_mutex);
 
-    // A session that was still waiting for its CONNECT has a timer event for that timeout. Now
-    // that the session is active that event must not fire: leaving it in the queue makes it run
-    // once per connection at the CONNECT timeout only to re-arm at the keep-alive deadline, and
-    // with thousands of connects a second that timer work lands in the middle of the benchmark.
-    // Cancel it and let the Active state arm the event that actually applies.
-    if (m_connectDeadline != noDeadline && m_sessionTimerEvent)
+    // A session that was still waiting for its CONNECT is on the Server's shared CONNECT-timeout
+    // list, and has no per-session timer event. Unlink it before the Active state arms the
+    // keep-alive event that actually applies.
+    if (m_connectDeadline != noDeadline)
     {
-        // Drop it from the timer queue now: left only cancelled, it stays in the multimap until
-        // its deadline comes due, and the timer thread wakes every connect-timeout interval to
-        // sweep the accumulated cancelled nodes while holding the queue lock.
-        if (const auto timer = serverUnlocked().getTimer())
+        serverUnlocked().unwatchConnectTimeout(this);
+        if (m_sessionTimerEvent)
         {
-            timer->cancel(m_sessionTimerEvent);
+            if (const auto timer = serverUnlocked().getTimer())
+            {
+                timer->cancel(m_sessionTimerEvent);
+            }
+            else
+            {
+                m_sessionTimerEvent->cancel();
+            }
+            m_sessionTimerEvent.reset();
+            m_sessionTimerTime = noDeadline;
         }
-        else
-        {
-            m_sessionTimerEvent->cancel();
-        }
-        m_sessionTimerEvent.reset();
-        m_sessionTimerTime = noDeadline;
     }
     m_connectDeadline = noDeadline;
     setSessionStateUnlocked(SessionState::Active);

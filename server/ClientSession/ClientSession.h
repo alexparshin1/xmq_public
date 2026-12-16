@@ -45,6 +45,7 @@ class XMQ_EXPORT ClientSession final
     friend class ClientSessionReceiveThread;
     friend class Subscriptions;
     friend class SubscriptionManager;
+    friend class Server;
 
 public:
     /**
@@ -257,6 +258,14 @@ public:
      * Runs on the timer thread when the session's event fires.
      */
     void onSessionTimerEvent();
+
+    /**
+     * @brief Called from Server's shared CONNECT-deadline event when this session's deadline passed.
+     *
+     * Checks the state and deadline under the session lock, so a CONNECT that completed while the
+     * event was on its way here is left alone.
+     */
+    void expireConnectTimeout();
 
     /**
      * @brief Move the session to another state and arm the timer for what that state waits for.
@@ -633,6 +642,10 @@ private:
     std::atomic<SessionState>               m_sessionState {SessionState::Accepted}; ///< What the session is waiting for.
     sptk::STimerEvent                       m_sessionTimerEvent;          ///< The session's one timer event, armed at what its state waits for.
     sptk::DateTime::time_point              m_sessionTimerTime;           ///< Time m_sessionTimerEvent is armed at; default when nothing is armed.
+    ClientSession*                          m_connectTimeoutPrev {nullptr}; ///< Previous session in Server's CONNECT-timeout list while watched.
+    ClientSession*                          m_connectTimeoutNext {nullptr}; ///< Next session in Server's CONNECT-timeout list while watched.
+    std::weak_ptr<PersistentObject>         m_connectTimeoutWeak;         ///< Weak self for CONNECT-timeout wakeups; see Server::watchConnectTimeout().
+    bool                                    m_connectTimeoutWatched {false}; ///< On Server's CONNECT-timeout list; protected by Server::m_connectTimeoutsMutex.
     sptk::DateTime::time_point              m_connectDeadline;     ///< When the CONNECT message stops being waited for; default once it has arrived.
     sptk::DateTime::time_point              m_sessionExpirationDeadline;  ///< When a session with no client is removed; default when it does not expire.
     /// When the last will is due, when the CONNECT asked for a delay; default when none is waiting.

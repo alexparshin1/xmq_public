@@ -404,6 +404,25 @@ public:
     void watchSession(const SClientSession& clientSession, bool rearmOneShot);
 
     /**
+     * @brief Add an accepted connection to the shared CONNECT-timeout list.
+     *
+     * Kept in deadline order as an intrusive list on the session, with one timer event for the
+     * earliest deadline. A connection accepted and completed in microseconds therefore costs a
+     * list append and unlink and never wakes the timer thread or inserts an event that is
+     * immediately cancelled.
+     *
+     * Called with the session's own lock held.
+     */
+    void watchConnectTimeout(ClientSession* session, sptk::DateTime::time_point deadline);
+
+    /**
+     * @brief Remove a session from the CONNECT-timeout list, if it is on it.
+     *
+     * Called with the session's own lock held, from the CONNECT-complete path, close and destructor.
+     */
+    void unwatchConnectTimeout(const ClientSession* session);
+
+    /**
      * @brief Stop monitoring incoming data in the client session socket.
      * @param clientSession     Client session.
      */
@@ -619,6 +638,13 @@ private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
     AtomicSharedPtr<sptk::Timer>         m_sessionTimer; ///< Session events timer; see getTimer().
     sptk::Flag                           m_isStopped;    ///< True if the server is stopped.
+
+    /// Sorted intrusive list of accepted sessions waiting for their first CONNECT.
+    mutable std::mutex                   m_connectTimeoutsMutex;
+    ClientSession*                       m_connectTimeoutsHead {nullptr};
+    ClientSession*                       m_connectTimeoutsTail {nullptr};
+    sptk::DateTime::time_point           m_connectTimeoutScheduled {};
+    sptk::STimerEvent                    m_connectTimeoutEvent;
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 
@@ -709,6 +735,10 @@ private:
     std::once_flag                                   m_connectCompletionsStarted;
     std::atomic_bool                                 m_connectCompletionsStopped {false};
 
+    /// Last, so it is the first member destroyed and joins its thread before the watcher list
+    /// and m_isStopped above can go away. Used only for the shared CONNECT-timeout deadline.
+    sptk::Timer                                      m_connectTimeoutTimer;
+
     static std::mutex                 m_instancesMutex;                                          ///< Mutex that protects server instances.
     static std::set<Server*>          m_instancesSet;                                            ///< Server instances.
 
@@ -734,6 +764,9 @@ private:
     /// The end of a CONNECT that was left pending: complete it, and read the session again.
     void completePendingConnect(const SClientSession& newClientSession, const SConnectMessage& connectMessage,
                                 ExtensionHost::AuthDecision decision);
+
+    void onConnectTimeoutTimer();
+    void scheduleConnectTimeoutTimerUnlocked();
 
     void runConnectCompletion(std::function<void()> work);
     void connectCompletionThread();
