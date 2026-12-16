@@ -294,11 +294,12 @@ vector<Scenario> scanRunDir(const filesystem::path& logDir, const filesystem::pa
     return scenarios;
 }
 
-/// This host's CPU share and memory in use, sampled the way any other process sees them.
+/// This host's CPU share and this process's resident memory: the client runs inside the runner
+/// (the scenario engine is a shared library, not a child), so its RSS is read from /proc/self.
 struct HostLoad
 {
     double cpuPct {0};
-    long   usedMb {0};
+    long   rssMb {0};
 };
 
 HostLoad sampleHostLoad()
@@ -327,24 +328,17 @@ HostLoad sampleHostLoad()
         lastBusy = busy;
         lastTotal = total;
     }
-    if (ifstream meminfo("/proc/meminfo"); meminfo)
+    if (ifstream status("/proc/self/status"); status)
     {
-        string key;
-        long long value = 0;
-        string unit;
-        long long totalKb = 0, availableKb = 0;
-        while (meminfo >> key >> value >> unit)
+        string line;
+        while (getline(status, line))
         {
-            if (key == "MemTotal:")
+            if (line.starts_with("VmRSS:"))
             {
-                totalKb = value;
-            }
-            else if (key == "MemAvailable:")
-            {
-                availableKb = value;
+                load.rssMb = stol(line.substr(6)) / 1024;
+                break;
             }
         }
-        load.usedMb = (totalKb - availableKb) / 1024;
     }
     return load;
 }
@@ -961,7 +955,7 @@ void printOnce(const Report& report)
                rateText(last.rate).c_str(), latencyText(static_cast<long>(last.avgUs)).c_str(),
                latencyText(static_cast<long>(last.p99Us)).c_str(), last.cpuPct, last.rssMb);
     }
-    printf("host: cpu %.0f%%, used %.1fGb   eta %s\n", report.host.cpuPct, report.host.usedMb / 1024.0,
+    printf("client: cpu %.0f%%, RSS %ldMb   eta %s\n", report.host.cpuPct, report.host.rssMb,
            humanDuration(report.etaSec).c_str());
     printBroker(report.broker);
 }
@@ -1629,8 +1623,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     vector<ScreenLine> lines;
 
     ostringstream client;
-    client << "client: CPU " << static_cast<int>(report.host.cpuPct) << "%, used " << fixed << setprecision(1)
-           << report.host.usedMb / 1024.0 << "Gb";
+    client << "client: CPU " << static_cast<int>(report.host.cpuPct) << "%, RSS " << report.host.rssMb << "Mb";
     // No estimate until something is running: an eta computed from an abandoned run's last window
     // is a number about nothing.
     if (report.etaSec > 0)
