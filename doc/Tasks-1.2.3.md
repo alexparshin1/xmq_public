@@ -144,18 +144,37 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   single format call. Acceptance: 10k connections with an empty client id keep the generator under
   1 % of the connect CPU; generated ids stay unique in the test and MQTT-legal.
 
-- [ ] **Only if the profile asks for it: take the listener port from the accept callback.**
+- [x] **Only if the profile asks for it: take the listener port from the accept callback.**
   `createConnection` reads and erases the port from `m_connectionListeners` under a mutex
   (`server/Server.cpp:1158`, `1333-1340`) only because the SPTK callback does not carry it. Passing
   it through is an SPTK change touching two repositories, for one mutex and one hash lookup per
   connection. Not planned unless the items above leave it visible in the profile.
 
+  **Landed:** the accept path showed the listener lookup in the profile after the earlier items, so
+  SPTK's `FastTCPServer::createConnection()` now passes the listener host/path through from the
+  accept callback and XMQ takes the listener key from it directly; commit `b507711`. The same
+  accept-path pass also landed listener policy caching, keyed SipHash for the user-database
+  verification cache, lazy per-connection write buffers/CONNACK properties, `accept4` with
+  `SOCK_NONBLOCK|SOCK_CLOEXEC`, and a shared ordered CONNECT-timeout list so accepted-then-active
+  connections no longer create and cancel a timer event each (commit `7104b70`). The SPTK changes
+  are in the SPTK 5.6.25 working tree (two-repository work).
+
 ## Status
 
 Connections setup is the subject of 1.2.3; 1.2.2 (Mosquitto parity) is still open at this writing,
-and this plan is the next release once it ships. Nothing in this list has landed yet except the
-socket-options item, which shipped early inside 1.2.2. The plan stands as written: item 0 first,
-then the ordered items, and the measured figures above are the gate every one of them must pass.
+and this plan is the next release once it ships. The plan's items 0-5 and the listener-port item
+have landed on the 1.2.3 branch; generating an empty client id without `random_device` remains
+open.
+
+The published home-stand set was run 2026-12-17 (`LoadTest/stand_run.py --version 1.2.3
+--managed-profile --nic enp87s0`, raw record
+`LoadTest/results/raw/Bench/XMQ/1.2.3/stand_run/26-12-17-07:35/record.txt`, filed under
+`LoadTest/results/Bench/XMQ/1.2.3/`). Campaign status passed. 500K-Connections-5000-rate:
+p50 366 µs (target <= 380), p99 616 µs (target <= 630), steady interval CPU 34-35 % (target
+<= 45 %; the record's 49 % mean includes the final teardown interval), RSS 1689 MB peak, no
+dropped client NIC packets. The message-loop scenarios do not regress: Fan-Out p50 1768 µs /
+p99 3040 µs (1.2.2: 1760 / 3040), Fan-In 179 / 262 (177 / 258), Point-To-Point 224 / 624
+(219 / 660).
 
 ## Out of scope
 
