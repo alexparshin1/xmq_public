@@ -43,6 +43,7 @@
 #include "Subscription/Subscriptions.h"
 #include "SystemStatistics.h"
 #include "base/MessageProperties.h"
+#include "service/CSSLKeys.h"
 
 namespace xmq {
 
@@ -78,6 +79,24 @@ struct ListenerSecurity
     bool                     useIdentityAsUsername {false};
     /// Most clients connected on this port at once; 0 (the default) means no limit.
     std::uint32_t            maxConnections {0};
+};
+
+/**
+ * @brief A listener's resolved certificate policy, cached beside its TLS material.
+ *
+ * Built when the listener list or the global key set changes, so a CONNECT only checks a boolean
+ * instead of copying CSSLKeys (and constructing its field index) on the receive worker.
+ */
+struct ListenerCertificatePolicy
+{
+    CSSLKeys    keys;
+    std::string identityField;
+    std::string crlFile;
+
+    [[nodiscard]] bool requiresIdentityVerification() const
+    {
+        return (!identityField.empty() && identityField != "off") || !crlFile.empty();
+    }
 };
 
 /**
@@ -199,6 +218,13 @@ public:
      */
     std::shared_ptr<sptk::ServerConnection> createConnection(sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer) override;
 
+    /**
+     * @brief Creates the connection knowing which listener accepted it, without a side table.
+     */
+    std::shared_ptr<sptk::ServerConnection> createConnection(sptk::ServerConnection::Type connectionType, SocketType connectionSocket,
+                                                             const sockaddr_in* peer, const sptk::Host& listenerHost,
+                                                             const std::string& listenerPath) override;
+
     ClientSessionThreads getClientSessionThreads();
 
     /// Queue depth above which an idle session is steered to an empty receive worker.
@@ -273,7 +299,7 @@ public:
      *                           refusal log; empty when unknown.
      */
     ReasonCode authenticate(const std::string& clientId, const std::string& username, const std::string& password,
-                            const std::string& remoteAddress, ProtocolVersion protocolVersion,
+                            const ServerConnectionExt& pendingConnection, ProtocolVersion protocolVersion,
                             ExtensionHost::AuthDecision           extensionDecision,
                             const ListenerSecurity&               listenerSecurity,
                             const std::string&                    listenerKey);
@@ -376,6 +402,25 @@ public:
      * @param rearmOneShot      Re-arm in OneShot socket event trigger mode, otherwise - ignored.
      */
     void watchSession(const SClientSession& clientSession, bool rearmOneShot);
+
+    /**
+     * @brief Add an accepted connection to the shared CONNECT-timeout list.
+     *
+     * Kept in deadline order as an intrusive list on the session, with one timer event for the
+     * earliest deadline. A connection accepted and completed in microseconds therefore costs a
+     * list append and unlink and never wakes the timer thread or inserts an event that is
+     * immediately cancelled.
+     *
+     * Called with the session's own lock held.
+     */
+    void watchConnectTimeout(ClientSession* session, sptk::DateTime::time_point deadline);
+
+    /**
+     * @brief Remove a session from the CONNECT-timeout list, if it is on it.
+     *
+     * Called with the session's own lock held, from the CONNECT-complete path, close and destructor.
+     */
+    void unwatchConnectTimeout(const ClientSession* session);
 
     /**
      * @brief Stop monitoring incoming data in the client session socket.
@@ -593,6 +638,13 @@ private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
     AtomicSharedPtr<sptk::Timer>         m_sessionTimer; ///< Session events timer; see getTimer().
     sptk::Flag                           m_isStopped;    ///< True if the server is stopped.
+
+    /// Sorted intrusive list of accepted sessions waiting for their first CONNECT.
+    mutable std::mutex                   m_connectTimeoutsMutex;
+    ClientSession*                       m_connectTimeoutsHead {nullptr};
+    ClientSession*                       m_connectTimeoutsTail {nullptr};
+    sptk::DateTime::time_point           m_connectTimeoutScheduled {};
+    sptk::STimerEvent                    m_connectTimeoutEvent;
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 
@@ -622,16 +674,19 @@ private:
     /// the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
     std::unordered_map<std::string, IpWhitelist>      m_listenerWhitelists;
+    std::atomic_size_t                                m_listenerWhitelistCount {0};
     /// A listener's PROXY protocol requirement, keyed by its listener key. Same life cycle as the
     /// allow lists: rebuilt whenever the listener list is, read before a header is taken off a
     /// connection.
     mutable std::shared_mutex                         m_listenerProxyProtocolsMutex;
     std::unordered_map<std::string, sptk::ProxyProtocol::Version> m_listenerProxyProtocols;
+    std::atomic_size_t                                m_listenerProxyProtocolCount {0};
     /// A listener's security policy, keyed by its listener key. Same life cycle as the allow lists:
     /// rebuilt whenever the listener list is, read once at CONNECT. Absent keys resolve to the
     /// global policy.
     mutable std::shared_mutex                         m_listenerSecurityMutex;
-    std::unordered_map<std::string, ListenerSecurity> m_listenerSecurity;
+    std::unordered_map<std::string, std::shared_ptr<const ListenerSecurity>> m_listenerSecurity;
+    std::shared_ptr<const ListenerSecurity>           m_defaultListenerSecurity {std::make_shared<ListenerSecurity>()};
     /// A listener's resolved TLS material, keyed by its listener key: built when the listener list is
     /// rebuilt, read by the accept path to answer a handshake with the certificate this listener was
     /// configured for rather than the global one. A key with no entry - a listener that names no
@@ -642,16 +697,17 @@ private:
     /// opened, and the accept path never answers them. Fail closed - falling back to the global
     /// certificate would present the wrong identity on the listener configured for another one.
     std::unordered_map<std::string, std::string>      m_listenerTlsFailures;
+    /// The certificate identity policy resolved per listener; built with the TLS material and when
+    /// the global ssl_keys change, read per CONNECT without copying CSSLKeys.
+    mutable std::shared_mutex                         m_listenerCertificatePoliciesMutex;
+    std::unordered_map<std::string, std::shared_ptr<const ListenerCertificatePolicy>> m_listenerCertificatePolicies;
+    std::shared_ptr<const ListenerCertificatePolicy>  m_defaultCertificatePolicy {std::make_shared<ListenerCertificatePolicy>()};
     /// Clients currently connected on each listener, keyed by listener key. Incremented in
     /// ClientSession::registerConnectedClient() and decremented in closeSession(), the exactly-once
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
     mutable std::mutex                                 m_listenerConnectionsMutex;
     std::unordered_map<std::string, std::size_t>       m_listenerConnections;
-    /// The listener key of each accepted socket, recorded in allowConnection() and consumed in
-    /// createConnection(). The accept path knows the listener; createConnection() does not, and the
-    /// session needs the key to resolve its policy at CONNECT. Keyed by descriptor, erased on use.
-    std::mutex                                        m_connectionListenersMutex;
-    std::unordered_map<SocketType, std::string>       m_connectionListeners;
+
 
     static const sptk::String         Version;                                                   ///< Server version.
     std::chrono::milliseconds         m_waitForConnectMessageTimeout {std::chrono::seconds(30)}; ///< Wait for first CONNECT message timeout.
@@ -670,12 +726,18 @@ private:
     std::atomic<bool>                 m_aclRulesLoaded {false};
     std::mutex                        m_aclRulesMutex;
     /// Where a CONNECT is finished once Redis has answered its session lookup: see
-    /// lookUpSessionThen(). A handful is enough - the waiting is Redis's, not theirs.
-    static constexpr size_t                          ConnectCompletionThreads = 4;
+    /// lookUpSessionThen(). Sized to the machine like the authentication threads, because the work
+    /// is on every connection and a fixed handful puts a ceiling on the whole broker.
+    static constexpr size_t           MinConnectCompletionThreads = 4;
+    static constexpr size_t           MaxConnectCompletionThreads = 16;
     sptk::SynchronizedQueue<std::function<void()>>   m_connectCompletions;
     std::vector<std::thread>                         m_connectCompletionThreads;
     std::once_flag                                   m_connectCompletionsStarted;
     std::atomic_bool                                 m_connectCompletionsStopped {false};
+
+    /// Last, so it is the first member destroyed and joins its thread before the watcher list
+    /// and m_isStopped above can go away. Used only for the shared CONNECT-timeout deadline.
+    sptk::Timer                                      m_connectTimeoutTimer;
 
     static std::mutex                 m_instancesMutex;                                          ///< Mutex that protects server instances.
     static std::set<Server*>          m_instancesSet;                                            ///< Server instances.
@@ -703,9 +765,15 @@ private:
     void completePendingConnect(const SClientSession& newClientSession, const SConnectMessage& connectMessage,
                                 ExtensionHost::AuthDecision decision);
 
+    void onConnectTimeoutTimer();
+    void scheduleConnectTimeoutTimerUnlocked();
+
     void runConnectCompletion(std::function<void()> work);
     void connectCompletionThread();
     void stopConnectCompletions();
+    [[nodiscard]] std::shared_ptr<sptk::ServerConnection> createConnectionWithListenerKey(
+        sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer,
+        const std::string& listenerKey);
     std::shared_ptr<RedisStorage> initializeRedis(const Settings& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
                                                    const std::optional<bool>& cleanStart);
     SStorage                      initializeStorage(const Settings& settings, const std::optional<bool>& cleanStart);
@@ -715,7 +783,7 @@ private:
     [[nodiscard]] static bool cleanStartFor(const Settings& settings, const std::optional<bool>& cleanStart);
     static void                   handleMqtt5ConnectProperties(const SClientSession& clientSession, const SConnectMessage& connectMessage, ReasonCode& reasonCode);
     SClientSession                takeOverExistingClientSession(const SClientSession& newSession, const SClientSession& existingSession) const;
-    sptk::Buffer                  sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession) const;
+    sptk::Buffer                  sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession);
     void                          createMqttListeners(const std::shared_ptr<Settings>& settings, bool sslKeysLoaded, sptk::LogPriority startupMessagesLogPriority);
     bool                          loadSslKeys(const std::shared_ptr<Settings>& settings);
 
@@ -809,6 +877,19 @@ public:
     void rebuildListenerTls();
 
     /**
+     * @brief Rebuilds the per-listener certificate identity policies from the current settings.
+     *
+     * Called with the TLS material and whenever the global ssl_keys change, so a CONNECT reads the
+     * resolved policy by reference instead of copying CSSLKeys for every connection.
+     */
+    void rebuildListenerCertificatePolicies();
+
+    /**
+     * @brief Set SSL keys for SSL connections, updating the cached listener certificate policies.
+     */
+    void setSSLKeys(std::shared_ptr<sptk::SSLKeys> sslKeys);
+
+    /**
      * @brief The TLS material for a listener key, or null when the listener has none.
      *
      * A key with no entry - a listener that names no certfile/keyfile, or a connection that came
@@ -834,7 +915,7 @@ public:
      * none; a key with no entry or a listener that sets none resolves to the global policy. The
      * certificate and key themselves are resolved by the accept path, not here.
      */
-    [[nodiscard]] CSSLKeys resolveListenerCertificatePolicy(const std::string& listenerKey) const;
+    [[nodiscard]] std::shared_ptr<const ListenerCertificatePolicy> resolveListenerCertificatePolicy(const std::string& listenerKey) const;
 
     /**
      * @brief The security policy for a listener key, or the inherit-everything default.
@@ -842,7 +923,7 @@ public:
      * A key with no entry - a listener that sets nothing, or a connection that came from no
      * listener at all - resolves to the default, which is exactly the global behaviour.
      */
-    [[nodiscard]] ListenerSecurity listenerSecurityFor(const std::string& listenerKey) const;
+    [[nodiscard]] std::shared_ptr<const ListenerSecurity> listenerSecurityFor(const std::string& listenerKey) const;
 
     /**
      * @brief Takes the lowest accepted TLS version from the configuration.

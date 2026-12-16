@@ -589,9 +589,10 @@ TEST(ScenarioConnectProgress, lateCompletionOutlivesTheGroupAndRemainsIdempotent
 {
     auto progress = make_shared<ConnectProgress>();
     progress->latency.start(1s);
-    progress->latency.sent();
+    const auto key = progress->takeKey();
+    progress->latency.sent(key);
     const weak_ptr<ConnectProgress> weak = progress;
-    auto completed = progress->completion(1, true, make_shared<atomic_bool>(false));
+    auto completed = progress->completion(key, 1, true, make_shared<atomic_bool>(false));
     progress.reset(); // The connect group timed out and its stack has been unwound.
     ASSERT_FALSE(weak.expired());
     completed({});
@@ -606,6 +607,51 @@ TEST(ScenarioConnectProgress, lateCompletionOutlivesTheGroupAndRemainsIdempotent
     }
     completed = {};
     EXPECT_TRUE(weak.expired());
+}
+
+TEST(ScenarioConnectProgress, aCompletionForAnUnsentKeyIsUnmatched)
+{
+    // The old FIFO pairing would have popped the start recorded above and counted the
+    // completion: the key says the completion belongs to a connect that was never issued.
+    auto progress = make_shared<ConnectProgress>();
+    progress->latency.start(1s);
+    const auto sentKey = progress->takeKey();
+    progress->latency.sent(sentKey);
+    const auto lostKey = progress->takeKey(); // Never sent: no connect was started under it.
+
+    auto completion = progress->completion(lostKey, 1, true, make_shared<atomic_bool>(false));
+    completion({});
+
+    EXPECT_EQ(1U, progress->latency.unmatchedReceived());
+    EXPECT_EQ(0U, progress->latency.count());
+    // The completion still closed the phase - it counted, it just measured nothing.
+    EXPECT_EQ(1U, progress->connected.load());
+}
+
+TEST(ScenarioConnectProgress, completionsPairWithTheirOwnSendTimes)
+{
+    // Two connects started 20 ms apart; the second one completes right away, the first one
+    // 20 ms later. Correct pairing reports one near-zero sample and one of about 40 ms; FIFO
+    // pairing would hand both completions a ~20 ms sample. The average is the same either way
+    // (it is the same sum of starts and completions), so the spread is what tells them apart.
+    auto progress = make_shared<ConnectProgress>();
+    progress->latency.start(1s);
+
+    const auto firstKey = progress->takeKey();
+    progress->latency.sent(firstKey);
+    std::this_thread::sleep_for(20ms);
+    const auto secondKey = progress->takeKey();
+    progress->latency.sent(secondKey);
+
+    auto first = progress->completion(firstKey, 2, true, make_shared<atomic_bool>(false));
+    auto second = progress->completion(secondKey, 2, true, make_shared<atomic_bool>(false));
+    second({}); // The last connect completes first, right after its send.
+    std::this_thread::sleep_for(20ms);
+    first({});
+
+    EXPECT_EQ(2U, progress->latency.count());
+    EXPECT_EQ(0U, progress->latency.unmatchedReceived());
+    EXPECT_GT((progress->latency.percentile(99) - progress->latency.percentile(50)).count(), 10000);
 }
 
 TEST_F(XMQ_ScenarioTests, PublishFailureKeepsPartialMeasuredIntervalsAndStillThrows)

@@ -769,6 +769,11 @@ public:
     /// by an extension through the host table, and never on a hot path.
     void invalidateAcl();
 
+    /// True when at least one loaded extension has asked for this event attribute. Callers use it
+    /// to decide whether to build the value at all: a string nobody will read costs an allocation
+    /// per event, and on the connect path that is once per connection.
+    [[nodiscard]] bool isAttributeWanted(std::string_view name) const;
+
 private:
     friend class AclGroup;
 
@@ -1154,6 +1159,9 @@ private:
     std::atomic_size_t                   m_maxQueuedAuthentications {
         std::min<size_t>(MinAuthenticationThreads * QueuedAuthenticationsPerThread, MaxQueuedAuthentications)};
     std::atomic<uint64_t>                m_refusedAuthentications {0};
+
+    /// How many authentications were answered inline on the receive worker (ABI 1.9), for logging.
+    std::atomic<uint64_t>                m_inlineAuthentications {0};
     std::vector<std::thread>             m_authenticationThreads;
 
     /// One AclGroup per group name, shared by every session in it - which is what makes the cache

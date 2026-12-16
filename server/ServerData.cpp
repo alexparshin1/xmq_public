@@ -14,6 +14,7 @@
 
 #include "base/DescriptorLimit.h"
 #include "Server.h"
+#include "base/SharedStringTable.h"
 #include <format>
 
 using namespace std;
@@ -43,6 +44,7 @@ ServerData::ServerData(const shared_ptr<Settings>& settings, const shared_ptr<Lo
 {
     const unique_lock lock(m_mutex);
     m_nodeName = m_settings->m_cluster.m_this_node.m_node_name.asString().c_str();
+    m_nodeNameShared = SharedStringTable::instance().intern(m_nodeName);
     m_logEngine->minPriority(m_settings->getLogPriority());
 }
 

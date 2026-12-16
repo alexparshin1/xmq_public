@@ -456,7 +456,8 @@ echo no
         # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
         # numbers by tens of percent and looks exactly like a broker regression.
         result = subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"),
-                                  "--server", server, "--set", set_file])
+                                  "--server", server, "--set", set_file,
+                                  "--node", os.path.basename(bench_dir)])
         if result != 0:
             sys.exit(1)
 

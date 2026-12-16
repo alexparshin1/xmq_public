@@ -39,7 +39,7 @@ public:
      */
     explicit ClientConnection(Server*                          server,
                               const STopicManager&             topicManager,
-                              const SConnectMessageParameters& connectParameters = std::make_shared<ConnectMessageParameters>(),
+                              const SConnectMessageParameters& connectParameters = {},
                               const SMessageProperties&        connectMessageProperties = {});
 
     /**
@@ -126,6 +126,15 @@ public:
      * @brief Mark the start of a receive pass over this session.
      */
     void receivePassBegin();
+
+    /**
+     * @brief Whether a receive worker is inside a receive pass over this session.
+     */
+    [[nodiscard]] bool receiveProcessing() const
+    {
+        const std::scoped_lock lock(m_receiveMutex);
+        return m_receiveProcessing;
+    }
 
     /**
      * @brief Mark the end of a receive pass over this session.

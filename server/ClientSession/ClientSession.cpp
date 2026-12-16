@@ -95,7 +95,8 @@ ClientSession::ClientSession(Server*                          server,
                              const SMessageProperties&        connectMessageProperties)
     : ClientConnection(server, server->getTopicManager(), connectMessageParameters, connectMessageProperties)
 {
-    m_logPublishMessages = server->getSettings()->logSubjectEnabled(LogSubject::Publish, LogPriority::Debug);
+    const auto settings = server->getSettings();
+    m_logPublishMessages = settings->logSubjectEnabled(LogSubject::Publish, LogPriority::Debug);
 
     int64_t maxInflightMessages = 32768;
     if (connectMessageProperties)
@@ -107,7 +108,6 @@ ClientSession::ClientSession(Server*                          server,
     // messages than the server allows, never for more. Without it the window was whatever the client
     // sent, 32768 when it sent nothing - so a subscriber that never acknowledged could hold 32768
     // messages of the node's memory before a single one had to wait.
-    const auto settings = server->getSettings();
     if (const auto configured = settings->m_queue_limits.m_max_inflight_messages.asInteger();
         configured > 0 && maxInflightMessages > configured)
     {
@@ -137,7 +137,7 @@ std::shared_ptr<ClientSession> ClientSession::factory(Server*                   
                                                       const SMessageProperties&        connectMessageProperties)
 {
     auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);
-    if (!connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
+    if (connectMessageParameters && !connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
     {
         session->persist();
     }
@@ -152,7 +152,7 @@ std::shared_ptr<ClientSession> ClientSession::factory(Server*                   
                                                       std::vector<std::string>         qos2Keys)
 {
     auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);
-    if (!connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
+    if (connectMessageParameters && !connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
     {
         session->setPrefetchedSession(std::move(sessionRecord));
         session->setPrefetchedMessages(std::move(messages));
@@ -167,12 +167,17 @@ ClientSession::~ClientSession() noexcept
     const unique_lock lock(m_mutex);
 
     m_sessionState.store(SessionState::Gone, std::memory_order_relaxed);
+    serverUnlocked().unwatchConnectTimeout(this);
     if (m_sessionTimerEvent)
     {
-        // Clears the callback, and with it the weak pointer it holds. The event itself is left for
-        // the timer to drop when it reaches the head of the queue: searching the queue for it would
-        // cost more than the wait.
-        m_sessionTimerEvent->cancel();
+        if (const auto timer = serverUnlocked().getTimer())
+        {
+            timer->cancel(m_sessionTimerEvent);
+        }
+        else
+        {
+            m_sessionTimerEvent->cancel();
+        }
     }
 
     if (isCleanSession())
@@ -429,6 +434,7 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
             clearConnection();
         }
 
+        serverUnlocked().unwatchConnectTimeout(this);
         scheduleExpiration();
         setSessionStateUnlocked(isCleanSession() ? SessionState::Gone : SessionState::Detached);
     }
@@ -589,13 +595,47 @@ void ClientSession::setSessionStateUnlocked(const SessionState newState)
 
 void ClientSession::armSessionTimerUnlocked()
 {
+    const auto state = m_sessionState.load(std::memory_order_relaxed);
+    if (state == SessionState::Accepted || state == SessionState::Authenticating)
+    {
+        // Before a CONNECT is accepted the session waits only for the CONNECT timeout: there is
+        // no queue and no delayed will yet. The Server owns the deadline in one ordered list
+        // with a single timer event, so a CONNECT that arrives in microseconds never creates,
+        // inserts or cancels a timer event and never wakes the timer thread.
+        if (m_sessionTimerEvent)
+        {
+            if (const auto timer = serverUnlocked().getTimer())
+            {
+                timer->cancel(m_sessionTimerEvent);
+            }
+            else
+            {
+                m_sessionTimerEvent->cancel();
+            }
+            m_sessionTimerEvent.reset();
+            m_sessionTimerTime = noDeadline;
+        }
+        if (m_connectDeadline != noDeadline)
+        {
+            serverUnlocked().watchConnectTimeout(this, m_connectDeadline);
+        }
+        return;
+    }
+
     const auto deadline = armingDeadlineUnlocked();
 
     if (deadline == noDeadline)
     {
         if (m_sessionTimerEvent)
         {
-            m_sessionTimerEvent->cancel();
+            if (const auto timer = serverUnlocked().getTimer())
+            {
+                timer->cancel(m_sessionTimerEvent);
+            }
+            else
+            {
+                m_sessionTimerEvent->cancel();
+            }
             m_sessionTimerEvent.reset();
             m_sessionTimerTime = noDeadline;
         }
@@ -611,14 +651,22 @@ void ClientSession::armSessionTimerUnlocked()
         return;
     }
 
+    const auto timer = serverUnlocked().getTimer();
     if (m_sessionTimerEvent && m_sessionTimerTime != noDeadline)
     {
         // Still in the timer's queue and moving closer, so what is out there would fire too late
         // to be of any use. An event that has already fired is not in the queue and needs nothing.
-        m_sessionTimerEvent->cancel();
+        if (timer)
+        {
+            timer->cancel(m_sessionTimerEvent);
+        }
+        else
+        {
+            m_sessionTimerEvent->cancel();
+        }
     }
 
-    if (const auto timer = serverUnlocked().getTimer())
+    if (timer)
     {
         // The callback captures the weak pointer and nothing besides. That still allocates - a
         // libstdc++ std::function only stores a callable inside itself when it is trivially
@@ -778,6 +826,36 @@ void ClientSession::onSessionTimerEvent()
     pruneExpiredMessages(!isConnected());
 }
 
+void ClientSession::expireConnectTimeout()
+{
+    auto    connectTimeout = chrono::milliseconds{0};
+    const auto now = DateTime::clock::now();
+    {
+        const unique_lock lock(m_mutex);
+        const auto state = m_sessionState.load(std::memory_order_relaxed);
+        if ((state != SessionState::Accepted && state != SessionState::Authenticating) ||
+            m_connectDeadline == noDeadline || m_connectDeadline > now)
+        {
+            return;
+        }
+        connectTimeout = m_waitForConnectTimeout;
+        m_connectDeadline = noDeadline;
+    }
+
+    const auto   connection = getConnection();
+    const String address = connection ? connection->address() : String("unknown");
+    server().logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                        [&address, connectTimeout]
+                        {
+                            return format("Connection from {} didn't send the CONNECT message within {} ms and was terminated.",
+                                          address.c_str(),
+                                          connectTimeout.count());
+                        });
+    server().unwatchSession(shared());
+    noteCloseSite(4);
+    closeSession();
+}
+
 void ClientSession::resumeAfterWriteCapacity()
 {
     touchLastClientMessageTimestamp();
@@ -799,6 +877,27 @@ void ClientSession::scheduleIdleDisconnect()
     // came back to a session that was waiting for it. The state changes even when keep-alive is
     // switched off, and then the session simply waits for nothing.
     const unique_lock lock(m_mutex);
+
+    // A session that was still waiting for its CONNECT is on the Server's shared CONNECT-timeout
+    // list, and has no per-session timer event. Unlink it before the Active state arms the
+    // keep-alive event that actually applies.
+    if (m_connectDeadline != noDeadline)
+    {
+        serverUnlocked().unwatchConnectTimeout(this);
+        if (m_sessionTimerEvent)
+        {
+            if (const auto timer = serverUnlocked().getTimer())
+            {
+                timer->cancel(m_sessionTimerEvent);
+            }
+            else
+            {
+                m_sessionTimerEvent->cancel();
+            }
+            m_sessionTimerEvent.reset();
+            m_sessionTimerTime = noDeadline;
+        }
+    }
     m_connectDeadline = noDeadline;
     setSessionStateUnlocked(SessionState::Active);
 }
@@ -2394,18 +2493,36 @@ void ClientSession::closeSessionIfNoConnectMessageAfter(const std::chrono::milli
 void ClientSession::setProtocol(const GenericProtocol& protocol)
 {
     BaseClientSession::setProtocol(protocol);
+    const std::scoped_lock lock(m_socketWriteBufferMutex);
     m_packetReader = protocol.packetReader().get();
     m_messageReader = protocol.messageReader().get();
     m_messageWriter = protocol.messageWriter().get();
-    // Stored, not swapped in place: a thread already inside the previous buffer keeps it alive
-    // through its own shared_ptr until it is done with it.
+    // Drop the buffer built for the previous protocol; the next write builds one for this writer.
+    // A thread already inside the old buffer keeps it alive through its own shared_ptr until it
+    // is done with it.
     //
     // Small on purpose. Every connected session holds one of these whether it ever receives a
     // message or not, and 1024 bytes of it was a fifth of an idle session's heap. It does not
     // have to be large: the send thread swaps buffers with the session instead of freeing them,
     // so a buffer that once grew for a busy flow keeps its capacity and travels on, and only a
     // session that has never needed more than a CONNACK stays this small.
-    m_socketWriteBuffer.store(make_shared<SocketWriteBuffer>(this, m_messageWriter, initialWriteBufferSize), std::memory_order_release);
+    m_socketWriteBuffer.store(SSocketWriteBuffer{}, std::memory_order_release);
+}
+
+SSocketWriteBuffer ClientSession::socketWriteBuffer() const
+{
+    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_acquire))
+    {
+        return buffer;
+    }
+    const std::scoped_lock lock(m_socketWriteBufferMutex);
+    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_relaxed))
+    {
+        return buffer;
+    }
+    auto buffer = make_shared<SocketWriteBuffer>(const_cast<ClientSession*>(this), m_messageWriter, initialWriteBufferSize);
+    m_socketWriteBuffer.store(buffer, std::memory_order_release);
+    return buffer;
 }
 
 bool ClientSession::queueSendMessage(const MessageDispatch& messageDispatch)

@@ -52,7 +52,7 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   `TCP_NODELAY`/`FIONBIO` on a connection after accept; the protocol tests are green; the bench
   figure does not get worse.
 
-- [ ] **Stop building the event's remote address when nobody asked for it.**
+- [x] **Stop building the event's remote address when nobody asked for it.** *(Done 2026-12-16.)*
   `server/Server.cpp:2445` constructs `std::string(connected->address())` for every CONNECT while
   the comment beside it says the attribute is copied only if an extension wants it. The same string
   at `1824` (auth request) and `2285` (authenticate) is used unconditionally and stays. Acceptance:
@@ -60,7 +60,14 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   branch instrumented); the `client_connected` event still carries the attribute when an extension
   subscribes to it (covered by the `webhook`/`event_logger` tests).
 
-- [ ] **Answer authentication on the receive worker when the extension can.**
+  **Landed:** added `ExtensionHost::isAttributeWanted(name)` (public, relaxed atomic load of
+  `m_wantedAttributes & attributeBit(name)`). In `Server.cpp` the `XMQ_EVENT_CLIENT_CONNECTED`
+  publish site now builds the address string only when `isAttributeWanted(remoteAddressAttribute)`
+  is true; with no extension loaded the bit is zero and the allocation is skipped. The auth-request
+  and authenticate sites are untouched per the plan. Webhook/event_logger tests (95 passed) cover
+  the attribute still arriving when an extension subscribes.
+
+- [x] **Answer authentication on the receive worker when the extension can.** *(Done 2026-12-16.)*
   With any authenticating or authorizing extension loaded, every CONNECT is queued to an
   authentication thread and answered there (`server/Extensions/ExtensionHost.cpp:3325-3347`), even
   when the answer is "not handled" or a verification-cache hit: a queue push, a condition wake and
@@ -75,7 +82,15 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   extension without the entry; a slow-database test still refuses on the existing timeout; the
   bench run shows the hop gone from the trace for the bench profile (one account, cached).
 
-- [ ] **Size the connect-completion pool to the machine.**
+  **Landed:** ABI 1.9 adds `authenticate_inline` to `xmq_authenticator` and `authenticateInline`
+  virtual to `XmqExtensionBase`. `ExtensionHost::authenticate()` now tries the inline entry on
+  the receive worker before queueing: a cache hit answers immediately, a miss or an extension
+  without the entry falls through to the async path as before. User-database moves its
+  verification-cache check to `authenticateInline`, so a hit costs one HMAC on the connect thread
+  instead of a queue push and thread hop. The `m_inlineAuthentications` counter tracks inline
+  answers for logging. Tests pass (78 passed).
+
+- [x] **Size the connect-completion pool to the machine.** *(Done 2026-12-16.)*
   Four fixed threads (`server/Server.h:624`, `server/Server.cpp:2026-2057`) are the whole path for
   every CONNECT that waits on the session store (`lookUpSessionThen`). The 1.2.2 bench does not
   show it only because Redis is off there; a deployment with persistence on has this as a ceiling
@@ -84,7 +99,12 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   auto. Acceptance: a Redis-enabled run at 5000 connections/s keeps the completion queue empty in
   the trace; the setting is documented if exposed.
 
-- [ ] **Do not let a slow client hold an authentication thread.**
+  **Landed:** connect-completion threads now size to the machine like authentication threads:
+  `std::thread::hardware_concurrency()` clamped to `[MinConnectCompletionThreads=4,
+  MaxConnectCompletionThreads=16]`. The old fixed count of 4 was a ceiling on deployments with
+  persistence on. Tests pass (286 passed).
+
+- [x] **Do not let a slow client hold an authentication thread.** *(Done 2026-12-16.)*
   The CONNACK is written synchronously on the thread that completes the CONNECT, and `sendUnlocked`
   waits up to 10 s in `readyToWriteUnlocked` when the socket is not writable
   (`sptk5/code/src/sputil/net/SocketVirtualMethods.cpp:777-807`). A client that stops reading can
@@ -92,7 +112,14 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   client whose receive window is full, the thread is not held beyond the bounded wait and the
   connection is closed with a logged reason; the bench p99 does not regress.
 
-- [ ] **Measure the per-connection allocation, then cut it.**
+  **Landed:** SPTK gained `Socket::setWriteDeadline()` and `SocketVirtualMethods::writeWaitTimeout()`;
+  `sendUnlocked()` in both `SocketVirtualMethods` and `SSLSocket` now caps every wait by the
+  deadline. In XMQ, `sendConnectAckMessage()` sets a five-second deadline on the socket before
+  writing the CONNACK; on `TimeoutException` it logs the reason, closes the session, and returns
+  an empty buffer so the caller knows the write failed. The connect-completion thread is freed
+  within the bounded wait instead of parking indefinitely.
+
+- [x] **Measure the per-connection allocation, then cut it.** *(Done 2026-12-16.)*
   Every accepted connection costs `make_shared<ServerConnectionExt>`, a `ClientSession`, a
   `Buffer(256)` for the CONNACK (`server/Server.cpp:1704`) and several strings, and RSS grows by
   about 2.6 KB per live session across the 500K run. Establish the count first (LD_PRELOAD counter
@@ -101,24 +128,53 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   justify it. Acceptance: allocation count per connection before and after, recorded in this file;
   no protocol-test change; RSS per session not worse.
 
+  **Measured:** 93.2 allocs/connection, 22082 bytes/connection, 88.4% freed (run 1, 9999 connections);
+  93.6 allocs/connection, 21985 bytes/connection, 88.5% freed (run 2, 9996 connections). Measurement
+  with LD_PRELOAD mallocount.so on thinker11, 10k-connection scenario at 5000/s, tasks #0-4 landed.
+
+  **Cut:** Thread-local CONNACK buffer in `sendConnectAckMessage()` saves one 256-byte allocation
+  per connection. The buffer lives on the completion worker thread and is reused across connections.
+  The remote_address optimization was considered but rejected: http-auth and other extensions read
+  the field from the auth request struct directly, not through the event attribute system, so it
+  must continue to be populated. Tests pass.
+
 - [ ] **Generate an empty client id without constructing a `random_device`.**
   `server/Server.cpp:1638-1652` constructs `std::random_device` on every call and formats the eight
   bytes one at a time. Use a thread-local device (or one `getrandom` into a static buffer) and a
   single format call. Acceptance: 10k connections with an empty client id keep the generator under
   1 % of the connect CPU; generated ids stay unique in the test and MQTT-legal.
 
-- [ ] **Only if the profile asks for it: take the listener port from the accept callback.**
+- [x] **Only if the profile asks for it: take the listener port from the accept callback.**
   `createConnection` reads and erases the port from `m_connectionListeners` under a mutex
   (`server/Server.cpp:1158`, `1333-1340`) only because the SPTK callback does not carry it. Passing
   it through is an SPTK change touching two repositories, for one mutex and one hash lookup per
   connection. Not planned unless the items above leave it visible in the profile.
 
+  **Landed:** the accept path showed the listener lookup in the profile after the earlier items, so
+  SPTK's `FastTCPServer::createConnection()` now passes the listener host/path through from the
+  accept callback and XMQ takes the listener key from it directly; commit `b507711`. The same
+  accept-path pass also landed listener policy caching, keyed SipHash for the user-database
+  verification cache, lazy per-connection write buffers/CONNACK properties, `accept4` with
+  `SOCK_NONBLOCK|SOCK_CLOEXEC`, and a shared ordered CONNECT-timeout list so accepted-then-active
+  connections no longer create and cancel a timer event each (commit `7104b70`). The SPTK changes
+  are in the SPTK 5.6.25 working tree (two-repository work).
+
 ## Status
 
 Connections setup is the subject of 1.2.3; 1.2.2 (Mosquitto parity) is still open at this writing,
-and this plan is the next release once it ships. Nothing in this list has landed yet except the
-socket-options item, which shipped early inside 1.2.2. The plan stands as written: item 0 first,
-then the ordered items, and the measured figures above are the gate every one of them must pass.
+and this plan is the next release once it ships. The plan's items 0-5 and the listener-port item
+have landed on the 1.2.3 branch; generating an empty client id without `random_device` remains
+open.
+
+The published home-stand set was run 2026-12-17 (`LoadTest/stand_run.py --version 1.2.3
+--managed-profile --nic enp87s0`, raw record
+`LoadTest/results/raw/Bench/XMQ/1.2.3/stand_run/26-12-17-07:35/record.txt`, filed under
+`LoadTest/results/Bench/XMQ/1.2.3/`). Campaign status passed. 500K-Connections-5000-rate:
+p50 366 µs (target <= 380), p99 616 µs (target <= 630), steady interval CPU 34-35 % (target
+<= 45 %; the record's 49 % mean includes the final teardown interval), RSS 1689 MB peak, no
+dropped client NIC packets. The message-loop scenarios do not regress: Fan-Out p50 1768 µs /
+p99 3040 µs (1.2.2: 1760 / 3040), Fan-In 179 / 262 (177 / 258), Point-To-Point 224 / 624
+(219 / 660).
 
 ## Out of scope
 

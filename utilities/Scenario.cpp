@@ -489,6 +489,11 @@ void Scenario::executeScenario() const
     {
         runner.connectIntervals(static_cast<size_t>(connectIntervals));
     }
+    if (const auto connectDelay = commandLine().getOptionValue("connect-delay").toInt();
+        connectDelay > 0)
+    {
+        runner.connectDelay(chrono::microseconds(connectDelay));
+    }
 
     // --result-interval NNNs | NNNm. The command line has already checked the shape, so the last
     // character is the unit and everything before it is the count.

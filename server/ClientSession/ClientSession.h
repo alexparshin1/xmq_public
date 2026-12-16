@@ -45,6 +45,7 @@ class XMQ_EXPORT ClientSession final
     friend class ClientSessionReceiveThread;
     friend class Subscriptions;
     friend class SubscriptionManager;
+    friend class Server;
 
 public:
     /**
@@ -82,7 +83,7 @@ public:
      * @param connectMessageProperties  Connect message properties.
      */
     explicit ClientSession(Server*                          server,
-                           const SConnectMessageParameters& connectMessageParameters = std::make_shared<ConnectMessageParameters>(),
+                           const SConnectMessageParameters& connectMessageParameters = {},
                            const SMessageProperties&        connectMessageProperties = {});
 
     /**
@@ -93,7 +94,7 @@ public:
      * @param connectMessageProperties  Connect message properties.
      */
     static std::shared_ptr<ClientSession> factory(Server*                          server,
-                                                  const SConnectMessageParameters& connectMessageParameters = std::make_shared<ConnectMessageParameters>(),
+                                                  const SConnectMessageParameters& connectMessageParameters = {},
                                                   const SMessageProperties&        connectMessageProperties = {});
 
     /**
@@ -257,6 +258,14 @@ public:
      * Runs on the timer thread when the session's event fires.
      */
     void onSessionTimerEvent();
+
+    /**
+     * @brief Called from Server's shared CONNECT-deadline event when this session's deadline passed.
+     *
+     * Checks the state and deadline under the session lock, so a CONNECT that completed while the
+     * event was on its way here is left alone.
+     */
+    void expireConnectTimeout();
 
     /**
      * @brief Move the session to another state and arm the timer for what that state waits for.
@@ -437,10 +446,7 @@ public:
      * Returned by value so the caller keeps it alive: setProtocol() replaces it on takeover, and a
      * reference into the member would be left pointing at a destroyed buffer.
      */
-    [[nodiscard]] SSocketWriteBuffer socketWriteBuffer() const
-    {
-        return m_socketWriteBuffer.load(std::memory_order_acquire);
-    }
+    [[nodiscard]] SSocketWriteBuffer socketWriteBuffer() const;
 
     /**
      * @brief Take over bytes that arrived on this session's new connection before it owned it.
@@ -636,6 +642,10 @@ private:
     std::atomic<SessionState>               m_sessionState {SessionState::Accepted}; ///< What the session is waiting for.
     sptk::STimerEvent                       m_sessionTimerEvent;          ///< The session's one timer event, armed at what its state waits for.
     sptk::DateTime::time_point              m_sessionTimerTime;           ///< Time m_sessionTimerEvent is armed at; default when nothing is armed.
+    ClientSession*                          m_connectTimeoutPrev {nullptr}; ///< Previous session in Server's CONNECT-timeout list while watched.
+    ClientSession*                          m_connectTimeoutNext {nullptr}; ///< Next session in Server's CONNECT-timeout list while watched.
+    std::weak_ptr<PersistentObject>         m_connectTimeoutWeak;         ///< Weak self for CONNECT-timeout wakeups; see Server::watchConnectTimeout().
+    bool                                    m_connectTimeoutWatched {false}; ///< On Server's CONNECT-timeout list; protected by Server::m_connectTimeoutsMutex.
     sptk::DateTime::time_point              m_connectDeadline;     ///< When the CONNECT message stops being waited for; default once it has arrived.
     sptk::DateTime::time_point              m_sessionExpirationDeadline;  ///< When a session with no client is removed; default when it does not expire.
     /// When the last will is due, when the CONNECT asked for a delay; default when none is waiting.
@@ -655,7 +665,8 @@ private:
     PacketReader*                           m_packetReader {nullptr};     ///< Packet reader.
     MessageReader*                          m_messageReader {nullptr};    ///< Message reader.
     MessageWriter*                          m_messageWriter {nullptr};    ///< Message writer.
-    AtomicSharedPtr<SocketWriteBuffer>      m_socketWriteBuffer;          ///< Socket write buffer; replaced on takeover.
+    mutable AtomicSharedPtr<SocketWriteBuffer> m_socketWriteBuffer;          ///< Socket write buffer; made on first write, replaced on takeover.
+    mutable std::mutex                      m_socketWriteBufferMutex;     ///< Serialises creating and replacing m_socketWriteBuffer.
     sptk::Buffer                            m_readBuffer;                 ///< Per-session inbound read buffer (drained in batches.)
     ReadBufferSizer                         m_readBufferSizer;            ///< Keeps m_readBuffer about the size of what is read.
     AtomicSharedPtr<sptk::Buffer>              m_adoptedBytes;            ///< Bytes handed over by a takeover; see adoptPendingBytes().

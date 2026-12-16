@@ -3,6 +3,7 @@
 #include "RoundTripInterval.h"
 #include "base/Message.h"
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -16,15 +17,46 @@ struct ConnectProgress : std::enable_shared_from_this<ConnectProgress>
     sptk::Semaphore finished;
     RoundTripLatency latency;
 
-    std::function<void(const SMessage&)> completion(size_t total, bool measure,
-                                                   std::shared_ptr<std::atomic_bool> counted)
+    /**
+     * @brief Build the callback a connect is started with.
+     *
+     * @param key The key this connect was started under, from takeKey(). The completion
+     *        records its sample against that key, so a CONNACK pairs with the connect it
+     *        answers, whatever order CONNACKs arrive in.
+     * @param total The number of clients whose completion closes the phase.
+     * @param measure True when the connect latency is being recorded (it always is when a
+     *        connection rate is set).
+     * @param counted A per-client flag; the first completion of that client sets it, so a
+     *        reconnect path that runs the callback a second time cannot count the client
+     *        twice.
+     * @return The callback to hand to the client.
+     */
+    std::function<void(const SMessage&)> completion(uint32_t key, size_t total, bool measure,
+                                                    std::shared_ptr<std::atomic_bool> counted)
     {
-        return [self = shared_from_this(), total, measure, counted = std::move(counted)](const SMessage&)
+        return [self = shared_from_this(), key, total, measure, counted = std::move(counted)](const SMessage&)
         {
             if (counted->exchange(true)) return;
-            if (measure) self->latency.received();
+            if (measure) self->latency.received(key);
             if (++self->connected == total) self->finished.post();
         };
     }
+
+    /**
+     * @brief Hand out the key a connect attempt is measured under.
+     *
+     * A connect completion finds its own start time by this key, not by the order the
+     * CONNACKs happen to arrive in; the counter is monotonic, so two attempts never share a
+     * key even if the same client object is started twice.
+     *
+     * @return A key no connect has used yet in this group.
+     */
+    uint32_t takeKey()
+    {
+        return m_nextKey.fetch_add(1, std::memory_order_relaxed);
+    }
+
+private:
+    std::atomic_uint32_t m_nextKey {0};
 };
 } // namespace xmq

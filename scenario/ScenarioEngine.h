@@ -196,6 +196,17 @@ public:
         m_connectIntervals = count > 0 ? count : 1;
     }
 
+    /**
+     * @brief Hold every connect this long before it is issued.
+     *
+     * A validation hook: the wait lands inside the measured connect window, so a run with the
+     * delay set must report percentiles moved by exactly it. Off by default.
+     */
+    void connectDelay(std::chrono::microseconds delay)
+    {
+        m_connectDelay = delay;
+    }
+
     void subscriptionRate(size_t value) { m_subscriptionRate = value; }
     void subscriptionTimeout(std::chrono::seconds value) { m_subscriptionTimeout = value; }
 
@@ -287,6 +298,7 @@ private:
     bool                             m_runnerOutput {false}; ///< --output runner: interval lines, no bar.
     std::chrono::microseconds        m_reportInterval {0};   ///< 0 = ten intervals per run.
     size_t                           m_connectIntervals {10}; ///< Rows the connect phase reports.
+    std::chrono::microseconds        m_connectDelay {0};      ///< Validation hook: hold every connect this long.
     std::shared_ptr<sptk::LogEngine> m_logEngine;
     std::shared_ptr<sptk::SSLKeys>   m_sslKeys; ///< Non-null connects every client over TLS.
     std::shared_ptr<sptk::SSLKeys>   m_subscriberSslKeys;           ///< The subscribers' own, when set.

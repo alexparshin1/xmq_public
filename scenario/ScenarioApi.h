@@ -116,6 +116,15 @@ public:
     void subscriptionRate(size_t value);
     void subscriptionTimeout(std::chrono::seconds value);
 
+    /**
+     * @brief Hold every connect this long before it is issued.
+     *
+     * A validation hook: the wait lands inside the measured connect window, so a run with the
+     * delay set must report percentiles moved by exactly it. Zero disables it.
+     * @param delay Microseconds to hold each connect.
+     */
+    void connectDelay(std::chrono::microseconds delay);
+
     void runOutput(const bool enable);
 
     /**

@@ -113,6 +113,10 @@ public:
     void setLogSink(std::function<void(LogSubject, sptk::LogPriority, std::string_view)> sink);
 
     [[nodiscard]] std::string getNodeName() const;
+    [[nodiscard]] const std::string* getNodeNameShared() const
+    {
+        return m_nodeNameShared;
+    }
 
     [[nodiscard]] RecordId getNodeId() const;
     void                   setNodeId(RecordId nodeId);
@@ -139,6 +143,7 @@ private:
     SGenericProtocols                     m_genericProtocols;                              ///< Generic protocols.
     std::shared_ptr<ClientSessionManager> m_clientSessionManager;                          ///< Client session manager.
     std::string                           m_nodeName;                                      ///< Node name.
+    const std::string*                    m_nodeNameShared {nullptr};                      ///< m_nodeName interned in SharedStringTable.
     RecordId                              m_nodeId {0};                                    ///< Node ID.
     cluster::ServerNodeState              m_nodeState {cluster::ServerNodeState::Offline}; ///< Node state.
 };

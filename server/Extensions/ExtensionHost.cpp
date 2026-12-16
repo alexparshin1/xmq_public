@@ -516,6 +516,12 @@ uint32_t ExtensionHost::attributeBit(const string_view name)
     return 0;
 }
 
+bool ExtensionHost::isAttributeWanted(const string_view name) const
+{
+    const auto bit = attributeBit(name);
+    return bit != 0 && (m_wantedAttributes.load(std::memory_order_relaxed) & bit) != 0;
+}
+
 void ExtensionHost::hostWantEventAttributes(void* context, const char* names)
 {
     auto* loaded = static_cast<Loaded*>(context);
@@ -3329,6 +3335,39 @@ void ExtensionHost::authenticate(AuthRequest                                    
     {
         answer(AuthDecision::NotHandled, nullptr);
         return;
+    }
+
+    // ABI 1.9: try inline authentication on this thread first. An extension that can answer here
+    // - a cache hit - skips the queue push, condition wake and thread hop.
+    const xmq_auth_request wire{
+        .client_id = {.data = request.m_clientId.c_str(), .length = request.m_clientId.size()},
+        .username = {.data = request.m_username.c_str(), .length = request.m_username.size()},
+        .password = {.data = request.m_password.c_str(), .length = request.m_password.size()},
+        .remote_address = {.data = request.m_remoteAddress.c_str(), .length = request.m_remoteAddress.size()},
+        .protocol_version = request.m_protocolVersion,
+        .encrypted = static_cast<uint8_t>(request.m_encrypted ? 1 : 0),
+        .reserved = {}};
+
+    const auto* active = m_active.load(std::memory_order_acquire);
+    if (active != nullptr)
+    {
+        for (auto* loaded: *active)
+        {
+            const auto* authenticator = authenticatorOfTable(*loaded->m_table);
+            if (authenticator == nullptr || authenticator->authenticate_inline == nullptr)
+            {
+                continue;
+            }
+
+            const InFlight inFlight(loaded->m_inFlight);
+            const xmq_auth_decision decision = authenticator->authenticate_inline(loaded->m_instance, &wire);
+            if (decision != XMQ_AUTH_NOT_HANDLED)
+            {
+                m_inlineAuthentications.fetch_add(1, std::memory_order_relaxed);
+                answer(decision == XMQ_AUTH_ALLOW ? AuthDecision::Allow : AuthDecision::Deny, nullptr);
+                return;
+            }
+        }
     }
 
     if (m_queuedAuthentications.load(std::memory_order_relaxed) >=
