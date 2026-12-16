@@ -60,15 +60,19 @@ namespace {
 /**
  * @brief Hold the calling thread until the deadline passes.
  *
- * Busy-waiting rather than sleeping: the caller measures what a wait costs, and a sleep adds
- * scheduler wake-up latency - tens of microseconds on a loaded machine - on top of the requested
- * interval, which is more than the check that validates the measurement hook tolerates. A spin
- * overshoots by a single clock read.
+ * Spins to the deadline but yields the CPU on every pass: the connect path runs on many worker
+ * threads at once, and a pure busy-wait on each of them contends for the CPU hard enough to
+ * stretch the very intervals this hook measures - the spin-only version produced p50 spikes of
+ * tens of milliseconds on the early intervals. Yielding lets the other workers run while still
+ * counting down precisely, so the injected wait lands on the requested amount: a sleep, by
+ * contrast, overshoots by the scheduler's timer granularity (about 50 microseconds on this host),
+ * which is more than the delay the validation check asks to see moved.
  */
 void spinWaitUntil(const steady_clock::time_point deadline)
 {
     while (steady_clock::now() < deadline)
     {
+        this_thread::yield();
     }
 }
 
