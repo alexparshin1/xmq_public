@@ -128,6 +128,15 @@ public:
     void receivePassBegin();
 
     /**
+     * @brief Whether a receive worker is inside a receive pass over this session.
+     */
+    [[nodiscard]] bool receiveProcessing() const
+    {
+        const std::scoped_lock lock(m_receiveMutex);
+        return m_receiveProcessing;
+    }
+
+    /**
      * @brief Mark the end of a receive pass over this session.
      */
     void receivePassEnd();

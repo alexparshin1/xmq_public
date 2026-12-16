@@ -1095,8 +1095,11 @@ void Server::rebuildListenerWhitelists()
             }
         }
     }
-    std::unique_lock lock(m_listenerWhitelistsMutex);
-    m_listenerWhitelists = std::move(rebuilt);
+    {
+        std::unique_lock lock(m_listenerWhitelistsMutex);
+        m_listenerWhitelists = std::move(rebuilt);
+        m_listenerWhitelistCount.store(m_listenerWhitelists.size(), std::memory_order_release);
+    }
 }
 
 void Server::rebuildListenerProxyProtocols()
@@ -1143,8 +1146,11 @@ void Server::rebuildListenerProxyProtocols()
             }
         }
     }
-    std::unique_lock lock(m_listenerProxyProtocolsMutex);
-    m_listenerProxyProtocols = std::move(rebuilt);
+    {
+        std::unique_lock lock(m_listenerProxyProtocolsMutex);
+        m_listenerProxyProtocols = std::move(rebuilt);
+        m_listenerProxyProtocolCount.store(m_listenerProxyProtocols.size(), std::memory_order_release);
+    }
 }
 
 void Server::rebuildListenerSecurity()
@@ -1562,6 +1568,7 @@ bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
     // has no entry: the PROXY protocol is refused for it by Settings, because a header carries an
     // Internet address and a Unix socket has none.
     std::optional<ProxyHeader> proxy;
+    if (m_listenerProxyProtocolCount.load(std::memory_order_relaxed) != 0)
     {
         std::shared_lock lock(m_listenerProxyProtocolsMutex);
         const auto       iterator = m_listenerProxyProtocols.find(listenerKey);
@@ -1619,7 +1626,8 @@ bool Server::allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
                    });
     }
 
-    bool allowed;
+    bool allowed = true;
+    if (m_listenerWhitelistCount.load(std::memory_order_relaxed) != 0)
     {
         std::shared_lock lock(m_listenerWhitelistsMutex);
         const auto       iterator = m_listenerWhitelists.find(listenerKey);
@@ -2575,11 +2583,16 @@ void Server::completePendingConnect(const SClientSession&             newClientS
         // those bytes once, while this session was refusing to read them. They go to the session
         // that came out of this - the existing one when the CONNECT took a session over, since the
         // session that carried the CONNECT no longer has the socket and is never read again.
-        if (auto awaiting = newClientSession->takeBytesAwaitingAuthentication())
+        auto awaiting = newClientSession->takeBytesAwaitingAuthentication();
+        if (awaiting)
         {
             reader->adoptPendingBytes(std::move(awaiting));
         }
-        if (reader)
+        // An inline authentication completes inside the receive pass already reading this
+        // session: the rest of its buffer is parsed by that pass and new bytes raise their own
+        // event. Only a completion from outside a receive pass, or bytes put aside while the
+        // answer was pending, need the session queued again.
+        if (reader && (awaiting || !reader->receiveProcessing()))
         {
             reader->enqueueReceive(reader);
         }
@@ -2861,15 +2874,12 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
 
     if (reasonCode == ReasonCode::Success)
     {
-        // Asked of the socket, because a refusal is worth nothing to whoever reads it without
-        // saying where it came from - and by the time the answer is logged the connection may be
-        // gone.
-        const auto remoteAddress = string(pendingConnection->address());
-
+        // The peer address is read only for a refusal, where the error event names where the
+        // connection came from; on the ordinary admitted path it is never needed.
         reasonCode = authenticate(clientId,
                                   connectMessage->getUsername(),
                                   connectMessage->getPassword(),
-                                  remoteAddress,
+                                  *pendingConnection,
                                   connectMessageParameters->m_protocolVersion,
                                   extensionDecision,
                                   *security,
@@ -3268,12 +3278,23 @@ ExtensionHost::Report Server::setExtensionSettings(const string& name, const map
 ReasonCode Server::authenticate(const string& clientId,
                                 const string& username,
                                 const string& /*password*/,
-                                const string&                     remoteAddress,
+                                const ServerConnectionExt&        pendingConnection,
                                 const ProtocolVersion             protocolVersion,
                                 const ExtensionHost::AuthDecision extensionDecision,
                                 const ListenerSecurity&           listenerSecurity,
                                 const std::string&                listenerKey)
 {
+    std::string  remoteAddress;
+    bool         remoteAddressBuilt = false;
+    const auto   remoteAddressValue = [&]() -> const std::string&
+    {
+        if (!remoteAddressBuilt)
+        {
+            remoteAddress = pendingConnection.address();
+            remoteAddressBuilt = true;
+        }
+        return remoteAddress;
+    };
     if (constexpr auto maxClientIdLength = 255;
         clientId.empty() || clientId.size() > maxClientIdLength)
     {
@@ -3286,7 +3307,7 @@ ReasonCode Server::authenticate(const string& clientId,
                                       ? "Empty client identifier"
                                       : "Invalid client identifier",
                                   clientId, username,
-                                  {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+                                  {{ExtensionHost::remoteAddressAttribute, remoteAddressValue()}});
         return protocolVersion == ProtocolVersion::MqttV5 ? ReasonCode::IdentifierRejected : ReasonCode::ErrorIdentifierRejected;
     }
 
@@ -3308,7 +3329,7 @@ ReasonCode Server::authenticate(const string& clientId,
                        });
             m_extensions.publishError(LogSubject::Connect, "refused", "Refused by an extension",
                                       clientId, username,
-                                      {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+                                      {{ExtensionHost::remoteAddressAttribute, remoteAddressValue()}});
             return protocolVersion == ProtocolVersion::MqttV5
                        ? ReasonCode::AuthenticationFailed : ReasonCode::ErrorAuthenticationFailed;
 
@@ -3322,7 +3343,7 @@ ReasonCode Server::authenticate(const string& clientId,
                        });
             m_extensions.publishError(LogSubject::Connect, "no_authentication_thread",
                                       "No authentication thread was free", clientId, username,
-                                      {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+                                      {{ExtensionHost::remoteAddressAttribute, remoteAddressValue()}});
             return unavailableFor(protocolVersion);
 
         case ExtensionHost::AuthDecision::SubsystemError:
@@ -3337,7 +3358,7 @@ ReasonCode Server::authenticate(const string& clientId,
             m_extensions.publishError(LogSubject::Connect, "unavailable",
                                       "An extension could not reach its authentication store",
                                       clientId, username,
-                                      {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+                                      {{ExtensionHost::remoteAddressAttribute, remoteAddressValue()}});
             return unavailableFor(protocolVersion);
 
         case ExtensionHost::AuthDecision::NotHandled:
@@ -3362,7 +3383,7 @@ ReasonCode Server::authenticate(const string& clientId,
                                       listenerKeyName(listenerKey), clientId));
                     m_extensions.publishError(
                         LogSubject::Connect, "anonymous_refused", "Anonymous connections are not allowed",
-                        clientId, username, {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+                        clientId, username, {{ExtensionHost::remoteAddressAttribute, remoteAddressValue()}});
                     return protocolVersion == ProtocolVersion::MqttV5
                                ? ReasonCode::AuthenticationFailed : ReasonCode::ErrorAuthenticationFailed;
                 }
@@ -3385,7 +3406,7 @@ ReasonCode Server::authenticate(const string& clientId,
                 LogSubject::Connect,
                 m_extensions.authenticating() ? "no_account" : "no_authenticator",
                 "Invalid username or password", clientId, username,
-                {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+                {{ExtensionHost::remoteAddressAttribute, remoteAddressValue()}});
 
             return protocolVersion == ProtocolVersion::MqttV5
                        ? ReasonCode::AuthenticationFailed : ReasonCode::ErrorAuthenticationFailed;

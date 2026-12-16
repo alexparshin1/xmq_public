@@ -95,7 +95,8 @@ ClientSession::ClientSession(Server*                          server,
                              const SMessageProperties&        connectMessageProperties)
     : ClientConnection(server, server->getTopicManager(), connectMessageParameters, connectMessageProperties)
 {
-    m_logPublishMessages = server->getSettings()->logSubjectEnabled(LogSubject::Publish, LogPriority::Debug);
+    const auto settings = server->getSettings();
+    m_logPublishMessages = settings->logSubjectEnabled(LogSubject::Publish, LogPriority::Debug);
 
     int64_t maxInflightMessages = 32768;
     if (connectMessageProperties)
@@ -107,7 +108,6 @@ ClientSession::ClientSession(Server*                          server,
     // messages than the server allows, never for more. Without it the window was whatever the client
     // sent, 32768 when it sent nothing - so a subscriber that never acknowledged could hold 32768
     // messages of the node's memory before a single one had to wait.
-    const auto settings = server->getSettings();
     if (const auto configured = settings->m_queue_limits.m_max_inflight_messages.asInteger();
         configured > 0 && maxInflightMessages > configured)
     {

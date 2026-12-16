@@ -292,7 +292,7 @@ public:
      *                           refusal log; empty when unknown.
      */
     ReasonCode authenticate(const std::string& clientId, const std::string& username, const std::string& password,
-                            const std::string& remoteAddress, ProtocolVersion protocolVersion,
+                            const ServerConnectionExt& pendingConnection, ProtocolVersion protocolVersion,
                             ExtensionHost::AuthDecision           extensionDecision,
                             const ListenerSecurity&               listenerSecurity,
                             const std::string&                    listenerKey);
@@ -641,11 +641,13 @@ private:
     /// the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
     std::unordered_map<std::string, IpWhitelist>      m_listenerWhitelists;
+    std::atomic_size_t                                m_listenerWhitelistCount {0};
     /// A listener's PROXY protocol requirement, keyed by its listener key. Same life cycle as the
     /// allow lists: rebuilt whenever the listener list is, read before a header is taken off a
     /// connection.
     mutable std::shared_mutex                         m_listenerProxyProtocolsMutex;
     std::unordered_map<std::string, sptk::ProxyProtocol::Version> m_listenerProxyProtocols;
+    std::atomic_size_t                                m_listenerProxyProtocolCount {0};
     /// A listener's security policy, keyed by its listener key. Same life cycle as the allow lists:
     /// rebuilt whenever the listener list is, read once at CONNECT. Absent keys resolve to the
     /// global policy.
