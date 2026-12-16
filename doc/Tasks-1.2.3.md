@@ -52,13 +52,20 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   `TCP_NODELAY`/`FIONBIO` on a connection after accept; the protocol tests are green; the bench
   figure does not get worse.
 
-- [ ] **Stop building the event's remote address when nobody asked for it.**
+- [x] **Stop building the event's remote address when nobody asked for it.** *(Done 2026-12-16.)*
   `server/Server.cpp:2445` constructs `std::string(connected->address())` for every CONNECT while
   the comment beside it says the attribute is copied only if an extension wants it. The same string
   at `1824` (auth request) and `2285` (authenticate) is used unconditionally and stays. Acceptance:
   a run with no observer extension makes no address string per CONNECT (allocation count, or the
   branch instrumented); the `client_connected` event still carries the attribute when an extension
   subscribes to it (covered by the `webhook`/`event_logger` tests).
+
+  **Landed:** added `ExtensionHost::isAttributeWanted(name)` (public, relaxed atomic load of
+  `m_wantedAttributes & attributeBit(name)`). In `Server.cpp` the `XMQ_EVENT_CLIENT_CONNECTED`
+  publish site now builds the address string only when `isAttributeWanted(remoteAddressAttribute)`
+  is true; with no extension loaded the bit is zero and the allocation is skipped. The auth-request
+  and authenticate sites are untouched per the plan. Webhook/event_logger tests (95 passed) cover
+  the attribute still arriving when an extension subscribes.
 
 - [ ] **Answer authentication on the receive worker when the extension can.**
   With any authenticating or authorizing extension loaded, every CONNECT is queued to an

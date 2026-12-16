@@ -2955,9 +2955,17 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                });
 
     // The address goes as an attribute rather than a field: a fact the broker knows about an event
-    // should not cost an ABI version to publish. Copied only if some extension asked for it.
-    const auto connected = clientSession->getConnection();
-    const auto remoteAddress = connected ? std::string(connected->address()) : std::string{};
+    // should not cost an ABI version to publish. Built only if some extension asked for it - the
+    // ordinary case is that nobody did, and a string allocation per connection is not free.
+    std::string remoteAddress;
+    if (m_extensions.isAttributeWanted(ExtensionHost::remoteAddressAttribute))
+    {
+        const auto connected = clientSession->getConnection();
+        if (connected)
+        {
+            remoteAddress = connected->address();
+        }
+    }
 
     m_extensions.publishEvent(XMQ_EVENT_CLIENT_CONNECTED, clientId, clientSession->getUsername(), {}, 0, 0,
                               false, {{ExtensionHost::remoteAddressAttribute, remoteAddress}});

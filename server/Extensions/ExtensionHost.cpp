@@ -516,6 +516,12 @@ uint32_t ExtensionHost::attributeBit(const string_view name)
     return 0;
 }
 
+bool ExtensionHost::isAttributeWanted(const string_view name) const
+{
+    const auto bit = attributeBit(name);
+    return bit != 0 && (m_wantedAttributes.load(std::memory_order_relaxed) & bit) != 0;
+}
+
 void ExtensionHost::hostWantEventAttributes(void* context, const char* names)
 {
     auto* loaded = static_cast<Loaded*>(context);

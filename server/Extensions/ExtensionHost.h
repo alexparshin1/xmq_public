@@ -769,6 +769,11 @@ public:
     /// by an extension through the host table, and never on a hot path.
     void invalidateAcl();
 
+    /// True when at least one loaded extension has asked for this event attribute. Callers use it
+    /// to decide whether to build the value at all: a string nobody will read costs an allocation
+    /// per event, and on the connect path that is once per connection.
+    [[nodiscard]] bool isAttributeWanted(std::string_view name) const;
+
 private:
     friend class AclGroup;
 
