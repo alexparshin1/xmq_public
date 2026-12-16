@@ -2175,24 +2175,26 @@ void fillConnectAckProperties(MessageProperties& properties, const Settings& set
 /**
  * @brief A client id for a client that sent none: the listener's prefix plus 16 hex characters.
  *
- * The suffix comes from std::random_device, the same cryptographically secure source the node
- * identity uses (SPTK 5.6.24 ships no Guid/RandomGenerator of its own). 8 random bytes rendered as
- * 16 hex characters keep the generated id short enough to be a client id and unlikely to collide.
+ * The suffix comes from a thread-local std::random_device: constructing one per connection costs
+ * more than the id itself (it opens and seeds /dev/urandom every time). The device is seeded once
+ * per completion worker thread and the eight random bytes are formatted with a single format call.
+ * 8 random bytes rendered as 16 hex characters keep the generated id short enough to be a client
+ * id and unlikely to collide.
  */
 std::string generateClientId(const std::string& prefix)
 {
-    std::random_device                      device;
-    std::uniform_int_distribution<uint32_t> byte(0, 255);
-    std::array<uint8_t, 8>                  bytes {};
+    static thread_local std::random_device                      device;
+    static thread_local std::uniform_int_distribution<uint32_t> byte(0, 255);
+    std::array<uint8_t, 8>                                      bytes {};
     for (auto& value: bytes)
     {
         value = static_cast<uint8_t>(byte(device));
     }
-    std::string id = prefix;
-    for (const auto value: bytes)
-    {
-        id += format("{:02x}", value);
-    }
+    std::string id;
+    id.reserve(prefix.size() + 16);
+    id += prefix;
+    id += format("{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]);
     return id;
 }
 
