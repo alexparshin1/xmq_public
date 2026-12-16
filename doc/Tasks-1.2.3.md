@@ -144,12 +144,22 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   single format call. Acceptance: 10k connections with an empty client id keep the generator under
   1 % of the connect CPU; generated ids stay unique in the test and MQTT-legal.
 
-  **Landed:** `generateClientId` now keeps one `std::random_device` per completion worker thread
-  (`static thread_local`) instead of constructing one per connection, and the eight random bytes
-  are formatted directly into a single reserved string with one `format_to` call (no temporary
-  `std::string` allocation). The id stays 8 random bytes as 16 hex characters — same length, same
-  collision behaviour, MQTT-legal. `ListenerSecurityTests` (13 passed) verify the generated id:
-  prefix, length, hex-only suffix.
+  **Landed:** `generateClientId` no longer touches `std::random_device` per connection. A
+  thread-local buffer is filled with 256 bytes by one OpenSSL `RAND_bytes` call per 32 generated
+  ids, and each id takes its eight bytes from it and formats them directly into the reserved string
+  with `format_to` (no temporary `std::string` allocation). The id stays 8 random bytes as 16 hex
+  characters — same length, same collision behaviour, MQTT-legal. `ListenerSecurityTests`
+  (14 passed) verify the generated id: prefix, length, hex-only suffix, and 200 generated ids are
+  all distinct.
+
+  **Measured (2026-12-17, thinker10 loopback, not a published set):** 10000 MQTT 5 connects with an
+  empty client id, 8 client threads, `allow_zero_length_clientid true`, prefix `auto-`, broker CPU
+  read from `/proc/<pid>/stat`: 1.2.3 baseline (`~/.local/bin/xmq_server`) 62–65 µs/connect
+  (two runs), this branch 53–54 µs/connect (two runs). Generator microbenchmark over 10000 calls
+  (`std::random_device` old path): 16.0 µs/call — about 26 % of the baseline connect CPU; a
+  thread-local `std::random_device` was still 16.0 µs/call because each `operator()` is a read of
+  its own; buffered `RAND_bytes` is 8.3 ns/call = 0.083 ms for 10000 ids, 0.015 % of the 540 ms
+  connect CPU (under the 1 % target).
 
 - [x] **Only if the profile asks for it: take the listener port from the accept callback.**
   `createConnection` reads and erases the port from `m_connectionListeners` under a mutex

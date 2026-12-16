@@ -17,6 +17,8 @@
 #include "base/MessageProperties.h"
 #include "common/mqtt/VariableLength.h"
 
+#include <set>
+
 #include <sptk5/cnet>
 
 using namespace sptk;
@@ -417,6 +419,32 @@ TEST_F(ListenerSecurityTests, Mqtt5AssignedClientIdentifier)
 
     // The session lives under the assigned name, so a later connect can resume it.
     EXPECT_NE(server()->getClientSession(ack.assignedClientId), nullptr);
+}
+
+TEST_F(ListenerSecurityTests, GeneratedClientIdsAreUniqueAndLegal)
+{
+    // A batch of generated ids from the same broker: every id has the configured prefix and 16
+    // lowercase hex characters, and no two connections receive the same id.
+    startSecurityServer([](Settings& settings)
+    {
+        settings.m_connections.m_listener[0].m_allow_anonymous = true;
+        settings.m_connections.m_listener[0].m_allow_zero_length_clientid = true;
+        settings.m_connections.m_listener[0].m_auto_id_prefix = "gen-";
+    });
+
+    const auto connect = mqttConnect(5, "", true);
+    std::set<string> ids;
+    for (int i = 0; i < 200; ++i)
+    {
+        const auto ack = connectAndRead(SecurityPortA, connect);
+        ASSERT_TRUE(ack.received);
+        ASSERT_EQ(ack.reasonCode, 0x00);
+        ASSERT_EQ(ack.assignedClientId.substr(0, 4), "gen-");
+        ASSERT_EQ(ack.assignedClientId.size(), 4 + 16);
+        ASSERT_EQ(ack.assignedClientId.find_first_not_of("0123456789abcdef", 4), string::npos);
+        ids.insert(ack.assignedClientId);
+    }
+    EXPECT_EQ(ids.size(), 200);
 }
 
 TEST_F(ListenerSecurityTests, Mqtt5EmptyIdWithUsernameAsClientId)
