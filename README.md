@@ -21,7 +21,7 @@ volume keeps it.
 
 Or install the package for your distribution from the
 [downloads page](https://xmq.sptk.net/downloads) — `.deb` and `.rpm` are built for
-Debian, Ubuntu, Fedora and Oracle Linux.
+Debian, Ubuntu, Fedora and Oracle Linux 10.
 
 ## Build from source
 

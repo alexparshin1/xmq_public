@@ -12,6 +12,12 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.25.
 
+### Removed
+
+- **Oracle Linux 9 is no longer supported.** The build farm no longer builds an EL9 image or
+  publishes an EL9 package, and the package baseline for it is gone. Oracle Linux 10 remains
+  supported.
+
 ## 1.2.2 — 2026-12-16
 
 Requires SPTK 5.6.24.
