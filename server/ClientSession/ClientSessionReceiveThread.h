@@ -70,6 +70,11 @@ public:
     void closeAllConnections();
 
     /**
+     * @brief Number of connections currently registered in this worker's pool.
+     */
+    [[nodiscard]] size_t connectionCount() const;
+
+    /**
      * @brief Schedule a session for another receive pass without a new socket event.
      *
      * Used only for the rare paths that resume processing without an epoll event (authentication

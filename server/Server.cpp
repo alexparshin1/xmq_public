@@ -1908,7 +1908,7 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
         connection->setListenerKey(listenerKey);
         connection->setSocket(socket);
 
-        const auto newSession = ClientSession::factory(this);
+        const auto newSession = ClientSession::factory(this, {}, {}, ServerConnection::isEncrypted(connectionType));
         newSession->setConnection(connection, *getGenericProtocols());
 
         newSession->closeSessionIfNoConnectMessageAfter(m_waitForConnectMessageTimeout);
@@ -4077,9 +4077,9 @@ void Server::clear()
     return getClientSessionManager()->getClientConnectionsInfo(matchClientId);
 }
 
-ClientSessionThreads Server::getClientSessionThreads()
+ClientSessionThreads Server::getClientSessionThreads(const bool encrypted)
 {
-    return m_clientSessionThreads.getClientSessionThreads();
+    return m_clientSessionThreads.getClientSessionThreads(encrypted);
 }
 
 SClientSessionSendThread Server::findLeastLoadedSendThread(const SClientSessionSendThread& current)

@@ -660,9 +660,12 @@ int main(int argc, const char* argv[])
             const auto deliveryThreads = settings->m_server_limits.m_delivery_threads.asString();
             const auto automatic = isAutomaticThreadCount(sendThreads) || isAutomaticThreadCount(receiveThreads) ||
                                    isAutomaticThreadCount(deliveryThreads);
+            const auto receiveCount = resolveReceiveThreadCount(receiveThreads);
             logger.info("Threads:              " + to_string(resolveThreadCount(sendThreads)) + " send, " +
-                        to_string(resolveReceiveThreadCount(receiveThreads)) + " receive" +
-                        ", " + to_string(resolveDeliveryThreadCount(deliveryThreads)) + " delivery" +
+                        to_string(receiveCount) + " receive (" +
+                        to_string(unencryptedReceiveThreadCount(receiveCount)) + " plaintext, " +
+                        to_string(receiveCount) + " encrypted), " +
+                        to_string(resolveDeliveryThreadCount(deliveryThreads)) + " delivery" +
                         (automatic ? " (auto)" : "") + ".");
         }
 

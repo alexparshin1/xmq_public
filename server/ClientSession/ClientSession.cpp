@@ -170,8 +170,9 @@ ClientSessionSerial ClientSession::m_serial;
 
 ClientSession::ClientSession(Server*                          server,
                              const SConnectMessageParameters& connectMessageParameters,
-                             const SMessageProperties&        connectMessageProperties)
-    : ClientConnection(server, server->getTopicManager(), connectMessageParameters, connectMessageProperties)
+                             const SMessageProperties&        connectMessageProperties,
+                             const bool                       encrypted)
+    : ClientConnection(server, server->getTopicManager(), connectMessageParameters, connectMessageProperties, encrypted)
 {
     const auto settings = server->getSettings();
     m_logPublishMessages = settings->logSubjectEnabled(LogSubject::Publish, LogPriority::Debug);
@@ -212,9 +213,10 @@ ClientSession::ClientSession(Server*                          server,
 
 std::shared_ptr<ClientSession> ClientSession::factory(Server*                          server,
                                                       const SConnectMessageParameters& connectMessageParameters,
-                                                      const SMessageProperties&        connectMessageProperties)
+                                                      const SMessageProperties&        connectMessageProperties,
+                                                      const bool                       encrypted)
 {
-    auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);
+    auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties, encrypted);
     if (connectMessageParameters && !connectMessageParameters->getClientId().empty() && connectMessageParameters->m_cleanSession == 0)
     {
         session->persist();

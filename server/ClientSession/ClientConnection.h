@@ -36,11 +36,13 @@ public:
      * @param topicManager      Topic manager.
      * @param connectParameters Session connect parameters.
      * @param connectMessageProperties Connect message properties
+     * @param encrypted         Whether the session's connection is encrypted.
      */
     explicit ClientConnection(Server*                          server,
                               const STopicManager&             topicManager,
                               const SConnectMessageParameters& connectParameters = {},
-                              const SMessageProperties&        connectMessageProperties = {});
+                              const SMessageProperties&        connectMessageProperties = {},
+                              bool                             encrypted = false);
 
     /**
      * @brief Destructor

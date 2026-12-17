@@ -50,9 +50,17 @@ public:
 
     /**
      * @brief Get next session threads from the thread pool.
+     *
+     * Send workers rotate across every send worker. An unencrypted connection rotates across the
+     * first half of the receive workers; an encrypted one may use any receive worker and takes
+     * the least loaded, rotating on ties. Sessions created without a connection (restored or
+     * offline) are treated as unencrypted, so their worker is also valid for any later plain
+     * connection takeover.
+     *
+     * @param encrypted Whether the connection is encrypted (TLS or WSS).
      * @return session threads.
      */
-    ClientSessionThreads getClientSessionThreads();
+    ClientSessionThreads getClientSessionThreads(bool encrypted = false);
 
     /**
      * @brief Stop the thread pool.
@@ -87,9 +95,10 @@ private:
     mutable std::mutex                       m_mutex;                      ///< Mutex to protect access to the thread list
     std::vector<SClientSessionReceiveThread> m_receiveThreads;             ///< Session receive threads
     std::vector<SClientSessionSendThread>    m_sendThreads;                ///< Session send threads
-    size_t                                   m_nextSendThreadIndex {0};    ///< Next thread index
-    size_t                                   m_nextReceiveThreadIndex {0}; ///< Next thread index
-    mutable size_t                           m_nextSendSteerIndex {0};     ///< Rotation for the empty send-queue search
+    size_t                                   m_nextSendThreadIndex {0};          ///< Next thread index
+    size_t                                   m_nextReceiveThreadIndex {0};       ///< Next encrypted receive worker rotation
+    size_t                                   m_nextPlainReceiveThreadIndex {0};  ///< Next unencrypted receive worker rotation
+    mutable size_t                           m_nextSendSteerIndex {0};           ///< Rotation for the empty send-queue search
 };
 
 } // namespace xmq

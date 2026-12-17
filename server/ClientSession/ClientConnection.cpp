@@ -22,9 +22,10 @@ using namespace xmq;
 ClientConnection::ClientConnection(Server*                          server,
                                    const STopicManager&             topicManager,
                                    const SConnectMessageParameters& connectParameters,
-                                   const SMessageProperties&        connectMessageProperties)
+                                   const SMessageProperties&        connectMessageProperties,
+                                   const bool                       encrypted)
     : PersistentClientSession(server, connectParameters, connectMessageProperties)
-    , m_clientSessionThreads(server->getClientSessionThreads())
+    , m_clientSessionThreads(server->getClientSessionThreads(encrypted))
     , m_topicManager(topicManager)
     , m_receiveThread(m_clientSessionThreads.m_receiveThread)
     , m_sendThread(m_clientSessionThreads.m_sendThread)

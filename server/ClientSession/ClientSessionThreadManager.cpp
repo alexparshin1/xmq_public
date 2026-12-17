@@ -16,6 +16,9 @@
 #include "ClientSessionSendThread.h"
 #include "ClientSessionThread.h"
 #include "base/DescriptorLimit.h"
+#include "base/ThreadCount.h"
+
+#include <limits>
 
 using namespace std;
 using namespace xmq;
@@ -86,7 +89,7 @@ void ClientSessionThreadManager::closeAllConnections()
     }
 }
 
-ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads()
+ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads(const bool encrypted)
 {
     ClientSessionThreads sessionThreads;
 
@@ -95,8 +98,41 @@ ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads()
     m_nextSendThreadIndex = (m_nextSendThreadIndex + 1) % m_sendThreads.size();
     sessionThreads.m_sendThread = m_sendThreads[m_nextSendThreadIndex];
 
-    m_nextReceiveThreadIndex = (m_nextReceiveThreadIndex + 1) % m_receiveThreads.size();
-    sessionThreads.m_receiveThread = m_receiveThreads[m_nextReceiveThreadIndex];
+    const auto receiveThreadCount = m_receiveThreads.size();
+    if (receiveThreadCount == 0)
+    {
+        return sessionThreads;
+    }
+
+    if (!encrypted)
+    {
+        const auto plainThreadCount = unencryptedReceiveThreadCount(receiveThreadCount);
+        m_nextPlainReceiveThreadIndex = (m_nextPlainReceiveThreadIndex + 1) % plainThreadCount;
+        sessionThreads.m_receiveThread = m_receiveThreads[m_nextPlainReceiveThreadIndex];
+        return sessionThreads;
+    }
+
+    // Encrypted connections may use every receive worker. Take the one with the fewest registered
+    // connections, scanning in rotation so equal loads spread evenly; this keeps TLS connections
+    // off the workers plaintext is already filling while less loaded workers still have room.
+    size_t bestIndex = 0;
+    size_t bestLoad = std::numeric_limits<size_t>::max();
+    for (size_t offset = 0; offset < receiveThreadCount; ++offset)
+    {
+        const auto index = (m_nextReceiveThreadIndex + offset) % receiveThreadCount;
+        const auto load = m_receiveThreads[index]->connectionCount();
+        if (load < bestLoad)
+        {
+            bestLoad = load;
+            bestIndex = index;
+            if (load == 0)
+            {
+                break;
+            }
+        }
+    }
+    m_nextReceiveThreadIndex = (bestIndex + 1) % receiveThreadCount;
+    sessionThreads.m_receiveThread = m_receiveThreads[bestIndex];
 
     return sessionThreads;
 }

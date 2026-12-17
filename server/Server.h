@@ -230,7 +230,7 @@ public:
                                                              const sockaddr_in* peer, const sptk::Host& listenerHost,
                                                              const std::string& listenerPath) override;
 
-    ClientSessionThreads getClientSessionThreads();
+    ClientSessionThreads getClientSessionThreads(bool encrypted = false);
 
     /// Queue depth above which an idle session is steered to a shorter send worker.
     [[nodiscard]] size_t sendSteerThreshold() const
