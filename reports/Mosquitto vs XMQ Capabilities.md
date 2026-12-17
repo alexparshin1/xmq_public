@@ -1,20 +1,20 @@
 # Mosquitto and XMQ: capability comparison
 
-**A feature-by-feature comparison of what each broker offers that the other does not, and where their capabilities overlap. Revised 2026-12-15.**
+**A feature-by-feature comparison of what each broker offers that the other does not, and where their capabilities overlap. Revised 2026-12-17.**
 
-This report compares *capabilities*, not performance, latency or load. The comparison target is **Mosquitto 2.1.x** (`mosquitto.conf(5)`, the 2.1 configuration reference) and **XMQ 1.2.2** (branch `1.2.2`). Unlike the first edition of this report, every claim about XMQ below was checked against the source tree rather than against the documentation alone; `path:line` references point at the code that decides the behaviour, and `service/*.h` refers to the WSDL-generated configuration classes. Where a Mosquitto capability has no XMQ counterpart, the absence was confirmed by searching the configuration schema and the enforcement code, not only the manual — that is what "absent" means here. "Not found" still means only that the reviewed sources do not show it.
+This report compares *capabilities*, not performance, latency or load. The comparison target is **Mosquitto 2.1.x** (`mosquitto.conf(5)`, the 2.1 configuration reference) and **XMQ 1.2.3** (branch `1.2.3`, at `d9dbbe4`). 1.2.3 is a connection-setup performance release: no configuration surface was added or removed since 1.2.2 — the WSDL classes (`service/*.h`) are byte-identical — so every gap below is unchanged, and the line references were refreshed for the grown `server/Server.cpp`. Unlike the first edition of this report, every claim about XMQ below was checked against the source tree rather than against the documentation alone; `path:line` references point at the code that decides the behaviour, and `service/*.h` refers to the WSDL-generated configuration classes. Where a Mosquitto capability has no XMQ counterpart, the absence was confirmed by searching the configuration schema and the enforcement code, not only the manual — that is what "absent" means here. "Not found" still means only that the reviewed sources do not show it.
 
 The comparison covers two products with different shapes: Mosquitto is a single-instance broker with a large configuration surface and a mature client tool set; XMQ is a multi-node broker with an administration UI, a REST API and an in-process extension API, but a deliberately smaller configuration surface. Most of the gaps below are consequences of that choice, not of missing engineering.
 
 ## At a glance
 
-| Capability area | Mosquitto 2.1.x | XMQ 1.2.2 |
+| Capability area | Mosquitto 2.1.x | XMQ 1.2.3 |
 |---|---|---|
 | MQTT protocol | 3.1 / 3.1.1 / 5.0, QoS 0–2 | 3.1 / 3.1.1 / 5.0, QoS 0–2 |
 | Transports | TCP, TLS, WebSocket (WS/WSS) | TCP, TLS, WebSocket (`MQTT+WS`/`MQTT+WSS`, `service/CListener.cpp:87`) |
 | TLS | Minimum 1.2 or 1.3 selectable, CRL, DH params, PSK, per-listener files | TLS 1.2/1.3 floor selectable (`ssl_keys.tls_version`), CRL, PSK, per-listener cert/key/CA/CRL; no `dhparamfile`, no `tls_engine` |
 | Shared subscriptions | Yes | Yes (`$share`, `base/Topic.cpp:32`) |
-| Topic aliases | Yes (MQTT 5) | Yes (announced in CONNACK, `server/Server.cpp:2114`) |
+| Topic aliases | Yes (MQTT 5) | Yes (announced in CONNACK, `server/Server.cpp:2163`) |
 | Server resource limits | Global memory and connection caps, keepalive and payload limits | Memory accounting with a ceiling, global client/connection caps, `max_keepalive` with Server Keep Alive, per-session inflight count; no `max_inflight_bytes` |
 | Bridges | Extensive: address lists, round-robin, per-bridge TLS and MQTT options | Address lists with failover, backoff, protocol version, keepalive, max packet size; no `round_robin`, no notifications |
 | Per-listener options | Connection limits, certificates, protocol versions, mount point | Security, TLS material, `max_connections`, Unix sockets, PROXY protocol; no `mount_point`, no `socket_domain` |
@@ -46,7 +46,7 @@ The differences therefore start at the operational perimeter: limits, per-listen
 
 Mosquitto can bound the whole process: `memory_limit` (a heap ceiling), `global_max_clients` (sessions, including offline ones) and `global_max_connections` (currently connected clients), `message_size_limit` (publish payload), `max_keepalive` (which also makes the broker return a Server Keep Alive in CONNACK), and `persistent_client_expiration` (a default expiry for persistent clients).
 
-XMQ closed most of those in 1.2.2: `memory_limit` bounds broker-managed message bytes (not process RSS — see `doc/MosquittoGapPlan.md` item 9 for the decision), `global_max_clients`/`global_max_connections` refuse the N+1-th client with a logged reason, `max_keepalive` is announced in CONNACK as Server Keep Alive (`server/Server.cpp:2194`), `persistent_client_expiration` gives a session that never sets one a deadline, and `max_inflight_messages` caps the unacknowledged window per session (`server/ClientSession/ClientSession.cpp:111-116`, clamped against the client's own Receive Maximum; default 128 at `server/Settings/Settings.cpp:275`, against Mosquitto's 20).
+XMQ closed most of those in 1.2.2: `memory_limit` bounds broker-managed message bytes (not process RSS — see `doc/MosquittoGapPlan.md` item 9 for the decision), `global_max_clients`/`global_max_connections` refuse the N+1-th client with a logged reason, `max_keepalive` is announced in CONNACK as Server Keep Alive (`server/Server.cpp:2264`), `persistent_client_expiration` gives a session that never sets one a deadline, and `max_inflight_messages` caps the unacknowledged window per session (`server/ClientSession/ClientSession.cpp:111-116`, clamped against the client's own Receive Maximum; default 128 at `server/Settings/Settings.cpp:275`, against Mosquitto's 20).
 
 Two parts of the Mosquitto list are still gaps:
 
@@ -80,8 +80,8 @@ XMQ bridges (`service/CBridge.h`, `server/Bridge/Bridge.cpp`) now support local/
 - **The protocol floor is now selectable** — `ssl_keys.tls_version` sets TLS 1.2 or 1.3, enforced by `Server::applyTlsFloor`/`enforceTlsFloor` on the SSL context SPTK caches for the broker's keys, and re-applied after a certificate change. Mosquitto's floor is never below 1.2 and can be raised to 1.3; XMQ now matches that on the floor.
 - **CRL exists, but only as a CONNECT-time policy** — `ssl_keys.crlfile` is enforced by `verifyCertificateIdentity()` (`server/CertificateIdentity.cpp`): the file is re-read, its `nextUpdate` is checked, the whole chain is verified and a revoked certificate fails the CONNECT. It is now also per-listener (`CListener.crlfile`), falling back to the global one.
 - **No custom DH parameters** (`dhparamfile`), no `tls_engine`/`tls_keyform`, no `psk_hint`.
-- **No cipher selection** — Mosquitto exposes `ciphers`/`ciphers_tls1.3`; XMQ passes SPTK's fixed `SSLSocket::DefaultCipherList` (`server/Server.cpp:629`) and has no deployment setting for it.
-- **No `require_certificate` switch as such** — a per-listener `verify_depth` sets `SSL_VERIFY_PEER` on the listener's context (`server/Server.cpp:1328`), which requests a client certificate, but the handshake does not fail when none is sent; the certificate is required only at CONNECT when `identity_field` or `crlfile` is configured, through `verifyCertificateIdentity()` (it throws "Certificate policy requires a peer certificate" — `server/CertificateIdentity.cpp:82-84`). Mosquitto's plain `require_certificate true` without an identity or CRL policy has no direct XMQ equivalent.
+- **No cipher selection** — Mosquitto exposes `ciphers`/`ciphers_tls1.3`; XMQ passes SPTK's fixed `SSLSocket::DefaultCipherList` (`server/Server.cpp:632`) and has no deployment setting for it.
+- **No `require_certificate` switch as such** — a per-listener `verify_depth` sets `SSL_VERIFY_PEER` on the listener's context (`server/Server.cpp:1337`), which requests a client certificate, but the handshake does not fail when none is sent; the certificate is required only at CONNECT when `identity_field` or `crlfile` is configured, through `verifyCertificateIdentity()` (it throws "Certificate policy requires a peer certificate" — `server/CertificateIdentity.cpp:82-84`). Mosquitto's plain `require_certificate true` without an identity or CRL policy has no direct XMQ equivalent.
 
 ### 5. Process management and file layout
 
@@ -153,9 +153,10 @@ The remaining items (`socket_domain`, `websockets_*`, `http_dir`, `round_robin`,
 - It described observability for Mosquitto as `mosquitto_ctrl`/`mosquitto_rr`; those are tools, not an export surface. The corrected comparison is above.
 - **CRL and certificate-subject identity were listed as absent in an earlier pass of this survey and are not**: `server/CertificateIdentity.cpp` enforces `crlfile` and `identity_field` at CONNECT. They are counted as present here.
 - **`max_queued_messages`/`max_queued_bytes` are per client in Mosquitto**, not process-wide; XMQ's per-session `queue_limits` match them, so they are not part of the process-limit gap.
-- Absence claims in this edition were re-verified against `service/*.h`, `server/` and the settings schema at HEAD `e06f72a` on branch `1.2.2`; where a property exists but is never sent, the report says so explicitly.
+- Absence claims were re-verified against `service/*.h`, `server/` and the settings schema at HEAD `d9dbbe4` on branch `1.2.3`; where a property exists but is never sent, the report says so explicitly.
 - A verification pass on 2026-12-15 corrected the claims and the line references: `try_private` is covered by MQTT 5 No Local (`server/Bridge/Bridge.cpp:503`), `auth_plugin_deny_special_chars` by `usableInPattern` (`server/Settings/AclRules.cpp:22`), `connection_messages` by per-subject log priorities (`server/Settings/LogSubject.cpp:31-34`), and `idle_timeout` is a bridge lazy-start option, not an idle connection timeout; Mosquitto's persistence is the `mosquitto.db` file (with plugins for other stores), not SQLite built in. Current HEAD line numbers replace the earlier ones, and `xmq_passwd`/`xmq_query`/`xmq_runner` were added to the utility list.
+- **The 2026-12-17 revision moves the target from XMQ 1.2.2 (`e06f72a`) to 1.2.3 (`d9dbbe4`) and changes no conclusion.** 1.2.3's work is the connection-setup path — SPTK's `accept4` with `SOCK_NONBLOCK|SOCK_CLOEXEC` (`sptk5/src/sputil/net/FastTCPServer.cpp:203`), per-listener policy caching, a keyed SipHash for the user-database verification cache, lazy per-connection write buffers and CONNACK properties, a machine-sized connect-completion pool, and a buffered CSPRNG for generated client ids (`server/Server.cpp:2187`) — none of which adds or removes a configuration option. The WSDL classes are unchanged between the two versions, so every gap listed here still stands; only four `server/Server.cpp` line references moved with the file's growth (topic alias `:2114`→`:2163`, Server Keep Alive `:2194`→`:2264`, `DefaultCipherList` `:629`→`:632`, `SSL_VERIFY_PEER` `:1328`→`:1337`).
 
 ---
 
-*Review date: 2026-12-15. Mosquitto behaviour from the 2.1 `mosquitto.conf(5)` reference; XMQ behaviour from branch `1.2.2` at `e06f72a`. No independent conformance, load, chaos or security test was performed.*
+*Review date: 2026-12-17. Mosquitto behaviour from the 2.1 `mosquitto.conf(5)` reference; XMQ behaviour from branch `1.2.3` at `d9dbbe4`. No independent conformance, load, chaos or security test was performed.*
