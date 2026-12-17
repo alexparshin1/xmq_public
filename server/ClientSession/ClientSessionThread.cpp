@@ -16,6 +16,7 @@
 #include "base/ProtocolException.h"
 #include "server/Server.h"
 
+#include <limits>
 #include <string_view>
 
 #ifdef __linux__
@@ -84,11 +85,12 @@ void ClientSessionThread::threadFunction()
 
     while (!terminated())
     {
-        // One lock for the whole round: this form waits for the first session and then drains
-        // whatever else is already queued, where taking them one at a time re-acquired the
-        // queue's mutex for each. An idle worker still blocks exactly as it did before.
+        // One lock for the whole round. Receive workers drain every session already queued when
+        // they wake, instead of taking one per lock and wakeup; send workers keep their bounded
+        // round. An idle worker still blocks exactly as it did before.
+        const auto queueBatch = m_sendWorker ? m_sessionBatch : numeric_limits<size_t>::max();
         const bool ready = m_sendQueue ? m_sendQueue->pop(batch, m_sessionBatch, 1s)
-                                       : m_sessionQueue.pop_front(batch, m_sessionBatch, 1s);
+                                       : m_sessionQueue.pop_front(batch, queueBatch, 1s);
         if (ready)
         {
             m_queueLength.fetch_sub(batch.size(), std::memory_order_relaxed);

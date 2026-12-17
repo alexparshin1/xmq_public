@@ -182,9 +182,10 @@ void printSlowTraces()
  *
  * The loop paces itself on a shared schedule (see PaceMaker), one slot per message across every
  * publisher. When something makes it miss a slot - the scheduler, a socket write, a page fault -
- * the schedule does not wait for it: the next advances return at once and the loop fires a run of
- * messages back-to-back until it has caught up. That run is what the broker sees as a rate spike
- * above the configured one, and the queue it leaves behind is what a delivered message waits in.
+ * the schedule catches up only a short lag at once and carries the rest as debt paid back over the
+ * following intervals at a capped rate, so a stall does not turn into a run of messages back-to-
+ * back at several times the configured rate; the queue such a run leaves behind is what a
+ * delivered message waits in. A stall's own wait is still measured from the original slot.
  *
  * The gap measured is the whole loop iteration and not the wait alone: a slot the loop spends
  * writing to a socket is a slot it is late for, and that lateness is the burst.
@@ -944,7 +945,8 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
         m_runSummary = roundTripLatency.totals();
         roundTripLatency.print(scenarioTitle);
         COUT("PaceMaker re-bases: " << m_paceMaker->reBases()
-            << " (the offered rate dropped whenever the generator fell more than 50 ms behind)");
+            << ", catch-up debt: " << m_paceMaker->catchUpDebt().count()
+            << "us (the generator fell behind and caught up at a capped rate)");
     }
 
     if (!group.m_servers.empty())
@@ -2117,7 +2119,8 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     if (m_paceMaker)
     {
         COUT("PaceMaker re-bases: " << m_paceMaker->reBases()
-            << " (the offered rate dropped whenever the generator fell more than 50 ms behind)");
+            << ", catch-up debt: " << m_paceMaker->catchUpDebt().count()
+            << "us (the generator fell behind and caught up at a capped rate)");
     }
 
     if (measureCadence)

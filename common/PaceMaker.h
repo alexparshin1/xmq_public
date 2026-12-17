@@ -15,6 +15,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <mutex>
 
 namespace xmq {
@@ -44,10 +45,10 @@ public:
     /**
      * @brief Block until the next scheduled tick, then return.
      *
-     * @param lateBy How far past its slot this call woke up, when the caller asks for it. The
-     *               schedule does not wait for a late caller: the slots between its own and now
-     *               were handed out and never used, and a measurement that ignores them is
-     *               measured only over the work that did happen - coordinated omission.
+     * A short lateness is caught up at once; a longer one is treated as a stall, re-based, and
+     * paid back as debt over following intervals at a capped rate rather than fired in a burst.
+     * @param lateBy How far past its original slot this call woke up, when the caller asks for it;
+     *               a measurement that ignores that wait is optimistic - coordinated omission.
      * @return Always true (kept for call-site compatibility).
      */
     bool next(std::chrono::microseconds* lateBy = nullptr);
@@ -64,8 +65,9 @@ public:
     /**
      * @brief How many times the schedule was re-based because the callers fell behind.
      *
-     * A non-zero count means the offered rate was lower than the configured one for part of the
-     * run - coordinated omission, and the reason a latency figure from that run is optimistic.
+     * A re-base starts debt recovery: the missed slots are paid back over the following intervals
+     * at a capped rate rather than fired as one burst. A non-zero count marks stalls of the
+     * generator; catchUpDebt() reports what is still to be recovered.
      */
     size_t reBases()
     {
@@ -73,11 +75,22 @@ public:
         return m_rebases;
     }
 
+    /// How far the schedule is still behind after a re-base, in microseconds.
+    ///
+    /// The deficit is paid back gradually by shortening future intervals by at most a small
+    /// fraction, rather than by firing the missed slots in one burst.
+    std::chrono::microseconds catchUpDebt()
+    {
+        const std::lock_guard lock(m_mutex);
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::nanoseconds(m_catchUpDebtNs));
+    }
+
     /// Forget the re-bases of the warm-up, so the report counts only the measured window.
     void resetReBases()
     {
         const std::lock_guard lock(m_mutex);
         m_rebases = 0;
+        m_catchUpDebtNs = 0;
     }
 
 private:
@@ -86,6 +99,7 @@ private:
     std::chrono::steady_clock::time_point m_nextDeadline;    ///< Deadline of the next tick to hand out.
     bool                                  m_started {false}; ///< Whether the baseline has been set.
     size_t                                m_rebases {0};     ///< Times the callers fell behind and the schedule was reset.
+    int64_t                               m_catchUpDebtNs {0}; ///< Lag to recover gradually at the capped catch-up rate.
 };
 
 } // namespace xmq
