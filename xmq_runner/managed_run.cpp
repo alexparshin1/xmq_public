@@ -448,7 +448,13 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         xmq::scn::ScenarioRunner runner(scenarioFile.string());
         auto& scenario = runner.scenario();
         scenario.m_server.m_hostname = sptk::String(spec.server);
-        scenario.m_server.m_port = 1883;
+        // Keep the scenario's own port: a plain scenario names 1883, while an encrypted scenario
+        // names its TLS listener (8883 for the bench set) and the engine selects TLS from the
+        // scenario's "encrypted" flag. Default only when the file leaves the port out.
+        if (scenario.m_server.m_port.isNull() || scenario.m_server.m_port.asInteger() == 0)
+        {
+            scenario.m_server.m_port = 1883;
+        }
         scenario.m_server.m_username = sptk::String(spec.brokerUser);
         scenario.m_server.m_password = sptk::String(spec.brokerPassword);
         const auto durationSec = scenario.m_parameters.m_duration_sec.asInteger();
