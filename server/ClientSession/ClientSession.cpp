@@ -25,6 +25,7 @@
 #include "common/mqtt/PublishMessage.h"
 #include "server/MessageDelivery.h"
 #include <algorithm>
+#include <cstring>
 #include <format>
 #include <utility>
 
@@ -33,6 +34,83 @@ using namespace sptk;
 using namespace xmq;
 
 namespace {
+
+/**
+ * @brief Whether a topic or filter belongs to the broker itself and is named without a mount
+ *        prefix.
+ *
+ * $SYS and $cluster topics are the broker's own: mounting them would hide the broker's metrics
+ * and cluster state from every mounted client. A shared subscription names its filter after
+ * "$share/<group>/", so a reserved filter is looked for there as well.
+ */
+bool isReservedUnmountedFilter(const Topic* topic)
+{
+    if (topic == nullptr)
+    {
+        return false;
+    }
+    if (topic->isSystem() || topic->isCluster())
+    {
+        return true;
+    }
+    if (!topic->isShared())
+    {
+        return false;
+    }
+    const auto filter = topic->filterName();
+    const auto startsWithCI = [filter](const string_view prefix)
+    {
+        return filter.size() >= prefix.size() &&
+               strncasecmp(filter.data(), prefix.data(), prefix.size()) == 0;
+    };
+    return startsWithCI("$sys/") || startsWithCI("$cluster/");
+}
+
+/**
+ * @brief The broker-side name of a topic or filter a client on a mounted listener named.
+ *
+ * The mount prefix is attached to the start of the client's filter, except for the broker's own
+ * $SYS/$cluster filters, which keep the name the broker gives them. A shared subscription is
+ * "$share/<group>/<filter>": the prefix goes in front of the filter, after the group, so the
+ * subscription stays a shared subscription - mounting in front of "$share" would turn it into an
+ * ordinary topic under the mount prefix and lose the shared group.
+ */
+string mountedFilterName(const Topic* topic, const string_view mount)
+{
+    const auto name = topic->name();
+    if (mount.empty() || isReservedUnmountedFilter(topic))
+    {
+        return string(name);
+    }
+    if (topic->isShared())
+    {
+        const auto prefixLength = 7 + topic->shareGroupName().size() + 1; // "$share/" + group + "/"
+        if (prefixLength <= name.size())
+        {
+            return string(name.substr(0, prefixLength)) + string(mount) + string(name.substr(prefixLength));
+        }
+    }
+    return string(mount) + string(name);
+}
+
+/**
+ * @brief The topic as the client named it: a mounted listener's prefix stripped from the
+ *        broker-side topic. Used where the broker reports what a client did - extension events
+ *        and message taps - because the client never sees the prefix.
+ */
+string clientFacingTopicName(const Topic* destination, const string_view mount)
+{
+    if (destination == nullptr)
+    {
+        return {};
+    }
+    const auto name = destination->name();
+    if (!mount.empty() && name.size() > mount.size() && string_view(name).substr(0, mount.size()) == mount)
+    {
+        return string(string_view(name).substr(mount.size()));
+    }
+    return string(name);
+}
 /**
  * @brief The exchange buffer the inline send path flushes through, one for each thread.
  *
@@ -519,7 +597,17 @@ void ClientSession::postRetainedMessages(const std::shared_ptr<Subscription>& su
             {
                 return;
             }
-            auto retainedMessage = make_shared<mqtt::PublishMessage>(server.getTopic(topicName), record.m_payload,
+            // The retained message is stored under the topic its publisher mounted it to, but this
+            // session is a mounted one: the prefix is stripped for delivery, the way every other
+            // message sent to it is. A publisher that mounted nothing (or a message stored without
+            // the prefix) is delivered under its own name.
+            const auto&  mount = mountPoint();
+            const string deliveredName =
+                !mount.empty() && topicName.size() > mount.size() &&
+                        std::string_view(topicName).substr(0, mount.size()) == mount
+                    ? std::string(std::string_view(topicName).substr(mount.size()))
+                    : topicName;
+            auto retainedMessage = make_shared<mqtt::PublishMessage>(server.getTopic(deliveredName), record.m_payload,
                                                                      static_cast<MessageId>(0), false);
             postMessage(retainedMessage, record.m_qos, {}, subscriptionOptions.m_retainAsPublished);
         });
@@ -1760,6 +1848,18 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                     Latency::SNAP_LATENCY(messageProperties, LatencyPhase::ServerHandler);
                 }
 
+                // A mounted listener prefixes the destination with its mount point before the ACL
+                // check, so the rule sees the topic the message will really be stored under. The
+                // destination is reassigned in place: the wire bytes are parse-input only, and the
+                // PUBLISH that goes on to delivery carries the new name. A client cannot publish to
+                // a system topic ($SYS, $cluster) anyway, so no exemption is needed here.
+                const auto mount = mountPoint();
+                if (!mount.empty())
+                {
+                    const_cast<PublishMessage*>(publishMessage)->setDestination(
+                        server().getTopic(std::string(mount) + std::string(publishMessage->destination()->name())));
+                }
+
                 string     refusal;
                 const auto rc = Server::grantPublish(shared(), publishMessage->destination(), &refusal);
                 // Cluster links keep their own rule, as they do for the client id policy: everything a
@@ -2084,13 +2184,17 @@ void ClientSession::handlePublishMessage(const SMessage& message)
 
     const auto notifyExtensions = [self = shared(), publishMessage]
     {
+        // Extensions see the topic as the client named it, without the listener's mount prefix -
+        // the same view XMQ_EVENT_SUBSCRIBED reports. The prefix is the broker's internal storage
+        // detail, not something a plugin should have to know about.
+        const auto topicName = clientFacingTopicName(publishMessage->destination(), self->mountPoint());
         if (self->server().extensions().watching())
         {
             // Raised where the broker accepted the message, before delivery: an observer is watching
             // what clients did, not what subscribers received. The payload is not passed on - copying
             // every message body through the queue would make observation cost more than delivery.
             self->server().extensions().publishEvent(XMQ_EVENT_PUBLISHED, self->getClientId(), self->getUsername(),
-                                                     publishMessage->destination()->fullName(),
+                                                     topicName,
                                                      publishMessage->payload().size(),
                                                      static_cast<uint8_t>(publishMessage->getQos()),
                                                      publishMessage->isRetain());
@@ -2101,7 +2205,7 @@ void ClientSession::handlePublishMessage(const SMessage& message)
             // Only the taps that asked for this topic pay for the body; the broker copies it no
             // further than the extensions that have a matching filter.
             self->server().extensions().publishMessage(self->getClientId(), self->getUsername(),
-                                                       publishMessage->destination()->fullName(),
+                                                       topicName,
                                                        reinterpret_cast<const char*>(publishMessage->payloadData()),
                                                        publishMessage->payloadSize(),
                                                        static_cast<uint8_t>(publishMessage->getQos()),
@@ -2165,6 +2269,33 @@ void ClientSession::handleSubscribeMessage(const Message* msg)
                 server().extensions().publishEvent(XMQ_EVENT_SUBSCRIBED, getClientId(), getUsername(),
                                                    destination.m_topic->fullName(), 0,
                                                    destination.m_subscribeOptions.m_maxQos, false);
+            }
+        }
+
+        // A mounted listener prefixes every filter with its mount point before the ACL check and
+        // before the subscription is installed, so the rule and the subscription table see the
+        // topic the client's traffic really lives under. The destinations are reassigned in place:
+        // the SUBSCRIBE packet is not echoed back, and the subscription the client holds is keyed on
+        // the mounted name, which is what a later PUBLISH from a mounted session resolves to.
+        // System topics ($SYS, $cluster) are exempt: the broker names them without any prefix, so
+        // a mounted client subscribing to $SYS/# keeps seeing the broker's own metrics. A shared
+        // subscription is mounted after its "$share/<group>/" part, so it stays shared.
+        const auto mount = mountPoint();
+        if (!mount.empty())
+        {
+            // The SUBSCRIBE packet is parse-input only; the destinations are reassigned in place so
+            // the subscription is installed under the mounted name.
+            auto& destinations = const_cast<Destinations&>(subscriptionMessage->getDestinations());
+            for (auto& destination: destinations)
+            {
+                if (destination.m_topic != nullptr)
+                {
+                    const auto mountedName = mountedFilterName(destination.m_topic, mount);
+                    if (mountedName != destination.m_topic->name())
+                    {
+                        destination.m_topic = server().getTopic(mountedName);
+                    }
+                }
             }
         }
 
@@ -2237,9 +2368,19 @@ void ClientSession::handleUnsubscribeMessage(const Message* msg)
         return msg->toString();
     });
 
+    // The same mount the SUBSCRIBE applied, so the filter the client names is the one the session
+    // is really subscribed under. The packet is not echoed back, so the destinations are remapped
+    // onto a local copy rather than mutated in place. The transform is shared with SUBSCRIBE: a
+    // system or cluster filter is exempt, and a shared subscription is mounted after its group.
+    const auto mount = mountPoint();
     for (const auto& destination: unsubscribeMessage->destinations())
     {
-        server().unsubscribeClient(this, destination);
+        const auto mountedName = destination.m_topic != nullptr ? mountedFilterName(destination.m_topic, mount) : string();
+        const auto topic = destination.m_topic != nullptr && mountedName != destination.m_topic->name()
+                               ? server().getTopic(mountedName)
+                               : destination.m_topic;
+        const Destination mountedDestination(topic, destination.m_subscribeOptions);
+        server().unsubscribeClient(this, mountedDestination);
     }
 
     autoAck(msg);

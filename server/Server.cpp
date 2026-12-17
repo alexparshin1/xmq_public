@@ -1235,6 +1235,10 @@ void Server::rebuildListenerSecurity()
                 {
                     policy->maxConnections = static_cast<std::uint32_t>(listener.m_max_connections.asInteger());
                 }
+                if (!listener.m_mount_point.isNull())
+                {
+                    policy->mountPoint = listener.m_mount_point.asString();
+                }
             }
             catch (const std::exception& e)
             {
@@ -2454,7 +2458,17 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
                 {
                     if (const auto lastWill = connectMessage->getParameters()->m_lastWill)
                     {
-                        const auto willTopic = getTopicManager()->getTopic(lastWill->m_topic);
+                        // The will is a publish the client asked the broker to make on its behalf,
+                        // so it is judged the same way a publish from this client would be: against
+                        // the topic the listener mounts it to. Resolve the accepting listener's
+                        // policy here (the session has no mount yet - it is set only when the
+                        // CONNECT completes) and prefix the will topic with it before the check.
+                        const auto connection = newClientSession->getConnection();
+                        const auto listenerSecurity = connection ? listenerSecurityFor(connection->listenerKey()) : nullptr;
+                        const string mountedTopic = listenerSecurity && !listenerSecurity->mountPoint.empty()
+                                                        ? listenerSecurity->mountPoint + lastWill->m_topic
+                                                        : lastWill->m_topic;
+                        const auto willTopic = getTopicManager()->getTopic(mountedTopic);
                         if (grantPublish(newClientSession, willTopic) != ReasonCode::Success)
                         {
                             logMessage(LogSubject::Connect, LogPriority::Warning,
@@ -2975,6 +2989,14 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
                 logMessage(LogSubject::ClusterConnections, LogPriority::Info,
                            format("Link {} accepted from node '{}'.", connectMessage->getParameters()->getClientId(), clientSession->bridgeOrigin()));
             }
+        }
+
+        // The listener's topic prefix, resolved once here and fixed for the session. A cluster link
+        // is exempt: its topics are the broker's own bookkeeping between nodes, not a client's
+        // traffic, and mounting them would corrupt the cluster's state exchange.
+        if (!clientSession->isClusterSession() && !security->mountPoint.empty())
+        {
+            clientSession->setMountPoint(security->mountPoint);
         }
 
         if (!existingClientSession)

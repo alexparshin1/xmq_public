@@ -79,6 +79,11 @@ struct ListenerSecurity
     bool                     useIdentityAsUsername {false};
     /// Most clients connected on this port at once; 0 (the default) means no limit.
     std::uint32_t            maxConnections {0};
+    /// Topic prefix that isolates this listener's clients from the rest, the way Mosquitto's
+    /// per_listener mount_point does. The prefix is attached to every topic a client on this
+    /// listener uses before the ACL check, and stripped from the messages sent back to it; the
+    /// client never sees it. An empty value (the default) mounts nothing.
+    std::string              mountPoint;
 };
 
 /**

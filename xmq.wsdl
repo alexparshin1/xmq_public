@@ -576,6 +576,13 @@
                     </xsd:element>
                     <xsd:element name="verify_depth" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
+                    <!-- A topic prefix that isolates a group of clients on this listener, the way
+                         Mosquitto's per_listener mount_point does: the prefix is attached to every
+                         topic a client on this listener uses before the ACL check, and stripped
+                         from the messages sent back to it. The client never sees the prefix. An
+                         absent or empty value mounts nothing. -->
+                    <xsd:element name="mount_point" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 

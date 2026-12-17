@@ -274,6 +274,7 @@ TEST(XMQ_Settings, listenerSecurityDefaultsAreAbsent)
     EXPECT_TRUE(listener.m_clientid_prefixes.isNull());
     EXPECT_TRUE(listener.m_allow_zero_length_clientid.isNull());
     EXPECT_TRUE(listener.m_auto_id_prefix.isNull());
+    EXPECT_TRUE(listener.m_mount_point.isNull());
     // The global setting still loads as it always did, untouched by the absent listener fields.
     EXPECT_FALSE(settings.userManager().isAllowAnonymous());
 }
@@ -283,7 +284,8 @@ TEST(XMQ_Settings, listenerSecuritySurvivesLoadAndSave)
     // Every field travels in the configuration file, through the node row and back, like proxy_protocol.
     const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
         "\"protocol\": \"MQTT\", \"allow_anonymous\": true, \"protocol_versions\": \"4,5\", "
-        "\"clientid_prefixes\": \"dev-,test-\", \"allow_zero_length_clientid\": true, \"auto_id_prefix\": \"gen-\","));
+        "\"clientid_prefixes\": \"dev-,test-\", \"allow_zero_length_clientid\": true, \"auto_id_prefix\": \"gen-\", "
+        "\"mount_point\": \"tenant1/\","));
     Settings     settings;
     settings.loadConfiguration(config);
     ASSERT_EQ(settings.m_connections.m_listener.size(), 2);
@@ -293,8 +295,10 @@ TEST(XMQ_Settings, listenerSecuritySurvivesLoadAndSave)
     EXPECT_EQ(listener.m_clientid_prefixes.asString(), "dev-,test-");
     EXPECT_TRUE(listener.m_allow_zero_length_clientid.asBool());
     EXPECT_EQ(listener.m_auto_id_prefix.asString(), "gen-");
+    EXPECT_EQ(listener.m_mount_point.asString(), "tenant1/");
     // The second listener set nothing, so it still inherits.
     EXPECT_TRUE(settings.m_connections.m_listener[1].m_allow_anonymous.isNull());
+    EXPECT_TRUE(settings.m_connections.m_listener[1].m_mount_point.isNull());
 
     // The listener round-trips through the JSON the database row holds: written as the connections
     // section, read back the same way, every field unchanged.
@@ -317,6 +321,7 @@ TEST(XMQ_Settings, listenerSecuritySurvivesLoadAndSave)
     EXPECT_EQ(restored.m_clientid_prefixes.asString(), "dev-,test-");
     EXPECT_TRUE(restored.m_allow_zero_length_clientid.asBool());
     EXPECT_EQ(restored.m_auto_id_prefix.asString(), "gen-");
+    EXPECT_EQ(restored.m_mount_point.asString(), "tenant1/");
 }
 
 TEST(XMQ_Settings, refusesBadProtocolVersions)
@@ -337,6 +342,26 @@ TEST(XMQ_Settings, refusesBadProtocolVersions)
             string("\"protocol\": \"MQTT\", \"protocol_versions\": \"") + good + "\","));
         Settings settings;
         EXPECT_NO_THROW(settings.loadConfiguration(config)) << "protocol_versions='" << good << "'";
+    }
+}
+
+TEST(XMQ_Settings, refusesBadMountPoint)
+{
+    // A mount point is a single topic prefix: whitespace, the wildcards '#' and '+' and a leading
+    // '$' are refused, naming the field. Empty mounts nothing, and a trailing '/' is allowed.
+    for (const auto* bad: {"tenant 1", "tenant\\t1", "tenant#1", "tenant+1", "$tenant1"})
+    {
+        const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+            string("\"protocol\": \"MQTT\", \"mount_point\": \"") + bad + "\","));
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(config), invalid_argument) << "mount_point='" << bad << "'";
+    }
+    for (const auto* good: {"", "tenant1", "tenant1/", "a/b"})
+    {
+        const Buffer config(String(g_testConfig).replace("\"protocol\": \"MQTT\",",
+            string("\"protocol\": \"MQTT\", \"mount_point\": \"") + good + "\","));
+        Settings settings;
+        EXPECT_NO_THROW(settings.loadConfiguration(config)) << "mount_point='" << good << "'";
     }
 }
 
