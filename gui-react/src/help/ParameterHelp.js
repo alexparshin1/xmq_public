@@ -361,6 +361,22 @@ const ParameterHelp = {
         suggested: "a name that says what the port is for"
     },
 
+    "listener.socket_domain": {
+        title: "Socket domain",
+        text: [
+            "What kind of address this listener serves: a TCP port, or a local Unix-domain " +
+            "socket. The editor shows the port or the socket path that goes with the choice - " +
+            "never both.",
+            "A TCP listener is the ordinary one: it binds an address and a port and accepts " +
+            "connections from anywhere the network allows. A local-socket listener serves the " +
+            "same host only, through a socket file whose owner, group and permissions decide who " +
+            "may connect; see the Unix-Domain Socket Listeners page of the manual.",
+            "The choice is not stored: the server keeps a port or a path, and the domain is " +
+            "read back from whichever of the two a saved listener carries."
+        ],
+        suggested: "TCP, unless the listener serves only this host"
+    },
+
     "listener.port": {
         title: "Port",
         text: [
@@ -368,17 +384,18 @@ const ParameterHelp = {
             "8883 the usual one for MQTT+SSL.",
             "A port may not be opened twice on the same address: a second listener naming a port " +
             "already in use fails to start, and the port is left to the first listener.",
-            "Leave it empty for a listener that serves a Unix-domain socket, and give that listener " +
-            "a Socket path instead: a listener names a port or a path, never both and never neither."
+            "Shown while the Socket domain is TCP. A local-socket listener names a socket path " +
+            "instead: a listener names a port or a path, never both and never neither."
         ],
-        suggested: "1883 for MQTT, 8883 for MQTT+SSL, empty for a socket"
+        suggested: "1883 for MQTT, 8883 for MQTT+SSL"
     },
 
     "listener.path": {
         title: "Socket path",
         text: [
             "The absolute path of a Unix-domain socket this listener serves, for example " +
-            "/run/xmq/mqtt.sock. Empty for an ordinary TCP listener, which names a port instead.",
+            "/run/xmq/mqtt.sock. Shown while the Socket domain is Local socket; an ordinary TCP " +
+            "listener names a port instead.",
             "The socket file is created at start and removed when the server stops cleanly. Who may " +
             "connect is decided by the file's owner, group and permissions, together with the " +
             "search permission on its directory - not by an IP white list, which such a listener " +

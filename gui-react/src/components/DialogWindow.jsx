@@ -40,7 +40,10 @@ export default class DialogWindow extends React.Component {
             const context = field.hasOwnProperty("context") ? field.context : field;
             if (context.inputType === "select"
                 && this.state.values[field.field] === undefined) {
-                this.state.values[field.field] = context.options[0];
+                // A select that names its own default (the socket-domain pair, say) opens on it;
+                // otherwise the first option is the default, as before.
+                this.state.values[field.field] = context.default !== undefined
+                    ? context.default : context.options[0];
             }
             if (context.inputType === "subjects"
                 && !Array.isArray(this.state.values[field.field])) {
@@ -356,7 +359,8 @@ export default class DialogWindow extends React.Component {
                 <div key="modalTitle" className="title">{this.windowTitle}</div>
                 <form className="modalContainerRow">
                     {
-                        this.state.fields.map(field => <div key={field.field}>
+                        this.state.fields.filter(field => this.fieldIsVisible(field))
+                            .map(field => <div key={field.field}>
                             {!field.hasOwnProperty("context") || field.context["hide"] !== true
                                 ?
                                 <label className="modalContainerLabel" htmlFor={field.field}
@@ -416,6 +420,23 @@ export default class DialogWindow extends React.Component {
         return field.hasOwnProperty("context") && field.context
             ? field.context.helpKey
             : null;
+    }
+
+    /**
+     * Whether a field is on screen in this dialog. A field whose context names a `visibleWhen`
+     * shows only while the named field holds the named value: the listener editor's port shows
+     * while the Socket domain is TCP and its socket path while it is Local socket, the two being
+     * mutually exclusive. A field with no `visibleWhen` always shows, and the select that
+     * triggers it re-renders this dialog on every change.
+     */
+    fieldIsVisible(field) {
+        const visibleWhen = field.hasOwnProperty("context") && field.context
+            ? field.context.visibleWhen : undefined;
+        if (visibleWhen === undefined) {
+            return true;
+        }
+        const trigger = this.state.values[visibleWhen.field];
+        return trigger === visibleWhen.value;
     }
 
     inputWidth(field) {

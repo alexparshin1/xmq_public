@@ -22,8 +22,11 @@ export default function UnixDomainSocketDocumentation() {
             <h5 id="unix-domain-socket-config">Configuring a listener</h5>
 
             <p>
-                A listener names a port or a path, never both and never neither. The
-                <code> path</code> replaces <code>port</code> and <code>bind_ip</code>:
+                On the <b>Listeners</b> page a listener is either a TCP port or a local
+                Unix-domain socket: the <b>Socket domain</b> field says which, and the editor shows
+                the port or the socket path that goes with it. The two are mutually exclusive, and
+                never neither. The <code>path</code> replaces <code>port</code> and
+                <code>bind_ip</code>:
             </p>
 
             <pre className="userManualCode">{`"listener": [

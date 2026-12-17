@@ -65,15 +65,29 @@ export default class ListenersScreen extends React.Component {
                 context: {helpKey: "listener.name"}
             },
             {
-                headerName: "Port", field: "port", type: 'numericColumn', width: 100,
-                context: {inputType: 'integer', helpKey: "listener.port"}
+                // The address a listener serves, in the terms the operator chooses: a TCP port or
+                // a local Unix-domain socket. Derived from the address the row carries - a path
+                // means Local socket, a port means TCP - and it is the dialog's own trigger:
+                // "TCP" shows the port field below, "Local socket" the socket path field. Hidden in
+                // the table, whose Port and Socket path columns say the same thing.
+                headerName: "Socket domain", field: "socket_domain", width: 130,
+                cellClass: "ViewCellLeftAligned", hide: true,
+                context: {inputType: 'select', options: ["TCP", "Local socket"],
+                          default: "TCP", helpKey: "listener.socket_domain"}
             },
             {
-                // A listener names a port or a socket path, never both: one of the two fields is
-                // filled and the other left empty.
+                // The editor shows either the port or the socket path, never both: the Socket
+                // domain select above decides which one is on screen, and its own value triggers
+                // it - "TCP" shows the port, "Local socket" the path.
+                headerName: "Port", field: "port", type: 'numericColumn', width: 100,
+                context: {inputType: 'integer', helpKey: "listener.port",
+                          visibleWhen: {field: "socket_domain", value: "TCP"}}
+            },
+            {
                 headerName: "Socket path", field: "path", width: 220,
                 cellClass: "ViewCellLeftAligned",
-                context: {helpKey: "listener.path"}
+                context: {helpKey: "listener.path",
+                          visibleWhen: {field: "socket_domain", value: "Local socket"}}
             },
             {
                 headerName: "Protocol", field: "protocol", width: 150, cellClass: "ViewCellLeftAligned",
@@ -180,6 +194,11 @@ export default class ListenersScreen extends React.Component {
                 this.setState({
                     rows: data.list.map(listener => ({
                         ...listener,
+                        // What the editor opens on: the Socket domain a saved listener implies.
+                        // A row that names a path is a local-socket listener, a row that names a
+                        // port - and a new one that names nothing yet - is TCP. The domain is not
+                        // stored; it is re-derived from whichever address the row carries.
+                        socket_domain: listener.path ? "Local socket" : "TCP",
                         // The three checkboxes are real booleans: an absent or null value is off,
                         // which is also what the server does when the key is left out.
                         enable: listener.enable === true,
@@ -200,12 +219,13 @@ export default class ListenersScreen extends React.Component {
 
             <div className="inputScreenIntro">
                 <p>
-                    Each listener is a port the server accepts MQTT connections on. A disabled
-                    listener keeps its settings but does not open its port.
+                    Each listener is a port the server accepts MQTT connections on, or a Unix-domain
+                    socket path for a listener that serves the same host only. A disabled
+                    listener keeps its settings but does not open its address.
                     <HelpButton helpKey="listener.protocol"/>
                 </p>
                 <p>
-                    Changes apply immediately: the port is reopened as soon as the listener is
+                    Changes apply immediately: the listener is reopened as soon as it is
                     saved. Thread counts
                     <HelpButton helpKey="listener.threads"/>
                     and bind addresses
@@ -248,9 +268,42 @@ export default class ListenersScreen extends React.Component {
             <DataTable objectName="Listener" paging={false} headers={this.state.headers}
                        rows={this.state.rows}
                        onRowDataChange={this.onRowDataChange}
+                       validate={this.validateListener}
                        height={280}
                        editorWidth={"450px"} editorHeight={"320px"}/>
         </div>;
+    }
+
+    /**
+     * What the dialog's Ok button checks, before the dialog closes: a refusal keeps the dialog
+     * open with the typed value in place. The address a listener serves is one of the two: TCP
+     * needs a port, Local socket a path - and the other one's field is not on screen at all, the
+     * two swapping with the domain. The same rule the server enforces (a listener names a port or
+     * a path, never both and never neither), caught here so a mistake is corrected at the field
+     * rather than bouncing off the server after the dialog closed.
+     */
+    validateListener = data => {
+        const domain = data.socket_domain === "Local socket" ? "Local socket" : "TCP";
+        if (domain === "TCP") {
+            const port = Number(data.port);
+            if (data.port === "" || data.port == null || !Number.isInteger(port)
+                || port < 1 || port > 65535) {
+                return "A TCP listener needs a port: a whole number from 1 to 65535, "
+                    + "for example 1883. Or choose Local socket for a listener that serves a "
+                    + "Unix-domain socket.";
+            }
+        }
+        else {
+            const path = String(data.path ?? "").trim();
+            if (path === "") {
+                return "A local-socket listener needs a socket path: the absolute path of the "
+                    + "Unix-domain socket, for example /run/xmq/mqtt.sock.";
+            }
+            if (!path.startsWith("/")) {
+                return "The socket path must be absolute, for example /run/xmq/mqtt.sock.";
+            }
+        }
+        return null;
     }
 
     onRowDataChange = (action, data) => {
@@ -272,30 +325,18 @@ export default class ListenersScreen extends React.Component {
             return;
         }
 
-        // A listener has one address: the port or the socket path. The empty one is left out of
-        // the request rather than sent as 0 or "", which the server would read as a second address
-        // (or as neither) and refuse.
-        const unixPath = (data.path ?? "").trim();
-        const portText = data.port === "" || data.port == null ? "" : String(data.port).trim();
-        if (unixPath !== "" && portText !== "") {
-            errorWindow("A listener has one address.\n\nGive it either a port or a socket path, "
-                + "not both, and leave the other one empty.");
-            return;
-        }
-        if (action !== "remove" && unixPath === "" && portText === "") {
-            errorWindow("A listener has one address.\n\nGive it a port, or a socket path for a "
-                + "Unix-domain listener.");
-            return;
-        }
-        if (action !== "remove" && portText === "" && unixPath !== "" && !unixPath.startsWith("/")) {
-            errorWindow("The socket path must be absolute.\n\nFor example /run/xmq/mqtt.sock.");
-            return;
-        }
+        // The Socket domain the editor showed, and the one address that goes with it. TCP means a
+        // port, Local socket means a path; the two are mutually exclusive, which is the same rule
+        // the server enforces and the dialog's Ok has already checked.
+        const domain = data.socket_domain === "Local socket" ? "Local socket" : "TCP";
 
         const listener = {
             ...data,
-            ...(portText === "" ? {} : {port: parseInt(portText)}),
-            ...(unixPath === "" ? {} : {path: unixPath}),
+            // The address of the chosen domain, and nothing of the other one: the socket_domain
+            // field is the editor's own and is left out of the request.
+            ...(domain === "TCP" && data.port !== "" && data.port != null
+                ? {port: parseInt(String(data.port).trim())} : {}),
+            ...(domain === "Local socket" ? {path: String(data.path ?? "").trim()} : {}),
             // Threads and max connections are optional in the listener API. Leave an empty field
             // out of the request; the server defaults threads to one accept thread and max
             // connections to no limit.
@@ -309,6 +350,14 @@ export default class ListenersScreen extends React.Component {
             allow_zero_length_clientid: data.allow_zero_length_clientid === true,
             use_identity_as_username: data.use_identity_as_username === true
         };
+        // The editor's own field, and the address of the other domain: neither is sent.
+        delete listener.socket_domain;
+        if (domain === "TCP") {
+            delete listener.path;
+        }
+        else {
+            delete listener.port;
+        }
 
         // An empty text field is left out, which is the inherit/default case for each: every version,
         // any client id, and the "auto-" prefix for a generated name.

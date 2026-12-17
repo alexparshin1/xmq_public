@@ -130,3 +130,34 @@ test("A refused value keeps the dialog open so it can be corrected", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(closeModal).toHaveBeenCalledTimes(1);
 });
+
+test("A field shown only under one value of another appears and disappears with it", () => {
+    render(<DialogWindow
+        windowTitle="Add New Listener"
+        fields={[{
+            headerName: "Port", field: "port",
+            context: {inputType: "integer", visibleWhen: {field: "socket_domain", value: "TCP"}}
+        }, {
+            headerName: "Socket path", field: "path",
+            context: {inputType: "text", visibleWhen: {field: "socket_domain", value: "Local socket"}}
+        }, {
+            headerName: "Socket domain", field: "socket_domain",
+            context: {inputType: "select", options: ["TCP", "Local socket"], default: "TCP"}
+        }]}
+        values={{}}
+        onSubmit={() => {}}
+        closeModal={() => {}}/>);
+
+    // A new listener opens on TCP: the port is on screen, the socket path is not.
+    expect(screen.getByRole("spinbutton")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+    // Choosing Local socket swaps the two fields, and back.
+    fireEvent.change(screen.getByRole("combobox"), {target: {value: "Local socket"}});
+    expect(screen.queryByRole("spinbutton")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox"), {target: {value: "TCP"}});
+    expect(screen.getByRole("spinbutton")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+});

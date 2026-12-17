@@ -16,8 +16,10 @@ export default function ListenersDocumentation() {
             </p>
 
             <p>
-                A listener names either a port or a Unix-domain socket path, never both. Socket
-                listeners are described on the
+                A listener names either a port or a Unix-domain socket path, never both. The
+                editor asks which of the two it is - the <b>Socket domain</b> field, <code>TCP</code>
+                or <code>Local socket</code> - and shows the port or the socket path that goes with
+                the choice. Socket listeners are described on the
                 <Link to="/xmq_doc_unix_domain_socket">Unix-Domain Socket Listeners</Link> page.
             </p>
 
