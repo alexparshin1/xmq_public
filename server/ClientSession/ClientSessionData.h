@@ -141,6 +141,28 @@ public:
     {
         return m_lastWill.load(std::memory_order_acquire);
     }
+
+    /**
+     * @brief The topic prefix this session's listener mounts, empty when the listener mounts nothing.
+     *
+     * Resolved once at CONNECT from the accepting listener's policy and fixed for the life of the
+     * session, so it is read without the session lock. Every topic a client on a mounted listener
+     * uses is prefixed with this before the ACL check, and every message sent to it has the prefix
+     * stripped; the client never sees the prefix. Cluster links are exempt and hold an empty mount.
+     */
+    [[nodiscard]] std::string_view mountPoint() const noexcept override
+    {
+        return m_mountPoint;
+    }
+
+    /**
+     * @brief Set the listener's topic prefix. Called once, while the session is completing its
+     * CONNECT, before the session is let go to serve messages.
+     */
+    void setMountPoint(std::string mountPoint)
+    {
+        m_mountPoint = std::move(mountPoint);
+    }
     [[nodiscard]] SMessageProperties getConnectProperties() const;
     [[nodiscard]] SMessageProperties getConnectPropertiesUnlocked() const;
     void                                    setConnectProperties(const SMessageProperties& properties);
@@ -322,6 +344,8 @@ private:
     std::atomic_bool          m_connectMessageReceived {false}; ///< Flag indicating that session received the first Connect message.
     SubscriptionMap           m_subscribedTo;                   ///< The subscriptions of this session.
     const std::string*        m_nodeName {nullptr};             ///< Node name, in the shared table.
+    /// The listener's topic prefix, empty when the listener mounts nothing. See mountPoint().
+    std::string               m_mountPoint;
 };
 
 } // namespace xmq

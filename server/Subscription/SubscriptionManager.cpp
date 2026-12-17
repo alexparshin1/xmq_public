@@ -101,6 +101,38 @@ SMessage withClusterShares(const xmq::PublishMessage& message, const vector<stri
     return copy;
 }
 
+/**
+ * @brief The message as a mounted client is to receive it: a copy whose destination has the
+ *        listener's mount point stripped.
+ *
+ * A mounted listener stores and matches every topic under its prefix, but the client never sees the
+ * prefix - so a publication fanning out to a mounted recipient is rebuilt with the destination
+ * shortened back to what the client subscribed and published as. Only the destination changes; the
+ * payload, properties, id and flags ride along untouched. A session mounted on nothing, or a
+ * message whose destination does not actually carry the prefix, is returned as it is.
+ */
+SPublishMessage withMountStripped(const SPublishMessage& message, const Topic* strippedTopic)
+{
+    if (strippedTopic == nullptr)
+    {
+        return message;
+    }
+    const auto published = dynamic_pointer_cast<mqtt::PublishMessage>(message);
+    if (published == nullptr)
+    {
+        return message;
+    }
+    const auto copy = make_shared<mqtt::PublishMessage>(strippedTopic, published->payload(), published->getId(),
+                                                        published->isRetain());
+    copy->setQos(published->getQos());
+    copy->setDup(published->isDuplicate());
+    copy->setProperties(published->getProperties());
+    copy->setSender(published->getSender());
+    copy->setFromCluster(published->isFromCluster());
+    copy->setSourceNode(published->getSourceNode());
+    return copy;
+}
+
 } // namespace
 
 SubscriptionManager::SubscriptionManager(Server* server, STopicManager topicManager, LogEngine& logEngine)
@@ -123,7 +155,7 @@ size_t SubscriptionManager::publishMessage(const shared_ptr<PublishMessage>& mes
         return 0;
     }
 
-    const auto deliverCount = deliverShard(message, deliverToSessions, 0, 1);
+    const auto deliverCount = deliverShard(message, deliverToSessions, 0, 1, m_topicManager);
 
     for (auto& clusterNode: deliverToBridges)
     {
@@ -299,7 +331,7 @@ void reassign(SubscriptionManager& manager, const vector<pair<weak_ptr<Subscript
         subscription->matchSessionsForDelivery(*publishMessage, deliverToSessions, notForwarded, dynamicRoute,
                                                MessageDomain::Server, allowed);
         deliverToSessions.finish();
-        manager.deliverShard(publishMessage, deliverToSessions, 0, 1);
+        manager.deliverShard(publishMessage, deliverToSessions, 0, 1, manager.topicManager());
     }
 }
 
@@ -337,7 +369,8 @@ void SubscriptionManager::countRetainedChange(const RetainedMessages::Change cha
 }
 
 size_t SubscriptionManager::deliverShard(const std::shared_ptr<PublishMessage>& message, const mqtt::SubscriptionIds& deliverToSessions,
-                                         const size_t shardIndex, const size_t shardCount, const bool inlineSend)
+                                         const size_t shardIndex, const size_t shardCount, const STopicManager& topicManager,
+                                         const bool inlineSend)
 {
     size_t deliverCount = 0;
 
@@ -352,22 +385,44 @@ size_t SubscriptionManager::deliverShard(const std::shared_ptr<PublishMessage>& 
         // subscription as retained, and a bridge then stores each one as the retained message for
         // its topic - so every later subscriber is greeted by the last thing that crossed.
         const auto retain = info.m_options.m_retainAsPublished && message->isRetain();
+
+        // A mounted recipient sees the topic with its listener's prefix stripped. The mount is
+        // fixed for the session, so the stripped copy is rebuilt once per mounted recipient and
+        // shared by the cluster, shared and plain shapes below. Bridges and cluster links mount
+        // nothing and are handed the message as it is.
+        const auto mount = info.m_session->mountPoint();
+        auto       delivered = message;
+        if (!mount.empty())
+        {
+            const auto destination = message->destination();
+            if (destination != nullptr)
+            {
+                const auto         name = destination->name();
+                const size_t       prefixLength = mount.size();
+                const string_view  stripped(name);
+                if (name.size() > prefixLength && stripped.substr(0, prefixLength) == mount)
+                {
+                    delivered = withMountStripped(message, topicManager->getTopic(stripped.substr(prefixLength)));
+                }
+            }
+        }
+
         if (!info.m_clusterShares.empty() || !info.m_clusterSessions.empty())
         {
             // The link keeps the subscriptions assigned: if it breaks before the other node
             // acknowledges, the message is offered to another member of each.
-            const auto assigned = withClusterShares(*message, info.m_clusterShares, info.m_clusterSessions);
-            info.m_session->postMessage(assigned ? assigned : message, info.m_qos, info.m_ids, retain, info.m_sharedSubscriptions);
+            const auto assigned = withClusterShares(*delivered, info.m_clusterShares, info.m_clusterSessions);
+            info.m_session->postMessage(assigned ? assigned : delivered, info.m_qos, info.m_ids, retain, info.m_sharedSubscriptions);
         }
         else if (!info.m_sharedSubscriptions.empty())
         {
-            info.m_session->postMessage(message, info.m_qos, info.m_ids, retain, info.m_sharedSubscriptions);
+            info.m_session->postMessage(delivered, info.m_qos, info.m_ids, retain, info.m_sharedSubscriptions);
         }
         else
         {
             // Only the plain shape takes the hint: the cluster and shared shapes queue for a
             // reason of their own and are not what a small fan-out is.
-            info.m_session->postMessage(message, info.m_qos, info.m_ids, retain, {}, inlineSend);
+            info.m_session->postMessage(delivered, info.m_qos, info.m_ids, retain, {}, inlineSend);
         }
         ++deliverCount;
     }

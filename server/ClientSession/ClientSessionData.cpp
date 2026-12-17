@@ -278,8 +278,13 @@ shared_ptr<PublishMessage> ClientSessionData::getLastWillMessage(const STopicMan
         return {};
     }
 
+    // The will was checked at CONNECT against the listener's mounted topic, so it is published to
+    // that same topic. The mount is read here rather than stored on the will: the LastWillInfo is a
+    // shared object the client handed in, and mutating it would corrupt what the client holds.
+    const string willTopic = m_mountPoint.empty() ? lastWill->m_topic : m_mountPoint + lastWill->m_topic;
+
     auto lwtMessage(make_shared<mqtt::PublishMessage>(
-        topicManager->getTopic(lastWill->m_topic),
+        topicManager->getTopic(willTopic),
         string_view(lastWill->m_message), static_cast<MessageId>(0),
         lastWill->m_retain));
 

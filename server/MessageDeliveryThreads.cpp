@@ -78,7 +78,8 @@ void MessageDeliveryThread::threadFunction()
         if (task.m_sessions)
         {
             // One shard of a fan-out already matched by another pool thread.
-            SubscriptionManager::deliverShard(task.m_message, *task.m_sessions, task.m_shardIndex, task.m_shardCount);
+            SubscriptionManager::deliverShard(task.m_message, *task.m_sessions, task.m_shardIndex, task.m_shardCount,
+                                              m_pool.topicManager());
             continue;
         }
 
@@ -186,7 +187,8 @@ void MessageDeliveryThreads::fanOutMessage(const SPublishMessage& message, const
         // Not a fan-out, or a durable publication whose commit decides when it is visible: the
         // recipients are few, so the socket write happens on this thread and no send worker wakes
         // for it. Over the inline limit the send worker does it, as a fan-out always has.
-        SubscriptionManager::deliverShard(message, sessions, 0, 1, sessions.size() <= inlineSendMaxSessions());
+        SubscriptionManager::deliverShard(message, sessions, 0, 1, m_subscriptionManager.topicManager(),
+                                          sessions.size() <= inlineSendMaxSessions());
     }
     else
     {
@@ -216,7 +218,7 @@ void MessageDeliveryThreads::fanOutMessage(const SPublishMessage& message, const
                                                          .m_shardCount = static_cast<uint32_t>(shardCount)});
         }
 
-        SubscriptionManager::deliverShard(message, sessions, ownShard, shardCount);
+        SubscriptionManager::deliverShard(message, sessions, ownShard, shardCount, m_subscriptionManager.topicManager());
     }
 
     for (auto& clusterNode: bridges)

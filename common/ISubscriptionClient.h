@@ -127,6 +127,20 @@ public:
     [[nodiscard]] virtual std::string bridgeOrigin() const = 0;
 
     /**
+     * @brief The listener's topic prefix this client is mounted under, empty when it is mounted
+     *        on nothing.
+     *
+     * A mounted listener prepends its prefix to every topic its clients name, before the ACL check.
+     * The client never sees the prefix: a message delivered to a mounted client carries the topic
+     * with it stripped, so the fan-out needs to know which recipient is mounted and by how much.
+     * Bridges and cluster links mount nothing and report the empty string.
+     */
+    [[nodiscard]] virtual std::string_view mountPoint() const
+    {
+        return {};
+    }
+
+    /**
      * @brief Is this the link another node of this broker's cluster receives publications over?
      *
      * A bridge has a bridge origin too, but leads to a broker outside the cluster, which is not to

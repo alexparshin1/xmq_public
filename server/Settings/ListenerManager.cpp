@@ -102,6 +102,35 @@ void validateListenerSecurityFields(const CListener& listener, const std::string
             }
         }
     }
+
+    // mount_point: a topic prefix that isolates this listener's clients. Empty mounts nothing. A
+    // value must be a single topic-level prefix: no whitespace (a space would split the prefix from
+    // the topic), no MQTT wildcard ('#' or '+', which would make the mount itself match more than
+    // one topic), and no leading '$' (a reserved topic may not be mounted under). A trailing '/'
+    // is allowed and kept: Mosquitto-style, "tenant1/" + "a" mounts to "tenant1/a", so the
+    // operator may write the prefix either with or without the separator.
+    if (!listener.m_mount_point.isNull())
+    {
+        const string mount = listener.m_mount_point.asString();
+        if (!mount.empty())
+        {
+            if (mount.find_first_of(" \t\r\n") != string::npos)
+            {
+                throw invalid_argument("The configuration key '" + keyPrefix + ".mount_point' must not contain "
+                                       "whitespace. Enter a topic prefix such as \"tenant1\" or \"tenant1/\".");
+            }
+            if (mount.find_first_of("#+") != string::npos)
+            {
+                throw invalid_argument("The configuration key '" + keyPrefix + ".mount_point' must not contain "
+                                       "the wildcards '#' or '+'. Enter a single topic prefix.");
+            }
+            if (mount.starts_with('$'))
+            {
+                throw invalid_argument("The configuration key '" + keyPrefix + ".mount_point' must not start with "
+                                       "'$'. A reserved topic may not be mounted under.");
+            }
+        }
+    }
 }
 
 void validateListenerTlsFields(const CListener& listener, const std::string& keyPrefix)

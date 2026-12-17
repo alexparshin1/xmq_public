@@ -112,6 +112,16 @@ public:
     void deliverNow(const SPublishMessage& message) const;
 
     /**
+     * @brief The topic factory the pool resolves topic names through, to rebuild a destination
+     *        with a mounted recipient's mount point stripped.
+     * @return Topic manager.
+     */
+    [[nodiscard]] STopicManager topicManager() const
+    {
+        return m_subscriptionManager.topicManager();
+    }
+
+    /**
      * @brief Total number of delivery tasks waiting across the pool.
      *
      * Read once a second by the metrics scan: each queue's size() takes the same mutex its push
