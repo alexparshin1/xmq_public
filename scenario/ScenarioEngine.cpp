@@ -384,7 +384,16 @@ void ScenarioEngine::load(const std::filesystem::path& fpath)
     doc.load(buffer);
 
     m_scenario.load(doc.root());
+    applyScenarioEncryption();
     verifyScenario();
+}
+
+void ScenarioEngine::applyScenarioEncryption()
+{
+    if (!m_sslKeys && !m_scenario.m_encrypted.isNull() && m_scenario.m_encrypted.asBool())
+    {
+        m_sslKeys = std::make_shared<SSLKeys>();
+    }
 }
 
 string ScenarioEngine::name() const

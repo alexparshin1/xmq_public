@@ -2359,6 +2359,11 @@
             			type="tns:TestClientGroup" maxOccurs="1" minOccurs="0">
             		</xsd:element>
             		<xsd:element name="server" type="tns:Host"></xsd:element>
+                <!-- The scenario's clients connect over TLS; the scenario's own server.port
+                     selects the encrypted listener. -->
+                <xsd:element name="encrypted" type="xsd:boolean"
+                             maxOccurs="1" minOccurs="0">
+                </xsd:element>
             		<xsd:element name="parameters" type="tns:TestScenarioParameters"></xsd:element>
             	</xsd:sequence>
 

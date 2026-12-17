@@ -5,7 +5,7 @@
 # xmq_server is already running on the server host (see 1M-Connection-Test-Plan.md).
 #
 # The server host and port can be optionally defined by the environment variables
-# XMQ_SERVER_HOST and XMQ_SERVER_PORT that change the script defaults.
+# XMQ_SERVER_HOST, XMQ_SERVER_PORT and XMQ_SERVER_TLS_PORT that change the script defaults.
 #
 # The creation of the extra IP addresses can be optionally defined by the environment variables
 # XMQ_CLIENT_SUBNET, XMQ_CLIENT_FIRST, and XMQ_CLIENT_COUNT.
@@ -14,6 +14,7 @@
 # It can be customized per clients's server host so the scenario files don't require
 # any changes.
 
+import json
 import os
 import sys
 import socket
@@ -60,7 +61,11 @@ def usage(stream=None):
         "\n"
         "Scenario overrides (passed through to xmq_scn; omit to use the scenario file's own values):\n"
         "  -h, --host N              Override server host (default: {server_host}).\n"
-        "  -p, --port N              Override server port (default: {server_port}).\n"
+        "  -p, --port N              Override server port (default: the scenario's server.port, or\n"
+        "                            1883; overrides the TLS port too unless --tls-port is given).\n"
+        "      --tls-port N          Override the server port of scenarios marked encrypted\n"
+        "                            (default: XMQ_SERVER_TLS_PORT, otherwise --port, otherwise\n"
+        "                            the scenario's own server.port).\n"
         "  -u, --user <username>     Username for the server (default: {user}).\n"
         "  -P, --password <password> Password for the server (default: {password}).\n"
         "  -r, --connection-rate N   Client connection rate.\n"
@@ -105,7 +110,8 @@ def parse_args(argv):
     output = ""
     verbose = False
     server_host = os.environ.get("XMQ_SERVER_HOST", "")
-    server_port = os.environ.get("XMQ_SERVER_PORT", "1883")
+    server_port = os.environ.get("XMQ_SERVER_PORT", "")
+    tls_port = os.environ.get("XMQ_SERVER_TLS_PORT", "")
     user = os.environ.get("XMQ_CLIENT_USER", "")
     password = os.environ.get("XMQ_CLIENT_PASSWORD", "")
     connection_rate = ""
@@ -171,6 +177,11 @@ def parse_args(argv):
             if i >= n:
                 _die_unknown(arg)
             server_port = argv[i]
+        elif arg == "--tls-port":
+            i += 1
+            if i >= n:
+                _die_unknown(arg)
+            tls_port = argv[i]
         elif arg in ("-r", "--connection-rate"):
             i += 1
             if i >= n:
@@ -243,6 +254,7 @@ def parse_args(argv):
         "verbose": verbose,
         "server_host": server_host,
         "server_port": server_port,
+        "tls_port": tls_port,
         "user": user,
         "password": password,
         "connection_rate": connection_rate,
@@ -274,7 +286,32 @@ def main():
         sys.exit(1)
 
     server_host = args["server_host"]
-    server_port = args["server_port"]
+
+    # How a scenario connects belongs to the scenario file: "encrypted": true selects TLS and the
+    # scenario's server.port is the listener to use. A port given on the command line (or by
+    # XMQ_SERVER_PORT) still overrides it, as it always did; --tls-port overrides the port of an
+    # encrypted scenario without touching the plain scenarios running beside it in the same set.
+    scenario_encrypted = False
+    scenario_port = ""
+    for candidate in (scenario_path, os.path.join(script_dir, scenario_path)):
+        try:
+            with open(candidate, encoding='utf-8') as f:
+                scenario_data = json.load(f)
+            if isinstance(scenario_data, dict):
+                scenario_encrypted = bool(scenario_data.get("encrypted", False))
+                server_data = scenario_data.get("server")
+                if isinstance(server_data, dict) and server_data.get("port") is not None:
+                    scenario_port = str(server_data["port"])
+            break
+        except (OSError, ValueError):
+            continue
+
+    port_override = ""
+    if scenario_encrypted and args["tls_port"]:
+        port_override = args["tls_port"]
+    elif args["server_port"]:
+        port_override = args["server_port"]
+    server_port = port_override or scenario_port or "1883"
 
     # 2. TCP reachability check. A port that is not a number cannot be reached either, and the
     # message is the one bash printed for it.
@@ -393,8 +430,8 @@ def main():
                     "--id-prefix", args["id_prefix"]]
     if args["server_host"]:
         xmq_scn_args += ["-h", args["server_host"]]
-    if args["server_port"]:
-        xmq_scn_args += ["-p", args["server_port"]]
+    if port_override:
+        xmq_scn_args += ["-p", port_override]
     if args["user"]:
         xmq_scn_args += ["-u", args["user"]]
     if args["password"]:

@@ -1,0 +1,47 @@
+{
+  "name": "Point-To-Point-TLS-50K-50K-50K-50K",
+  "type": "Point-To-Point",
+  "comments": [
+    "Point-To-Point over TLS with the same client layout as Point-To-Point-50K-50K-50K-100K:",
+    "50000 publishers and 50000 subscribers, one topic each, QoS 1, 16B payload, MQTT 5, ten minutes.",
+    "Each publisher sends one message a second, 50K messages/s in aggregate, because 2 msg/s per",
+    "publisher for 50000 TLS clients is more than the load client can sustain.",
+    "",
+    "\"encrypted\": true selects TLS for this scenario alone; the plain scenarios in the same set stay",
+    "on TCP. The encrypted listener is server.port (8883 here), overridden with run_load_test.py",
+    "--tls-port or xmq_scn -p when a broker listens elsewhere."
+  ],
+  "encrypted": true,
+  "publishers": {
+    "id_prefix": "test-publisher-",
+    "auto_reconnect": true,
+    "protocol_version": 5,
+    "client_count": 50000,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "subscribers": {
+    "id_prefix": "test-subscriber-",
+    "auto_reconnect": true,
+    "protocol_version": 5,
+    "client_count": 50000,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "server": {
+    "hostname": "127.0.0.1",
+    "port": 8883,
+    "username": "",
+    "password": ""
+  },
+  "parameters": {
+    "connection_rate": 10000,
+    "duration_sec": 600,
+    "payload_size": 16,
+    "publish_rate": 1,
+    "keep_alive_sec": 300,
+    "max_inflight_messages": 1024
+  }
+}
