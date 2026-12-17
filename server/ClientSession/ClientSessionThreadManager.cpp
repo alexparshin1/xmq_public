@@ -15,6 +15,7 @@
 #include "ClientSessionThreadManager.h"
 #include "ClientSessionSendThread.h"
 #include "ClientSessionThread.h"
+#include "base/DescriptorLimit.h"
 
 using namespace std;
 using namespace xmq;
@@ -22,9 +23,13 @@ using namespace sptk;
 
 ClientSessionThreadManager::ClientSessionThreadManager(Server* server, const size_t sendThreadCount, const size_t receiveThreadCount, LogEngine& logEngine)
 {
+    // Each receive worker owns its registration map; divide the descriptor-based reservation
+    // between them so the total memory stays what one map used to cost.
+    const auto totalReserve = possibleConnectionCount(1000000);
+    const auto receiveReserve = receiveThreadCount > 0 ? totalReserve / receiveThreadCount + 1 : 0;
     for (size_t i = 0; i < receiveThreadCount; ++i)
     {
-        auto thread = make_shared<ClientSessionReceiveThread>(server, logEngine);
+        auto thread = make_shared<ClientSessionReceiveThread>(server, logEngine, receiveReserve);
         m_receiveThreads.push_back(thread);
     }
 
@@ -70,6 +75,14 @@ void ClientSessionThreadManager::stop()
     for (const auto& thread: m_sendThreads)
     {
         thread->join();
+    }
+}
+
+void ClientSessionThreadManager::closeAllConnections()
+{
+    for (const auto& thread: m_receiveThreads)
+    {
+        thread->closeAllConnections();
     }
 }
 

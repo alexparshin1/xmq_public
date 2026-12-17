@@ -42,46 +42,23 @@ void ClientConnection::enqueueReceive(const SClientSession& self)
     SClientSessionReceiveThread target;
     {
         const std::scoped_lock lock(m_receiveMutex);
-        if (m_receiveProcessing || m_receiveQueued > 0)
+        if (m_receiveScheduled)
         {
-            // Already owned by a worker: stay on it, whatever its queue says. Moving now would put
-            // one session in two queues, and two workers would then process it at once.
-            ++m_receiveQueued;
-            target = m_receiveOwner ? m_receiveOwner : m_receiveThread;
-            if (!m_receiveOwner)
-            {
-                m_receiveOwner = target;
-            }
+            return;
         }
-        else
-        {
-            target = m_receiveThread;
-            const auto threshold = serverUnlocked().receiveSteerThreshold();
-            if (threshold > 0 && target && target->sessionQueueLength() > threshold)
-            {
-                if (auto shorter = serverUnlocked().findLeastLoadedReceiveThread(target))
-                {
-                    m_receiveThread = shorter;
-                    target = shorter;
-                }
-            }
-            m_receiveOwner = target;
-            m_receiveQueued = 1;
-        }
+        m_receiveScheduled = true;
+        target = m_receiveThread;
     }
     if (target)
     {
-        target->queueProcessSession(self);
+        target->scheduleReceive(self);
     }
 }
 
 void ClientConnection::receivePassBegin()
 {
     const std::scoped_lock lock(m_receiveMutex);
-    if (m_receiveQueued > 0)
-    {
-        --m_receiveQueued;
-    }
+    m_receiveScheduled = false;
     m_receiveProcessing = true;
 }
 
@@ -89,10 +66,6 @@ void ClientConnection::receivePassEnd()
 {
     const std::scoped_lock lock(m_receiveMutex);
     m_receiveProcessing = false;
-    if (m_receiveQueued == 0)
-    {
-        m_receiveOwner.reset();
-    }
 }
 
 SClientSessionSendThread ClientConnection::clientSessionSendThread() const

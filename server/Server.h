@@ -402,6 +402,21 @@ public:
     void unsubscribeClient(ClientSession* clientSession, const Destination& destination) const;
 
     /**
+     * @brief Register a connection in its receive worker's socket pool.
+     */
+    void watchConnection(const std::shared_ptr<sptk::ServerConnection>& connection, bool rearmOneShot = false);
+
+    /**
+     * @brief Remove a connection from its receive worker's socket pool without closing it.
+     */
+    void unwatchConnection(const std::shared_ptr<sptk::ServerConnection>& connection);
+
+    /**
+     * @brief Remove a connection from its receive worker's socket pool and close its socket.
+     */
+    void closeConnection(const std::shared_ptr<sptk::ServerConnection>& connection);
+
+    /**
      * @brief Start monitoring incoming data in the client session socket.
      * @param clientSession     Client session.
      * @param rearmOneShot      Re-arm in OneShot socket event trigger mode, otherwise - ignored.

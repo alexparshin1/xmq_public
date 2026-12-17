@@ -105,20 +105,18 @@ public:
     void sendPassEnd();
 
     /**
-     * @brief The receive worker this session is currently assigned to.
+     * @brief The receive worker this session is assigned to.
      *
-     * The assignment may move while the session is idle, so the value is taken under the session's
-     * receive lock rather than returned by reference.
+     * The assignment is fixed for the life of the session: connections accepted for it are
+     * registered in that worker's pool, and takeover moves the replacement connection there.
      */
     [[nodiscard]] SClientSessionReceiveThread clientSessionReceiveThread() const;
 
     /**
-     * @brief Put this session in its receive worker's queue.
+     * @brief Schedule one more receive pass for this session without a new socket event.
      *
-     * While the session is queued or being processed, every enqueue goes to the worker that owns
-     * it, so the session is never in two receive queues at once. Only an idle session may be
-     * steered: when its worker's queue is above the steering threshold, the least loaded worker
-     * takes it.
+     * Only the rare paths without an epoll event use this. Socket events are processed directly
+     * on the worker that owns the connection's pool.
      */
     void enqueueReceive(const SClientSession& self);
 
@@ -146,10 +144,9 @@ private:
     const STopicManager  m_topicManager;         ///< Topic manager.
 
     mutable std::mutex           m_receiveMutex;
-    SClientSessionReceiveThread  m_receiveThread;  ///< Current receive worker (guarded).
-    SClientSessionReceiveThread  m_receiveOwner;   ///< Worker holding queued work or processing (guarded).
-    size_t                       m_receiveQueued {0};      ///< Entries this session has in the owner's queue (guarded).
-    bool                         m_receiveProcessing {false}; ///< The owner is inside a receive pass (guarded).
+    SClientSessionReceiveThread  m_receiveThread;  ///< Fixed receive worker (guarded).
+    bool                         m_receiveScheduled {false}; ///< A deferred receive pass is queued (guarded).
+    bool                         m_receiveProcessing {false}; ///< Inside a receive pass (guarded).
 
     mutable std::mutex           m_sendStateMutex;
     SClientSessionSendThread     m_sendThread;  ///< Current send worker (guarded).

@@ -1903,6 +1903,7 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
         const STCPSocket socket = keys
                                       ? createConnectionSocket(connectionType, connectionSocket, keys)
                                       : createConnectionSocket(connectionType, connectionSocket);
+        tuneSocket(socket);
 
         auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
         connection->setListenerKey(listenerKey);
@@ -1912,7 +1913,20 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
         newSession->setConnection(connection, *getGenericProtocols());
 
         newSession->closeSessionIfNoConnectMessageAfter(m_waitForConnectMessageTimeout);
-        return connection;
+
+        const auto receiveThread = newSession->clientSessionReceiveThread();
+        connection->setReceiveThread(receiveThread);
+        if (!receiveThread || !receiveThread->watchConnection(connection))
+        {
+            newSession->clearConnection();
+            connection->setClientSession(nullptr);
+            return nullptr;
+        }
+
+        // Returning nullptr tells FastTCPServer's buildConnection() that createConnection() has
+        // taken ownership of the accepted socket: this connection is owned by the receive worker's
+        // pool, not by FastTCPServer's single reactor or its m_connections map.
+        return nullptr;
     }
     catch (const Exception& exception)
     {
@@ -1934,6 +1948,7 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
 void Server::closeConnections()
 {
     FastTCPServer::closeAllConnections();
+    m_clientSessionThreads.closeAllConnections();
 
     m_storage->disconnect();
     getClientSessionManager()->clear();
@@ -2136,6 +2151,25 @@ SClientSession Server::takeOverExistingClientSession(const SClientSession& newSe
     existingSession->setHangup(false);
     existingSession->setConnection(connection, *getGenericProtocols());
     newSession->clearConnection();
+
+    // The connection is read by the surviving session's receive worker, not the worker of the
+    // discarded newSession. Move the socket registration to that pool.
+    if (const auto targetWorker = existingSession->clientSessionReceiveThread())
+    {
+        const auto currentWorker = connection->getReceiveThread().lock();
+        if (currentWorker != targetWorker)
+        {
+            if (currentWorker)
+            {
+                currentWorker->unwatchConnection(connection);
+            }
+            connection->setReceiveThread(targetWorker);
+            if (!targetWorker->watchConnection(connection))
+            {
+                return {};
+            }
+        }
+    }
 
     // The CONNECT this connection carried has been processed, and the session that takes the
     // socket over has to know it. A session restored at startup has never seen one in this
@@ -3988,6 +4022,53 @@ void Server::onConnectTimeoutTimer()
     {
         session->expireConnectTimeout();
     }
+}
+
+void Server::watchConnection(const shared_ptr<ServerConnection>& connection, const bool rearmOneShot)
+{
+    if (!connection)
+    {
+        return;
+    }
+    if (const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection))
+    {
+        if (const auto worker = connectionExt->getReceiveThread().lock())
+        {
+            worker->watchConnection(connectionExt, rearmOneShot);
+        }
+    }
+}
+
+void Server::unwatchConnection(const shared_ptr<ServerConnection>& connection)
+{
+    if (!connection)
+    {
+        return;
+    }
+    if (const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection))
+    {
+        if (const auto worker = connectionExt->getReceiveThread().lock())
+        {
+            worker->unwatchConnection(connectionExt);
+        }
+    }
+}
+
+void Server::closeConnection(const shared_ptr<ServerConnection>& connection)
+{
+    if (!connection)
+    {
+        return;
+    }
+    if (const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection))
+    {
+        if (const auto worker = connectionExt->getReceiveThread().lock())
+        {
+            worker->closeConnection(connectionExt);
+            return;
+        }
+    }
+    connection->close();
 }
 
 void Server::watchSession(const SClientSession& clientSession, const bool rearmOneShot)

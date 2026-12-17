@@ -60,6 +60,11 @@ public:
     void stop();
 
     /**
+     * @brief Close every connection registered in the receive workers' pools.
+     */
+    void closeAllConnections();
+
+    /**
      * @brief Total number of sessions waiting in the receive workers' queues.
      *
      * The one number that says the broker has started falling behind before the delay shows up in

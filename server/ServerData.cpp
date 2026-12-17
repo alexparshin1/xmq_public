@@ -29,11 +29,9 @@ String makeLogPrefix(const String& nodeName)
 } // namespace
 
 ServerData::ServerData(const shared_ptr<Settings>& settings, const shared_ptr<LogEngine>& logEngine, const SocketPoolTriggerMode triggerMode)
-    // The reactor's registration map holds one entry per connection and rehashes everything it
-    // holds when it grows, under the lock every event needs. Sized once from the descriptor limit,
-    // it never grows. See base/DescriptorLimit.h.
-    : FastTCPServer("Server", logEngine, triggerMode, 32, sptk::DEFAULT_LISTEN_BACKLOG,
-                    possibleConnectionCount(1000000))
+    // Connections are owned by the receive workers' own SocketObjectPools, not by FastTCPServer's
+    // reactor: FastTCPServer is used only for listeners and accepts.
+    : FastTCPServer("Server", logEngine, triggerMode, 32, sptk::DEFAULT_LISTEN_BACKLOG, 0)
     , m_logEngine(logEngine)
     , m_logger(make_shared<Logger>(*logEngine, makeLogPrefix(settings->m_cluster.m_this_node.m_node_name)))
     , m_settings(settings)

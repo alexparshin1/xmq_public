@@ -43,7 +43,8 @@ public:
      * @param logEngine         Log engine.
      * @param sessionBatch      How many sessions this worker takes from its queue per round.
      */
-    ClientSessionThread(Server* server, sptk::LogEngine& logEngine, size_t sessionBatch = 1, bool sendWorker = false);
+    ClientSessionThread(Server* server, sptk::LogEngine& logEngine, size_t sessionBatch = 1, bool sendWorker = false,
+                        bool autoStart = true);
 
     /**
      * @brief Destructor.
@@ -60,7 +61,7 @@ public:
         }
     }
 
-    void terminate();
+    virtual void terminate();
 
     bool terminated() const
     {
@@ -99,6 +100,24 @@ public:
 
 protected:
     virtual void processSession(SClientSession& /*clientSession*/) = 0;
+
+    /**
+     * @brief Start the worker thread.
+     *
+     * Called by the base constructor unless autoStart is false, in which case a derived constructor
+     * calls it after its own members are ready.
+     */
+    void startThread();
+
+    /**
+     * @brief Ask the worker to stop without queue-specific wakeups.
+     */
+    void requestTermination()
+    {
+        m_terminated.store(true, std::memory_order_release);
+    }
+
+    virtual void threadFunction();
 
     /**
      * @brief Default number of sessions a send worker takes from the queue per blocking wait.
@@ -185,10 +204,6 @@ private:
      * @brief Clear send and receive queues.
      */
     void clear();
-
-    void threadFunction();
-
-    void initializeSynchronized();
 };
 
 } // namespace xmq

@@ -29,7 +29,7 @@ using namespace sptk;
 namespace xmq {
 
 ClientSessionThread::ClientSessionThread(Server* server, LogEngine& logEngine, const size_t sessionBatch,
-                                         const bool sendWorker)
+                                         const bool sendWorker, const bool autoStart)
     : m_server(server)
     , m_sendWorker(sendWorker)
     , m_sessionBatch(sessionBatch < 1 ? size_t {1} : sessionBatch)
@@ -42,12 +42,19 @@ ClientSessionThread::ClientSessionThread(Server* server, LogEngine& logEngine, c
         m_sendQueue = make_unique<SendSessionQueue<SClientSession>>(
             string_view(policy) == "1", getenv("XMQ_SEND_QUEUE_STATS") != nullptr);
     }
-    initializeSynchronized();
+    if (autoStart)
+    {
+        startThread();
+    }
 }
 
-void ClientSessionThread::initializeSynchronized()
+void ClientSessionThread::startThread()
 {
     const std::scoped_lock lock(m_mutex);
+    if (m_sessionThread.joinable())
+    {
+        return;
+    }
     m_sessionThread = thread(&ClientSessionThread::threadFunction, this);
 }
 
@@ -170,7 +177,7 @@ void ClientSessionThread::runSession(SClientSession& clientSession)
 void ClientSessionThread::terminate()
 {
     const std::scoped_lock lock(m_mutex);
-    m_terminated = true;
+    requestTermination();
     // NOTE: intentionally do NOT call m_sessionQueue.wakeup() here. wakeup() only signals the
     // queue's semaphore without enqueuing an item; the BlockingConcurrentQueue::wait_dequeue_timed
     // then busy-spins forever in `while (!try_dequeue(item)) continue;` because no item ever
