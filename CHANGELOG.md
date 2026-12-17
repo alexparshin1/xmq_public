@@ -17,8 +17,9 @@ Requires SPTK 5.6.25.
 - **Automatic receive thread count and plaintext split.** `server_limits.receive_threads: auto`
   now runs one receive worker per logical CPU core (up to 256) instead of six. Unencrypted
   connections rotate across the first half of those workers; encrypted (TLS and WSS) connections
-  may use all of them, preferring the least loaded worker. On the eight-core bench this gives four
-  workers to plain TCP and eight to TLS while sharing the same pool.
+  may use all of them, preferring the least loaded worker. On an eight-core host the startup line
+  reads `8 receive (4 plaintext/encrypted, 4 encrypted)`: the first four serve both plaintext and
+  encrypted connections, and the other four are encrypted-only.
 
 - **Byte-based in-flight window (`queue_limits.max_inflight_bytes`).** The byte twin of
   `max_inflight_messages`: caps the payload and topic bytes of outgoing QoS 1 and 2 messages in

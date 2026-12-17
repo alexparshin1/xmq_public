@@ -661,10 +661,11 @@ int main(int argc, const char* argv[])
             const auto automatic = isAutomaticThreadCount(sendThreads) || isAutomaticThreadCount(receiveThreads) ||
                                    isAutomaticThreadCount(deliveryThreads);
             const auto receiveCount = resolveReceiveThreadCount(receiveThreads);
+            const auto plaintextCount = unencryptedReceiveThreadCount(receiveCount);
             logger.info("Threads:              " + to_string(resolveThreadCount(sendThreads)) + " send, " +
                         to_string(receiveCount) + " receive (" +
-                        to_string(unencryptedReceiveThreadCount(receiveCount)) + " plaintext, " +
-                        to_string(receiveCount) + " encrypted), " +
+                        to_string(plaintextCount) + " plaintext/encrypted, " +
+                        to_string(receiveCount - plaintextCount) + " encrypted), " +
                         to_string(resolveDeliveryThreadCount(deliveryThreads)) + " delivery" +
                         (automatic ? " (auto)" : "") + ".");
         }
