@@ -232,15 +232,6 @@ public:
 
     ClientSessionThreads getClientSessionThreads();
 
-    /// Queue depth above which an idle session is steered to an empty receive worker.
-    [[nodiscard]] size_t receiveSteerThreshold() const
-    {
-        return m_receiveSteerThreshold;
-    }
-
-    /// The least loaded receive worker other than the one the session is on, or nullptr.
-    [[nodiscard]] SClientSessionReceiveThread findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current);
-
     /// Queue depth above which an idle session is steered to a shorter send worker.
     [[nodiscard]] size_t sendSteerThreshold() const
     {
@@ -633,8 +624,6 @@ public:
     }
 
 protected:
-    void socketEventCallback(const std::shared_ptr<sptk::ServerConnection>& session, sptk::SocketEventType eventType) override; ///< Socket events callback
-
     /**
      * @brief Tunes a freshly accepted socket.
      *
@@ -674,7 +663,6 @@ private:
     std::unique_ptr<ReliableMessageStore> m_reliableMessageStore;
     SSubscriptionManager              m_subscriptionManager;                                     ///< Subscription manager.
     ClientSessionThreadManager        m_clientSessionThreads;                                    ///< Message session threads.
-    size_t                            m_receiveSteerThreshold;                                   ///< Session queue depth that triggers steering.
     size_t                            m_sendSteerThreshold;                                      ///< Session queue depth that triggers send steering.
     MessageDeliveryThreads            m_messageDeliveryThreads;                                  ///< Message delivery threads.
     std::shared_ptr<sptk::SSLKeys>    m_keys;                                                    ///< Server SSL keys.

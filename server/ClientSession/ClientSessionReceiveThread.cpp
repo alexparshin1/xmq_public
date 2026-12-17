@@ -172,12 +172,6 @@ void ClientSessionReceiveThread::closeAllConnections()
     }
 }
 
-size_t ClientSessionReceiveThread::connectionCount() const
-{
-    const scoped_lock lock(m_connectionsMutex);
-    return m_connections.size();
-}
-
 void ClientSessionReceiveThread::scheduleReceive(const SClientSession& clientSession)
 {
     if (terminated())

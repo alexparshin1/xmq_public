@@ -101,42 +101,6 @@ ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads()
     return sessionThreads;
 }
 
-size_t ClientSessionThreadManager::receiveQueueLength() const
-{
-    std::scoped_lock lock(m_mutex);
-    size_t           total = 0;
-    for (const auto& thread: m_receiveThreads)
-    {
-        total += thread->sessionQueueLength();
-    }
-    return total;
-}
-
-SClientSessionReceiveThread ClientSessionThreadManager::findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current) const
-{
-    std::scoped_lock lock(m_mutex);
-    const auto       count = m_receiveThreads.size();
-    size_t           bestLength = current ? current->sessionQueueLength() : SIZE_MAX;
-    SClientSessionReceiveThread best;
-    for (size_t i = 0; i < count; ++i)
-    {
-        const auto index = (m_nextSteerIndex + i) % count;
-        const auto& thread = m_receiveThreads[index];
-        if (thread == current)
-        {
-            continue;
-        }
-        const auto length = thread->sessionQueueLength();
-        if (length < bestLength)
-        {
-            bestLength = length;
-            best = thread;
-            m_nextSteerIndex = (index + 1) % count;
-        }
-    }
-    return best;
-}
-
 SClientSessionSendThread ClientSessionThreadManager::findLeastLoadedSendThread(const SClientSessionSendThread& current) const
 {
     std::scoped_lock lock(m_mutex);

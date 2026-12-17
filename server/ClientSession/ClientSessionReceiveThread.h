@@ -30,11 +30,7 @@ template<typename T> class SocketObjectPool;
 
 namespace xmq {
 
-class ServerConnectionExt;
-
-class ClientSessionReceiveThread final
-    : public ClientSessionThread
-    , public std::enable_shared_from_this<ClientSessionReceiveThread>
+class ClientSessionReceiveThread final : public ClientSessionThread
 {
 public:
     /**
@@ -72,8 +68,6 @@ public:
      * @brief Close every connection held by this worker.
      */
     void closeAllConnections();
-
-    [[nodiscard]] size_t connectionCount() const;
 
     /**
      * @brief Schedule a session for another receive pass without a new socket event.

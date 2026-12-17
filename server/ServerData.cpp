@@ -12,7 +12,6 @@
 ╚══════════════════════════════════════════════════════════════════════════════╝
 */
 
-#include "base/DescriptorLimit.h"
 #include "Server.h"
 #include "base/SharedStringTable.h"
 #include <format>

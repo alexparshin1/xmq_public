@@ -171,7 +171,6 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
                                resolveThreadCount(settings->m_server_limits.m_send_threads.asString()),
                                resolveReceiveThreadCount(settings->m_server_limits.m_receive_threads.asString()),
                                *logEngine)
-      , m_receiveSteerThreshold(xmq::receiveSteerThreshold())
       , m_sendSteerThreshold(xmq::sendSteerThreshold())
       , m_messageDeliveryThreads(*m_subscriptionManager,
                                  resolveDeliveryThreadCount(settings->m_server_limits.m_delivery_threads.asString()))
@@ -234,7 +233,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         [this]
         {
             sendpathdiagnostics::reportSendWait();
-            return SystemStatistics::QueueDepths{.receive = m_clientSessionThreads.receiveQueueLength(),
+            return SystemStatistics::QueueDepths{.receive = 0,
                                                  .send = m_clientSessionThreads.sendQueueLength(),
                                                  .delivery = m_messageDeliveryThreads.queueLength()};
         });
@@ -2063,48 +2062,6 @@ void Server::closeSession(const SClientSession&                  clientSession, 
                    {
                        return clientId + " disconnected.";
                    });
-    }
-}
-
-void Server::socketEventCallback(const shared_ptr<ServerConnection>& connection, const SocketEventType eventType)
-{
-    const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection);
-    const auto session = connectionExt->getClientSession();
-
-    if (!session)
-    {
-        // A connection that has been superseded by a reconnect, or is otherwise no longer bound to
-        // a session. Whatever it reports now says nothing about the session that replaced it - but
-        // it is still ours to release: nothing else holds it, so leaving it here keeps its socket
-        // open and its entry in the reactor for the lifetime of the server.
-        closeConnection(connectionExt);
-        return;
-    }
-
-    if (eventType.m_hangup || eventType.m_error)
-    {
-        // Recorded against the connection the event is for, not against the session. If the client
-        // has already reconnected, the session is serving a different connection and must not be
-        // torn down on the strength of this one ending - doing so closes the socket the reconnect
-        // is using, and nothing the client sends on it is ever read.
-        connectionExt->setHangup(true);
-        if (!eventType.m_data)
-        {
-            // Named, not left to be looked up: between this event and the close, a reconnect may
-            // hand the session a new connection, and a close that asks the session which connection
-            // it holds would then find - and drop - the replacement.
-            closeSession(session, false, connectionExt);
-            return;
-        }
-    }
-
-    if (eventType.m_data)
-    {
-        if (LatencyTrace::tracingEnabled())
-        {
-            session->setReactorReadyTimestamp(LatencyTrace::now());
-        }
-        session->enqueueReceive(session);
     }
 }
 
@@ -4123,11 +4080,6 @@ void Server::clear()
 ClientSessionThreads Server::getClientSessionThreads()
 {
     return m_clientSessionThreads.getClientSessionThreads();
-}
-
-SClientSessionReceiveThread Server::findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current)
-{
-    return m_clientSessionThreads.findLeastLoadedReceiveThread(current);
 }
 
 SClientSessionSendThread Server::findLeastLoadedSendThread(const SClientSessionSendThread& current)

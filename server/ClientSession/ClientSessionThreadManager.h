@@ -65,26 +65,6 @@ public:
     void closeAllConnections();
 
     /**
-     * @brief Total number of sessions waiting in the receive workers' queues.
-     *
-     * The one number that says the broker has started falling behind before the delay shows up in
-     * latency: sessions handed over by the reactor and not yet taken. Summed across workers, so a
-     * single busy worker does not hide behind idle ones.
-     *
-     * Reading it is a load of an atomic the workers maintain on push and pop, so it is cheap enough
-     * to consult on the message path.
-     */
-    [[nodiscard]] size_t receiveQueueLength() const;
-
-    /**
-     * @brief The least loaded receive worker other than the one the session is already on.
-     *
-     * Scanned in rotation so that ties do not always choose the same worker. Returns nullptr when
-     * no worker is shorter than the one the session is on.
-     */
-    [[nodiscard]] SClientSessionReceiveThread findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current) const;
-
-    /**
      * @brief The least loaded send worker, scanned in rotation.
      */
     [[nodiscard]] SClientSessionSendThread findLeastLoadedSendThread(const SClientSessionSendThread& current) const;
@@ -109,7 +89,6 @@ private:
     std::vector<SClientSessionSendThread>    m_sendThreads;                ///< Session send threads
     size_t                                   m_nextSendThreadIndex {0};    ///< Next thread index
     size_t                                   m_nextReceiveThreadIndex {0}; ///< Next thread index
-    mutable size_t                           m_nextSteerIndex {0};         ///< Rotation for the empty-queue search
     mutable size_t                           m_nextSendSteerIndex {0};     ///< Rotation for the empty send-queue search
 };
 
