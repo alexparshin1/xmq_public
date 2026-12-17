@@ -1,4 +1,5 @@
 import React from "react";
+import {Link} from "react-router-dom";
 import DocumentationPage from "./DocumentationPage";
 
 export default function PrometheusDocumentation() {
@@ -179,7 +180,7 @@ readinessProbe:
                 <tr><td><code>xmq_broker_publish_sent_total</code></td><td>counter</td><td>PUBLISH messages sent.</td></tr>
                 <tr><td><code>xmq_broker_publish_dropped_total</code></td><td>counter</td><td>PUBLISH dropped because a session queue was full.</td></tr>
                 <tr><td><code>xmq_broker_retained_messages</code></td><td>gauge</td><td>Retained messages held.</td></tr>
-                <tr><td><code>xmq_broker_stored_messages</code></td><td>gauge</td><td>Messages held for later delivery.</td></tr>
+                <tr><td><code>xmq_broker_stored_messages</code></td><td>gauge</td><td>Messages held for later delivery: retained messages plus messages queued in session queues.</td></tr>
                 <tr><td><code>xmq_broker_bytes_received_total</code></td><td>counter</td><td>Bytes received from clients.</td></tr>
                 <tr><td><code>xmq_broker_bytes_sent_total</code></td><td>counter</td><td>Bytes sent to clients.</td></tr>
                 <tr><td><code>xmq_broker_subscriptions</code></td><td>gauge</td><td>Subscriptions held.</td></tr>
@@ -212,6 +213,7 @@ readinessProbe:
                 to a whole percent, may exceed 100 on a multi-core machine) and
                 <code>$SYS/broker/system/memory/rss_bytes</code> (resident memory, bytes). Both are read
                 once a second from the same sampler that produces the gauges above, so the two agree.
+                The complete <code>$SYS</code> tree is described on the <Link to="/xmq_doc_sys_topics">$SYS Topics</Link> page.
             </p>
 
             <h4 id="prometheus-logs">Logs</h4>

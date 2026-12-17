@@ -34,6 +34,7 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json -r 1000 -C 500000 -d 6
                 <li><code>--cafile</code>: Path to CA certificates file.</li>
                 <li><code>--cert</code>: Path to client certificate file.</li>
                 <li><code>-i</code>, <code>--client-id</code>: Client id. (Default: <code>test-client</code>)</li>
+                <li><code>--connect-delay</code>: Hold every connect this long before it is issued, so the wait lands inside the measured connect window. A validation hook: a run with the delay set must report percentiles moved by exactly it. 0 disables it. (Default: 0)</li>
                 <li><code>--connect-intervals</code>: How many rows the connect phase reports. (Default: 10)</li>
                 <li><code>-R</code>, <code>--connection-rate</code>: Client connection rate, connections per second. (Default: 0)</li>
                 <li><code>-c</code>, <code>--disable-clean-session</code>: Disable clean session.</li>

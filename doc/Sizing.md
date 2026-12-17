@@ -13,14 +13,20 @@ last part is the one that grows without a bound of its own, and it is bounded by
 | Key | Shipped value | Meaning |
 |---|---:|---|
 | `max_inflight_messages` | 128 | Messages sent but not yet acknowledged. Also sent to the client as `Receive Maximum`. |
+| `max_inflight_bytes` | 0 | Payload and topic bytes of QoS 1 and 2 messages in flight at once. `0` means no limit; a single message larger than the limit is still sent on its own. |
 | `max_size` | 1024 | Messages the session may hold, in flight and waiting together. |
 | `max_bytes` | 1 MiB | Payload and topic bytes the session may hold, in flight and waiting together. `0` means no byte limit. |
 
 `max_size` and `max_bytes` are two limits on the same thing - what the session holds - and they are
 independent: whichever is reached first is what refuses the message. One is not converted into the
 other, because a message count says nothing about a queue of 256 KB payloads. `max_inflight_messages`
-is a third and different thing: the protocol's window, which decides how many messages may be in
-flight before the rest wait, and which does not override the two limits.
+and `max_inflight_bytes` are the in-flight window: how many messages, and how many payload and topic
+bytes of them, may be unacknowledged at once before the rest wait in the queue. The count is also
+announced to the client as Receive Maximum; the byte limit is enforced by the broker alone. Neither
+window overrides the two session limits: a message refused by `max_size` or `max_bytes` is dropped,
+while one that does not fit the in-flight window waits, and a single message larger than
+`max_inflight_bytes` is still allowed through an empty window so a small byte limit cannot stall a
+session.
 
 They apply per session and per QoS 1 and 2 message; QoS 0 is not queued. When either limit is
 reached the **newest** message is dropped, because what the session already holds has waited longest

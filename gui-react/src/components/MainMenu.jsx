@@ -3,7 +3,7 @@ import {useLocation, useNavigate} from "react-router-dom";
 import ControlAPI from "../ControlAPI";
 import {groupLabel, groupOf, groupPath} from "../extensionGroups";
 import AccordionGroup from "./AccordionGroup";
-import {documentationPagesIn} from "../documentation/pages";
+import {documentationPagesIn, documentationSections} from "../documentation/pages";
 
 /**
  * @brief The main menu, an accordion in the manner of the XMQ web site.
@@ -135,7 +135,7 @@ function buildGroups(connected, sections) {
         items: {"/login": "Login"}
     };
     if (!connected) {
-        return [loginGroup, documentationGroup(), extensionDocsGroup(), commandLineUtilitiesGroup()];
+        return [loginGroup, ...documentationGroups()];
     }
 
     const configurationItems = {
@@ -191,44 +191,22 @@ function buildGroups(connected, sections) {
                 "/cluster": "Cluster"
             }
         },
-        documentationGroup(),
-        extensionDocsGroup(),
-        commandLineUtilitiesGroup()
+        ...documentationGroups()
     ];
 }
 
-function documentationGroup() {
-    return {
-        title: "Documentation",
-        items: Object.fromEntries(documentationPagesIn("Documentation").map(page => [page.path, page.label]))
-    };
-}
-
 /**
- * @brief One documentation page per shipped extension.
+ * @brief The manual's groups, in reading order: the index, then each section.
  *
- * Named Extension Docs so it cannot be confused with the Extensions group above, where the pages
- * that *edit* extensions live. Signed out, these pages are as reachable as the manual: the choice
- * of a directory or an HTTP service is made before there is anything to sign in to.
+ * A page's section decides where it appears, so a new page joins the right part of the sequence
+ * by carrying its section id in pages.js; the menu only renders the sections it defines.
  */
-function extensionDocsGroup() {
-    return {
-        title: "Extension Docs",
-        items: Object.fromEntries(documentationPagesIn("Extensions").map(page => [page.path, page.label]))
-    };
-}
-
-/**
- * @brief The command-line clients shipped with the broker: xmq_con, xmq_pub and xmq_sub.
- *
- * Their own group rather than an entry in Documentation: they are read as a set of tools for
- * testing a running broker, not as chapters of the manual. Like the Extension Docs they are
- * reachable before signing in, because they talk to the broker over MQTT, not through the
- * configuration interface.
- */
-function commandLineUtilitiesGroup() {
-    return {
-        title: "Command Line Utilities",
-        items: Object.fromEntries(documentationPagesIn("Command Line Utilities").map(page => [page.path, page.label]))
-    };
+function documentationGroups() {
+    return [
+        {title: "Documentation", items: {"/xmq_documentation": "Index"}},
+        ...documentationSections.map(section => ({
+            title: section.title,
+            items: Object.fromEntries(documentationPagesIn(section.id).map(page => [page.path, page.label]))
+        }))
+    ];
 }

@@ -3,7 +3,7 @@ import {fireEvent, render, screen, within} from "@testing-library/react";
 import {MemoryRouter} from "react-router-dom";
 import App from "./App";
 import ControlAPI from "./ControlAPI";
-import {documentationPages, documentationPagesIn} from "./documentation/pages";
+import {documentationPages, documentationPagesIn, documentationSections} from "./documentation/pages";
 
 beforeEach(() => {
     ControlAPI.token = "";
@@ -12,12 +12,13 @@ beforeEach(() => {
 test.each(documentationPages)("Documentation $label is available without signing in", page => {
     render(<MemoryRouter initialEntries={[page.path]}><App/></MemoryRouter>);
     expect(screen.getByRole("heading", {level: 1, name: page.title})).toBeInTheDocument();
-    const group = page.menu || "Documentation";
-    // The extension documentation moved into its own group when the configuration pages took
-    // the Extensions name; page.menu still names the set of pages, not the menu heading.
-    const heading = group === "Extensions" ? "Extension Docs" : group;
-    const menu = screen.getByRole("button", {name: heading}).parentElement;
-    for (const entry of documentationPagesIn(group)) {
+    if (page.id === "index") {
+        expect(screen.getByRole("button", {name: "Documentation"})).toHaveAttribute("aria-expanded", "true");
+        return;
+    }
+    const section = documentationSections.find(entry => entry.id === page.section);
+    const menu = screen.getByRole("button", {name: section.title}).parentElement;
+    for (const entry of documentationPagesIn(page.section)) {
         expect(within(menu).getByRole("link", {name: entry.label})).toHaveAttribute("href", entry.path);
     }
 });
@@ -48,6 +49,7 @@ test("the Permissions page opens with its rules and tabs", async () => {
 
 test("the documentation menu opens the shared Cluster page", () => {
     render(<MemoryRouter initialEntries={["/xmq_documentation"]}><App/></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", {name: "Advanced Configuration"}));
     fireEvent.click(screen.getByRole("link", {name: "Cluster", exact: true}));
     expect(screen.getByRole("heading", {level: 1, name: "Setting up a Cluster"})).toBeInTheDocument();
     expect(screen.getByText(/Before step 1, create the shared User Database/)).toBeInTheDocument();
@@ -56,7 +58,7 @@ test("the documentation menu opens the shared Cluster page", () => {
 
 test.each([
     ["/manual", "XMQ MQTT Server Documentation"],
-    ["/manual#install", "Download and Install"],
+    ["/manual#install", "Install Software"],
     ["/manual#cluster-setup", "Setting up a Cluster"]
 ])("legacy manual link %s reaches its documentation page", (url, heading) => {
     render(<MemoryRouter initialEntries={[url]}><App/></MemoryRouter>);

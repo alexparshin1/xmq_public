@@ -1,7 +1,9 @@
 import React from "react";
 import DocumentationIndex from "./DocumentationIndex";
+import RequirementsDocumentation from "./RequirementsDocumentation";
 import InstallDocumentation from "./InstallDocumentation";
 import SetupDocumentation from "./SetupDocumentation";
+import VerifySetupDocumentation from "./VerifySetupDocumentation";
 import ListenersDocumentation from "./ListenersDocumentation";
 import SSLKeysDocumentation from "./SSLKeysDocumentation";
 import PersistenceDocumentation from "./PersistenceDocumentation";
@@ -15,6 +17,7 @@ import HttpAuthDocumentation from "./HttpAuthDocumentation";
 import WebhookDocumentation from "./WebhookDocumentation";
 import MosquittoImportDocumentation from "./MosquittoImportDocumentation";
 import PrometheusDocumentation from "./PrometheusDocumentation";
+import SysTopicsDocumentation from "./SysTopicsDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
 import ProxyProtocolDocumentation from "./ProxyProtocolDocumentation";
@@ -31,8 +34,10 @@ import XmqScnClusterDocumentation from "./XmqScnClusterDocumentation";
 
 const screens = {
     index: DocumentationIndex,
+    requirements: RequirementsDocumentation,
     install: InstallDocumentation,
     setup: SetupDocumentation,
+    "verify-setup": VerifySetupDocumentation,
     listeners: ListenersDocumentation,
     "ssl-keys": SSLKeysDocumentation,
     persistence: PersistenceDocumentation,
@@ -46,6 +51,7 @@ const screens = {
     webhook: WebhookDocumentation,
     "mosquitto-import": MosquittoImportDocumentation,
     prometheus: PrometheusDocumentation,
+    "sys-topics": SysTopicsDocumentation,
     cluster: ClusterDocumentation,
     sizing: SizingDocumentation,
     "load-balancer": LoadBalancerDocumentation,

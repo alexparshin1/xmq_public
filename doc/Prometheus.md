@@ -196,7 +196,7 @@ up.
 | `xmq_broker_publish_sent_total` | counter | PUBLISH messages sent. |
 | `xmq_broker_publish_dropped_total` | counter | PUBLISH dropped because a session queue was full. |
 | `xmq_broker_retained_messages` | gauge | Retained messages held. |
-| `xmq_broker_stored_messages` | gauge | Messages held for later delivery. |
+| `xmq_broker_stored_messages` | gauge | Messages held for later delivery: retained messages plus messages queued in session queues. |
 | `xmq_broker_bytes_received_total` | counter | Bytes received from clients. |
 | `xmq_broker_bytes_sent_total` | counter | Bytes sent to clients. |
 | `xmq_broker_subscriptions` | gauge | Subscriptions held. |
@@ -229,6 +229,7 @@ broker and would rather not open a second port:
 | `$SYS/broker/system/memory/rss_bytes` | Resident memory of this process, bytes. |
 
 Both are read once a second, from the same sampler that produces the gauges above, so the two agree.
+The complete `$SYS` tree is described in the in-app and website `$SYS Topics` manual page.
 
 ## What it does not do
 

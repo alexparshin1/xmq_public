@@ -35,6 +35,13 @@ export default function SizingDocumentation() {
                         <code>Receive Maximum</code>.</td>
                 </tr>
                 <tr>
+                    <td><code>max_inflight_bytes</code></td>
+                    <td>0</td>
+                    <td>Payload and topic bytes of QoS 1 and 2 messages in flight at once.
+                        <code>0</code> means no limit; a single message larger than the limit is
+                        still sent on its own.</td>
+                </tr>
+                <tr>
                     <td><code>max_size</code></td>
                     <td>1024</td>
                     <td>Messages the session may hold, in flight and waiting together.</td>
@@ -53,9 +60,15 @@ export default function SizingDocumentation() {
                 what the session holds - and they are independent: whichever is reached first is
                 what refuses the message. One is not converted into the other, because a message
                 count says nothing about a queue of 256 KB payloads.
-                <code>max_inflight_messages</code> is a third and different thing: the protocol's
-                window, which decides how many messages may be in flight before the rest wait, and
-                which does not override the two limits.
+                <code>max_inflight_messages</code> and <code>max_inflight_bytes</code> are the
+                in-flight window: how many messages, and how many payload and topic bytes of them,
+                may be unacknowledged at once before the rest wait in the queue. The count is also
+                announced to the client as <code>Receive Maximum</code>; the byte limit is enforced
+                by the broker alone. Neither window overrides the two session limits: a message
+                refused by <code>max_size</code> or <code>max_bytes</code> is dropped, while one
+                that does not fit the in-flight window waits, and a single message larger than
+                <code>max_inflight_bytes</code> is still allowed through an empty window so a small
+                byte limit cannot stall a session.
             </p>
 
             <p>

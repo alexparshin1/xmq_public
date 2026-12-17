@@ -12,6 +12,24 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.25.
 
+### Added
+
+- **Byte-based in-flight window (`queue_limits.max_inflight_bytes`).** The byte twin of
+  `max_inflight_messages`: caps the payload and topic bytes of outgoing QoS 1 and 2 messages in
+  flight on a session at once, so a large window cannot hold megabytes per session. Messages over
+  the byte window wait in the queue instead of being dropped, and a single message larger than the
+  limit is still allowed through an empty window. `0`, the default, means no limit. Stored with
+  the other queue limits in the node row (`queue_max_inflight_bytes`) and exposed on the Server
+  Limits screen and through the Control API.
+
+### Fixed
+
+- **`$SYS/broker/messages/stored` is now published.** The counter was declared but never
+  updated, so it stayed at zero and the topic never appeared on the wire. It now reports the
+  retained messages plus the messages held in session queues (in flight and waiting), is
+  republished every `$SYS` scan, and matches the Dashboard's "Stored messages" and Prometheus's
+  `xmq_broker_stored_messages`.
+
 ### Removed
 
 - **Oracle Linux 9 is no longer supported.** The build farm no longer builds an EL9 image or

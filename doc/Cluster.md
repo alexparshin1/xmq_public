@@ -567,7 +567,7 @@ In this order - each step leaves the system working:
   node's name and address; an unreachable database stops the start with the reason. The table is `xmq_node`;
   the older `xmq_node_state` belonged to the bridge era and is dropped.
   Left: listeners and bridges still come from the file. Queue limits, logging and server limits have
-  moved: `queue_max_size`, `queue_max_inflight`, `queue_max_bytes`, `logging_json`,
+  moved: `queue_max_size`, `queue_max_inflight`, `queue_max_inflight_bytes`, `queue_max_bytes`, `logging_json`,
   `limits_send_threads`, `limits_receive_threads`, `limits_delivery_threads`,
   `limits_max_topic_alias`, `limits_max_packet_size`, `limits_allow_duplicate_messages` and
   `limits_allow_duplicate_clientids` are columns of the node's row, written from
