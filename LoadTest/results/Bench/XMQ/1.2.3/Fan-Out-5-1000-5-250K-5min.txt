@@ -1,10 +1,9 @@
 Server:   XMQ
 Version:  1.2.3
-Host:     thinker11
-Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
-Date:     2026-12-17
-Started:  2026-12-17 11:57:01 AEDT
-Total execution time: 29:04
+Host:     thinker11; bench profile bench-1.2.3; MQTT1883
+Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.3
+Started:  2026-12-17 16:36:40 AEDT
+Total execution time: 00:29:07
 Campaign status: passed
 
 Broker restarted before each scenario.
@@ -12,26 +11,28 @@ Broker restarted before each scenario.
 Scenario: Fan-Out-5-1000-5-250K-5min
 Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-0ms           7499000     1812us       249966     1792us     2640us     2816us     3120us      56 Mb    434%
-30000ms       7500000     1817us       250000     1792us     2640us     2816us     3184us      56 Mb    435%
-60000ms       7500000     1836us       250000     1800us     2656us     2832us     3312us      56 Mb    436%
-90000ms       7500000     1825us       250000     1792us     2640us     2832us     3232us      56 Mb    435%
-120000ms      7500000     1821us       250000     1800us     2640us     2832us     3200us      56 Mb    436%
-150000ms      7500000     1824us       250000     1800us     2640us     2832us     3232us      56 Mb    436%
-180000ms      7500000     1826us       250000     1792us     2640us     2832us     3280us      57 Mb    436%
-210000ms      7499105     1849us       249970     1808us     2672us     2864us     3488us      57 Mb    438%
-240000ms      7500895     1864us       250029     1800us     2672us     2848us     3312us      57 Mb    441%
+0ms           7499000     1746us       249966     1704us     2560us     2720us     2992us      56 Mb    434%
+30000ms       7500000     1732us       250000     1704us     2560us     2720us     2976us      57 Mb    435%
+60000ms       7500000     1737us       250000     1704us     2560us     2720us     2976us      57 Mb    435%
+90000ms       7500000     1785us       250000     1752us     2624us     2784us     3120us      57 Mb    436%
+120000ms      7500000     3946us       250000     1768us     2640us     2832us    61184us      78 Mb    437%
+150000ms      7500000     1770us       250000     1744us     2592us     2768us     3040us      78 Mb    439%
+180000ms      7500000     1790us       250000     1752us     2624us     2784us     3200us      78 Mb    439%
+210000ms      7500000     1767us       250000     1744us     2592us     2768us     3024us      78 Mb    439%
+240000ms      7500000     1791us       250000     1744us     2608us     2784us     3280us      78 Mb    441%
+270000ms      7500000     1737us       250000     1712us     2560us     2736us     2992us      78 Mb    441%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Total        74999000                                                                          57 Mb    441%
-Average                   1832us       249996     1800us     2656us     2832us     3264us      57 Mb    441%
+Total        74999000                                                                          70 Mb    438%
+Average                   1980us       249996     1736us     2592us     2768us     3088us      70 Mb    438%
 
 Percentiles
-p50    1800us
-p90    2656us
-p95    2832us
-p99    3264us
-p99.9  6528us
-max    72704us
-  interval p50 1800us over 9 samples (as xmq_scn reports it), range 1792-1808us
-  server CPU   mean 436%, peak 441%
-  server RSS   57 Mb peak
+p50    1736us
+p90    2592us
+p95    2768us
+p99    3088us
+p99.9  61184us
+max    397312us
+  interval p50 1736us over 10 samples (as xmq_scn reports it), range 1732-3946us
+  server CPU   mean 437%, peak 445%
+  server RSS   78 Mb peak
+  client NIC enp87s0: no dropped packets during the run

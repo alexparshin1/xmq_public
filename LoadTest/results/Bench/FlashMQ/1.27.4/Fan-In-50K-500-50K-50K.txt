@@ -1,40 +1,40 @@
 Server:   FlashMQ
 Version:  1.27.4
-Host:     thinker11:1883
-Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.1
-Started:  2026-12-03 20:11:42 AEDT
+Host:     thinker11; systemd unit flashmq; MQTT1883
+Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.3
+Started:  2026-12-17 17:05:56 AEDT
 Total execution time: 00:28:56
 Campaign status: passed
 
-Existing broker; no restart between scenarios. CPU and RSS read from /proc of flashmq on thinker11 over ssh.
+a bench xmq_server on thinker11 was stopped so the unit under test could use 1883
 
-NOT restarted between scenarios: each ran against the state the one before it left.
+Broker restarted before each scenario.
 
 Scenario: Fan-In-50K-500-50K-50K
 Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-0ms           2999992      174us        49999      165us      210us      228us      276us    2312 Mb    198%
-60000ms       2999999      173us        49999      165us      210us      230us      284us    2312 Mb    198%
-120000ms      3000000      179us        50000      166us      211us      230us      286us    2312 Mb    199%
-180000ms      3000000      170us        50000      165us      210us      228us      276us    2312 Mb    198%
-240000ms      3000001      171us        50000      165us      210us      228us      274us    2312 Mb    198%
-300000ms      3000000      172us        50000      165us      210us      228us      276us    2312 Mb    198%
-360000ms      3000000      171us        50000      165us      210us      228us      274us    2312 Mb    198%
-420000ms      2999999      175us        49999      166us      210us      229us      282us    2312 Mb    198%
-480000ms      3000000      176us        50000      166us      210us      228us      278us    2312 Mb    199%
-540000ms      2999998      174us        49999      165us      210us      230us      284us    2312 Mb    199%
+0ms           2999992      182us        49999      169us      214us      234us      290us     245 Mb    235%
+60000ms       2999997      176us        49999      169us      214us      234us      290us     245 Mb    235%
+120000ms      3000002      180us        50000      169us      215us      237us      304us     245 Mb    235%
+180000ms      3000001      173us        50000      169us      214us      234us      288us     245 Mb    235%
+240000ms      2999999      176us        49999      169us      214us      234us      290us     245 Mb    235%
+300000ms      3000001      184us        50000      169us      216us      238us      316us     245 Mb    235%
+360000ms      2999998      180us        49999      169us      214us      234us      290us     245 Mb    235%
+420000ms      3000001      183us        50000      169us      214us      234us      290us     245 Mb    235%
+480000ms      3000000      177us        50000      169us      214us      234us      286us     245 Mb    235%
+540000ms      3000001      178us        50000      169us      215us      234us      290us     245 Mb    235%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Total        29999989                                                                        2312 Mb    198%
-Average                    173us        49999      165us      210us      229us      278us    2312 Mb    198%
+Total        29999992                                                                         245 Mb    235%
+Average                    179us        49999      169us      215us      235us      292us     245 Mb    235%
 
 Percentiles
-p50    165us
-p90    210us
-p95    229us
-p99    278us
-p99.9  1224us
-max    16320us
-  interval p50 165us over 10 samples (as xmq_scn reports it), range 170-179us
-  server CPU   mean 196%, peak 206%
-  server RSS   2312 Mb peak
+p50    169us
+p90    215us
+p95    235us
+p99    292us
+p99.9  1888us
+max    17536us
+  interval p50 169us over 10 samples (as xmq_scn reports it), range 173-184us
+  server CPU   mean 233%, peak 243%
+  server RSS   245 Mb peak
   client NIC enp87s0: no dropped packets during the run
