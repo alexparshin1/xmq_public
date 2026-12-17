@@ -66,6 +66,15 @@ using tui::padded;
 
 namespace {
 
+/// The runner's own name, with the XMQ release it was built from, as every screen's top line shows
+/// it. The version is the runner's and not the broker under test: a FlashMQ run is still
+/// `XMQ Runner 1.2.3`, and the record names the broker.
+const string& runnerName()
+{
+    static const string name = string("XMQ Runner ") + XMQ_RUNNER_VERSION;
+    return name;
+}
+
 struct Interval
 {
     long   timeMs {0};
@@ -1571,7 +1580,7 @@ void showAbout(tui::Frame& frame, tui::Terminal& terminal)
 {
     // Two lines, both centred: the runner's name with the version matching the overall XMQ release,
     // then the copyright on its own line.
-    static const string name = std::string("XMQ Runner ") + XMQ_RUNNER_VERSION + ".";
+    static const string name = runnerName() + ".";
     static const string copy = "(C)2026 Alexey Parshin.";
     const auto          width = terminal.width();
     const auto          height = terminal.height();
@@ -1957,11 +1966,11 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
         const auto& spec = control->spec();
         // The version is the runner's own - the XMQ release it was built from - not the broker
         // under test: a FlashMQ run is still XMQ Runner 1.2.1, and the record names the broker.
-        put(1, 2, theme::status, string("XMQ Runner ") + XMQ_RUNNER_VERSION + "    " + spec.server);
+        put(1, 2, theme::status, runnerName() + "    " + spec.server);
     }
     else
     {
-        put(1, 2, theme::statusKey, "no run file");
+        put(1, 2, theme::statusKey, runnerName());
         put(1, 14, theme::status, " watching " + dir.string() + " - give --run to start one from here");
     }
 
@@ -3487,7 +3496,7 @@ void drawResults(tui::Frame& frame, const vector<stand::ResultInfo>& results, co
     frame.resize(width, height);
     frame.clear(theme::desktop);
     frame.put(1, 1, theme::status, string(static_cast<size_t>(width), ' '));
-    frame.put(1, 2, theme::statusKey, "xmq_runner  Results");
+    frame.put(1, 2, theme::statusKey, runnerName() + "  Results");
     if (width < 8 || height < 8)
     {
         frame.flush();
@@ -3856,7 +3865,7 @@ int browseRuns()
                 frame.resize(width, height);
                 frame.clear(theme::desktop);
                 frame.put(1, 1, theme::status, string(width, ' '));
-                frame.put(1, 2, theme::statusKey, "xmq_runner");
+                frame.put(1, 2, theme::statusKey, runnerName());
                 if (width >= 8 && height >= 8)
                 {
                     string line;
