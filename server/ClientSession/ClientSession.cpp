@@ -1898,13 +1898,14 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                     break;
                 }
                 // The retain switch, and the one refusal here that is not an acknowledgement: with
-                // retain_available off the server stores no retained messages, so a PUBLISH asking
-                // for one is a protocol violation the session cannot continue around. Cluster links
-                // and bridges are exempt as they are for the policies above: a remote broker may
-                // still carry retained messages into this node, and the switch says what clients
-                // may ask for, not what the broker's own links may hand over.
-                if (rc == ReasonCode::Success && publishMessage->isRetain() && !isClusterSession() &&
-                    bridgeOrigin().empty() &&
+                // retain_available off a client may not publish retained messages, so a PUBLISH
+                // carrying the retain bit is a protocol violation the session cannot continue
+                // around. Cluster links and bridges are exempt as they are for the policies above:
+                // a remote broker may still carry retained messages into this node, and the
+                // switch governs what clients may ask for, not what the broker's own links hand
+                // over. The check does not wait for the ACL verdict: the retain bit itself is
+                // outside what the server supports, whichever topic it names.
+                if (publishMessage->isRetain() && !isClusterSession() && bridgeOrigin().empty() &&
                     !server().getSettings()->m_server_limits.m_retain_available.asBool())
                 {
                     throw ProtocolException(getProtocolVersion(), ReasonCode::ProtocolError,

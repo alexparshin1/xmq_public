@@ -2771,6 +2771,26 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         }
     }
 
+    // A Will asking to be retained is a retained publish on a timer. With retain_available off
+    // the broker would have nothing to keep it in, and the client asked for a state the CONNACK
+    // says is unavailable: refused at CONNECT, like the Will topic itself, before the session is
+    // built. Cluster links and bridges are exempt for the same reason as on the publish path -
+    // their traffic is the broker's own bookkeeping, not a client asking for retained state.
+    if (reasonCode == ReasonCode::Success && connectMessageParameters->m_lastWill &&
+        connectMessageParameters->m_lastWill->m_retain &&
+        !getSettings()->m_server_limits.m_retain_available.asBool() &&
+        connectMessage->getUsername() != "cluster" &&
+        (!connectMessage->getProperties() ||
+         connectMessage->getProperties()->getUserProperty("origin-node").empty()))
+    {
+        logMessage(LogSubject::Connect, LogPriority::Warning,
+                   format("Client '{}': refused, the Will asks to be retained but server_limits.retain_available is off.",
+                          clientId));
+        reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                         ? ReasonCode::RetainNotSupported
+                         : ReasonCode::ErrorNotAuthorized;
+    }
+
     // Empty client id: when the listener allows zero-length ids and the session is clean, generate a
     // name here, before the session lookup and authenticate(), so the session registers under it. The
     // marker tells the CONNACK writer to return it as an Assigned Client Identifier (MQTT 5). MQTT 3.1

@@ -63,16 +63,27 @@ void appendVariableLength(vector<uint8_t>& packet, size_t value)
 constexpr uint16_t RetainPort = ServerTests_Suite::TestTcpPortNumber + 9; // 1889
 
 /// A CONNECT packet for MQTT 5, written by hand so a test can send exactly the bytes it means to.
-vector<uint8_t> mqttConnect(const string& clientId)
+vector<uint8_t> mqttConnect(const string& clientId, const bool retainWill = false)
 {
     vector<uint8_t> body;
     appendString(body, "MQTT");
     body.push_back(5);
-    body.push_back(0x02 | 0x80 | 0x40); // Clean session; user name and password follow.
+    uint8_t flags = 0x02 | 0x80 | 0x40; // Clean session; user name and password follow.
+    if (retainWill)
+    {
+        flags |= 0x04 | 0x20; // Will flag and Will Retain, Will QoS 0.
+    }
+    body.push_back(flags);
     body.push_back(0x00); // Keep alive, 60 seconds.
     body.push_back(0x3C);
     body.push_back(0x00); // No CONNECT properties.
     appendString(body, clientId);
+    if (retainWill)
+    {
+        body.push_back(0x00); // No Will properties.
+        appendString(body, "will/retain");
+        appendString(body, "gone");
+    }
     appendString(body, "user");
     appendString(body, "secret");
 
@@ -287,6 +298,60 @@ TEST_F(RetainAvailableTests, RetainedPublishClosesTheSessionWhenTheSwitchIsOff)
     EXPECT_EQ(socket.write(publish.data(), publish.size()), publish.size());
 
     expectSessionClosed(socket, "a retained PUBLISH with retain_available off");
+    socket.close();
+}
+
+TEST_F(RetainAvailableTests, AclDeniedRetainedPublishStillClosesTheSessionWhenTheSwitchIsOff)
+{
+    // The retain switch is checked before the ACL verdict: a topic this account may not publish
+    // to would otherwise answer with an ordinary authorization refusal and keep the session up,
+    // telling the client the server supports something it does not.
+    startRetainServer([](Settings& settings)
+    {
+        settings.m_server_limits.m_retain_available = false;
+    });
+
+    TCPSocket socket;
+    connectClient(socket, "retain-denied");
+
+    const auto publish = mqttPublish(1, "denied/retain", "retained", true);
+    EXPECT_EQ(socket.write(publish.data(), publish.size()), publish.size());
+
+    expectSessionClosed(socket, "an ACL-denied retained PUBLISH with retain_available off");
+    socket.close();
+}
+
+TEST_F(RetainAvailableTests, RetainWillIsRefusedAtConnectWhenTheSwitchIsOff)
+{
+    startRetainServer([](Settings& settings)
+    {
+        settings.m_server_limits.m_retain_available = false;
+    });
+
+    TCPSocket socket;
+    socket.open(Host("localhost", RetainPort), Socket::OpenMode::CONNECT, true, 3000ms);
+    const auto connect = mqttConnect("retain-will-refused", true);
+    EXPECT_EQ(socket.write(connect.data(), connect.size()), connect.size());
+    EXPECT_EQ(readConnAckReasonCode(socket), static_cast<uint8_t>(ReasonCode::RetainNotSupported))
+        << "a Will Retain CONNECT must be refused with RetainNotSupported";
+    socket.close();
+
+    // The rest of the listener is unaffected: a CONNECT without a retained Will still succeeds.
+    TCPSocket plain;
+    connectClient(plain, "retain-will-plain");
+    plain.close();
+}
+
+TEST_F(RetainAvailableTests, RetainWillIsAcceptedByDefault)
+{
+    startRetainServer();
+
+    TCPSocket socket;
+    socket.open(Host("localhost", RetainPort), Socket::OpenMode::CONNECT, true, 3000ms);
+    const auto connect = mqttConnect("retain-will-default", true);
+    EXPECT_EQ(socket.write(connect.data(), connect.size()), connect.size());
+    EXPECT_EQ(readConnAckReasonCode(socket), static_cast<uint8_t>(ReasonCode::Success))
+        << "the default keeps accepting a retained Will";
     socket.close();
 }
 

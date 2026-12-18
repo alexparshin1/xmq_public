@@ -1070,10 +1070,12 @@ bridge_protocol_version mqttv50`}</pre>
                         CONNACK report <i>Retain Available</i> 0, and a publication that still
                         carries the retain bit closes the publisher's session - the server has
                         nothing to store it in, so continuing would be a promise it cannot keep.
-                        Retained messages already stored are still delivered to subscribers; the
-                        switch governs what a client may ask the server to keep. Bridge and
-                        cluster links are exempt, since the switch is about clients, not about
-                        what links between brokers may carry.</td>
+                        A Will with <i>Will Retain</i> set is refused at CONNECT with
+                        <i>Retain not supported</i> (MQTT 5) for the same reason. Retained
+                        messages already stored are still delivered to subscribers; the switch
+                        governs what a client may ask the server to keep. Bridge and cluster links
+                        are exempt, since the switch is about clients, not about what links
+                        between brokers may carry.</td>
                 </tr>
                 </tbody>
             </table>
