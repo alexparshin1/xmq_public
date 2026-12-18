@@ -395,9 +395,11 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // with --force-restart also when the run asks for a restart before every scenario.
         // A failed switch aborts the scenario.
         const auto persistenceMode = scenarioFile.filename().string().find("persistent") != string::npos ? "on" : "off";
-        const auto persistenceRemote = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
-                                       shellQuote(spec.broker) + " " + persistenceMode +
-                                       (spec.restartBroker ? " --force-restart" : "");
+        const auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
+                                        shellQuote(spec.broker) + " " + persistenceMode +
+                                        (spec.restartBroker ? " --force-restart" : "");
+        // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
+        const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
         if (call(persistence, out, logFile) != 0)
         {
