@@ -12,6 +12,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -137,6 +138,24 @@ def service_action(action: str, units: list[str]) -> None:
                                 capture_output=True, text=True)
         if result.returncode != 0:
             raise BrokerError(f"service {unit}: systemctl {action} failed; {_reason(result)}")
+
+
+def wait_for_services(units: list[str], timeout: float = 60.0) -> None:
+    deadline = time.monotonic() + timeout
+    pending = list(units)
+    while pending and time.monotonic() < deadline:
+        still = []
+        for unit in pending:
+            result = subprocess.run(["systemctl", "status", "--no-pager", "--lines=0", unit],
+                                    capture_output=True, text=True)
+            if result.returncode != 0:
+                still.append(unit)
+        pending = still
+        if pending:
+            time.sleep(0.5)
+    if pending:
+        raise BrokerError(
+            f"service {', '.join(pending)}: systemctl status did not report active within {int(timeout)} seconds")
 
 
 
@@ -387,6 +406,7 @@ def apply_xmq_database(ctx: Context, enabled: bool) -> None:
     modified = _xmq_modified_persistence(persistence, enabled)
     _xmq_http("/PersistenceControl", {"action": "set", "persistence": modified}, token)
     service_action("restart", ctx.active_units)
+    wait_for_services(ctx.active_units)
 
 
 # --- Registry ---
@@ -502,6 +522,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if current == enabled:
             if args.force_restart and active_units:
                 service_action("restart", active_units)
+                wait_for_services(active_units)
             return 0
 
         if adapter.key == "xmq" and _xmq_file_state(_xmq_json(config)) is None:
@@ -514,6 +535,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         adapter.apply_state(ctx, enabled)
         if running:
             service_action("restart", active_units)
+            wait_for_services(active_units)
         _verify_state(ctx, adapter, enabled)
         return 0
     except BrokerError as error:
