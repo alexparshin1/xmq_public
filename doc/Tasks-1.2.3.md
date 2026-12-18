@@ -176,6 +176,40 @@ p50 by 100 ± 10 µs. The corrected 1.2.2 baseline is measured and recorded in
   connections no longer create and cancel a timer event each (commit `7104b70`). The SPTK changes
   are in the SPTK 5.6.25 working tree (two-repository work).
 
+## Remaining Mosquitto gaps (added 2026-12-18)
+
+The three real gaps `reports/Mosquitto vs XMQ Capabilities.md` names beyond what 1.2.2 and the
+`max_inflight_bytes` working-tree change closed. They are additive to the performance plan above:
+the figures in Status stay as recorded.
+
+- [ ] **Bridge notifications.** No `notification_topic` and no `$SYS/broker/connection/<id>/state`
+  message on bridge state change; a failed bridge is visible only in the log
+  (`server/Bridge/Bridge.cpp`, `Bridge::run()`). Add a `notification_topic` field to `CBridge`
+  (`xmq.wsdl`; empty by default means off) and publish the bridge state on every change, on that
+  topic and under the `$SYS` tree, with payloads per Mosquitto 2.1 semantics. Acceptance: a
+  `test/BridgeTests` case with `notification_topic` set observes `offline` when the remote broker
+  is stopped and `online` when it comes back, within one restart cycle; the bridge documentation in
+  `xmq_public` and `xmq_web_site` is updated in the same task.
+
+- [ ] **`retain_available`.** No switch to turn retained messages off entirely: XMQ always answers
+  `RetainAvailable=1` at CONNECT (`server/Server.cpp`, `fillConnectAckProperties`) and accepts the
+  retain bit on PUBLISH. Add `server_limits.retain_available`, default true. When false, CONNECT
+  reports `RetainAvailable=0` and a PUBLISH with the retain bit closes the session. Acceptance:
+  `test/ServerTests/Connection_AckProperties.cpp` covers the CONNACK property with the switch off;
+  a session test shows a retain PUBLISH disconnecting the client; the Server Limits screen and the
+  documentation in both repositories follow.
+
+- [ ] **Per-bridge TLS hardening and options.** No `bridge_insecure`, `bridge_alpn`,
+  `bridge_require_ocsp`, `bridge_max_topic_alias`, `bridge_outgoing_retain`, `bridge_tcp_keepalive`,
+  `bridge_tcp_user_timeout` (report §3). Add the fields to `CBridge` and honour them on the
+  bridge's own connection: the TLS options on the bridge's SSL context, the alias cap on the
+  bridge's CONNECT, keepalive and user-timeout as socket options after connect, outgoing retain per
+  Mosquitto 2.1 semantics. Acceptance: `test/BridgeTests/BridgeOptionsTests.cpp`-style cases per
+  option — with `bridge_insecure: true` a bridge to a peer whose certificate does not match the
+  host name connects, and with `bridge_tcp_keepalive: 30` the connected socket carries
+  `SO_KEEPALIVE` with a 30 s interval; the Bridges dialog and the documentation in both repositories
+  follow.
+
 ## Status
 
 Connections setup is the subject of 1.2.3; 1.2.2 (Mosquitto parity) is still open at this writing,
