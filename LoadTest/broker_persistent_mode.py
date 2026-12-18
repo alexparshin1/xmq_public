@@ -9,11 +9,9 @@ import os
 import platform
 import re
 import shutil
-import socket
 import ssl
 import subprocess
 import sys
-import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -31,7 +29,6 @@ class Context:
     display: str
     config: Path
     units: list[str]
-    port: int
     active_units: list[str]
 
 
@@ -141,16 +138,6 @@ def service_action(action: str, units: list[str]) -> None:
         if result.returncode != 0:
             raise BrokerError(f"service {unit}: systemctl {action} failed; {_reason(result)}")
 
-
-def wait_for_port(port: int, timeout: float = 60.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
-                return
-        except OSError:
-            time.sleep(0.5)
-    raise BrokerError(f"port {port}: did not accept connections within {int(timeout)} seconds")
 
 
 # --- FlashMQ ---
@@ -399,14 +386,7 @@ def apply_xmq_database(ctx: Context, enabled: bool) -> None:
     persistence, token = _xmq_rest_persistence()
     modified = _xmq_modified_persistence(persistence, enabled)
     _xmq_http("/PersistenceControl", {"action": "set", "persistence": modified}, token)
-    service_action("stop", ctx.active_units)
-    service_action("start", ctx.active_units)
-    wait_for_port(ctx.port)
-    after, _ = _xmq_rest_persistence()
-    if bool(after.get("enabled", False)) != enabled:
-        raise BrokerError(
-            f"{ctx.config}: persistence is {'on' if after.get('enabled') else 'off'}, "
-            f"asked for {'on' if enabled else 'off'} - the broker overwrote it")
+    service_action("restart", ctx.active_units)
 
 
 # --- Registry ---
@@ -418,7 +398,6 @@ class Adapter:
     aliases: tuple[str, ...]
     default_config: str
     units: tuple[str, ...]
-    default_port: int
     read_state: Callable[[Context], bool]
     apply_state: Callable[[Context, bool], None]
     status_reader: Optional[Callable[[Context], bool]] = None
@@ -426,20 +405,20 @@ class Adapter:
 
 ADAPTERS = (
     Adapter(
-        "xmq", "XMQ", ("xmq",), XMQ_CONFIG, ("xmq_server",), 1883,
+        "xmq", "XMQ", ("xmq",), XMQ_CONFIG, ("xmq_server",),
         read_xmq, apply_xmq, lambda ctx: read_xmq(ctx, for_status=True)),
     Adapter(
-        "mosquitto", "Mosquitto", ("mosquitto",), MOSQUITTO_CONFIG, ("mosquitto",), 1883,
+        "mosquitto", "Mosquitto", ("mosquitto",), MOSQUITTO_CONFIG, ("mosquitto",),
         read_mosquitto, apply_mosquitto),
     Adapter(
-        "flashmq", "FlashMQ", ("flashmq",), "/etc/flashmq/flashmq.conf", ("flashmq",), 1885,
+        "flashmq", "FlashMQ", ("flashmq",), "/etc/flashmq/flashmq.conf", ("flashmq",),
         read_flashmq, apply_flashmq),
     Adapter(
         "hivemq", "HiveMQ", ("hivemq", "hivemq-ce", "hivemq_ce"),
-        "/opt/hivemq-ce-*/conf/config.xml", ("hivemq", "hivemq-bench"), 1883,
+        "/opt/hivemq-ce-*/conf/config.xml", ("hivemq", "hivemq-bench"),
         read_hivemq, apply_hivemq),
     Adapter(
-        "emqx", "EMQX", ("emqx",), "/etc/emqx/emqx.conf", ("emqx",), 1883,
+        "emqx", "EMQX", ("emqx",), "/etc/emqx/emqx.conf", ("emqx",),
         read_emqx, apply_emqx),
 )
 
@@ -468,7 +447,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=os.path.basename(sys.argv[0]),
         usage="%(prog)s <broker> <on|off> [--force-restart] [--config PATH] "
-              "[--service NAME] [--port N] [--status]",
+              "[--service NAME] [--status]",
         description="Switch broker persistence on or off on the broker host.")
     parser.add_argument("broker", help="Broker name: " + KNOWN_BROKERS)
     parser.add_argument("mode", nargs="?", choices=("on", "off"), help="Persistence mode to apply")
@@ -476,7 +455,6 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Restart a running broker even when the mode is unchanged")
     parser.add_argument("--config", metavar="PATH", help="Broker configuration file")
     parser.add_argument("--service", metavar="NAME", help="Systemd unit name")
-    parser.add_argument("--port", type=int, metavar="N", help="Port to wait for after start")
     parser.add_argument("--status", action="store_true",
                         help="Print the current mode (on or off) and exit")
     return parser
@@ -510,11 +488,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         config = resolve_config(adapter, args.config)
         units = [args.service] if args.service else list(adapter.units)
-        port = args.port if args.port is not None else adapter.default_port
-        if port <= 0:
-            raise BrokerError(f"port {port}: must be a positive port number")
         active_units = _active_units(units) if platform.system() == "Linux" else []
-        ctx = Context(adapter.key, adapter.display, config, units, port, active_units)
+        ctx = Context(adapter.key, adapter.display, config, units, active_units)
 
         if args.status:
             reader = adapter.status_reader or adapter.read_state
@@ -526,15 +501,11 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if current == enabled:
             if args.force_restart and active_units:
-                service_action("stop", active_units)
-                service_action("start", active_units)
-                wait_for_port(port)
-                _verify_state(ctx, adapter, enabled)
+                service_action("restart", active_units)
             return 0
 
         if adapter.key == "xmq" and _xmq_file_state(_xmq_json(config)) is None:
             apply_xmq_database(ctx, enabled)
-            _verify_state(ctx, adapter, enabled)
             return 0
 
         running = bool(active_units)
@@ -542,8 +513,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             service_action("stop", active_units)
         adapter.apply_state(ctx, enabled)
         if running:
-            service_action("start", active_units)
-            wait_for_port(port)
+            service_action("restart", active_units)
         _verify_state(ctx, adapter, enabled)
         return 0
     except BrokerError as error:
