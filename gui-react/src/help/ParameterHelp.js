@@ -1045,10 +1045,11 @@ const ParameterHelp = {
             "no bridge and no cluster node, they also match and deliver what they read.",
             "All the thread groups share the host's physical cores, so count them together rather " +
             "than one group at a time.",
-            "Use auto to run six. TLS decryption happens on the receive path, and a Point-To-Point " +
-            "over TLS at a hundred thousand connections put more on it than four threads could " +
-            "carry: six took the median from 549us to 273us on the test instance, which is where " +
-            "the whole of the gap to FlashMQ had been."
+            "Use auto to run one receive thread per logical CPU core. TLS decryption happens on the " +
+            "receive path: encrypted connections may use all of those threads, while unencrypted " +
+            "connections are spread over only the first half. Six threads took the TLS median from " +
+            "549us to 273us on the test instance, and eight was the best TLS receive count on the " +
+            "eight-core bench; plain TCP ran best with four."
         ],
         range: "1 .. 64",
         suggested: "auto",

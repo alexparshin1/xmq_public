@@ -15,8 +15,10 @@
 
 #include <sptk5/String.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <thread>
 
 namespace xmq {
 
@@ -53,22 +55,31 @@ namespace xmq {
 }
 
 /**
- * @brief Receive threads for "auto": six.
+ * @brief Receive threads for "auto": one per logical CPU core.
  *
- * Six, not four, since 2026-10-17. TLS decryption happens on the receive path, and a TLS
- * Point-To-Point at 100000 connections put more on it than four threads could carry: on the
- * eight-thread bench four threads gave a 413 ms median at 100K against 1.4 ms at eight, and on the
- * AWS instance four gave 549us against FlashMQ's 254us while six gave 273us - seven per cent behind
- * FlashMQ, and within a run of the eight-thread answer (267us). The count does not have to track the
- * core count: on both machines six was enough, and the extra two buy the TLS headroom that four did
- * not have.
- *
- * Higher than the send side because a receive thread also matches and delivers what it reads when
- * the broker runs alone, so it does more than parse.
+ * All of them are available to encrypted connections; unencrypted connections use only the first
+ * half (unencryptedReceiveThreadCount). TLS decryption runs on the receive path, so encrypted
+ * connections need more receive workers than plain TCP: on the eight-core bench the encrypted
+ * Point-To-Point ran best with eight receive threads while plain TCP ran best with four. Running
+ * one worker per logical core and restricting plaintext to half of them gives each path its own
+ * best count from a single "auto" setting.
  */
 [[nodiscard]] inline size_t automaticReceiveThreadCount()
 {
-    return 6;
+    constexpr size_t maxThreads = 256;
+    const auto cores = std::thread::hardware_concurrency();
+    return std::clamp<size_t>(cores == 0 ? 1 : cores, 1, maxThreads);
+}
+
+/**
+ * @brief How many receive workers an unencrypted connection may use.
+ *
+ * Half of the configured receive workers, rounded down, and at least one. Encrypted connections
+ * may use every receive worker.
+ */
+[[nodiscard]] inline size_t unencryptedReceiveThreadCount(const size_t receiveThreadCount)
+{
+    return std::max<size_t>(1, receiveThreadCount / 2);
 }
 
 [[nodiscard]] inline size_t resolveReceiveThreadCount(const sptk::String& configured)
@@ -78,26 +89,6 @@ namespace xmq {
         return automaticReceiveThreadCount();
     }
     return static_cast<size_t>(sptk::String(configured).trim().toInt());
-}
-
-/**
- * @brief Queue depth above which a session waiting to be received is steered to a shorter worker.
- *
- * Read once from XMQ_RECEIVE_STEER_THRESHOLD, default 10. Zero disables steering. The number is
- * sessions waiting in the receive worker's queue, not messages.
- */
-[[nodiscard]] inline size_t receiveSteerThreshold()
-{
-    static const size_t threshold = []
-    {
-        const char* text = std::getenv("XMQ_RECEIVE_STEER_THRESHOLD");
-        if (text == nullptr)
-        {
-            return size_t {10};
-        }
-        return static_cast<size_t>(std::strtoul(text, nullptr, 10));
-    }();
-    return threshold;
 }
 
 /**

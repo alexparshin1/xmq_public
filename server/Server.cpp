@@ -171,7 +171,6 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
                                resolveThreadCount(settings->m_server_limits.m_send_threads.asString()),
                                resolveReceiveThreadCount(settings->m_server_limits.m_receive_threads.asString()),
                                *logEngine)
-      , m_receiveSteerThreshold(xmq::receiveSteerThreshold())
       , m_sendSteerThreshold(xmq::sendSteerThreshold())
       , m_messageDeliveryThreads(*m_subscriptionManager,
                                  resolveDeliveryThreadCount(settings->m_server_limits.m_delivery_threads.asString()))
@@ -234,7 +233,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         [this]
         {
             sendpathdiagnostics::reportSendWait();
-            return SystemStatistics::QueueDepths{.receive = m_clientSessionThreads.receiveQueueLength(),
+            return SystemStatistics::QueueDepths{.receive = 0,
                                                  .send = m_clientSessionThreads.sendQueueLength(),
                                                  .delivery = m_messageDeliveryThreads.queueLength()};
         });
@@ -1911,16 +1910,30 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
         const STCPSocket socket = keys
                                       ? createConnectionSocket(connectionType, connectionSocket, keys)
                                       : createConnectionSocket(connectionType, connectionSocket);
+        tuneSocket(socket);
 
         auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
         connection->setListenerKey(listenerKey);
         connection->setSocket(socket);
 
-        const auto newSession = ClientSession::factory(this);
+        const auto newSession = ClientSession::factory(this, {}, {}, ServerConnection::isEncrypted(connectionType));
         newSession->setConnection(connection, *getGenericProtocols());
 
         newSession->closeSessionIfNoConnectMessageAfter(m_waitForConnectMessageTimeout);
-        return connection;
+
+        const auto receiveThread = newSession->clientSessionReceiveThread();
+        connection->setReceiveThread(receiveThread);
+        if (!receiveThread || !receiveThread->watchConnection(connection))
+        {
+            newSession->clearConnection();
+            connection->setClientSession(nullptr);
+            return nullptr;
+        }
+
+        // Returning nullptr tells FastTCPServer's buildConnection() that createConnection() has
+        // taken ownership of the accepted socket: this connection is owned by the receive worker's
+        // pool, not by FastTCPServer's single reactor or its m_connections map.
+        return nullptr;
     }
     catch (const Exception& exception)
     {
@@ -1942,6 +1955,7 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
 void Server::closeConnections()
 {
     FastTCPServer::closeAllConnections();
+    m_clientSessionThreads.closeAllConnections();
 
     m_storage->disconnect();
     getClientSessionManager()->clear();
@@ -2059,48 +2073,6 @@ void Server::closeSession(const SClientSession&                  clientSession, 
     }
 }
 
-void Server::socketEventCallback(const shared_ptr<ServerConnection>& connection, const SocketEventType eventType)
-{
-    const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection);
-    const auto session = connectionExt->getClientSession();
-
-    if (!session)
-    {
-        // A connection that has been superseded by a reconnect, or is otherwise no longer bound to
-        // a session. Whatever it reports now says nothing about the session that replaced it - but
-        // it is still ours to release: nothing else holds it, so leaving it here keeps its socket
-        // open and its entry in the reactor for the lifetime of the server.
-        closeConnection(connectionExt);
-        return;
-    }
-
-    if (eventType.m_hangup || eventType.m_error)
-    {
-        // Recorded against the connection the event is for, not against the session. If the client
-        // has already reconnected, the session is serving a different connection and must not be
-        // torn down on the strength of this one ending - doing so closes the socket the reconnect
-        // is using, and nothing the client sends on it is ever read.
-        connectionExt->setHangup(true);
-        if (!eventType.m_data)
-        {
-            // Named, not left to be looked up: between this event and the close, a reconnect may
-            // hand the session a new connection, and a close that asks the session which connection
-            // it holds would then find - and drop - the replacement.
-            closeSession(session, false, connectionExt);
-            return;
-        }
-    }
-
-    if (eventType.m_data)
-    {
-        if (LatencyTrace::tracingEnabled())
-        {
-            session->setReactorReadyTimestamp(LatencyTrace::now());
-        }
-        session->enqueueReceive(session);
-    }
-}
-
 SClientSession Server::initializeNewClientSession(const SClientSession& clientSession, const SConnectMessage& connectMessage, bool& loadedPersistentData) const
 {
     clientSession->setHangup(false);
@@ -2144,6 +2116,25 @@ SClientSession Server::takeOverExistingClientSession(const SClientSession& newSe
     existingSession->setHangup(false);
     existingSession->setConnection(connection, *getGenericProtocols());
     newSession->clearConnection();
+
+    // The connection is read by the surviving session's receive worker, not the worker of the
+    // discarded newSession. Move the socket registration to that pool.
+    if (const auto targetWorker = existingSession->clientSessionReceiveThread())
+    {
+        const auto currentWorker = connection->getReceiveThread().lock();
+        if (currentWorker != targetWorker)
+        {
+            if (currentWorker)
+            {
+                currentWorker->unwatchConnection(connection);
+            }
+            connection->setReceiveThread(targetWorker);
+            if (!targetWorker->watchConnection(connection))
+            {
+                return {};
+            }
+        }
+    }
 
     // The CONNECT this connection carried has been processed, and the session that takes the
     // socket over has to know it. A session restored at startup has never seen one in this
@@ -3998,6 +3989,53 @@ void Server::onConnectTimeoutTimer()
     }
 }
 
+void Server::watchConnection(const shared_ptr<ServerConnection>& connection, const bool rearmOneShot)
+{
+    if (!connection)
+    {
+        return;
+    }
+    if (const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection))
+    {
+        if (const auto worker = connectionExt->getReceiveThread().lock())
+        {
+            worker->watchConnection(connectionExt, rearmOneShot);
+        }
+    }
+}
+
+void Server::unwatchConnection(const shared_ptr<ServerConnection>& connection)
+{
+    if (!connection)
+    {
+        return;
+    }
+    if (const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection))
+    {
+        if (const auto worker = connectionExt->getReceiveThread().lock())
+        {
+            worker->unwatchConnection(connectionExt);
+        }
+    }
+}
+
+void Server::closeConnection(const shared_ptr<ServerConnection>& connection)
+{
+    if (!connection)
+    {
+        return;
+    }
+    if (const auto connectionExt = dynamic_pointer_cast<ServerConnectionExt>(connection))
+    {
+        if (const auto worker = connectionExt->getReceiveThread().lock())
+        {
+            worker->closeConnection(connectionExt);
+            return;
+        }
+    }
+    connection->close();
+}
+
 void Server::watchSession(const SClientSession& clientSession, const bool rearmOneShot)
 {
     try
@@ -4047,14 +4085,9 @@ void Server::clear()
     return getClientSessionManager()->getClientConnectionsInfo(matchClientId);
 }
 
-ClientSessionThreads Server::getClientSessionThreads()
+ClientSessionThreads Server::getClientSessionThreads(const bool encrypted)
 {
-    return m_clientSessionThreads.getClientSessionThreads();
-}
-
-SClientSessionReceiveThread Server::findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current)
-{
-    return m_clientSessionThreads.findLeastLoadedReceiveThread(current);
+    return m_clientSessionThreads.getClientSessionThreads(encrypted);
 }
 
 SClientSessionSendThread Server::findLeastLoadedSendThread(const SClientSessionSendThread& current)

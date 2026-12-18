@@ -47,6 +47,7 @@ systemd_unit = ""
 stats_process = ""
 user = "user"
 password = "Secret#123"
+tls_port = ""
 out_dir = ""
 results_dir = os.path.join(SCRIPT_DIR, "results")
 # Bench (home stand) or AWS: the two are different instruments, and a record must say which.
@@ -94,6 +95,8 @@ Options:
   --count N              Number of source addresses (default: 29).
   --user NAME            Broker account (default: user).
   --password PASS        Broker password (default: Secret#123).
+  --tls-port PORT        TLS listener port for scenarios marked encrypted (default: the
+                         scenario's own server.port, e.g. 8883).
   --stats-process NAME   Process whose CPU and RSS are sampled on the server. Default is derived:
                          xmq_server for XMQ, flashmq, mosquitto, beam.smp for EMQX, java for HiveMQ,
                          and the systemd unit name when one is restarted. Name it for a broker not
@@ -133,7 +136,7 @@ def die(message):
 
 def parse_args(argv):
     global version, broker, bench_dir, systemd_unit, set_file, server, nic, subnet
-    global first_octet, count, user, password, stats_process, out_dir, results_dir
+    global first_octet, count, user, password, tls_port, stats_process, out_dir, results_dir
     global environment, server_note, client_note, setup_cmd, notes, file_results
     global dry_run, skip_preflight, skip_readiness, stop_other_brokers, existing_broker
 
@@ -157,6 +160,7 @@ def parse_args(argv):
             "--count": lambda v: _set("count", v),
             "--user": lambda v: _set("user", v),
             "--password": lambda v: _set("password", v),
+            "--tls-port": lambda v: _set("tls_port", v),
             "--stats-process": lambda v: _set("stats_process", v),
             "--out": lambda v: _set("out_dir", v),
             "--results-dir": lambda v: _set("results_dir", v),
@@ -255,7 +259,7 @@ def xmq_scn_running():
 
 def main():
     global version, broker, bench_dir, systemd_unit, existing_broker, set_file
-    global server, nic, subnet, first_octet, count, user, password, stats_process
+    global server, nic, subnet, first_octet, count, user, password, tls_port, stats_process
     global out_dir, results_dir, environment, server_note, client_note, setup_cmd
     global notes, file_results, dry_run, skip_preflight, skip_readiness, stop_other_brokers
 
@@ -581,6 +585,8 @@ echo no
         cmd += ["--note", note]
     cmd += ["--", "--skip-ip-setup", "--subnet", subnet, "--first", first_octet, "--count", count,
             "-h", server, "-u", user, "-P", password]
+    if tls_port:
+        cmd += ["--tls-port", tls_port]
 
     print("== run ==")
     print("  version    : {0}".format(version))
@@ -593,6 +599,8 @@ echo no
         else:
             print("  profile    : {0} on {1}".format(bench_dir, server))
         print("  restart    : {0}".format(restart_cmd))
+    if tls_port:
+        print("  TLS port   : {0}".format(tls_port))
     print("  set        : {0}".format(set_file))
     print("  logs       : {0}".format(out_dir))
     print("  record     : {0}".format(record))

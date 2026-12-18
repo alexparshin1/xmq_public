@@ -20,6 +20,7 @@
 namespace xmq {
 
 class ClientSession;
+class ClientSessionReceiveThread;
 
 /**
  * @brief The listener type a configured protocol names.
@@ -101,6 +102,16 @@ public:
         m_clientSession = clientSession;
     }
 
+    void setReceiveThread(const std::shared_ptr<ClientSessionReceiveThread>& receiveThread)
+    {
+        m_receiveThread = receiveThread;
+    }
+
+    [[nodiscard]] std::weak_ptr<ClientSessionReceiveThread> getReceiveThread() const
+    {
+        return m_receiveThread;
+    }
+
     /**
      * @brief The key of the listener that accepted this connection, or empty when unknown.
      *
@@ -165,6 +176,7 @@ public:
 
 private:
     std::shared_ptr<ClientSession> m_clientSession;
+    std::weak_ptr<ClientSessionReceiveThread> m_receiveThread; ///< Worker whose pool watches this connection.
     /// Framing for a WebSocket listener's connection, and nothing for any other kind. Owned by the
     /// connection, because a reconnect hands the session a different connection with its own
     /// handshake and its own frame boundaries.

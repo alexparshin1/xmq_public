@@ -474,7 +474,11 @@ void Scenario::executeScenario() const
     }
     runner.warmup(chrono::seconds(commandLine().getOptionValue("warmup").toInt()));
     // Null unless --encrypted, --cafile or --cert/--key were given; see RunDefinition::load().
-    runner.sslKeys(runDefinition().m_sslKeys);
+    // A scenario that marks itself encrypted keeps the keys ScenarioEngine::load() set.
+    if (runDefinition().m_sslKeys)
+    {
+        runner.sslKeys(runDefinition().m_sslKeys);
+    }
     runner.subscriptionRate(static_cast<size_t>(commandLine().getOptionValue("subscribe-rate").toInt()));
     runner.subscriptionTimeout(chrono::seconds(commandLine().getOptionValue("subscribe-timeout").toInt()));
 

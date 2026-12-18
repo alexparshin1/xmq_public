@@ -81,10 +81,12 @@ public:
      * @param server                    Server.
      * @param connectMessageParameters  Session parameters.
      * @param connectMessageProperties  Connect message properties.
+     * @param encrypted                 Whether the session's connection is encrypted.
      */
     explicit ClientSession(Server*                          server,
                            const SConnectMessageParameters& connectMessageParameters = {},
-                           const SMessageProperties&        connectMessageProperties = {});
+                           const SMessageProperties&        connectMessageProperties = {},
+                           bool                             encrypted = false);
 
     /**
      * @brief Factory.
@@ -92,10 +94,12 @@ public:
      * @param server                    Server.
      * @param connectMessageParameters  Session parameters.
      * @param connectMessageProperties  Connect message properties.
+     * @param encrypted                 Whether the session's connection is encrypted.
      */
     static std::shared_ptr<ClientSession> factory(Server*                          server,
                                                   const SConnectMessageParameters& connectMessageParameters = {},
-                                                  const SMessageProperties&        connectMessageProperties = {});
+                                                  const SMessageProperties&        connectMessageProperties = {},
+                                                  bool                             encrypted = false);
 
     /**
      * @brief A session restored from records already fetched, for the startup restore.

@@ -15,6 +15,10 @@
 #include "ClientSessionThreadManager.h"
 #include "ClientSessionSendThread.h"
 #include "ClientSessionThread.h"
+#include "base/DescriptorLimit.h"
+#include "base/ThreadCount.h"
+
+#include <limits>
 
 using namespace std;
 using namespace xmq;
@@ -22,9 +26,13 @@ using namespace sptk;
 
 ClientSessionThreadManager::ClientSessionThreadManager(Server* server, const size_t sendThreadCount, const size_t receiveThreadCount, LogEngine& logEngine)
 {
+    // Each receive worker owns its registration map; divide the descriptor-based reservation
+    // between them so the total memory stays what one map used to cost.
+    const auto totalReserve = possibleConnectionCount(1000000);
+    const auto receiveReserve = receiveThreadCount > 0 ? totalReserve / receiveThreadCount + 1 : 0;
     for (size_t i = 0; i < receiveThreadCount; ++i)
     {
-        auto thread = make_shared<ClientSessionReceiveThread>(server, logEngine);
+        auto thread = make_shared<ClientSessionReceiveThread>(server, logEngine, receiveReserve);
         m_receiveThreads.push_back(thread);
     }
 
@@ -73,7 +81,15 @@ void ClientSessionThreadManager::stop()
     }
 }
 
-ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads()
+void ClientSessionThreadManager::closeAllConnections()
+{
+    for (const auto& thread: m_receiveThreads)
+    {
+        thread->closeAllConnections();
+    }
+}
+
+ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads(const bool encrypted)
 {
     ClientSessionThreads sessionThreads;
 
@@ -82,46 +98,43 @@ ClientSessionThreads ClientSessionThreadManager::getClientSessionThreads()
     m_nextSendThreadIndex = (m_nextSendThreadIndex + 1) % m_sendThreads.size();
     sessionThreads.m_sendThread = m_sendThreads[m_nextSendThreadIndex];
 
-    m_nextReceiveThreadIndex = (m_nextReceiveThreadIndex + 1) % m_receiveThreads.size();
-    sessionThreads.m_receiveThread = m_receiveThreads[m_nextReceiveThreadIndex];
+    const auto receiveThreadCount = m_receiveThreads.size();
+    if (receiveThreadCount == 0)
+    {
+        return sessionThreads;
+    }
+
+    if (!encrypted)
+    {
+        const auto plainThreadCount = unencryptedReceiveThreadCount(receiveThreadCount);
+        m_nextPlainReceiveThreadIndex = (m_nextPlainReceiveThreadIndex + 1) % plainThreadCount;
+        sessionThreads.m_receiveThread = m_receiveThreads[m_nextPlainReceiveThreadIndex];
+        return sessionThreads;
+    }
+
+    // Encrypted connections may use every receive worker. Take the one with the fewest registered
+    // connections, scanning in rotation so equal loads spread evenly; this keeps TLS connections
+    // off the workers plaintext is already filling while less loaded workers still have room.
+    size_t bestIndex = 0;
+    size_t bestLoad = std::numeric_limits<size_t>::max();
+    for (size_t offset = 0; offset < receiveThreadCount; ++offset)
+    {
+        const auto index = (m_nextReceiveThreadIndex + offset) % receiveThreadCount;
+        const auto load = m_receiveThreads[index]->connectionCount();
+        if (load < bestLoad)
+        {
+            bestLoad = load;
+            bestIndex = index;
+            if (load == 0)
+            {
+                break;
+            }
+        }
+    }
+    m_nextReceiveThreadIndex = (bestIndex + 1) % receiveThreadCount;
+    sessionThreads.m_receiveThread = m_receiveThreads[bestIndex];
 
     return sessionThreads;
-}
-
-size_t ClientSessionThreadManager::receiveQueueLength() const
-{
-    std::scoped_lock lock(m_mutex);
-    size_t           total = 0;
-    for (const auto& thread: m_receiveThreads)
-    {
-        total += thread->sessionQueueLength();
-    }
-    return total;
-}
-
-SClientSessionReceiveThread ClientSessionThreadManager::findLeastLoadedReceiveThread(const SClientSessionReceiveThread& current) const
-{
-    std::scoped_lock lock(m_mutex);
-    const auto       count = m_receiveThreads.size();
-    size_t           bestLength = current ? current->sessionQueueLength() : SIZE_MAX;
-    SClientSessionReceiveThread best;
-    for (size_t i = 0; i < count; ++i)
-    {
-        const auto index = (m_nextSteerIndex + i) % count;
-        const auto& thread = m_receiveThreads[index];
-        if (thread == current)
-        {
-            continue;
-        }
-        const auto length = thread->sessionQueueLength();
-        if (length < bestLength)
-        {
-            bestLength = length;
-            best = thread;
-            m_nextSteerIndex = (index + 1) % count;
-        }
-    }
-    return best;
 }
 
 SClientSessionSendThread ClientSessionThreadManager::findLeastLoadedSendThread(const SClientSessionSendThread& current) const

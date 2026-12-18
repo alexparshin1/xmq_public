@@ -12,12 +12,15 @@ Fan-Out-5-1000-5-250K-5min.json
 Fan-In-50K-500-50K-50K.json
 Point-To-Point-50K-50K-50K-100K.json
 #Point-To-Point-60K-persistent.json
+
+# TLS: a scenario selects it with "encrypted": true, so only this one moves to the encrypted
+# listener; the port is overridden per invocation when a broker's TLS listener is not 8883.
+Point-To-Point-TLS-50K-50K-50K-50K.json
+
 # Last because the connection run leaves the broker at peak RSS.
 500K-Connections-5000-rate.json
 
-# TLS is measured separately, as the experiment that sets receive_threads, and is not part of
-# the release gate: 1.0.2 changes nothing on the TLS path, and receive_threads stays auto. The
-# JSON files remain for that experiment.
+# The rate-sweep TLS experiment scenarios remain outside the set.
 # Point-To-Point-TLS-50K.json
 # Point-To-Point-TLS-75K.json
 # Point-To-Point-TLS-100K.json
