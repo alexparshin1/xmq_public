@@ -851,9 +851,12 @@ bridge_protocol_version mqttv50`}</pre>
 
             <p>
                 A bridge carries its own outbound connection, and the Bridges dialog exposes the
-                Mosquitto 2.1 options that apply to that connection alone. A bridge saved before
-                these fields existed keeps the Mosquitto defaults, so its behaviour does not change
-                until one of them is set.
+                Mosquitto 2.1 options that apply to that connection alone. Absent fields keep the
+                Mosquitto defaults. Host name verification is now on by default for TLS bridges:
+                an existing bridge whose remote certificate is issued for a different name than the
+                bridge host (for example when it connects by IP address) refuses to connect until
+                the certificate matches the host or <code>bridge_insecure</code> is set to true.
+                Host name and other connection failures are logged at debug level.
             </p>
 
             <table className="userManualTable">
@@ -871,22 +874,25 @@ bridge_protocol_version mqttv50`}</pre>
                     <td>Skip checking the remote certificate's host name against the bridge host.
                         The certificate chain is still verified as the bridge's verify depth asks;
                         only the name match is disabled. Off, a certificate issued for another host
-                        name is refused.</td>
+                        name is refused; this is the default since host name verification was
+                        enabled for TLS bridges.</td>
                 </tr>
                 <tr>
                     <td><code>bridge_alpn</code></td>
                     <td>empty</td>
                     <td>One ALPN protocol name offered in the bridge's TLS handshake, sent as a
-                        single length-prefixed entry (at most 254 bytes), the way Mosquitto's
-                        <code>bridge_alpn</code> does. Empty offers no ALPN extension.</td>
+                        single length-prefixed entry, the way Mosquitto's <code>bridge_alpn</code>
+                        does. The value is trimmed; more than 254 bytes is refused with a
+                        configuration error. Empty offers no ALPN extension.</td>
                 </tr>
                 <tr>
                     <td><code>bridge_require_ocsp</code></td>
                     <td>false</td>
                     <td>Ask the remote for a stapled OCSP response and refuse the connection unless
                         it is present, correctly signed, current and reports a good status for the
-                        certificate. Missing, expired, invalid, revoked or unknown responses fail
-                        the handshake.</td>
+                        peer certificate itself. A response that omits the peer certificate or
+                        covers another certificate is refused, as are missing, expired, invalid,
+                        revoked or unknown responses.</td>
                 </tr>
                 <tr>
                     <td><code>bridge_max_topic_alias</code></td>
@@ -908,10 +914,12 @@ bridge_protocol_version mqttv50`}</pre>
                     <td><code>bridge_tcp_keepalive</code></td>
                     <td>0</td>
                     <td>TCP keepalive idle and probe interval, in seconds, set on the bridge's
-                        connected socket (<code>SO_KEEPALIVE</code>, <code>TCP_KEEPIDLE</code> and
-                        <code>TCP_KEEPINTVL</code>). Zero disables it. Lets a long MQTT keepalive
-                        coexist with faster detection of a dropped link, or a remote that bills for
-                        PINGREQ messages.</td>
+                        connected socket (<code>SO_KEEPALIVE</code> with <code>TCP_KEEPIDLE</code>
+                        or macOS <code>TCP_KEEPALIVE</code>, and <code>TCP_KEEPINTVL</code>;
+                        Winsock <code>SIO_KEEPALIVE_VALS</code> on Windows). Zero disables it;
+                        negative values are refused. Lets a long MQTT keepalive coexist with faster
+                        detection of a dropped link, or a remote that bills for PINGREQ
+                        messages.</td>
                 </tr>
                 <tr>
                     <td><code>bridge_tcp_user_timeout</code></td>

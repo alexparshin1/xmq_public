@@ -860,9 +860,11 @@ const ParameterHelp = {
             "Skip checking the remote certificate's host name against the bridge's host. The " +
             "certificate chain is still verified as the bridge's verify depth asks; only the name " +
             "match is disabled, which is Mosquitto's bridge_insecure.",
-            "Off, the default, a certificate issued for another host name is refused. Turning it on " +
-            "lets any trusted certificate answer in the remote's place, so use it only for testing " +
-            "or with a certificate check some other layer provides."
+            "Off, the default, a certificate issued for another host name is refused. Host name " +
+            "verification is now enabled by default for TLS bridges, so an existing bridge to a " +
+            "certificate for another name needs this option turned on. Turning it on lets any " +
+            "trusted certificate answer in the remote's place, so use it only for testing or with " +
+            "a certificate check some other layer provides."
         ],
         suggested: "off, except for testing"
     },
@@ -871,7 +873,8 @@ const ParameterHelp = {
         title: "ALPN protocol",
         text: [
             "Application-layer protocol offered in the bridge's TLS handshake, in Mosquitto's " +
-            "bridge_alpn form: one protocol name, at most 254 bytes, sent as a single entry.",
+            "bridge_alpn form: one protocol name, trimmed and at most 254 bytes, sent as a single " +
+            "entry. A longer value is refused when the bridge configuration is loaded.",
             "Useful where the remote TLS port serves more than one protocol and needs to know " +
             "which one this connection speaks. Empty offers no ALPN extension."
         ],
@@ -882,7 +885,9 @@ const ParameterHelp = {
         title: "Require OCSP stapling",
         text: [
             "Ask the remote for a stapled OCSP response and refuse the connection unless the " +
-            "response is present, correctly signed, current and says the certificate is good.",
+            "response is present, correctly signed, current and says the peer certificate itself " +
+            "is good. A response that omits the peer certificate or covers another certificate " +
+            "is refused.",
             "A missing, expired, invalid, revoked or unknown status fails the handshake, so a " +
             "certificate that has been revoked cannot be used to impersonate the remote even when " +
             "its signature still verifies."
@@ -917,7 +922,8 @@ const ParameterHelp = {
         title: "TCP keepalive",
         text: [
             "TCP keepalive idle and probe interval, in seconds, set on the bridge's connected " +
-            "socket (SO_KEEPALIVE with TCP_KEEPIDLE and TCP_KEEPINTVL). Zero disables it.",
+            "socket (SO_KEEPALIVE with TCP_KEEPIDLE or macOS TCP_KEEPALIVE and TCP_KEEPINTVL; " +
+            "Winsock SIO_KEEPALIVE_VALS on Windows). Zero disables it; negative values are refused.",
             "Lets a long MQTT keepalive coexist with faster detection of a dropped link, or a " +
             "remote that bills for PINGREQ messages. It does not replace the MQTT keepalive."
         ],

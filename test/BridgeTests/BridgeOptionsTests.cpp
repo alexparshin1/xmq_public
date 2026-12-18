@@ -32,11 +32,18 @@
 
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/ocsp.h>
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-#ifndef _WIN32
+#include <sptk5/net/Host.h>
+#include <sptk5/net/SSLKeys.h>
+#include <sptk5/net/SSLSocket.h>
+
+#ifdef _WIN32
+#include <process.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -66,8 +73,18 @@ constexpr auto BridgeTopic = "#";
 constexpr uint16_t ClosedPort = RemotePort + 1; // 1894
 constexpr uint16_t RemoteSslPort = RemotePort + 2; // 1895
 constexpr uint16_t AlpnPort = RemotePort + 3;      // 1896
+constexpr uint16_t OcspPort = RemotePort + 4;      // 1897
 
-#ifndef _WIN32
+/// The process identifier as a suffix for temporary files and topic names on every platform.
+uint64_t currentProcessId()
+{
+#ifdef _WIN32
+    return static_cast<uint64_t>(_getpid());
+#else
+    return static_cast<uint64_t>(::getpid());
+#endif
+}
+
 /**
  * @brief Write a self-signed certificate and its private key for a TLS test peer.
  *
@@ -151,6 +168,212 @@ void writeSelfSignedCertificate(const filesystem::path& certificateFile,
     }
 }
 
+using EvpKeyPtr = unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+using X509Ptr = unique_ptr<X509, decltype(&X509_free)>;
+
+EvpKeyPtr generateTestKey()
+{
+    unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> context(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr), EVP_PKEY_CTX_free);
+    EVP_PKEY* rawKey = nullptr;
+    if (!context || EVP_PKEY_keygen_init(context.get()) <= 0 ||
+        EVP_PKEY_CTX_set_rsa_keygen_bits(context.get(), 2048) <= 0 ||
+        EVP_PKEY_keygen(context.get(), &rawKey) <= 0)
+    {
+        throw runtime_error("Cannot create test key: " + string(ERR_error_string(ERR_get_error(), nullptr)));
+    }
+    return EvpKeyPtr(rawKey, EVP_PKEY_free);
+}
+
+void writeTestPem(const filesystem::path& file, const bool privateKey, EVP_PKEY* key, X509* certificate)
+{
+    unique_ptr<BIO, decltype(&BIO_free)> output(BIO_new_file(file.string().c_str(), "w"), BIO_free);
+    if (!output)
+    {
+        throw runtime_error("Cannot open test PEM file " + file.string());
+    }
+    const int written = privateKey
+                            ? PEM_write_bio_PrivateKey(output.get(), key, nullptr, nullptr, 0, nullptr, nullptr)
+                            : PEM_write_bio_X509(output.get(), certificate);
+    if (written != 1)
+    {
+        throw runtime_error("Cannot write test PEM file " + file.string());
+    }
+}
+
+X509Ptr readTestCertificate(const filesystem::path& file)
+{
+    unique_ptr<BIO, decltype(&BIO_free)> input(BIO_new_file(file.string().c_str(), "r"), BIO_free);
+    X509Ptr certificate(input ? PEM_read_bio_X509(input.get(), nullptr, nullptr, nullptr) : nullptr, X509_free);
+    if (!certificate)
+    {
+        throw runtime_error("Cannot read test certificate " + file.string());
+    }
+    return certificate;
+}
+
+EvpKeyPtr readTestKey(const filesystem::path& file)
+{
+    unique_ptr<BIO, decltype(&BIO_free)> input(BIO_new_file(file.string().c_str(), "r"), BIO_free);
+    EvpKeyPtr key(input ? PEM_read_bio_PrivateKey(input.get(), nullptr, nullptr, nullptr) : nullptr,
+                  EVP_PKEY_free);
+    if (!key)
+    {
+        throw runtime_error("Cannot read test private key " + file.string());
+    }
+    return key;
+}
+
+void addTestExtension(X509* certificate, X509* issuer, const int nid, const char* value)
+{
+    X509V3_CTX context;
+    X509V3_set_ctx(&context, issuer, certificate, nullptr, nullptr, 0);
+    unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> extension(
+        X509V3_EXT_conf_nid(nullptr, &context, nid, value), X509_EXTENSION_free);
+    if (!extension || X509_add_ext(certificate, extension.get(), -1) != 1)
+    {
+        throw runtime_error("Cannot create test certificate extension");
+    }
+}
+
+/// Write a self-signed CA certificate and its key for OCSP and host name tests.
+void writeTestCertificateAuthority(const filesystem::path& certificateFile, const filesystem::path& privateKeyFile)
+{
+    auto key = generateTestKey();
+    X509Ptr certificate(X509_new(), X509_free);
+    if (!certificate)
+    {
+        throw runtime_error("Cannot create test CA certificate");
+    }
+    X509_set_version(certificate.get(), 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(certificate.get()), 1);
+    X509_gmtime_adj(X509_getm_notBefore(certificate.get()), -3600);
+    X509_gmtime_adj(X509_getm_notAfter(certificate.get()), 7 * 24 * 3600);
+    X509_set_pubkey(certificate.get(), key.get());
+    const auto subject = X509_get_subject_name(certificate.get());
+    X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
+                               reinterpret_cast<const unsigned char*>("XMQ test CA"), -1, -1, 0);
+    X509_set_issuer_name(certificate.get(), subject);
+    addTestExtension(certificate.get(), certificate.get(), NID_basic_constraints, "critical,CA:TRUE");
+    addTestExtension(certificate.get(), certificate.get(), NID_key_usage,
+                     "critical,digitalSignature,keyCertSign,cRLSign");
+    addTestExtension(certificate.get(), certificate.get(), NID_subject_key_identifier, "hash");
+    if (X509_sign(certificate.get(), key.get(), EVP_sha256()) <= 0)
+    {
+        throw runtime_error("Cannot sign test CA certificate");
+    }
+    writeTestPem(certificateFile, false, nullptr, certificate.get());
+    writeTestPem(privateKeyFile, true, key.get(), nullptr);
+}
+
+/// Write a leaf certificate signed by the test CA, with the given host name and SAN list.
+void writeTestSignedCertificate(const filesystem::path& caCertificateFile, const filesystem::path& caPrivateKeyFile,
+                                const filesystem::path& certificateFile, const filesystem::path& privateKeyFile,
+                                const string& commonName, const string& alternativeNames)
+{
+    auto caCertificate = readTestCertificate(caCertificateFile);
+    auto caKey = readTestKey(caPrivateKeyFile);
+    auto key = generateTestKey();
+    X509Ptr certificate(X509_new(), X509_free);
+    if (!certificate)
+    {
+        throw runtime_error("Cannot create signed test certificate");
+    }
+    static atomic<long> serialNumber {100};
+    X509_set_version(certificate.get(), 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(certificate.get()), serialNumber.fetch_add(1));
+    X509_gmtime_adj(X509_getm_notBefore(certificate.get()), -3600);
+    X509_gmtime_adj(X509_getm_notAfter(certificate.get()), 7 * 24 * 3600);
+    X509_set_pubkey(certificate.get(), key.get());
+    const auto subject = X509_get_subject_name(certificate.get());
+    X509_NAME_add_entry_by_txt(subject, "O", MBSTRING_ASC,
+                               reinterpret_cast<const unsigned char*>("XMQ test"), -1, -1, 0);
+    X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
+                               reinterpret_cast<const unsigned char*>(commonName.c_str()), -1, -1, 0);
+    X509_set_issuer_name(certificate.get(), X509_get_subject_name(caCertificate.get()));
+    addTestExtension(certificate.get(), caCertificate.get(), NID_basic_constraints, "critical,CA:FALSE");
+    addTestExtension(certificate.get(), caCertificate.get(), NID_key_usage,
+                     "critical,digitalSignature,keyEncipherment");
+    addTestExtension(certificate.get(), caCertificate.get(), NID_ext_key_usage, "serverAuth");
+    addTestExtension(certificate.get(), caCertificate.get(), NID_subject_alt_name, alternativeNames.c_str());
+    if (X509_sign(certificate.get(), caKey.get(), EVP_sha256()) <= 0)
+    {
+        throw runtime_error("Cannot sign test certificate");
+    }
+    writeTestPem(certificateFile, false, nullptr, certificate.get());
+    writeTestPem(privateKeyFile, true, key.get(), nullptr);
+}
+
+/// Build a DER-encoded OCSP response for certificate, signed by the test CA.
+vector<unsigned char> createTestOcspResponse(const filesystem::path& caCertificateFile,
+                                             const filesystem::path& caPrivateKeyFile,
+                                             const filesystem::path& certificateFile,
+                                             const int certificateStatus = V_OCSP_CERTSTATUS_GOOD,
+                                             const bool expired = false)
+{
+    auto caCertificate = readTestCertificate(caCertificateFile);
+    auto caKey = readTestKey(caPrivateKeyFile);
+    auto certificate = readTestCertificate(certificateFile);
+
+    using CertificateIdPtr = unique_ptr<OCSP_CERTID, decltype(&OCSP_CERTID_free)>;
+    CertificateIdPtr certificateId(OCSP_cert_to_id(nullptr, certificate.get(), caCertificate.get()),
+                                   OCSP_CERTID_free);
+    if (!certificateId)
+    {
+        throw runtime_error("Cannot create OCSP certificate id");
+    }
+
+    using BasicResponsePtr = unique_ptr<OCSP_BASICRESP, decltype(&OCSP_BASICRESP_free)>;
+    BasicResponsePtr basic(OCSP_BASICRESP_new(), OCSP_BASICRESP_free);
+    if (!basic)
+    {
+        throw runtime_error("Cannot create OCSP basic response");
+    }
+    using TimePtr = unique_ptr<ASN1_TIME, decltype(&ASN1_TIME_free)>;
+    TimePtr thisUpdate(ASN1_TIME_new(), ASN1_TIME_free);
+    TimePtr nextUpdate(ASN1_TIME_new(), ASN1_TIME_free);
+    TimePtr revokedAt(ASN1_TIME_new(), ASN1_TIME_free);
+    if (!thisUpdate || !nextUpdate || !revokedAt)
+    {
+        throw runtime_error("Cannot create OCSP response times");
+    }
+    X509_gmtime_adj(thisUpdate.get(), expired ? -7200 : -60);
+    X509_gmtime_adj(nextUpdate.get(), expired ? -3600 : 3600);
+    X509_gmtime_adj(revokedAt.get(), -1800);
+
+    const int reason = certificateStatus == V_OCSP_CERTSTATUS_REVOKED ? 0 : -1;
+    if (!OCSP_basic_add1_status(basic.get(), certificateId.get(), certificateStatus, reason,
+                                certificateStatus == V_OCSP_CERTSTATUS_REVOKED ? revokedAt.get() : nullptr,
+                                thisUpdate.get(), nextUpdate.get()))
+    {
+        throw runtime_error("Cannot add OCSP certificate status: " +
+                            string(ERR_error_string(ERR_get_error(), nullptr)));
+    }
+    if (OCSP_basic_sign(basic.get(), caCertificate.get(), caKey.get(), EVP_sha256(), nullptr, 0) != 1)
+    {
+        throw runtime_error("Cannot sign OCSP response: " +
+                            string(ERR_error_string(ERR_get_error(), nullptr)));
+    }
+
+    using ResponsePtr = unique_ptr<OCSP_RESPONSE, decltype(&OCSP_RESPONSE_free)>;
+    ResponsePtr response(OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL, basic.release()),
+                         OCSP_RESPONSE_free);
+    if (!response)
+    {
+        throw runtime_error("Cannot create OCSP response");
+    }
+    unsigned char* der = nullptr;
+    const int      length = i2d_OCSP_RESPONSE(response.get(), &der);
+    if (length <= 0)
+    {
+        throw runtime_error("Cannot encode OCSP response");
+    }
+    vector<unsigned char> encoded(der, der + length);
+    OPENSSL_free(der);
+    return encoded;
+}
+
+#ifndef _WIN32
 /**
  * @brief A minimal TLS listener that records the ALPN protocols a client offered.
  *
@@ -313,6 +536,177 @@ private:
     condition_variable       m_offeredCondition;
     vector<string>           m_offered;
 };
+
+/**
+ * @brief A minimal TLS listener that staples the configured OCSP response.
+ *
+ * Used directly with SPTK's SSLSocket so a valid stapled response and a response issued for
+ * another certificate can both be tested without teaching the XMQ listener OCSP stapling.
+ */
+class OcspStapleServer
+{
+public:
+    OcspStapleServer(uint16_t port, string certificateFile, string privateKeyFile,
+                     vector<unsigned char> response)
+        : m_port(port)
+        , m_certificateFile(std::move(certificateFile))
+        , m_privateKeyFile(std::move(privateKeyFile))
+        , m_response(std::move(response))
+    {
+    }
+
+    ~OcspStapleServer()
+    {
+        stop();
+    }
+
+    void start()
+    {
+        m_listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (m_listenFd < 0)
+        {
+            throw runtime_error("Cannot create OCSP listener socket");
+        }
+        const int reuse = 1;
+        ::setsockopt(m_listenFd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        sockaddr_in address {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(m_port);
+        if (::bind(m_listenFd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+            ::listen(m_listenFd, 8) != 0)
+        {
+            const auto error = std::string(std::strerror(errno));
+            ::close(m_listenFd);
+            m_listenFd = -1;
+            throw runtime_error("Cannot listen for OCSP test: " + error);
+        }
+
+        m_context = SSL_CTX_new(TLS_server_method());
+        if (!m_context ||
+            SSL_CTX_use_certificate_file(m_context, m_certificateFile.c_str(), SSL_FILETYPE_PEM) != 1 ||
+            SSL_CTX_use_PrivateKey_file(m_context, m_privateKeyFile.c_str(), SSL_FILETYPE_PEM) != 1)
+        {
+            throw runtime_error("Cannot configure OCSP test TLS context");
+        }
+        SSL_CTX_set_tlsext_status_cb(m_context, statusCallback);
+        SSL_CTX_set_tlsext_status_arg(m_context, this);
+        m_thread = thread([this]
+                          {
+                              run();
+                          });
+    }
+
+    void stop()
+    {
+        m_stop.store(true);
+        if (m_thread.joinable())
+        {
+            m_thread.join();
+        }
+        if (m_context)
+        {
+            SSL_CTX_free(m_context);
+            m_context = nullptr;
+        }
+        if (m_listenFd >= 0)
+        {
+            ::close(m_listenFd);
+            m_listenFd = -1;
+        }
+    }
+
+    int handshakeCount() const
+    {
+        return m_handshakes.load();
+    }
+
+private:
+    static int statusCallback(SSL* ssl, void* arg)
+    {
+        auto& self = *static_cast<OcspStapleServer*>(arg);
+        auto* copy = static_cast<unsigned char*>(OPENSSL_malloc(self.m_response.size()));
+        if (!copy)
+        {
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+        memcpy(copy, self.m_response.data(), self.m_response.size());
+        if (SSL_set_tlsext_status_ocsp_resp(ssl, copy, static_cast<int>(self.m_response.size())) != 1)
+        {
+            OPENSSL_free(copy);
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        }
+        return SSL_TLSEXT_ERR_OK;
+    }
+
+    void run()
+    {
+        while (!m_stop.load())
+        {
+            pollfd descriptor {m_listenFd, POLLIN, 0};
+            if (::poll(&descriptor, 1, 50) <= 0)
+            {
+                continue;
+            }
+            const int fd = ::accept(m_listenFd, nullptr, nullptr);
+            if (fd < 0)
+            {
+                continue;
+            }
+            timeval receiveTimeout {2, 0};
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &receiveTimeout, sizeof(receiveTimeout));
+            if (SSL* ssl = SSL_new(m_context))
+            {
+                SSL_set_fd(ssl, fd);
+                if (SSL_accept(ssl) == 1)
+                {
+                    ++m_handshakes;
+                    char byte = 0;
+                    (void) SSL_read(ssl, &byte, 1);
+                }
+                SSL_shutdown(ssl);
+                SSL_free(ssl);
+            }
+            ::close(fd);
+        }
+    }
+
+    uint16_t              m_port;
+    string                m_certificateFile;
+    string                m_privateKeyFile;
+    vector<unsigned char> m_response;
+    int                   m_listenFd {-1};
+    SSL_CTX*              m_context {nullptr};
+    atomic<bool>          m_stop {false};
+    atomic<int>           m_handshakes {0};
+    thread                m_thread;
+};
+
+/// Run one client TLS handshake that requires OCSP stapling; return the failure text or empty.
+string runOcspHandshake(const filesystem::path& clientCertificate, const filesystem::path& clientKey,
+                        const filesystem::path& serverCertificate, const filesystem::path& serverKey,
+                        const filesystem::path& caCertificate, const vector<unsigned char>& response)
+{
+    OcspStapleServer server(OcspPort, serverCertificate.string(), serverKey.string(), response);
+    server.start();
+    string error;
+    try
+    {
+        SSLKeys keys(clientKey, clientCertificate, "", caCertificate, SSL_VERIFY_PEER, 1);
+        SSLSocket socket("HIGH:!aNULL:!kRSA:!SRP:!MD5:!RC4", true);
+        socket.loadKeys(keys);
+        socket.configureClientHostName("localhost", true);
+        socket.requireOCSPStapling(true);
+        socket.open(Host("localhost", OcspPort));
+        socket.close();
+    }
+    catch (const std::exception& exception)
+    {
+        error = exception.what();
+    }
+    server.stop();
+    return error;
+}
 #endif
 
 } // namespace
@@ -334,7 +728,7 @@ protected:
         TestServers::flushRedis();
 
         m_certificateDirectory = filesystem::temp_directory_path() /
-                                 ("xmq_bridge_options_" + to_string(::getpid()));
+                                 ("xmq_bridge_options_" + to_string(currentProcessId()));
         error_code errorCode;
         filesystem::remove_all(m_certificateDirectory, errorCode);
         filesystem::create_directories(m_certificateDirectory, errorCode);
@@ -743,7 +1137,7 @@ TEST_F(BridgeOptionsTests, bridgeOutgoingRetainFalseClearsTheRetainBit)
     ASSERT_EQ(ReasonCode::Success,
               remoteSubscriber->connect(Host("localhost", RemotePort), remoteCredentials,
                                         {.m_cleanSession = true}, ProtocolVersion::MqttV5));
-    const string topicName = "bridge-outgoing-retain/" + to_string(::getpid());
+    const string topicName = "bridge-outgoing-retain/" + to_string(currentProcessId());
     auto options = SubscriptionOptions(Qos::Qos1);
     options.setRetainAsPublished(true);
     remoteSubscriber->subscribe(Destination(client::MqttClient::getTopic(topicName), options));
@@ -790,7 +1184,7 @@ TEST_F(BridgeOptionsTests, bridgeOutgoingRetainDefaultsToTrue)
     ASSERT_EQ(ReasonCode::Success,
               remoteSubscriber->connect(Host("localhost", RemotePort), remoteCredentials,
                                         {.m_cleanSession = true}, ProtocolVersion::MqttV5));
-    const string topicName = "bridge-outgoing-retain-default/" + to_string(::getpid());
+    const string topicName = "bridge-outgoing-retain-default/" + to_string(currentProcessId());
     auto options = SubscriptionOptions(Qos::Qos1);
     options.setRetainAsPublished(true);
     remoteSubscriber->subscribe(Destination(client::MqttClient::getTopic(topicName), options));
@@ -908,12 +1302,139 @@ TEST_F(BridgeOptionsTests, bridgeAlpnIsOfferedInTlsHandshake)
                      bridge.m_ssl_keys.m_keyfile = m_clientPrivateKey.string();
                      bridge.m_ssl_keys.m_cafile = serverCertificate.string();
                      bridge.m_ssl_keys.m_verify_depth = "1";
-                     bridge.m_bridge_alpn = "mqtt";
+                     bridge.m_bridge_alpn = "  mqtt  ";
                      settings.m_bridges.push_back(bridge);
                  });
 
     ASSERT_TRUE(alpnServer.waitForOffered("mqtt", 10s)) << "the bridge did not offer the configured ALPN protocol";
     alpnServer.stop();
+#endif
+}
+
+/// bridge_alpn longer than one length-prefixed ALPN entry is refused with the bridge name.
+TEST_F(BridgeOptionsTests, bridgeAlpnTooLongIsRejected)
+{
+    auto config = makeBridge(RemotePort);
+    config.m_bridge_alpn = string(255, 'a');
+    const auto local = server("bridge-local");
+    ASSERT_TRUE(local);
+    try
+    {
+        Bridge bridge(local.get(), config);
+        FAIL() << "a 255-byte bridge_alpn was accepted";
+    }
+    catch (const Exception& exception)
+    {
+        const string message(exception.what());
+        EXPECT_NE(string::npos, message.find("bridge_alpn 255 bytes; maximum is 254")) << message;
+    }
+}
+
+/// A negative bridge_tcp_keepalive is refused instead of silently disabling keepalive.
+TEST_F(BridgeOptionsTests, bridgeTcpKeepAliveNegativeIsRejected)
+{
+    auto config = makeBridge(RemotePort);
+    config.m_bridge_tcp_keepalive = -5;
+    const auto local = server("bridge-local");
+    ASSERT_TRUE(local);
+    try
+    {
+        Bridge bridge(local.get(), config);
+        FAIL() << "a negative bridge_tcp_keepalive was accepted";
+    }
+    catch (const Exception& exception)
+    {
+        const string message(exception.what());
+        EXPECT_NE(string::npos, message.find("bridge_tcp_keepalive -5 s; expected 0..")) << message;
+    }
+}
+
+/// A valid stapled OCSP response covering the peer certificate completes the handshake.
+TEST_F(BridgeOptionsTests, bridgeRequireOcspAcceptsAValidStapledResponse)
+{
+#ifndef _WIN32
+    ensureClientCertificate();
+    const auto caCertificate = m_certificateDirectory / "ocsp-ca.crt";
+    const auto caKey = m_certificateDirectory / "ocsp-ca.key";
+    writeTestCertificateAuthority(caCertificate, caKey);
+    const auto leafCertificate = m_certificateDirectory / "ocsp-leaf.crt";
+    const auto leafKey = m_certificateDirectory / "ocsp-leaf.key";
+    writeTestSignedCertificate(caCertificate, caKey, leafCertificate, leafKey, "localhost",
+                               "DNS:localhost,IP:127.0.0.1");
+
+    const auto response = createTestOcspResponse(caCertificate, caKey, leafCertificate);
+    const auto error = runOcspHandshake(m_clientCertificate, m_clientPrivateKey, leafCertificate, leafKey,
+                                        caCertificate, response);
+    EXPECT_TRUE(error.empty()) << "valid stapled OCSP response was refused: " << error;
+#endif
+}
+
+/// A valid response issued for another certificate must not satisfy the peer's OCSP requirement.
+TEST_F(BridgeOptionsTests, bridgeRequireOcspRejectsResponseForAnotherCertificate)
+{
+#ifndef _WIN32
+    ensureClientCertificate();
+    const auto caCertificate = m_certificateDirectory / "ocsp-ca.crt";
+    const auto caKey = m_certificateDirectory / "ocsp-ca.key";
+    writeTestCertificateAuthority(caCertificate, caKey);
+    const auto leafCertificate = m_certificateDirectory / "ocsp-leaf.crt";
+    const auto leafKey = m_certificateDirectory / "ocsp-leaf.key";
+    writeTestSignedCertificate(caCertificate, caKey, leafCertificate, leafKey, "localhost",
+                               "DNS:localhost,IP:127.0.0.1");
+    const auto otherCertificate = m_certificateDirectory / "ocsp-other.crt";
+    const auto otherKey = m_certificateDirectory / "ocsp-other.key";
+    writeTestSignedCertificate(caCertificate, caKey, otherCertificate, otherKey, "other.example.test",
+                               "DNS:other.example.test");
+
+    const auto response = createTestOcspResponse(caCertificate, caKey, otherCertificate);
+    const auto error = runOcspHandshake(m_clientCertificate, m_clientPrivateKey, leafCertificate, leafKey,
+                                        caCertificate, response);
+    // OpenSSL 3.6 servers do not staple a response that does not match their certificate, so the
+    // client may see "no response" instead of the certificate-id mismatch; either way the
+    // handshake must fail rather than accept a response for another certificate.
+    EXPECT_NE(string::npos, error.find("OCSP stapling:")) << error;
+#endif
+}
+
+/// A revoked status for the peer certificate fails the handshake.
+TEST_F(BridgeOptionsTests, bridgeRequireOcspRejectsRevokedCertificate)
+{
+#ifndef _WIN32
+    ensureClientCertificate();
+    const auto caCertificate = m_certificateDirectory / "ocsp-ca.crt";
+    const auto caKey = m_certificateDirectory / "ocsp-ca.key";
+    writeTestCertificateAuthority(caCertificate, caKey);
+    const auto leafCertificate = m_certificateDirectory / "ocsp-leaf.crt";
+    const auto leafKey = m_certificateDirectory / "ocsp-leaf.key";
+    writeTestSignedCertificate(caCertificate, caKey, leafCertificate, leafKey, "localhost",
+                               "DNS:localhost,IP:127.0.0.1");
+
+    const auto response = createTestOcspResponse(caCertificate, caKey, leafCertificate,
+                                                 V_OCSP_CERTSTATUS_REVOKED);
+    const auto error = runOcspHandshake(m_clientCertificate, m_clientPrivateKey, leafCertificate, leafKey,
+                                        caCertificate, response);
+    EXPECT_NE(string::npos, error.find("OCSP stapling: certificate is revoked")) << error;
+#endif
+}
+
+/// An expired status for the peer certificate fails the handshake.
+TEST_F(BridgeOptionsTests, bridgeRequireOcspRejectsExpiredResponse)
+{
+#ifndef _WIN32
+    ensureClientCertificate();
+    const auto caCertificate = m_certificateDirectory / "ocsp-ca.crt";
+    const auto caKey = m_certificateDirectory / "ocsp-ca.key";
+    writeTestCertificateAuthority(caCertificate, caKey);
+    const auto leafCertificate = m_certificateDirectory / "ocsp-leaf.crt";
+    const auto leafKey = m_certificateDirectory / "ocsp-leaf.key";
+    writeTestSignedCertificate(caCertificate, caKey, leafCertificate, leafKey, "localhost",
+                               "DNS:localhost,IP:127.0.0.1");
+
+    const auto response = createTestOcspResponse(caCertificate, caKey, leafCertificate,
+                                                 V_OCSP_CERTSTATUS_GOOD, true);
+    const auto error = runOcspHandshake(m_clientCertificate, m_clientPrivateKey, leafCertificate, leafKey,
+                                        caCertificate, response);
+    EXPECT_NE(string::npos, error.find("OCSP stapling: response has expired")) << error;
 #endif
 }
 

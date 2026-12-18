@@ -2108,11 +2108,13 @@
                          ssl_keys.verify_depth asks. Absent or false checks the host name. -->
                     <xsd:element name="bridge_insecure" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                     <!-- ALPN protocol offered in the bridge's TLS handshake, one protocol name as
-                         Mosquitto's bridge_alpn carries it. Empty, the default, offers none. -->
+                         Mosquitto's bridge_alpn carries it, trimmed and at most 254 bytes. Empty,
+                         the default, offers none. -->
                     <xsd:element name="bridge_alpn" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                     <!-- Require a stapled OCSP response from the remote and reject the connection
-                         when the response is missing, invalid, expired, revoked or not good.
-                         Absent or false does not ask for one. -->
+                         when the response is missing, invalid, expired, has no good status for
+                         the peer certificate, or reports it revoked or unknown. Absent or false
+                         does not ask for one. -->
                     <xsd:element name="bridge_require_ocsp" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                     <!-- Maximum topic aliases the bridge allows the remote broker to configure,
                          from 0 to 65535: 0 disables incoming aliases and 10 is the default when
@@ -2131,8 +2133,9 @@
                          Mosquitto bridge_outgoing_retain=false behaviour. Absent or true keeps it. -->
                     <xsd:element name="bridge_outgoing_retain" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                     <!-- TCP keepalive idle and interval, in seconds, set on the bridge's socket
-                         after connect (SO_KEEPALIVE, TCP_KEEPIDLE, TCP_KEEPINTVL). Absent or 0
-                         disables it. -->
+                         after connect (SO_KEEPALIVE with TCP_KEEPIDLE/TCP_KEEPALIVE and
+                         TCP_KEEPINTVL; Winsock SIO_KEEPALIVE_VALS). Absent or 0 disables it;
+                         negative values are refused. -->
                     <xsd:element name="bridge_tcp_keepalive" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                     <!-- Maximum time, in milliseconds, that data on the bridge's TCP connection may
                          stay unacknowledged (TCP_USER_TIMEOUT). Absent or negative leaves the

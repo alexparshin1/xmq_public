@@ -177,7 +177,18 @@ Bridge::Bridge(Server* server, const CBridge& settings)
     }
     if (!m_settings.m_bridge_alpn.isNull())
     {
-        m_tlsAlpn = m_settings.m_bridge_alpn.asString();
+        m_tlsAlpn = m_settings.m_bridge_alpn.asString().trim();
+        if (m_tlsAlpn.find('\0') != String::npos)
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "' has bridge_alpn with an embedded NUL byte.");
+        }
+        constexpr size_t maxAlpnLength = 254;
+        if (m_tlsAlpn.size() > maxAlpnLength)
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "' has bridge_alpn " +
+                            to_string(m_tlsAlpn.size()) + " bytes; maximum is " +
+                            to_string(maxAlpnLength) + ".");
+        }
     }
     if (!m_settings.m_bridge_require_ocsp.isNull())
     {
@@ -200,10 +211,10 @@ Bridge::Bridge(Server* server, const CBridge& settings)
     if (!m_settings.m_bridge_tcp_keepalive.isNull())
     {
         const auto value = m_settings.m_bridge_tcp_keepalive.asInteger();
-        if (value > numeric_limits<int>::max())
+        if (value < 0 || value > numeric_limits<int>::max())
         {
             throw Exception("Bridge '" + m_remoteNodeName + "' has bridge_tcp_keepalive " +
-                            to_string(value) + " s; maximum is " +
+                            to_string(value) + " s; expected 0.." +
                             to_string(numeric_limits<int>::max()) + ".");
         }
         if (value > 0)

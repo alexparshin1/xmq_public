@@ -23,11 +23,15 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <utility>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <winsock2.h>
+#include <mstcpip.h>
+#else
 #include <netinet/tcp.h>
 #endif
 
@@ -88,12 +92,32 @@ void applyTcpOptions(const Socket& socket, const ConnectParameters& parameters)
     {
         try
         {
+            const auto seconds = parameters.m_tcpKeepAliveSeconds;
             socket.setOption(SOL_SOCKET, SO_KEEPALIVE, 1);
-#ifdef TCP_KEEPIDLE
-            socket.setOption(IPPROTO_TCP, TCP_KEEPIDLE, parameters.m_tcpKeepAliveSeconds);
+#ifdef _WIN32
+            const auto milliseconds = static_cast<uint64_t>(seconds) * 1000;
+            if (milliseconds > numeric_limits<ULONG>::max())
+            {
+                throw Exception("value does not fit in a Winsock keepalive interval");
+            }
+            const tcp_keepalive keepAlive {1, static_cast<ULONG>(milliseconds),
+                                           static_cast<ULONG>(milliseconds)};
+            DWORD transferred = 0;
+            if (WSAIoctl(static_cast<SOCKET>(socket.fd()), SIO_KEEPALIVE_VALS, &keepAlive,
+                         sizeof(keepAlive), nullptr, 0, &transferred, nullptr, nullptr) != 0)
+            {
+                throw Exception("WSAIoctl(SIO_KEEPALIVE_VALS) failed: " + to_string(WSAGetLastError()));
+            }
+#else
+#if defined(TCP_KEEPIDLE)
+            socket.setOption(IPPROTO_TCP, TCP_KEEPIDLE, seconds);
+#elif defined(TCP_KEEPALIVE)
+            // macOS names the keepalive idle time TCP_KEEPALIVE.
+            socket.setOption(IPPROTO_TCP, TCP_KEEPALIVE, seconds);
 #endif
-#ifdef TCP_KEEPINTVL
-            socket.setOption(IPPROTO_TCP, TCP_KEEPINTVL, parameters.m_tcpKeepAliveSeconds);
+#if defined(TCP_KEEPINTVL)
+            socket.setOption(IPPROTO_TCP, TCP_KEEPINTVL, seconds);
+#endif
 #endif
         }
         catch (const Exception& exception)

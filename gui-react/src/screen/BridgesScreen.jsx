@@ -509,7 +509,7 @@ export default class BridgesScreen extends BasicScreen {
                     {this.renderSslKeys()}
                     <div className="inputScreenRow">
                         <label htmlFor="bridge_alpn" className="inputScreenLabel">ALPN protocol:</label>
-                        <input name="bridge_alpn" type="text" style={{width: '140px'}}
+                        <input name="bridge_alpn" type="text" style={{width: '140px'}} maxLength={254}
                                value={selected.bridge_alpn}
                                onChange={(e) => this.setField("bridge_alpn", e.target.value)}/>
                         <HelpButton helpKey="bridge.bridge_alpn"/>
