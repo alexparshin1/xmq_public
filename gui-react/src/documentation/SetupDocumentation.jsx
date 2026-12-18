@@ -1001,7 +1001,7 @@ bridge_protocol_version mqttv50`}</pre>
             <h5>Protocol policy</h5>
 
             <p>
-                The <b>Protocol Policy</b> section of the same page holds six small choices. Their
+                The <b>Protocol Policy</b> section of the same page holds seven small choices. Their
                 defaults keep the behaviour XMQ has always had, so a configuration written before
                 they existed is unchanged. They are read per message or per CONNECT, except for
                 the client id rule, which is read at CONNECT, and none needs a restart:
@@ -1062,6 +1062,20 @@ bridge_protocol_version mqttv50`}</pre>
                         instead of a generated one. The listener must still allow zero-length
                         ids and the client must still ask for a clean session, and the CONNACK
                         names the assigned id in either case.</td>
+                </tr>
+                <tr>
+                    <td><code>retain_available</code></td>
+                    <td>true</td>
+                    <td>Whether the server stores retained messages. Turning it off makes the
+                        CONNACK report <i>Retain Available</i> 0, and a publication that still
+                        carries the retain bit closes the publisher's session - the server has
+                        nothing to store it in, so continuing would be a promise it cannot keep.
+                        A Will with <i>Will Retain</i> set is refused at CONNECT with
+                        <i>Retain not supported</i> (MQTT 5) for the same reason. Retained
+                        messages already stored are still delivered to subscribers; the switch
+                        governs what a client may ask the server to keep. Bridge and cluster links
+                        are exempt, since the switch is about clients, not about what links
+                        between brokers may carry.</td>
                 </tr>
                 </tbody>
             </table>

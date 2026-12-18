@@ -268,6 +268,11 @@
                     <!-- Use the CONNECT user name as the client id when the client sends none.
                          Off by default: a generated id is used instead. -->
                     <xsd:element name="use_username_as_clientid" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Whether the server stores retained messages at all. On by default, which
+                         is what XMQ has always done; turning it off makes CONNACK report
+                         RetainAvailable 0 and closes the session of a client that publishes with
+                         the retain bit set. -->
+                    <xsd:element name="retain_available" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

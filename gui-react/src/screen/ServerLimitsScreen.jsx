@@ -37,6 +37,7 @@ export default class ServerLimitsScreen extends BasicScreen {
         check_retain_source: false,
         retain_expiry_interval: 0,
         use_username_as_clientid: false,
+        retain_available: true,
         max_size: 16384,
         max_inflight_messages: 128,
         max_inflight_bytes: 0,
@@ -71,6 +72,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                     check_retain_source: result.server_limits.check_retain_source ?? false,
                     retain_expiry_interval: result.server_limits.retain_expiry_interval ?? 0,
                     use_username_as_clientid: result.server_limits.use_username_as_clientid ?? false,
+                    retain_available: result.server_limits.retain_available ?? true,
                     max_size: result.queue_limits.max_size,
                     max_inflight_messages: result.queue_limits.max_inflight_messages,
                     max_inflight_bytes: result.queue_limits.max_inflight_bytes ?? 0,
@@ -158,6 +160,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                                   "server_limits.retain_expiry_interval", "130px")}
                 {this.renderCheckBox("Use user name as client id", "use_username_as_clientid",
                                      "server_limits.use_username_as_clientid")}
+                {this.renderCheckBox("Allow retained messages", "retain_available",
+                                     "server_limits.retain_available")}
             </fieldset>
 
             <fieldset>
@@ -208,7 +212,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                     queue_qos0_messages: this.state.queue_qos0_messages,
                     check_retain_source: this.state.check_retain_source,
                     retain_expiry_interval: parseInt(this.state.retain_expiry_interval),
-                    use_username_as_clientid: this.state.use_username_as_clientid
+                    use_username_as_clientid: this.state.use_username_as_clientid,
+                    retain_available: this.state.retain_available
                 },
                 queue_limits: {
                     max_size: parseInt(this.state.max_size),

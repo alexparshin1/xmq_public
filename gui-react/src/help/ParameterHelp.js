@@ -1378,6 +1378,20 @@ const ParameterHelp = {
         suggested: "false"
     },
 
+    "server_limits.retain_available": {
+        title: "Allow retained messages",
+        text: [
+            "On by default: the server stores retained messages and says so in the CONNACK.",
+            "Turning it off makes the CONNACK report RetainAvailable 0, and closes the session of " +
+            "a client that publishes with the retain bit set anyway. A Will with Will Retain set " +
+            "is refused at CONNECT with Retain not supported (MQTT 5). Retained messages already " +
+            "stored are still delivered to subscribers; the switch governs what clients may ask " +
+            "the server to keep. Bridge and cluster links are exempt."
+        ],
+        range: "true or false",
+        suggested: "true"
+    },
+
     "queue_limits.max_inflight_messages": {
         title: "Max inflight messages",
         text: [

@@ -221,6 +221,28 @@ TEST(XMQ_Settings, queueInflightBytesLoadsAndAnAbsentFieldIsNotAClear)
     EXPECT_EQ(8192, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
 }
 
+TEST(XMQ_Settings, retainAvailableDefaultsOnAndAnAbsentFieldIsNotAClear)
+{
+    Settings settings;
+    settings.loadConfiguration(Buffer(g_testConfig));
+    EXPECT_TRUE(settings.m_server_limits.m_retain_available.asBool())
+        << "retained messages are on unless the configuration turns them off";
+
+    CServerLimits serverLimits = settings.m_server_limits;
+    CQueueLimits  queues = settings.m_queue_limits;
+    serverLimits.m_retain_available = false;
+    settings.limitsControl("set", serverLimits, queues);
+    EXPECT_FALSE(settings.m_server_limits.m_retain_available.asBool());
+
+    // A client that predates the field sends the limits without it; that is not a request to turn
+    // retained messages back on.
+    serverLimits = settings.m_server_limits;
+    serverLimits.m_retain_available.clear();
+    settings.limitsControl("set", serverLimits, queues);
+    EXPECT_FALSE(settings.m_server_limits.m_retain_available.asBool())
+        << "an absent retain_available must not change the running policy";
+}
+
 TEST(XMQ_Settings, subjectLogLevels)
 {
     const Buffer config(g_testConfig);
