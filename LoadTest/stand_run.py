@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 # One bench run on the home stand, from the client host: thinker10 drives, thinker11 serves.
 #
-# Why this exists: the bench procedure is a dozen decisions - which bench profile is installed on
+# Why this exists: the bench procedure is a dozen decisions - which systemd unit is the broker on
 # the server, which restart command, which interface the client binds from, where the record goes,
 # which version string it claims. Every one of them has been got wrong by hand at least once, and
-# a record that names the wrong version or the wrong profile is worse than no record: it is
+# a record that names the wrong version or the wrong broker is worse than no record: it is
 # comparable-looking and wrong. This script makes those decisions once, in one place: the version is
-# the one thing a caller normally supplies, and the bench profile is taken to be bench-<version> on
-# the server unless --bench-dir says otherwise.
+# the one thing a caller normally supplies, and the systemd unit is found by the broker name on the
+# server unless --systemd-unit says otherwise.
 #
 #   ./stand_run.py --version 1.1.2
 #   ./stand_run.py --version 1.1.2 --file
 #   ./stand_run.py --version 1.1.2 --dry-run
-#   ./stand_run.py --version 1.1.2 --bench-dir bench-1.1.2-smoke   # profile not named after it
+#   ./stand_run.py --version 1.1.2 --systemd-unit xmq_server
 #
 # It runs the whole set (Scenario-Set-Bench.txt by default), restarts the broker before every
 # scenario, waits for it to carry a message, samples its CPU and RSS, watches the client NIC,
@@ -34,7 +34,6 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 version = ""
 broker = ""
-bench_dir = ""
 # --set holds either a set file (Scenario-Set-*.txt) or scenario names without extensions,
 # separated by '|'. resolve_set() turns it into one of the two in main().
 set_arg = None
@@ -80,17 +79,13 @@ def usage(stream=None):
                          record header and names the results directory under results/<broker>/.
   --broker NAME          Broker under test, e.g. FlashMQ (default: XMQ).Together with --version it
                          decides where File Results files the record.
-  --systemd-unit NAME    Restart this systemd unit before each scenario instead of a bench
-                         profile. For a broker that runs under systemd, which is how the
-                         non-XMQ brokers are tested: no restart.sh and no profile directory.
-  --bench-dir DIR        Bench profile directory on the server that holds restart.sh and
-                         xmq_server.conf (default: bench-<version>, e.g. bench-1.1.2). It decides
-                         what the server actually runs, and nothing on the client can see that, so
-                         pass it whenever the profile is not named after the version.
+  --systemd-unit NAME    Restart this systemd unit before each scenario. By default the unit is
+                         discovered on the server by the broker name (for example xmq_server for
+                         XMQ, flashmq for FlashMQ).
 
 Options:
   --existing-broker      Test the running MQTT endpoint without SSH, setup, or broker restarts (default).
-  --managed-profile      Opt in to the legacy home-stand procedure that restarts the broker.
+  --managed-profile      Restart the broker's systemd unit before each scenario.
   --set SET              Scenarios to run, without extensions and separated by '|', e.g.
                          Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate. Each name is
                          resolved to <name>.json next to this script. A set file (default:
@@ -109,8 +104,8 @@ Options:
                          and the systemd unit name when one is restarted. Name it for a broker not
                          in that list; without it such a run records no CPU or RSS.
   --out DIR              Per-scenario log directory (default: results/raw/<date-time>-xmq<V>-bench).
-  --server-note TEXT     Record's Host: line. Default names the host and the profile; pass the
-                         previous record's Host line to keep a series comparable.
+  --server-note TEXT     Record's Host: line. Default names the host and the systemd unit; pass
+                         the previous record's Host line to keep a series comparable.
   --client-note TEXT     Record's Client: line. Default: this host, the bound-address count, xmq_scn.
   --setup-cmd CMD        Passed to run_scenario_set.py --setup-cmd, with $XMQ_SCENARIO set.
   --note TEXT            Free-text line for the record; repeatable.
@@ -120,18 +115,17 @@ Options:
   --skip-preflight       Do not run preflight.py on either host.
   --skip-readiness       Do not run stand_readiness.py (persistence off, Release builds). Use only
                          for an intentionally different configuration, never for a published set.
-  --keep-other-brokers   Refuse to start if any broker on the server is not this bench profile.
-                         By default such a broker - the systemd unit, or one left in
-                         ~/.local/bin - is stopped first: the profile's restart.sh kills
-                         xmq_server by name anyway, and one that keeps 1883 would be measured
-                         while the record named the bench version. A systemd unit is stopped
-                         through systemd, because Restart=always would bring it back.
+  --keep-other-brokers   Refuse to start if any broker on the server is not the unit under test.
+                         By default such a broker - another systemd unit, or a stray process left
+                         in ~/.local/bin - is stopped first, so one that keeps 1883 is not measured
+                         while the record names another broker. A systemd unit is stopped through
+                         systemd, because Restart=always would bring it back.
   --stop-other-brokers   Accepted for compatibility; this is the default.
   --dry-run              Print what would run and exit; nothing is started.
   -h, --help             This.
 
 Exit status: 0 only if the set ran to the end, wrote a record and every scenario produced a
-result. A failed scenario, an unreachable server or a missing bench profile exits non-zero.
+result. A failed scenario, an unreachable server or a missing systemd unit exits non-zero.
 """.format(script=os.path.basename(sys.argv[0]), environment=environment)
     stream.write(text)
 
@@ -142,7 +136,7 @@ def die(message):
 
 
 def parse_args(argv):
-    global version, broker, bench_dir, systemd_unit, set_file, server, nic, subnet
+    global version, broker, systemd_unit, set_file, server, nic, subnet
     global first_octet, count, user, password, tls_port, stats_process, out_dir, results_dir
     global environment, server_note, client_note, setup_cmd, notes, file_results
     global dry_run, skip_preflight, skip_readiness, stop_other_brokers, existing_broker
@@ -157,7 +151,6 @@ def parse_args(argv):
         value_options = {
             "--version": lambda v: _set("version", v),
             "--broker": lambda v: _set("broker", v),
-            "--bench-dir": lambda v: _set("bench_dir", v),
             "--systemd-unit": lambda v: _set("systemd_unit", v),
             "--set": lambda v: _set("set_arg", v),
             "--server": lambda v: _set("server", v),
@@ -303,7 +296,7 @@ def resolve_set():
 
 
 def main():
-    global version, broker, bench_dir, systemd_unit, existing_broker, set_file
+    global version, broker, systemd_unit, existing_broker, set_file
     global server, nic, subnet, first_octet, count, user, password, tls_port, stats_process
     global out_dir, results_dir, environment, server_note, client_note, setup_cmd
     global notes, file_results, dry_run, skip_preflight, skip_readiness, stop_other_brokers
@@ -330,13 +323,6 @@ def main():
         broker = "XMQ"
     if "/" in broker or ".." in broker:
         die("invalid broker name: " + broker)
-    # The profile is named after the version unless told otherwise: that is the convention on the
-    # server, and a run that names one profile while measuring another is the mistake this script
-    # exists to prevent.
-    bench_dir_note = ""
-    if not bench_dir:
-        bench_dir = "bench-" + version
-        bench_dir_note = " (from --version)"
     resolve_set()
     if not scenario_names and (not set_file or not os.path.isfile(set_file) or not os.access(set_file, os.R_OK)):
         die("cannot read set file: " + set_file)
@@ -347,30 +333,35 @@ def main():
         sys.stderr.write("stand_run: WARNING: this is {0}, not thinker10; the client notes will say so\n".format(
             socket.gethostname().split(".")[0]))
 
-    # A broker under systemd is restarted through its unit: there is no bench profile to check, and
-    # the XMQ-specific checks below (the configuration file, the extension config, the readiness pass)
-    # would refuse a broker that is not XMQ at all. The unit names are the ones the stand carries.
-    # The unit is a fact about the machine, not about the broker's name: HiveMQ's is called
-    # hivemq-bench on this stand and could be called anything on another, and a table of guesses in
-    # this script would be wrong the first time somebody renamed one. The server is asked.
-    if not systemd_unit and not existing_broker and broker.lower() != "xmq":
+    # A managed broker is restarted through its systemd unit. The unit is a fact about the machine,
+    # not about the broker's name: HiveMQ's is called hivemq-bench on this stand and could be called
+    # anything on another, and a table of guesses in this script would be wrong the first time
+    # somebody renamed one. The server is asked.
+    if not systemd_unit and not existing_broker:
         broker_key = re.sub(r"[^a-z0-9-]", "", broker.lower())
         remote = ("systemctl list-unit-files --type=service --no-legend 2>/dev/null | "
-                  "awk '{{print $1}}' | grep -i -- '{0}' | head -1").format(broker_key)
-        candidate = ssh_out(SSH_TIMEOUT_OPTIONS, remote)
-        systemd_unit = candidate[:-8] if candidate.endswith(".service") else candidate
+                  "awk '{{print $1}}' | grep -i -- '{0}' && true").format(broker_key)
+        candidates = [line.strip() for line in ssh_out(SSH_TIMEOUT_OPTIONS, remote).splitlines()
+                      if line.strip()]
+        # Prefer the obvious unit names when the host has unrelated services matching the
+        # broker's short name (for example xmq-bench-cpufreq beside xmq_server).
+        preferred = [broker_key + ".service", broker_key + "_server.service"]
+        chosen = next((name for name in preferred if name in candidates), "")
+        if not chosen and candidates:
+            chosen = candidates[0]
+        systemd_unit = chosen[:-8] if chosen.endswith(".service") else chosen
         if not systemd_unit:
             sys.stderr.write("stand_run: no systemd unit on {0} has '{1}' in its name\n".format(server, broker_key))
             sys.stderr.write("stand_run: name the unit with --systemd-unit, or pass --existing-broker for one already running\n")
             sys.exit(1)
-    # A unit named explicitly is used as given, xmq_server included: every broker on this stand is now
-    # restarted through systemd, so there is no exempt broker and no bench profile in the path.
+    # A unit named explicitly is used as given, xmq_server included: every broker on this stand is
+    # restarted through systemd.
 
     # A broker under test needs 1883 to itself. The others are stopped through systemd rather than by
     # signal: a unit with Restart=always comes back five seconds after its process is killed, and the
-    # clients would then be answered by a broker the record does not name. A bench xmq_server started
-    # by a profile's restart.sh is not under systemd, so it is stopped by name as well.
-    if not existing_broker and systemd_unit:
+    # clients would then be answered by a broker the record does not name. A stray xmq_server left
+    # outside systemd is stopped by name as well.
+    if not existing_broker:
         for unit in ("xmq_server", "mosquitto", "flashmq", "hivemq"):
             if unit == systemd_unit:
                 continue
@@ -389,102 +380,18 @@ def main():
         if (not ssh_ok(SSH_TIMEOUT_OPTIONS, "systemctl is-active --quiet xmq_server")
                 and ssh_ok(SSH_TIMEOUT_OPTIONS, "pgrep -x xmq_server")):
             if dry_run:
-                print("  dry run: would stop the bench xmq_server")
+                print("  dry run: would stop a stray xmq_server")
             else:
                 ssh(SSH_OPTIONS, "pkill -TERM -x xmq_server")
                 time.sleep(2)
                 ssh(SSH_OPTIONS, "pkill -KILL -x xmq_server")
-                notes.append("a bench xmq_server on {0} was stopped so the unit under test could use 1883".format(server))
-
-    # The bench profile is the only thing that decides what the server runs, so it is checked before
-    # anything is started rather than discovered at the first restart, twenty minutes in.
-    remote_restart = ""
-    if not existing_broker and not systemd_unit:
-        remote_restart = "~/" + os.path.basename(bench_dir) + "/restart.sh"
-        if not ssh_ok(SSH_TIMEOUT_OPTIONS, "test -x " + remote_restart):
-            die("no executable {0} on {1}{2}: build the profile there first (cmake . && make -j8 install, then the per-version bench directory)".format(
-                remote_restart, server, bench_dir_note))
-        if not ssh_ok(SSH_TIMEOUT_OPTIONS, "grep -q '^' ~/{0}/xmq_server.conf".format(os.path.basename(bench_dir))):
-            die("no configuration file in {0} on {1}".format(bench_dir, server))
-
-        # The extensions are read from xmq_extensions.conf and xmq_extensions.d *beside the configuration
-        # file*, not from the installed directory. A profile that has its own xmq_server.conf but no
-        # extension config there has no authenticator, and with anonymous connections off it admits
-        # nobody: the broker answers on 1883, the port wait passes, and every scenario fails on login.
-        # That is silent for forty minutes, so it is refused here instead.
-        profile_would_authenticate = ssh_out(
-            SSH_TIMEOUT_OPTIONS, "bash -s -- " + os.path.basename(bench_dir),
-            stdin_text="""set -u
-d="$HOME/$1"
-if grep -q '"allow_anonymous"[[:space:]]*:[[:space:]]*true' "$d/xmq_server.conf" 2>/dev/null; then
-    echo anonymous; exit 0
-fi
-[ -s "$d/xmq_extensions.conf" ] && { echo yes; exit 0; }
-for f in "$d"/xmq_extensions.d/*.conf; do
-    [ -s "$f" ] && { echo yes; exit 0; }
-done
-echo no
-""")
-        if profile_would_authenticate == "no":
-            sys.stderr.write("stand_run: {0} on {1} has no authenticator: no xmq_extensions.conf and no\n".format(bench_dir, server))
-            sys.stderr.write("stand_run: non-empty xmq_extensions.d beside its xmq_server.conf, and anonymous\n")
-            sys.stderr.write("stand_run: connections are off. The broker would listen and refuse every client.\n")
-            die("add the node's extension config to ~/{0} (see STAND-RUNBOOK.md, 'The bench profile')".format(bench_dir))
+                notes.append("a stray xmq_server on {0} was stopped so the unit under test could use 1883".format(server))
 
     # A recorded figure needs the broker's CPU and memory next to it, and a run measured while
     # another client was publishing measures neither. run_scenario_set.py refuses the second of
     # those on its own; this is the first.
     if xmq_scn_running():
         die("xmq_scn is already running - another load test is in progress")
-
-    # Port 1883 belongs to the bench broker for the duration of the run, and the profile's restart.sh
-    # kills xmq_server by name, so another broker there is stopped either way. What this decides is
-    # whether that happens deliberately and is written into the record, or happens by accident on the
-    # first restart. A broker that keeps 1883 - the systemd unit, or one left in ~/.local/bin - makes
-    # the set measure it while the record names the version in the bench directory.
-    if not existing_broker and not systemd_unit:
-        systemd_active = ssh_ok(SSH_TIMEOUT_OPTIONS, "systemctl is-active --quiet xmq_server")
-        others = ssh_out(SSH_TIMEOUT_OPTIONS,
-                         "pgrep -af xmq_server 2>/dev/null | grep -v '{0}/' | grep -v pgrep | grep -v 'bash -c' || true".format(
-                             os.path.basename(bench_dir)))
-        if others or systemd_active:
-            if not stop_other_brokers:
-                if systemd_active:
-                    sys.stderr.write("stand_run: the xmq_server systemd unit is active on {0}\n".format(server))
-                if others:
-                    sys.stderr.write("stand_run: another broker is running on {0} and would answer on 1883:\n".format(server))
-                    for line in others.split("\n"):
-                        sys.stderr.write("  " + line + "\n")
-                sys.stderr.write("stand_run: drop --keep-other-brokers to stop it, or stop it yourself.\n")
-                sys.exit(1)
-            print("== stopping other brokers on {0} ==".format(server))
-            if systemd_active:
-                print("  systemd unit xmq_server is active (Restart=always: SIGTERM alone would only delay it)")
-            if others:
-                for line in others.split("\n"):
-                    print("  " + line)
-            if dry_run:
-                print("  dry run: would stop")
-            else:
-                # A unit with Restart=always comes back five seconds after its process is killed, so a
-                # systemd-owned broker has to go through systemd; only a stray process takes a signal.
-                if systemd_active:
-                    if not ssh_ok(SSH_OPTIONS,
-                                  'sudo -n systemctl stop xmq_server 2>/dev/null || systemctl --user stop xmq_server 2>/dev/null'):
-                        die("the xmq_server systemd unit is active on {0} and could not be stopped".format(server))
-                    notes.append("the xmq_server systemd unit on {0} was stopped for the run".format(server))
-                ssh(SSH_OPTIONS, "pkill -TERM -x xmq_server")
-                for _ in range(30):
-                    if not ssh_ok(SSH_OPTIONS, "pgrep -x xmq_server"):
-                        break
-                    time.sleep(1)
-                if ssh_ok(SSH_OPTIONS, "pgrep -x xmq_server"):
-                    ssh(SSH_OPTIONS, "pkill -KILL -x xmq_server")
-                    time.sleep(2)
-                if ssh_ok(SSH_OPTIONS, "pgrep -x xmq_server"):
-                    die("still running on {0} after SIGTERM and SIGKILL - stop it by hand".format(server))
-                if others:
-                    notes.append("other brokers on {0} were stopped before the run".format(server))
 
     bound_addresses = 0
     try:
@@ -502,7 +409,7 @@ echo no
         sys.stderr.write("stand_run:          run ./make_ip_addresses.py --iface {0} --subnet {1} --first {2} --count {3}\n".format(
             nic, subnet, first_octet, count))
 
-    if not existing_broker and not skip_readiness and not systemd_unit:
+    if not existing_broker and not skip_readiness and broker.lower() == "xmq":
         # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
         # numbers by tens of percent and looks exactly like a broker regression. stand_readiness.py
         # reads the set file's name, not its lines, for its "persist" rule: a list of names is
@@ -513,8 +420,7 @@ echo no
             readiness_set = os.path.join(SCRIPT_DIR, "Scenario-Set-Persistent.txt" if persistent
                                                      else "Scenario-Set-List.txt")
         result = subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"),
-                                  "--server", server, "--set", readiness_set,
-                                  "--node", os.path.basename(bench_dir)])
+                                  "--server", server, "--set", readiness_set])
         if result != 0:
             sys.exit(1)
 
@@ -578,12 +484,8 @@ echo no
         else:
             notes.append("Existing broker; no restart between scenarios and no CPU/RSS sampling.")
     else:
-        if systemd_unit:
-            if not server_note:
-                server_note = "{0}; systemd unit {1}; MQTT1883".format(server, systemd_unit)
-        else:
-            if not server_note:
-                server_note = "{0}; bench profile {1}; MQTT1883".format(server, bench_dir)
+        if not server_note:
+            server_note = "{0}; systemd unit {1}; MQTT1883".format(server, systemd_unit)
     if not client_note:
         # The client has its own version, and for a broker that is not XMQ it is the only version the
         # client half of the record could honestly name: the run's --version is the broker's.
@@ -622,18 +524,15 @@ echo no
         if ssh_stats:
             cmd += ["--stats-host", server, "--stats-process", stats_process]
     else:
-        if systemd_unit:
-            restart_cmd = "ssh -o BatchMode=yes {0} sudo -n systemctl restart {1}".format(server, systemd_unit)
-            # The sampler reads /proc for the broker's CPU and RSS, and the default name is the XMQ
-            # binary: without this a Mosquitto run records "no process named xmq_server" instead of the
-            # figures the record exists to carry.
-            if not stats_process:
-                if systemd_unit.startswith("hivemq"):
-                    stats_process = "java"
-                else:
-                    stats_process = systemd_unit
-        else:
-            restart_cmd = "ssh -o BatchMode=yes {0} {1}".format(server, remote_restart)
+        restart_cmd = "ssh -o BatchMode=yes {0} sudo -n systemctl restart {1}".format(server, systemd_unit)
+        # The sampler reads /proc for the broker's CPU and RSS, and the default name is the XMQ
+        # binary: without this a Mosquitto run records "no process named xmq_server" instead of the
+        # figures the record exists to carry.
+        if not stats_process:
+            if systemd_unit.startswith("hivemq"):
+                stats_process = "java"
+            else:
+                stats_process = systemd_unit
         cmd += ["--restart-cmd", restart_cmd, "--stats-host", server]
         if stats_process:
             cmd += ["--stats-process", stats_process]
@@ -652,10 +551,7 @@ echo no
     if existing_broker:
         print("  endpoint   : {0}:1883 (already running)".format(server))
     else:
-        if systemd_unit:
-            print("  unit       : {0} on {1}".format(systemd_unit, server))
-        else:
-            print("  profile    : {0} on {1}".format(bench_dir, server))
+        print("  unit       : {0} on {1}".format(systemd_unit, server))
         print("  restart    : {0}".format(restart_cmd))
     if tls_port:
         print("  TLS port   : {0}".format(tls_port))

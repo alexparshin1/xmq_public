@@ -6,8 +6,8 @@
 #   ./regression.py            # version from ~/workspace/xmq_public/VERSION.txt
 #   ./regression.py 1.2.0      # explicit version
 #
-# The bench profile is bench-1.1.2 unless BENCH_DIR names another one: every published series on
-# this stand was measured with that profile, and a different one is not the same instrument.
+# The broker is the installed XMQ systemd unit on the stand host, set up by initial setup; there
+# is no per-version bench profile.
 
 import os
 import pathlib
@@ -20,7 +20,6 @@ import time
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVER = os.environ.get("XMQ_SERVER") or "thinker11"
 BASELINE = os.environ.get("BASELINE_VERSION") or "1.1.2"
-bench_dir = os.environ.get("BENCH_DIR") or "bench-1.1.2"
 
 
 def die(message):
@@ -123,8 +122,7 @@ def main():
 
     # Persistence and both build types must be right before forty minutes are spent.
     if subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", SERVER,
-                        "--set", os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt"),
-                        "--node", os.path.basename(bench_dir)]) != 0:
+                        "--set", os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt")]) != 0:
         return 1
 
     stamp = time.strftime("%Y-%m-%d-%H%M")
@@ -136,10 +134,10 @@ def main():
         except OSError:
             die("cannot create " + log_dir)
 
-    print("== bench set: XMQ {0}, profile {1} on {2} ==".format(version, bench_dir, SERVER))
+    print("== bench set: XMQ {0} on {1} ==".format(version, SERVER))
     # Readiness was checked above; --skip-readiness keeps stand_run.py from repeating it.
     code = subprocess.call([os.path.join(SCRIPT_DIR, "agent_run.py"), "--wait", "--skip-readiness",
-                            "--log", log, "--version", version, "--bench-dir", bench_dir, "--file"])
+                            "--log", log, "--version", version, "--file"])
     if code != 0:
         sys.stderr.write("regression: the set failed - last lines of {0}:\n".format(log))
         if os.path.isfile(log):

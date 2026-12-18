@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Start a bench run from an agent session and return immediately.
 #
-#   ./agent_run.py --version 1.1.2 --bench-dir bench-1.1.2 --file
+#   ./agent_run.py --version 1.1.2 --managed-profile --file   # restarts the broker's systemd unit per scenario
 #
 # Why this exists: an agent on this host runs its model on this host, and this host is the load
 # client. While the agent is generating tokens, the client is busy - and a set that takes forty
@@ -41,8 +41,8 @@ Own options:
                          an intentionally different configuration, never for a published set.
   -h, --help             This.
 
-Everything else - --version, --bench-dir, --set, --file, --dry-run - is passed to stand_run.py.
---version and --bench-dir are still required; read ./stand_run.py --help for the rest.
+Everything else - --version, --managed-profile, --systemd-unit, --set, --file, --dry-run - is
+passed to stand_run.py. --version is still required; read ./stand_run.py --help for the rest.
 
 Exit status: 0 once the run is started (or once a --wait run finished with its status), non-zero
 if it cannot be started at all. The run's own exit status is written to <log>.status and, when

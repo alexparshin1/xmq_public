@@ -634,10 +634,6 @@ string toScript(const RunSpec& spec)
          << "    \"--subnet\", " << pyQuote(spec.subnet) << ",\n"
          << "    \"--first\", " << pyQuote(spec.firstOctet) << ",\n"
          << "    \"--count\", " << pyQuote(spec.count);
-    if (!spec.benchDir.empty())
-    {
-        text << ",\n    \"--bench-dir\", " << pyQuote(spec.benchDir);
-    }
     if (!spec.out.empty())
     {
         text << ",\n    \"--out\", " << pyQuote(spec.out);
@@ -929,10 +925,6 @@ bool fromScript(const fs::path& file, RunSpec& spec)
         else if (argument == "--count")
         {
             spec.count = valueAfter(at);
-        }
-        else if (argument == "--bench-dir")
-        {
-            spec.benchDir = valueAfter(at);
         }
         else if (argument == "--env")
         {

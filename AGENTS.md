@@ -32,8 +32,8 @@ in the shared database`.
 The bench set runs with one command, from `LoadTest` on thinker10:
 
 ```bash
-./stand_run.py --version <XMQ version>            # full set, ~40 min; profile bench-<version>
-./stand_run.py ... --set Scenario-Set-Smoke.txt   # ~2 min wiring check
+./stand_run.py --version <XMQ version>                            # full set, ~40 min; systemd unit xmq_server
+./stand_run.py ... --managed-profile --set Scenario-Set-Smoke.txt   # ~2 min wiring check
 ```
 
 Read `LoadTest/STAND-RUNBOOK.md` before running anything on the stand. Do not call

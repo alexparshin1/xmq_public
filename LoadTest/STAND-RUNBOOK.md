@@ -12,13 +12,14 @@ mirrored to the website: it names our hosts, our accounts and our paths.
   port's metric-100 route, so ssh and pings to the stand go into the dead port while the internet
   still works through the default route. Pass that interface as `--iface` to `make_ip_addresses.py`
   and as `--nic` to `stand_run.py`.
-- **thinker11** - broker under test, started from a per-version bench directory
-  `~/bench-<something>/` holding `xmq_server.conf` and `restart.sh`.
+- **thinker11** - broker under test, run as the installed systemd service (`xmq_server` for XMQ,
+  `flashmq` for FlashMQ, and so on) from its normal configuration. There is no per-version bench
+  profile or `restart.sh`.
 - **theater** - cluster tests only, not part of this set.
 
-The systemd `xmq_server` unit must not be running on thinker11: the bench broker owns port 1883.
-`stand_run.py` stops it when it finds it active - through `systemctl`, because the unit's
-`Restart=always` would bring a killed process back - and notes that in the record.
+Only one broker may own port 1883. `stand_run.py --managed-profile` restarts the unit under test
+through `systemctl` before each scenario and stops the other broker units it finds active;
+`--keep-other-brokers` turns that into a refusal instead.
 
 ## The broker must be configured
 
@@ -45,61 +46,18 @@ submits against a broker already sitting in the pre-setup state. There is no sep
 script: `initial_setup --reset-only` stops after the reset, and that node has no accounts, no
 Redis and no user database, so every login is refused until Initial Setup runs.
 
-## The bench profile
+## The XMQ broker service
 
-`~/bench-<something>/` on thinker11 is the whole of what the run measures, and it is not in version
-control: create it there. It holds three things, and a profile missing any of them is a set that
-fails forty minutes later rather than at the start.
+XMQ runs the way a user installs it: build and install the version under test on thinker11 in
+`~/workspace/xmq` (`cmake . && make -j8 install`), run `./initial_setup thinker11` once, and let
+the systemd unit `xmq_server` run the installed binary with that configuration, for example
+`/home/alexeyp/.local/bin/xmq_server -c /home/alexeyp/.local/etc/xmq/xmq_server.conf`. There is no
+per-version bench directory and no `restart.sh`.
 
-**1. `xmq_server.conf`.** Copy the node's configuration, e.g.
-`cp ~/.local/etc/xmq/xmq_server.conf ~/bench-1.1.2/`. On a node whose accounts live in PostgreSQL
-the broker keeps most settings in the database and rewrites this file to the file-only keys on
-startup, so a short file is not a damaged one; `xmq_server.conf.lastgood` beside it is the version
-that was there before that rewrite.
-
-**2. `restart.sh`.** Run before every scenario, over ssh, so it must start the broker and return
-rather than hold the channel. Killing without starting is the failure to avoid: the port wait then
-reports `thinker11:1883 never accepted` for every scenario and nothing is measured.
-
-```bash
-#!/bin/bash
-# Standalone bench profile for XMQ 1.1.2: restart the broker before a scenario.
-set -u
-profile_dir="$HOME/bench-1.1.2"
-bin="$HOME/.local/bin/xmq_server"
-conf="$profile_dir/xmq_server.conf"
-
-pkill -9 -x xmq_server 2>/dev/null || true
-for _ in $(seq 1 20); do
-    pgrep -x xmq_server >/dev/null 2>&1 || break
-    sleep 0.5
-done
-pgrep -x xmq_server >/dev/null 2>&1 && exit 1
-
-cd "$profile_dir" || exit 1
-: > "$profile_dir/xmq_server.out"
-( setsid nohup "$bin" -c "$conf" >>"$profile_dir/xmq_server.out" 2>&1 </dev/null & )
-sleep 2
-pgrep -x xmq_server >/dev/null 2>&1 || {
-    tail -5 "$profile_dir/xmq_server.out" >&2; exit 1; }
-exit 0
-```
-
-The `setsid nohup ... </dev/null` in a subshell is what lets the ssh command return; a plain
-background job keeps the channel open and `stand_run.py` hangs at the restart.
-
-**3. `xmq_extensions.d`.** The broker reads `xmq_extensions.conf` and `xmq_extensions.d` *beside
-its own configuration file*, not from `~/.local/etc/xmq`. The profile has its own configuration, so
-without this it has no authenticator: with `allow_anonymous` false the broker listens, the port wait
-passes, every client is refused, and the log says
-`No extension authenticates and anonymous connections are not allowed`. Point the profile at the
-installed fragments rather than copying them:
-
-```bash
-ln -sfn ~/.local/etc/xmq/xmq_extensions.d ~/bench-1.1.2/xmq_extensions.d
-```
-
-`stand_run.py` refuses a profile that has none of this while anonymous connections are off.
+The unit is kept active (`systemctl is-active xmq_server`). A managed run restarts it through
+`systemctl restart xmq_server`, and switching persistence through
+`LoadTest/broker_persistent_mode.py` changes the node's stored setting permanently through the
+broker's control API and restarts the same unit; the setting lasts until the next switch.
 
 ## The one command
 
@@ -110,10 +68,10 @@ From `~/workspace/xmq_public/LoadTest` on thinker10:
 ```
 
 `--version` is the XMQ version the run measures, and it is the one input that changes between
-runs: the bench profile on thinker11 is taken to be `bench-<version>` (here `bench-1.1.2`), it
-goes into the record header, and it names both the log directory under `results/raw/` and the
-results directory `--file` files under. Every run gets a directory of its own, named by the
-environment, the broker, the version and the start time:
+runs: it goes into the record header, and it names both the log directory under `results/raw/` and
+the results directory `--file` files under. The broker itself is the installed systemd service on
+thinker11. Every run gets a directory of its own, named by the environment, the broker, the
+version and the start time:
 
 ```
 results/raw/<Bench|AWS>/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
@@ -123,11 +81,10 @@ A run started from `xmq_runner` is named by its run file; one started by hand he
 `stand_run`. `record.txt`, `run.log` and the per-scenario logs all sit in that directory, so the
 path on the screen is the path the logs are in. `--env` says which environment the run belongs to:
 it names that first component and it is what `--file` files the record under, because home-stand
-and AWS numbers are different instruments and must never be filed as one series. Pass
-`--bench-dir` only when the profile is not named after the version. The broker account defaults
-to `user` with password `Secret#123`; both are overridden with `--user` and `--password`.
-Everything else - restart command, wait for 1883, CPU/RSS sampling, client NIC, source subnet and
-address range, record path - is fixed in the script.
+and AWS numbers are different instruments and must never be filed as one series. The broker
+account defaults to `user` with password `Secret#123`; both are overridden with `--user` and
+`--password`. Everything else - systemd unit discovery, restart command, wait for 1883, CPU/RSS
+sampling, client NIC, source subnet and address range, record path - is fixed in the script.
 
 Add `--file` to file the record into `LoadTest/results/Bench/<version>/` after a successful run.
 Filing replaces a version's directory, so compare against the previous version's numbers first.
@@ -135,18 +92,18 @@ Filing replaces a version's directory, so compare against the previous version's
 Check the plan without starting anything:
 
 ```bash
-./stand_run.py --version 1.1.2 --dry-run
+./stand_run.py --version 1.1.2 --managed-profile --dry-run
 ```
 
 Prove the wiring in about two minutes, before committing forty:
 
 ```bash
-./stand_run.py --version 1.1.2 --set Scenario-Set-Smoke.txt
+./stand_run.py --version 1.1.2 --managed-profile --set Scenario-Set-Smoke.txt
 ```
 
 That set is one short scenario and exists only to show that restart, readiness wait, stats
-sampling and record writing all work against this profile. Its numbers are not a measurement:
-never file or publish them.
+sampling and record writing all work against the systemd service. Its numbers are not a
+measurement: never file or publish them.
 
 `--set` also accepts a list of scenario names instead of a set file: names without extensions,
 separated by `|`, each resolved to `<name>.json` next to the script:
@@ -347,7 +304,7 @@ host named in the run file: it needs `xmq_sub` in `PATH` and a broker that publi
 restarted under it, or the binary is missing - and the figures stop rather than going stale.
 
 The record carries the same figures on its own, without the runner. `run_scenario_set.py` reads the
-broker's `/proc` over ssh whenever it was given a host to log into: the managed profiles always do,
+broker's `/proc` over ssh whenever it was given a host to log into: the managed runs always do,
 and `--existing-broker` does when the broker's host answers ssh without a password, which is how a
 FlashMQ or Mosquitto already running on thinker11 is recorded. The process is derived from the
 broker name - `xmq_server`, `flashmq`, `mosquitto`, `beam.smp` for EMQX, `java` for HiveMQ - and
@@ -377,18 +334,16 @@ and the rate and latencies should be read with that in mind rather than as an un
 
 ## What it refuses to do
 
-- **It does not invent a profile.** The profile name is derived from the version, `bench-<version>`,
-  but the directory itself must exist and hold `restart.sh`, `xmq_server.conf` and an extension
-  config; if any of those is missing on thinker11 the script stops before starting anything. Build
-  and install the version on thinker11 first (`cmake . && make -j8 install` in `~/workspace/xmq`),
-  then create or copy the bench directory.
+- **It does not invent a systemd unit.** A managed run looks the unit up on thinker11 by broker
+  name (for example `xmq_server` for XMQ) and refuses to start if none exists; pass
+  `--systemd-unit` to name one explicitly. Build and install the version on thinker11 first
+  (`cmake . && make -j8 install` in `~/workspace/xmq`) and run `./initial_setup thinker11` once.
 - **It does not run two sets at once.** `xmq_scn` already running means exit 1.
-- **It does not leave another broker on 1883, and does not hide that it stopped one.** A broker on
-  thinker11 that is not this profile - the systemd unit, or one left from `~/.local/bin` - would own
-  1883, and the record would name a version that was never running. It is stopped before the run,
-  through `systemctl` when the unit owns it (`Restart=always` brings a killed process back), and the
-  record gets a note saying so. `--keep-other-brokers` turns that into a refusal instead, naming the
-  process.
+- **It does not leave another broker on 1883, and does not hide that it stopped one.** Another
+  active unit, or a stray process left from `~/.local/bin`, would own 1883 and the record would
+  name a version that was never running. It is stopped before the run, through `systemctl` when
+  the unit owns it (`Restart=always` brings a killed process back), and the record gets a note
+  saying so. `--keep-other-brokers` turns that into a refusal instead, naming the process.
 - **It does not file a failed set.** Non-zero exit leaves the logs in `results/raw/` and prints
   the tail of the record.
 - **It does not call `run_scenario_set.py` directly.** Do not reimplement the invocation: the
@@ -399,12 +354,12 @@ and the rate and latencies should be read with that in mind rather than as an un
 
 | Symptom | Meaning | What to do |
 |---|---|---|
-| `no executable ~/bench-*/restart.sh` | profile not built or wrong name | `ls -d ~/bench-*` on thinker11, pass the right one |
-| `... has no authenticator` | profile has no `xmq_extensions.d` beside its config | `ln -sfn ~/.local/etc/xmq/xmq_extensions.d ~/bench-*/` |
-| `<host>:1883 never accepted` on every scenario | `restart.sh` killed the broker without starting it | see "The bench profile" above |
+| `no systemd unit on thinker11 has 'xmq' in its name` | unit missing or named differently | pass `--systemd-unit NAME` |
+| `<host>:1883 never accepted` on every scenario | the service failed to start or another broker owns 1883 | `systemctl status xmq_server` and `journalctl -u xmq_server` on thinker11 |
 | `xmq_scn is already running` | another set is in progress | wait or `pgrep -af xmq_scn` |
-| `another broker is running ... would answer on 1883` | `--keep-other-brokers` in use, non-bench broker owns the port | drop the flag to have it stopped, or stop it yourself |
-| `did not carry a pub/sub round-trip` | broker came up but not serving | read `~/bench-*/xmq_server.log` on thinker11 |
+| `another broker is running ... would answer on 1883` | `--keep-other-brokers` in use, another broker owns the port | drop the flag to have it stopped, or stop it yourself |
+| `did not carry a pub/sub round-trip` | broker came up but not serving | read `~/.local/var/log/xmq/xmq_server.log` on thinker11 |
+| `No extension authenticates` in the broker log | initial setup not completed or extension config missing | run `./initial_setup thinker11` and read the log notes |
 | `WARNING: N address(es) ... need 29` | source addresses not bound | bind them to the port with a link and an address: `./make_ip_addresses.py --iface <iface> --subnet 10.1.1 --first 150 --count 29`, and pass `--nic <iface>` to the run |
 | LAN hosts do not answer, internet works | addresses were added to a `NO-CARRIER` port; its metric-0 route blackholes `10.1.1.0/24` | remove those addresses from the down port, bind them to the port with a link, pass `--nic <iface>` |
 | scenario prints no `p50` line | run aborted mid-way | look at `<scenario>.log` in the run directory |

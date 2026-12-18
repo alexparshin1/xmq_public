@@ -407,6 +407,11 @@ def apply_xmq_database(ctx: Context, enabled: bool) -> None:
     _xmq_http("/PersistenceControl", {"action": "set", "persistence": modified}, token)
     service_action("restart", ctx.active_units)
     wait_for_services(ctx.active_units)
+    actual = bool(_xmq_rest_persistence()[0].get("enabled", False))
+    if actual != enabled:
+        raise BrokerError(
+            f"{ctx.config}: persistence is {'on' if actual else 'off'}, asked for {'on' if enabled else 'off'} - "
+            "the broker overwrote it")
 
 
 # --- Registry ---

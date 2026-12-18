@@ -34,7 +34,6 @@ struct RunSpec
     std::string subnet {"10.1.1"};
     std::string firstOctet {"150"};
     std::string count {"29"};
-    std::string benchDir;             ///< Optional; stand_run.py derives bench-<version> when empty.
     std::string out;                  ///< Where the run writes its per-scenario logs.
     std::string note;                 ///< Free-text line for the record.
     bool        restartBroker {false};  ///< Restart the broker before each scenario (--managed-profile).

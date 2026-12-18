@@ -195,10 +195,8 @@ elif remote_type.startswith("cache:"):
 if "persist" in os.path.basename(set_file).lower():
     sys.stdout.write("  NOTE  persistence-enabled set: persistence-off check skipped\n")
 else:
-    # The bench set restarts a dedicated profile whose node identity comes from the xmq_node.id
-    # beside its conf, not from $XMQ_NODE_NAME - the systemd node's name. Without --node the
-    # query answers about the wrong row. stand_run.py passes the profile directory; without it the
-    # remote node name is used.
+    # The node is the one initial setup configured on the broker; without --node the query reads
+    # $XMQ_NODE_NAME from ~/xmq-stand.env on the server, which is the node initial setup named.
     persisted = strip_space(run_remote(server, REMOTE_PERSIST.format(node=node or "$XMQ_NODE_NAME")))
     if persisted in ("f", "0", "false"):
         ok("broker persistence: off")
