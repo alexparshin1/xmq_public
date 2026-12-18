@@ -30,6 +30,7 @@ import XmqQueryDocumentation from "./XmqQueryDocumentation";
 import XmqRrDocumentation from "./XmqRrDocumentation";
 import XmqSubDocumentation from "./XmqSubDocumentation";
 import XmqScnDocumentation from "./XmqScnDocumentation";
+import XmqRunnerDocumentation from "./XmqRunnerDocumentation";
 import XmqScnClusterDocumentation from "./XmqScnClusterDocumentation";
 
 const screens = {
@@ -64,6 +65,7 @@ const screens = {
     cli_query: XmqQueryDocumentation,
     cli_sub: XmqSubDocumentation,
     cli_scn: XmqScnDocumentation,
+    cli_runner: XmqRunnerDocumentation,
     cli_scn_cluster: XmqScnClusterDocumentation
 };
 

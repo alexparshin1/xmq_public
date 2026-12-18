@@ -1,0 +1,141 @@
+import React from "react";
+import {Link} from "react-router-dom";
+import DocumentationPage from "./DocumentationPage";
+
+export default function XmqRunnerDocumentation() {
+    return <DocumentationPage page="cli_runner">
+        <p>
+            <code>xmq_runner</code> is the Linux terminal interface for selecting, running and
+            watching load-test scenario sets. A run executes in-process through the shared
+            <code> xmq_scn_worker</code> engine (the same engine as
+            <Link to="/xmq_doc_cli_scn"><code> xmq_scn</code></Link>), while the helper scripts
+            around it prepare the client host, manage the broker over SSH and file the record.
+        </p>
+        <section>
+            <h2 id="xmq-runner-usage">Usage</h2>
+            <pre className="userManualCode">{`xmq_runner                            run a run file, browse past results, compare two runs
+xmq_runner --edit [run-file]          fill in a run and write it
+xmq_runner --run <run-file> [--once]  watch, start, stop and file
+xmq_runner --run-now <run-file> [--once]
+                                     choose broker/version and start
+xmq_runner --run-managed <run-file>   same, printing live interval counts
+xmq_runner --run-headless <run-file>  run in-process, no screen
+xmq_runner --view <run-dir> [--once]  watch an existing run directory
+xmq_runner --results [--once]         list filed result sets
+xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
+        </section>
+        <section>
+            <h2 id="xmq-runner-scenarios">Where scenario JSON files come from</h2>
+            <p>
+                Scenario JSON files are installed for the runner in its own resource directory:
+                <code> ~/.local/share/xmq/xmq_runner</code> for the default home installation
+                (prefix <code>~/.local</code>), or
+                <code> /usr/local/share/xmq/xmq_runner</code> for a system installation. In a
+                source-tree build, the runner finds the <code>LoadTest</code> directory beside the
+                executable instead.
+            </p>
+            <p>
+                The resource directory holds the copies of <code>LoadTest/*.json</code> installed
+                by the runner component, together with the scenario sets
+                <code> Scenario-Set-*.txt</code> (for example
+                <code> Scenario-Set-Bench.txt</code>) and the helper scripts such as
+                <code> stand_run.py</code>. The <b>Test set</b> field in the run form lists the
+                <code> Scenario-Set-*.txt</code> files from that directory. Each non-comment line
+                of a set is a scenario JSON file name resolved relative to that same resource
+                directory; <code>.json</code> is appended when the line omits the extension.
+                Commands and arguments can include an absolute scenario path, which is used as is.
+                Putting a new <code>Scenario-Set-*.txt</code> or JSON file in the resource
+                directory makes it available to the runner without rebuilding it.
+            </p>
+            <p>
+                A scenario marked <code>"encrypted": true</code> runs over TLS and uses the port
+                named in its own <code>server.port</code> (the bench TLS scenarios use
+                <code>8883</code>); plain scenarios stay on TCP port <code>1883</code>.
+            </p>
+        </section>
+        <section>
+            <h2 id="xmq-runner-run-files">Where run files are created</h2>
+            <p>
+                Run files and results live in the runner state directory:
+                <code> ~/.local/var/lib/xmq/xmq_runner</code> for the default home installation, or
+                <code> /var/lib/xmq/xmq_runner</code> for a system installation. The account that
+                runs the benchmarks must be able to write there.
+            </p>
+            <p>
+                <code>xmq_runner --edit</code> writes a new run file into that state directory by
+                default, named <code>&lt;YYYY-MM-DD-HHMM&gt;.run.py</code> - for example
+                <code> ~/.local/var/lib/xmq/xmq_runner/2026-12-18-1729.run.py</code>. Passing a
+                path to <code>--edit</code> writes there instead. Run files are ordinary Python
+                scripts that invoke <code>stand_run.py</code> from the resource directory with
+                the selected flags, so they can be read, edited or executed by hand. Older run
+                files named <code>*.run.sh</code> are still loaded.
+            </p>
+            <p>
+                Results under the same state directory are kept separately from run files. Each
+                run writes to
+                <code> results/raw/&lt;Bench|AWS&gt;/&lt;broker&gt;/&lt;version&gt;/&lt;run-file&gt;/&lt;YY-MM-DD-HH:MM&gt;/</code>,
+                holding the record, <code>run.log</code> and per-scenario logs; filing a record
+                places it under <code>results/Bench/&lt;broker&gt;/&lt;version&gt;/</code> or
+                <code>results/AWS/...</code>.
+            </p>
+        </section>
+        <section>
+            <h2 id="xmq-runner-run-setup">Run setup and broker restarts</h2>
+            <p>
+                Starting a run asks for the broker name and version, the client interface, the
+                client's source address range, and whether the broker should be restarted before
+                each scenario. Only interfaces carrying a link are offered. When the broker host
+                needs a password for SSH, a password field appears for that screen only and is not
+                written into the run file.
+            </p>
+            <p>
+                Before every scenario <code>xmq_runner</code> runs
+                <code> broker_persistent_mode.py</code> on the broker host over SSH. It asks for
+                persistence <code>on</code> when the scenario file name contains
+                <code> persistent</code> and <code>off</code> otherwise; when
+                <b>Restart broker</b> is <code>yes</code>, it also passes
+                <code> --force-restart</code>. The helper changes the broker's persistence
+                configuration and storage, and restarts the running service with
+                <code> systemctl restart</code> when the persistence mode changes or
+                <code>--force-restart</code> is given. The old <code>restart.sh</code> profiles are
+                not used by <code>xmq_runner</code> any more.
+            </p>
+        </section>
+        <section>
+            <h2 id="xmq-runner-screens">Runner screens</h2>
+            <p>
+                With no arguments, <code>xmq_runner</code> opens the run-file list:
+                <code> Up</code>/<code>Down</code> selects, <code>F3</code> creates a run file,
+                <code>F4</code> edits it, <code>F5</code> asks for the broker and version and starts
+                the run, <code>F7</code> opens filed results (with <code>F6</code> to compare),
+                <code>F8</code> deletes a run file and <code>F10</code> exits. In the edit form,
+                <code>Enter</code> edits a value, <code>F2</code> writes the file and
+                <code>Esc</code> leaves without writing. The run screen shows one live table per
+                scenario with the interval samples, p50/p90/p95/p99, server CPU and RSS; the arrow
+                keys move between the scenarios of the set while the run continues.
+            </p>
+        </section>
+        <section>
+            <h2 id="xmq-runner-options">Options</h2>
+            <ul>
+                <li><code>--edit [run-file]</code>: Open the run-parameter form and write a run file.</li>
+                <li><code>--run &lt;run-file&gt; [--once]</code>: Open the run screen for a run file; keys start, stop and file the run.</li>
+                <li><code>--run-now &lt;run-file&gt; [--once]</code>: Open Run setup for a run file and start from there.</li>
+                <li><code>--run-managed &lt;run-file&gt;</code>: Run in-process via <code>xmq_scn_worker</code> and print live interval counts without the TUI.</li>
+                <li><code>--run-headless &lt;run-file&gt;</code>: Run in-process via <code>xmq_scn_worker</code> without a screen.</li>
+                <li><code>--view &lt;run-dir&gt; [--once]</code>: Watch a run directory read-only: intervals, each scenario's <code>.block</code>, and broker status when reachable.</li>
+                <li><code>--results [--once]</code>: List filed result sets under <code>results/&#123;Bench,AWS&#125;</code>.</li>
+                <li><code>--compare [ENV:]&lt;broker&gt;/&lt;version&gt; [ENV:]&lt;broker&gt;/&lt;version&gt;</code>: Compare two filed result sets of the same environment.</li>
+                <li><code>--once</code>: Print one plain-text status and exit, for a script or log.</li>
+                <li><code>--help</code>: Print the usage summary and exit.</li>
+            </ul>
+        </section>
+        <section>
+            <h2>Notes</h2>
+            <ul>
+                <li><code>xmq_runner</code> is Linux only: it drives host helpers and SSH broker control. The broker and <code>xmq_scn</code> itself build and run on other platforms.</li>
+                <li>For a cluster test with node failure and recovery, use <Link to="/xmq_doc_cli_scn_cluster"><code>xmq_scn_cluster</code></Link>.</li>
+            </ul>
+        </section>
+    </DocumentationPage>;
+}

@@ -1,4 +1,5 @@
 import React from "react";
+import {Link} from "react-router-dom";
 import DocumentationPage from "./DocumentationPage";
 
 export default function XmqScnDocumentation() {
@@ -97,7 +98,8 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json -r 1000 -C 500000 -d 6
                 Scenarios ship in the installed scenario directory - <code>/usr/local/share/xmq</code>
                 for a system install, <code>~/.local/share/xmq</code> for a home one - grouped in
                 sub-directories: <code>Basic</code>, <code>Bridges</code>, <code>Enterprise</code> and
-                <code>xmq_runner</code>. A scenario file names the client groups, their counts, the
+                <code>xmq_runner</code>; <Link to="/xmq_doc_cli_runner"><code>xmq_runner</code></Link>
+                uses the scenario copies installed in its own resource directory. A scenario file names the client groups, their counts, the
                 topics, and the pacing. The shipped set covers connection ramps, fan-in, fan-out, and
                 point-to-point, at sizes from 10,000 to 1,000,000 connections.
             </p>

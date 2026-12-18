@@ -23,10 +23,12 @@ export default function TestingDocumentation() {
 
             <pre className="userManualCode">{`xmq_scn --list-scenarios`}</pre>
             <p>
-                On Linux, <code>xmq_runner</code> provides a terminal interface for running and
-                watching scenario sets. A default home installation puts the executable in
-                <code> ~/.local/bin</code> and its scenario sets, JSON scenarios and helper scripts in
-                <code> ~/.local/share/xmq/xmq_runner</code>.
+                On Linux, <Link to="/xmq_doc_cli_runner"><code>xmq_runner</code></Link> provides a
+                terminal interface for running and watching scenario sets. A default home
+                installation puts the executable in <code> ~/.local/bin</code> and its scenario
+                sets, JSON scenarios and helper scripts in
+                <code> ~/.local/share/xmq/xmq_runner</code>; the runner page lists the exact
+                locations of scenario JSON files and run files.
             </p>
             <p>
                 Run files and the <code>results/</code> directory live under
@@ -76,7 +78,7 @@ export default function TestingDocumentation() {
             </p>
 
             <p>
-                The runner drives bash scripts that restart a broker over ssh, so it is built for
+                The runner drives host helpers and broker control over ssh, so it is built for
                 Linux only. The broker itself builds on Windows; <code>xmq_runner</code> does not.
                 The load client is the same <code>xmq_scn</code> everywhere, but a client inside
                 WSL2 reaches the broker through a virtual adapter and NAT, and that path is what
