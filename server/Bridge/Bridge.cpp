@@ -16,6 +16,7 @@
 #include "server/Server.h"
 #include "server/Settings/Settings.h"
 #include "server/Subscription/Subscription.h"
+#include "server/Subscription/SubscriptionManager.h"
 
 #include <chrono>
 
@@ -159,6 +160,13 @@ Bridge::Bridge(Server* server, const CBridge& settings)
             throw Exception("Bridge '" + m_remoteNodeName + "': " + exception.message());
         }
     }
+
+    // Where the connection state is announced. Empty, the default, leaves the bridge silent on
+    // the operator's topic: the $SYS topic is still written, but nothing there is asked for.
+    if (!m_settings.m_notification_topic.isNull())
+    {
+        m_notificationTopic = m_settings.m_notification_topic.asString().trim();
+    }
 }
 
 Bridge::~Bridge()
@@ -242,6 +250,44 @@ bool Bridge::isConnected() const
     return m_mqttClient.isConnected();
 }
 
+void Bridge::publishConnectionState(const bool connected)
+{
+    // Retained '1' connected, '0' dropped - the Mosquitto 2.1 payloads, so a Mosquitto client
+    // reading either topic sees what it expects. Published through the server domain: a bridge
+    // thread is not a client session, and the $SYS topic is the broker's own to write to.
+    const string_view payload = connected ? "1" : "0";
+
+    const auto publish = [this, payload](const string_view topicName)
+    {
+        try
+        {
+            auto message = make_shared<mqtt::PublishMessage>(m_server->getTopic(topicName), payload, 0, true);
+            m_server->getSubscriptionManager()->publishMessage(message, MessageDomain::Server);
+        }
+        catch (const Exception& exception)
+        {
+            m_server->logMessage(LogSubject::ServerConnections, LogPriority::Warning,
+                                 [this, &exception, topicName]
+                                 {
+                                     return format("Bridge to {}: could not publish its state on {}: {}.",
+                                                   m_remoteNodeName, topicName, exception.what());
+                                 });
+        }
+    };
+
+    if (!m_notificationTopic.empty())
+    {
+        publish(m_notificationTopic);
+    }
+    publish("$SYS/broker/connection/" + m_clientId + "/state");
+
+    m_server->logMessage(LogSubject::ServerConnections, LogPriority::Info,
+                         [this, connected]
+                         {
+                             return format("Bridge to {} is {}.", m_remoteNodeName, connected ? "online" : "offline");
+                         });
+}
+
 void Bridge::run()
 {
     // The first wait is the configured one when there is one: a restart_timeout of five seconds
@@ -261,6 +307,16 @@ void Bridge::run()
         const auto connected = m_mqttClient.isConnected() || connectAndSubscribe();
         if (!connected)
         {
+            // A drop is only visible here, on the next poll after the connection went away. The
+            // announce is once per change: the state is announced on the first failure and then
+            // only when it moves again, so a link that stays down does not repeat itself. Outside
+            // the lock: it reaches the server's own subscribers.
+            bool expected = true;
+            if (m_stateAnnounced.compare_exchange_strong(expected, false))
+            {
+                publishConnectionState(false);
+            }
+
             {
                 unique_lock lock(m_mutex);
                 m_wakeup.wait_for(lock, retryInterval, [this]
@@ -274,6 +330,15 @@ void Bridge::run()
 
         // Connected, so the next outage starts from the short interval again.
         retryInterval = reconnectInterval(m_restartTimeout, retryInterval, true);
+
+        // The first success, and every success after a drop, announces '1' - on the $SYS topic
+        // always, on the operator's topic when one is configured. Once per change: nothing is
+        // published while the link stays up, and a bridge that never connected announces nothing.
+        bool expected = false;
+        if (m_stateAnnounced.compare_exchange_strong(expected, true))
+        {
+            publishConnectionState(true);
+        }
 
         // Connected: poll for a drop, and re-establish the subscriptions when one happens. The
         // remote may have restarted, in which case it remembers nothing about this bridge.

@@ -505,6 +505,15 @@ xmq_signal -p /run/xmq/xmq_server.pid statistics`}</pre>
                     the client's sixty. A shorter value notices a dead link sooner and costs a ping
                     per interval, a longer one is cheaper on a link that carries little traffic.
                 </li>
+                <li>
+                    <b>Notification topic.</b> A bridge announces its connection state whenever it
+                    changes: a retained <code>1</code> when connected, a retained <code>0</code>
+                    when the link dropped - the Mosquitto 2.1 payloads, so a Mosquitto client
+                    reading either topic sees what it expects. The state is written under
+                    <code>$SYS/broker/connection/&lt;client id&gt;/state</code> always, and under
+                    the <b>notification topic</b> when one is set; the topic never gates the
+                    announcement, only where the operator's copy goes.
+                </li>
             </ul>
 
             <h5>Bridging two XMQ servers, step by step</h5>

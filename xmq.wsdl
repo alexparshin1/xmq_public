@@ -2039,6 +2039,12 @@
                          build one bigger. Ignored by an older protocol version, which has no way
                          to carry it. -->
                     <xsd:element name="max_packet_size" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Topic the bridge publishes its connection state to, in the Mosquitto 2.1
+                         form: retained '1' when connected, retained '0' when the link dropped.
+                         The state is announced on this topic and under
+                         $SYS/broker/connection/<client id>/state as well; empty, the default,
+                         turns the announcements off. -->
+                    <xsd:element name="notification_topic" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

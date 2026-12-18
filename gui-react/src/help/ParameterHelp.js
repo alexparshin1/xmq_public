@@ -788,6 +788,19 @@ const ParameterHelp = {
         suggested: "0, unless the remote sends large payloads over a constrained link"
     },
 
+    "bridge.notification_topic": {
+        title: "Notification topic",
+        text: [
+            "Topic the bridge publishes its connection state to, in the Mosquitto 2.1 form: a " +
+            "retained '1' when connected, a retained '0' when the link dropped.",
+            "The state is announced on this topic and under " +
+            "$SYS/broker/connection/<client id>/state as well, whatever this holds - the topic " +
+            "never gates the announcement, only where the operator's copy goes. Empty leaves the " +
+            "operator's topic alone; the $SYS state topic is written either way."
+        ],
+        suggested: "empty unless an operator or a monitoring tool subscribes to it"
+    },
+
     "bridge.mode": {
         title: "Bridge mode",
         text: [
