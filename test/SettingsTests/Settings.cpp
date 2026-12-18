@@ -194,6 +194,33 @@ TEST(XMQ_Settings, load)
     EXPECT_TRUE(settings.userManager().authenticate("user", "secret"));
 }
 
+TEST(XMQ_Settings, queueInflightBytesLoadsAndAnAbsentFieldIsNotAClear)
+{
+    auto text = String(g_testConfig);
+    text = text.replace("\"max_inflight_messages\": 128",
+                        "\"max_inflight_messages\": 128, \"max_inflight_bytes\": 4096");
+
+    Settings settings;
+    settings.loadConfiguration(Buffer(text));
+    ASSERT_FALSE(settings.m_queue_limits.m_max_inflight_bytes.isNull());
+    EXPECT_EQ(4096, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
+
+    CServerLimits serverLimits = settings.m_server_limits;
+    CQueueLimits  queues = settings.m_queue_limits;
+    queues.m_max_inflight_bytes = 8192;
+    settings.limitsControl("set", serverLimits, queues);
+    EXPECT_EQ(8192, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
+
+    // A client that predates the field sends the queue limits without it; that is not a request to
+    // clear the configured limit.
+    CQueueLimits oldShape;
+    oldShape.m_max_size = settings.m_queue_limits.m_max_size;
+    oldShape.m_max_inflight_messages = settings.m_queue_limits.m_max_inflight_messages;
+    oldShape.m_max_bytes = settings.m_queue_limits.m_max_bytes;
+    settings.limitsControl("set", serverLimits, oldShape);
+    EXPECT_EQ(8192, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
+}
+
 TEST(XMQ_Settings, subjectLogLevels)
 {
     const Buffer config(g_testConfig);

@@ -259,6 +259,8 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         EXPECT_EQ(128, *row->m_queueMaxSize);
         ASSERT_TRUE(row->m_queueMaxInflight.has_value());
         EXPECT_EQ(16, *row->m_queueMaxInflight);
+        ASSERT_TRUE(row->m_queueMaxInflightBytes.has_value());
+        EXPECT_EQ(0, *row->m_queueMaxInflightBytes);
         ASSERT_TRUE(row->m_queueMaxBytes.has_value());
         EXPECT_EQ(0, *row->m_queueMaxBytes);
     }
@@ -271,6 +273,7 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         ASSERT_TRUE(row.has_value());
         row->m_queueMaxSize = 64;
         row->m_queueMaxInflight = 32;
+        row->m_queueMaxInflightBytes = 2048;
         row->m_queueMaxBytes = 4096;
         store.updateNode(*row);
     }
@@ -279,6 +282,7 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
         EXPECT_EQ(64, settings.m_queue_limits.m_max_size.asInteger()) << "the row did not decide the queue limit";
         EXPECT_EQ(32, settings.m_queue_limits.m_max_inflight_messages.asInteger());
+        EXPECT_EQ(2048, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
         EXPECT_EQ(4096, settings.m_queue_limits.m_max_bytes.asInteger());
     }
 
@@ -290,6 +294,7 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         CQueueLimits limits;
         limits.m_max_size = 77;
         limits.m_max_inflight_messages = 33;
+        limits.m_max_inflight_bytes = 8192;
         limits.m_max_bytes = 65536;
         CServerLimits serverLimits = settings.m_server_limits;
         settings.limitsControl("set", serverLimits, limits);
@@ -300,6 +305,7 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         ASSERT_TRUE(row->m_queueMaxSize.has_value()) << "the interface wrote the file and left the row";
         EXPECT_EQ(77, *row->m_queueMaxSize);
         EXPECT_EQ(33, *row->m_queueMaxInflight);
+        EXPECT_EQ(8192, *row->m_queueMaxInflightBytes);
         EXPECT_EQ(65536, *row->m_queueMaxBytes);
     }
 
@@ -308,6 +314,7 @@ TEST(XMQ_ClusterBootstrapTests, queueLimitsAreReadFromTheNodeRowAndWrittenBackTo
         settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
         EXPECT_EQ(77, settings.m_queue_limits.m_max_size.asInteger()) << "a restart did not take the limits from the row";
         EXPECT_EQ(33, settings.m_queue_limits.m_max_inflight_messages.asInteger());
+        EXPECT_EQ(8192, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
         EXPECT_EQ(65536, settings.m_queue_limits.m_max_bytes.asInteger());
     }
 
@@ -1132,6 +1139,7 @@ TEST(XMQ_ClusterBootstrapTests, serverLimitsFollowTheFileUntilTheRowIsCreatedFro
         row->m_maxPacketSize.reset();
         row->m_queueMaxSize.reset();
         row->m_queueMaxInflight.reset();
+        row->m_queueMaxInflightBytes.reset();
         row->m_queueMaxBytes.reset();
         store.updateNode(*row);
     }

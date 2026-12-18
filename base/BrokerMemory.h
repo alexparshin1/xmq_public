@@ -19,12 +19,12 @@
 namespace xmq {
 
 /**
- * @brief The broker-wide ceiling on queued message bytes.
+ * @brief The broker-wide totals of queued messages.
  *
- * A count and nothing else: every session queue reports the payload and topic bytes it holds to
- * the one instance the server owns, and the limit itself is read from the settings at the check
- * site, so a screen may change it without the counter having to be told. The counter is a sink
- * the sessions report to - it never decides anything on its own.
+ * A pair of counts and nothing else: every session queue reports the payload and topic bytes and
+ * the number of messages it holds to the one instance the server owns. The memory limit itself is
+ * read from the settings at the check site, so a screen may change it without the counter having
+ * to be told. The counter is a sink the sessions report to - it never decides anything on its own.
  */
 class BrokerMemory final
 {
@@ -50,13 +50,39 @@ public:
         }
     }
 
+    void addMessage(uint64_t count = 1)
+    {
+        m_messages.fetch_add(count, std::memory_order_relaxed);
+    }
+
+    /// Saturating, like remove(): removing more messages than are counted leaves zero.
+    void removeMessage(uint64_t count = 1)
+    {
+        uint64_t current = m_messages.load(std::memory_order_relaxed);
+        while (current > 0)
+        {
+            const uint64_t removed = std::min(current, count);
+            if (m_messages.compare_exchange_weak(current, current - removed, std::memory_order_relaxed))
+            {
+                break;
+            }
+        }
+    }
+
     [[nodiscard]] uint64_t bytes() const
     {
         return m_bytes.load(std::memory_order_relaxed);
     }
 
+    /// Messages held across every session queue: in flight and waiting alike.
+    [[nodiscard]] uint64_t messages() const
+    {
+        return m_messages.load(std::memory_order_relaxed);
+    }
+
 private:
     std::atomic_uint64_t m_bytes {0};
+    std::atomic_uint64_t m_messages {0};
 };
 
 } // namespace xmq

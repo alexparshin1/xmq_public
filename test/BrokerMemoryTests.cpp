@@ -145,6 +145,51 @@ TEST(XMQ_BrokerMemoryTests, AckReturnsBytes)
     EXPECT_EQ(0u, brokerMemory->bytes());
 }
 
+TEST(XMQ_BrokerMemoryTests, SharedCounterCountsQueuedMessages)
+{
+    auto brokerMemory = make_shared<BrokerMemory>();
+    auto topicManager = make_shared<TopicManager>();
+    auto forward      = [](const SMessageDispatch&)
+    {
+    };
+
+    const auto topic = string_view("t1");
+    const auto payload = makePayload(10);
+
+    {
+        MessageQueue queue1(100, forward, brokerMemory);
+        const auto firstId = queue1.queueMessage(makeDispatch(*topicManager, topic, payload, Qos::Qos1));
+        EXPECT_EQ(1u, brokerMemory->messages());
+        queue1.queueMessage(makeDispatch(*topicManager, topic, payload, Qos::Qos1));
+        EXPECT_EQ(2u, brokerMemory->messages());
+
+        queue1.receiveAck(firstId, Message::Type::PublishAck);
+        EXPECT_EQ(1u, brokerMemory->messages());
+
+        queue1.clear();
+        EXPECT_EQ(0u, brokerMemory->messages());
+        EXPECT_EQ(0u, brokerMemory->bytes());
+    }
+
+    // Destroying a queue with held messages drops its count with its bytes.
+    {
+        MessageQueue queue2(1, forward, brokerMemory);
+        queue2.queueMessage(makeDispatch(*topicManager, topic, payload, Qos::Qos1));
+        queue2.queueMessage(makeDispatch(*topicManager, topic, payload, Qos::Qos1)); // waiting behind the one-message window
+        EXPECT_EQ(2u, brokerMemory->messages());
+    }
+    EXPECT_EQ(0u, brokerMemory->messages());
+    EXPECT_EQ(0u, brokerMemory->bytes());
+
+    // A queue without a broker reports to nothing.
+    MessageQueue standalone(100, forward);
+    standalone.queueMessage(makeDispatch(*topicManager, topic, payload, Qos::Qos1));
+    EXPECT_EQ(0u, brokerMemory->messages());
+
+    brokerMemory->removeMessage(5);
+    EXPECT_EQ(0u, brokerMemory->messages()) << "removing more messages than counted must saturate at zero";
+}
+
 TEST(XMQ_BrokerMemoryTests, RemoveSaturatesAtZero)
 {
     auto brokerMemory = make_shared<BrokerMemory>();

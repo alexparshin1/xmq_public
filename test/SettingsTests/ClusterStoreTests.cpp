@@ -257,6 +257,7 @@ ClusterStore::Node sampleNode(const String& nodeId)
     node.m_links = 4;
     node.m_queueMaxSize = 1024;
     node.m_queueMaxInflight = 128;
+    node.m_queueMaxInflightBytes = 262'144;
     node.m_queueMaxBytes = 1'048'576;
     node.m_globalMaxClients = 7;
     node.m_globalMaxConnections = 21;
@@ -380,6 +381,8 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(1024, *stored->m_queueMaxSize) << name;
         ASSERT_TRUE(stored->m_queueMaxInflight.has_value()) << name;
         EXPECT_EQ(128, *stored->m_queueMaxInflight) << name;
+        ASSERT_TRUE(stored->m_queueMaxInflightBytes.has_value()) << name;
+        EXPECT_EQ(262'144, *stored->m_queueMaxInflightBytes) << name;
         ASSERT_TRUE(stored->m_queueMaxBytes.has_value()) << name;
         EXPECT_EQ(1'048'576, *stored->m_queueMaxBytes) << name;
         ASSERT_TRUE(stored->m_globalMaxClients.has_value()) << name;
@@ -414,6 +417,8 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(64, *reread->m_queueMaxSize) << name << ": the edited limit was not written back";
         // A column left alone keeps what it had, which is what makes a partial update by an older
         // tool harmless.
+        ASSERT_TRUE(reread->m_queueMaxInflightBytes.has_value()) << name;
+        EXPECT_EQ(262'144, *reread->m_queueMaxInflightBytes) << name << ": an untouched field lost its value";
         ASSERT_TRUE(reread->m_queueMaxBytes.has_value()) << name;
         EXPECT_EQ(1'048'576, *reread->m_queueMaxBytes) << name;
         ASSERT_TRUE(reread->m_globalMaxClients.has_value()) << name;

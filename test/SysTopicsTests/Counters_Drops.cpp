@@ -136,3 +136,85 @@ TEST_F(XMQ_SysTopicsTests, PublishDropped_QueueFull)
     publisher->onAck({});
     publisher->disconnect();
 }
+
+// $SYS/broker/messages/stored is the retained store plus what session queues hold, published
+// every scan even when it stays at zero. Before this test it was never updated and, because the
+// scan publishes only changed metrics, never appeared on the wire at all.
+TEST_F(XMQ_SysTopicsTests, StoredMessagesCountsQueuesAndRetained)
+{
+    using enum SystemStatistics::SysTopicKind;
+
+    const auto* statistics = server()->systemStatistics();
+    const auto  brokerMemory = server()->getBrokerMemory();
+
+    const auto retainedBefore = statistics->getValue(BrokerMessagesRetainedCount);
+    const auto queuedBefore = brokerMemory->messages();
+    const auto expectedBefore = retainedBefore + queuedBefore;
+    ASSERT_EQ(expectedBefore, waitForCounter(BrokerMessagesStored, expectedBefore))
+        << "the stored gauge did not settle on retained + queued";
+
+    const auto [publisherClientId, subscriberClientId, topicName] = makeTestNames();
+
+    const auto sysTopic = SystemStatistics::sysTopicKindToTopic(BrokerMessagesStored);
+    auto       sysValue = make_shared<atomic_uint64_t>(0);
+    auto       sysObserver = make_shared<TestMqttClient>(logEngine(), publisherClientId + "-sys", true, false, ProtocolVersion::MqttV31);
+    ASSERT_TRUE(sysObserver->isConnected());
+    ASSERT_TRUE(test::subscribeAndWait(sysObserver, Destination(client::MqttClient::getTopic(sysTopic), SubscriptionOptions(Qos::Qos1))));
+    sysObserver->onMessage([sysValue](const SPublishMessage& message)
+                           {
+                               sysValue->store(stoull(string(message->payload())), memory_order_relaxed);
+                           });
+
+    auto publisher = make_shared<TestMqttClient>(logEngine(), publisherClientId, true, false, ProtocolVersion::MqttV31);
+    ASSERT_TRUE(publisher->isConnected());
+    const auto acknowledged = make_shared<Semaphore>();
+    publisher->onAck([acknowledged](const SMessage& message)
+                     {
+                         if (message->is(Message::Type::PublishAck))
+                         {
+                             acknowledged->post();
+                         }
+                     });
+
+    // One retained message.
+    const auto retainedTopic = topicName + "/retained";
+    publisher->publish(retainedTopic, "kept", Qos::Qos1, true);
+    ASSERT_TRUE(acknowledged->wait_for(2s));
+
+    // One message queued for an offline persistent subscriber.
+    auto subscriber = make_shared<TestMqttClient>(logEngine(), subscriberClientId, false, false, ProtocolVersion::MqttV31);
+    ASSERT_TRUE(subscriber->isConnected());
+    const auto queuedTopic = topicName + "/queued";
+    ASSERT_TRUE(test::subscribeAndWait(subscriber, Destination(client::MqttClient::getTopic(queuedTopic), SubscriptionOptions(Qos::Qos1))));
+    const auto connectedBeforeDisconnect = statistics->getValue(BrokerClientsConnected);
+    subscriber->disconnect();
+    ASSERT_EQ(connectedBeforeDisconnect - 1,
+              waitForCounter(BrokerClientsConnected, connectedBeforeDisconnect - 1));
+    publisher->publish(queuedTopic, "queued", Qos::Qos1);
+    ASSERT_TRUE(acknowledged->wait_for(2s));
+
+    const auto expected = expectedBefore + 2;
+    EXPECT_EQ(expected, waitForCounter(BrokerMessagesStored, expected))
+        << "the stored gauge did not include both the retained message and the queued one";
+    EXPECT_EQ(retainedBefore + 1, statistics->getValue(BrokerMessagesRetainedCount))
+        << "the retained topic must stay a separate count";
+
+    const auto deadline = chrono::steady_clock::now() + 5s;
+    while (sysValue->load(memory_order_relaxed) != expected && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(50ms);
+    }
+    EXPECT_EQ(expected, sysValue->load(memory_order_relaxed)) << "the topic " << sysTopic << " did not report retained + queued";
+
+    // Clean up: clear the retained message and remove the offline session with its queue.
+    publisher->publish(retainedTopic, string(), Qos::Qos1, true);
+    ASSERT_TRUE(acknowledged->wait_for(2s));
+    if (const auto session = server()->getClientSession(subscriberClientId))
+    {
+        server()->removeClientSession(session);
+    }
+    sysObserver->onMessage({});
+    sysObserver->disconnect();
+    publisher->onAck({});
+    publisher->disconnect();
+}

@@ -168,6 +168,10 @@ public:
     /// mutex its push and pop take, so this must not be called from the message path.
     void setQueueDepthProvider(std::function<QueueDepths()> provider);
 
+    /// Supplies the queued-message count added to the retained count for
+    /// $SYS/broker/messages/stored. Called by the metrics scan, if set.
+    void setQueuedMessageCountProvider(std::function<uint64_t()> provider);
+
     void registerReceivedData(size_t dataSize, size_t anyMessages, size_t publishedMessages);
 
     /**
@@ -245,6 +249,7 @@ private:
     /// Live connections, moved in lockstep with BrokerClientsConnected; see connectedClients().
     std::atomic<uint64_t>        m_connectedClients{0};
     std::function<QueueDepths()> m_queueDepthProvider; ///< Supplied by the broker; see setQueueDepthProvider().
+    std::function<uint64_t()>    m_queuedMessageCountProvider; ///< Supplied by the broker; see setQueuedMessageCountProvider().
     std::vector<Metric>          m_metrics;
     STopicManager                m_topicManager;
     SSubscriptionManager         m_subscriptionManager;

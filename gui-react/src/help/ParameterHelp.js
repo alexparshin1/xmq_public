@@ -1377,6 +1377,22 @@ const ParameterHelp = {
         max: 65535
     },
 
+    "queue_limits.max_inflight_bytes": {
+        title: "Max inflight bytes",
+        text: [
+            "Payload and topic bytes of QoS 1 and QoS 2 messages allowed in flight on a session " +
+            "at once. Zero means no limit.",
+            "The byte twin of max_inflight_messages: a count alone lets a window of 128 messages " +
+            "hold megabytes when the payloads are large. A single message larger than the limit " +
+            "is still sent on its own; further messages wait in the queue until acknowledgements " +
+            "free room, and max_size and max_bytes still bound the whole session."
+        ],
+        range: "0 .. 1073741824",
+        suggested: "0",
+        min: 0,
+        max: 1073741824
+    },
+
     "queue_limits.max_bytes": {
         title: "Max queued bytes",
         text: [

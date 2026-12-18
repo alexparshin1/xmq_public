@@ -88,6 +88,15 @@ void BaseClientSession::setInflightLimit(const uint16_t maxInflightMessages)
     }
 }
 
+void BaseClientSession::setInflightByteLimit(const uint64_t maxInflightBytes)
+{
+    m_maxInflightBytes.store(maxInflightBytes, std::memory_order_relaxed);
+    if (m_inflightQueue)
+    {
+        m_inflightQueue->setMaxInflightBytes(maxInflightBytes);
+    }
+}
+
 const SMessageQueue& BaseClientSession::inflightQueueUnlocked() const
 {
     if (!m_inflightQueue)
@@ -103,6 +112,7 @@ const SMessageQueue& BaseClientSession::inflightQueueUnlocked() const
                                                         self->forwardMessage(messageDispatch);
                                                     },
                                                     m_brokerMemory);
+        m_inflightQueue->setMaxInflightBytes(m_maxInflightBytes.load(std::memory_order_relaxed));
         m_inflightQueue->setQueueLimits(m_maxQueuedMessages.load(std::memory_order_relaxed),
                                         m_maxQueuedBytes.load(std::memory_order_relaxed));
     }

@@ -185,6 +185,7 @@ const char* defaultConfigurationText()
   "queue_limits": {
     "max_size": 16384,
     "max_inflight_messages": 128,
+    "max_inflight_bytes": 0,
     "max_bytes": 0
   },
   "server_limits": {
@@ -273,6 +274,7 @@ Settings::Settings()
     // Mosquitto's default, too. The window is per session and counts against a slow client's
     // memory, so a large one is a promise the server may not want to keep by default.
     constexpr auto defaultInflightMessagesLimit = 128;
+    constexpr auto defaultInflightBytesLimit = 0;
     constexpr auto defaultQueueBytesLimit = 0;
 
     CListener defaultListener;
@@ -285,6 +287,7 @@ Settings::Settings()
 
     m_queue_limits.m_max_size = defaultQueueSizeLimit;
     m_queue_limits.m_max_inflight_messages = defaultInflightMessagesLimit;
+    m_queue_limits.m_max_inflight_bytes = defaultInflightBytesLimit;
     m_queue_limits.m_max_bytes = defaultQueueBytesLimit;
 
     initialize();
@@ -1243,6 +1246,12 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         throw invalid_argument("The configuration key 'server_limits.persistent_client_expiration' should not be negative.");
     }
 
+    if (!configuration.m_queue_limits.m_max_inflight_bytes.isNull() &&
+        configuration.m_queue_limits.m_max_inflight_bytes.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'queue_limits.max_inflight_bytes' should not be negative.");
+    }
+
     // The keep alive cap is a second value inside one field: a negative number is not a cap at all,
     // and the WSDL already bounds it at 65535, which is what the keep alive field holds.
     if (!configuration.m_server_limits.m_max_keepalive.isNull() &&
@@ -1575,6 +1584,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             // rather than being quietly reset to a default.
             if (row->m_queueMaxSize) m_queue_limits.m_max_size = *row->m_queueMaxSize;
             if (row->m_queueMaxInflight) m_queue_limits.m_max_inflight_messages = *row->m_queueMaxInflight;
+            if (row->m_queueMaxInflightBytes) m_queue_limits.m_max_inflight_bytes = *row->m_queueMaxInflightBytes;
             if (row->m_queueMaxBytes) m_queue_limits.m_max_bytes = *row->m_queueMaxBytes;
 
             // server_limits. The thread counts are read when the broker builds its pools, so a
@@ -1745,6 +1755,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             // configuration it now starts with does.
             if (!updated.m_queueMaxSize) updated.m_queueMaxSize = static_cast<int>(m_queue_limits.m_max_size.asInteger());
             if (!updated.m_queueMaxInflight) updated.m_queueMaxInflight = static_cast<int>(m_queue_limits.m_max_inflight_messages.asInteger());
+            if (!updated.m_queueMaxInflightBytes) updated.m_queueMaxInflightBytes = static_cast<int64_t>(m_queue_limits.m_max_inflight_bytes.isNull() ? 0 : m_queue_limits.m_max_inflight_bytes.asInteger());
             if (!updated.m_queueMaxBytes) updated.m_queueMaxBytes = static_cast<int64_t>(m_queue_limits.m_max_bytes.isNull() ? 0 : m_queue_limits.m_max_bytes.asInteger());
             if (!updated.m_listeners) updated.m_listeners = listenersJson(m_connections);
             if (!updated.m_webPort) updated.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
@@ -1812,6 +1823,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
         // from here on it is what the node runs with, not the file.
         row.m_queueMaxSize = static_cast<int>(m_queue_limits.m_max_size.asInteger());
         row.m_queueMaxInflight = static_cast<int>(m_queue_limits.m_max_inflight_messages.asInteger());
+        row.m_queueMaxInflightBytes = static_cast<int64_t>(m_queue_limits.m_max_inflight_bytes.isNull() ? 0 : m_queue_limits.m_max_inflight_bytes.asInteger());
         row.m_queueMaxBytes = static_cast<int64_t>(m_queue_limits.m_max_bytes.isNull() ? 0 : m_queue_limits.m_max_bytes.asInteger());
         row.m_listeners = listenersJson(m_connections);
         row.m_webPort = static_cast<int>(m_web_service.m_listener_port.asInteger());
@@ -2926,6 +2938,13 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             }
         }
 
+        // A queue limit the caller left out is unchanged, like the server limits above: a client
+        // written before max_inflight_bytes existed must not silently clear it.
+        if (applyQueueLimits && queueLimits.m_max_inflight_bytes.isNull())
+        {
+            queueLimits.m_max_inflight_bytes = m_queue_limits.m_max_inflight_bytes;
+        }
+
         // The row first, and the configuration only if it was written: a database that refuses the
         // change must leave the running node on the limits it had, not on a memory state the next
         // start will not reproduce.
@@ -2987,6 +3006,7 @@ void Settings::saveLimitsToNodeRow(const CServerLimits* serverLimits, const CQue
     {
         updated.m_queueMaxSize = static_cast<int>(queueLimits->m_max_size.asInteger());
         updated.m_queueMaxInflight = static_cast<int>(queueLimits->m_max_inflight_messages.asInteger());
+        updated.m_queueMaxInflightBytes = static_cast<int64_t>(queueLimits->m_max_inflight_bytes.isNull() ? 0 : queueLimits->m_max_inflight_bytes.asInteger());
         updated.m_queueMaxBytes = static_cast<int64_t>(queueLimits->m_max_bytes.isNull() ? 0 : queueLimits->m_max_bytes.asInteger());
     }
     if (serverLimits)
@@ -4355,6 +4375,7 @@ std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)
                 // A row created from this screen is still created from the node it runs on.
                 updated.m_queueMaxSize = static_cast<int>(m_queue_limits.m_max_size.asInteger());
                 updated.m_queueMaxInflight = static_cast<int>(m_queue_limits.m_max_inflight_messages.asInteger());
+                updated.m_queueMaxInflightBytes = static_cast<int64_t>(m_queue_limits.m_max_inflight_bytes.isNull() ? 0 : m_queue_limits.m_max_inflight_bytes.asInteger());
                 updated.m_queueMaxBytes = static_cast<int64_t>(m_queue_limits.m_max_bytes.isNull() ? 0 : m_queue_limits.m_max_bytes.asInteger());
                 updated.m_logging = m_logging.toString(true, false);
                 updated.m_sendThreads = threadCountFrom(m_server_limits.m_send_threads.asString());

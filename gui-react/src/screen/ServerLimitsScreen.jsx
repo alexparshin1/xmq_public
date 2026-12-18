@@ -39,6 +39,7 @@ export default class ServerLimitsScreen extends BasicScreen {
         use_username_as_clientid: false,
         max_size: 16384,
         max_inflight_messages: 128,
+        max_inflight_bytes: 0,
         max_bytes: 0
     };
 
@@ -72,6 +73,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                     use_username_as_clientid: result.server_limits.use_username_as_clientid ?? false,
                     max_size: result.queue_limits.max_size,
                     max_inflight_messages: result.queue_limits.max_inflight_messages,
+                    max_inflight_bytes: result.queue_limits.max_inflight_bytes ?? 0,
                     max_bytes: result.queue_limits.max_bytes ?? 0
                 });
             });
@@ -123,6 +125,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                                      "server_limits.set_tcp_nodelay")}
                 {this.renderInput("Max inflight messages", "max_inflight_messages",
                                   "queue_limits.max_inflight_messages", "110px")}
+                {this.renderInput("Max inflight bytes", "max_inflight_bytes",
+                                  "queue_limits.max_inflight_bytes", "130px")}
                 {this.renderInput("Max queued bytes", "max_bytes",
                                   "queue_limits.max_bytes", "130px")}
             </fieldset>
@@ -209,6 +213,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                 queue_limits: {
                     max_size: parseInt(this.state.max_size),
                     max_inflight_messages: parseInt(this.state.max_inflight_messages),
+                    max_inflight_bytes: parseInt(this.state.max_inflight_bytes),
                     max_bytes: parseInt(this.state.max_bytes)
                 }
             }

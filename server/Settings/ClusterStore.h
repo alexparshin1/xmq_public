@@ -79,6 +79,7 @@ public:
         // cannot be made with the number alone.
         std::optional<int>    m_queueMaxSize;      ///< queue_limits.max_size.
         std::optional<int>    m_queueMaxInflight;  ///< queue_limits.max_inflight_messages.
+        std::optional<int64_t> m_queueMaxInflightBytes; ///< queue_limits.max_inflight_bytes.
         std::optional<int64_t> m_queueMaxBytes;    ///< queue_limits.max_bytes.
 
         /// The web interface: the port it listens on and whether it is served over TLS. The key

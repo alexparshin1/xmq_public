@@ -55,38 +55,38 @@ uint64_t messageBytes(const SMessageDispatch& messageDispatch)
 }
 } // namespace
 
-/// What one queue holds, in the session's counter and in the broker's: both move together so the
-/// two cannot disagree. The broker counter's `remove()` saturates; this one clamps to zero the way
-/// it did before the broker counter existed.
-void MessageQueue::addQueuedBytes(const uint64_t bytes)
+/// What one queue holds, in the session's counter and in the broker's: both move together so they
+/// cannot disagree. The broker counter's `remove()` saturates; this one clamps to zero the way it
+/// did before the broker counter existed.
+void MessageQueue::addQueuedMessage(const uint64_t bytes)
 {
     m_queuedBytes += bytes;
     if (m_brokerMemory)
     {
         m_brokerMemory->add(bytes);
+        m_brokerMemory->addMessage();
     }
 }
 
-void MessageQueue::removeQueuedBytes(const uint64_t bytes)
+void MessageQueue::removeQueuedMessage(const uint64_t bytes, const uint64_t messages)
 {
     m_queuedBytes -= std::min(m_queuedBytes, bytes);
     if (m_brokerMemory)
     {
         m_brokerMemory->remove(bytes);
+        m_brokerMemory->removeMessage(messages);
     }
 }
 
 MessageQueue::~MessageQueue()
 {
     const scoped_lock lock(m_mutex);
-    if (m_brokerMemory)
-    {
-        // Whatever is still held leaves with the queue: the broker counter must not keep bytes
-        // for a session that no longer exists.
-        m_brokerMemory->remove(m_queuedBytes);
-    }
+    // Whatever is still held leaves with the queue: the broker counters must not keep bytes or
+    // messages for a session that no longer exists.
+    const auto heldMessages = m_inflightMessages.size() + waitingCount();
     m_waitingMessages.reset();
     m_inflightMessages.clear();
+    removeQueuedMessage(m_queuedBytes, heldMessages);
 }
 
 MessageQueue::WaitingMessages& MessageQueue::waitingMessages()
@@ -106,6 +106,11 @@ size_t MessageQueue::waitingCount() const
 void MessageQueue::setMaxInflightMessages(const uint16_t maxInflightMessages)
 {
     m_maxInflightMessages = maxInflightMessages > 0 ? maxInflightMessages : 32768;
+}
+
+void MessageQueue::setMaxInflightBytes(const uint64_t maxInflightBytes)
+{
+    m_maxInflightBytes = maxInflightBytes;
 }
 
 void MessageQueue::setQueueLimits(const uint32_t maxMessages, const uint64_t maxBytes)
@@ -133,6 +138,24 @@ bool MessageQueue::exceedsLimitsUnlocked(const uint64_t messageBytes) const
 
     const auto maxBytes = m_maxQueuedBytes.load(std::memory_order_relaxed);
     return maxBytes > 0 && messageBytes != 0 && m_queuedBytes + m_reservedBytes + messageBytes > maxBytes;
+}
+
+bool MessageQueue::canStartInflightUnlocked(const uint64_t messageBytes) const
+{
+    if (m_maxInflightMessages > 0 && m_inflightMessages.size() >= m_maxInflightMessages)
+    {
+        return false;
+    }
+
+    const auto maxBytes = m_maxInflightBytes.load(std::memory_order_relaxed);
+    if (maxBytes == 0 || m_inflightMessages.empty())
+    {
+        // An empty window always takes one message, even one larger than the byte limit: refusing
+        // it would leave it waiting for room that can never be freed, because nothing is in flight.
+        return true;
+    }
+
+    return m_inflightBytes <= maxBytes && messageBytes <= maxBytes - m_inflightBytes;
 }
 
 bool MessageQueue::canAccept(const uint64_t bytes) const
@@ -233,17 +256,18 @@ MessageId MessageQueue::queueMessageUnlocked(const SMessageDispatch& messageDisp
         return 0;
     }
 
-    if (m_maxInflightMessages > 0 && m_inflightMessages.size() >= m_maxInflightMessages)
+    if (!canStartInflightUnlocked(bytes))
     {
         waitingMessages().push_back(messageDispatch);
-        addQueuedBytes(bytes);
+        addQueuedMessage(bytes);
         return messageId;
     }
 
     m_forwardMessage(messageDispatch);
 
     m_inflightMessages[messageId] = messageDispatch;
-    addQueuedBytes(bytes);
+    m_inflightBytes += bytes;
+    addQueuedMessage(bytes);
 
     return messageId;
 }
@@ -272,7 +296,7 @@ MessageId MessageQueue::restoreMessageUnlocked(SMessageDispatch& messageDispatch
     // Captured before the move: reading through messageDispatch afterwards is undefined.
     const auto messageId = messageDispatch->m_deliveryId;
 
-    addQueuedBytes(messageBytes(messageDispatch));
+    addQueuedMessage(messageBytes(messageDispatch));
     waitingMessages().push_back(std::move(messageDispatch));
 
     return messageId;
@@ -321,17 +345,27 @@ void MessageQueue::receiveAck(MessageId messageId, Message::Type ackType)
         return;
     }
 
-    // Acknowledged: the session no longer holds it, so it leaves the byte count as well as the map.
-    removeQueuedBytes(messageBytes(inflightIt->second));
+    // Acknowledged: the session no longer holds it, so it leaves the byte counts as well as the map.
+    const auto acknowledgedBytes = messageBytes(inflightIt->second);
+    removeQueuedMessage(acknowledgedBytes);
+    m_inflightBytes -= std::min(m_inflightBytes, acknowledgedBytes);
     m_inflightMessages.erase(inflightIt);
 
-    if (waitingCount() != 0)
+    // Waiting to in flight is a move within what the session holds, not a change to the bytes the
+    // session holds; only the in-flight window's byte count moves. One acknowledgement can free
+    // room for more than one waiting message when the limit is bytes rather than count.
+    while (waitingCount() != 0)
     {
-        // Waiting to in flight is a move within what the session holds, not a change to it.
         auto& messageDispatch = m_waitingMessages->front();
+        const auto bytes = messageBytes(messageDispatch);
+        if (!canStartInflightUnlocked(bytes))
+        {
+            break;
+        }
         m_forwardMessage(messageDispatch);
 
         const auto deliveryId = messageDispatch->m_deliveryId;
+        m_inflightBytes += bytes;
         m_inflightMessages.try_emplace(deliveryId, std::move(messageDispatch));
 
         m_waitingMessages->pop_front();
@@ -351,7 +385,9 @@ std::vector<SMessageDispatch> MessageQueue::takeDeliveries(const std::function<b
             ++it;
             continue;
         }
-        removeQueuedBytes(messageBytes(it->second));
+        const auto bytes = messageBytes(it->second);
+        removeQueuedMessage(bytes);
+        m_inflightBytes -= std::min(m_inflightBytes, bytes);
         taken.push_back(it->second);
         it = m_inflightMessages.erase(it);
     }
@@ -362,7 +398,7 @@ std::vector<SMessageDispatch> MessageQueue::takeDeliveries(const std::function<b
         {
             if (matches(dispatch))
             {
-                removeQueuedBytes(messageBytes(dispatch));
+                removeQueuedMessage(messageBytes(dispatch));
                 taken.push_back(dispatch);
             }
         }
@@ -377,10 +413,12 @@ void MessageQueue::clear()
     const scoped_lock lock(m_mutex);
 
     const auto held = m_queuedBytes;
+    const auto heldMessages = m_inflightMessages.size() + waitingCount();
     m_inflightMessages.clear();
+    m_inflightBytes = 0;
     m_waitingMessages.reset();
-    // Through the helper, so the session counter and the broker counter leave together.
-    removeQueuedBytes(held);
+    // Through the helper, so the session counter and the broker counters leave together.
+    removeQueuedMessage(held, heldMessages);
 }
 
 void MessageQueue::rescheduleMessagesWaitingForAck()
@@ -398,6 +436,7 @@ void MessageQueue::rescheduleMessagesWaitingForAck()
         waiting.push_back(std::move(messageDispatch));
     }
     m_inflightMessages.clear();
+    m_inflightBytes = 0;
 }
 
 void MessageQueue::sendWaitingMessages(const ForwardMessage& forwardMessage)
@@ -409,26 +448,30 @@ void MessageQueue::sendWaitingMessages(const ForwardMessage& forwardMessage)
 
     MessageDispatchMap inflight;
     inflight.swap(m_inflightMessages);
+    m_inflightBytes = 0;
 
     for (const auto& messageDispatch: views::values(inflight))
     {
-        // Re-queued without the limits: these were accepted under the limits as they stood then,
-        // and a reconnect sends what it was promised. The byte count is taken off and put back by
-        // queueMessageUnlocked() - the message never left the session.
-        removeQueuedBytes(messageBytes(messageDispatch));
+        // Re-queued without the session limits: these were accepted under the limits as they stood
+        // then, and a reconnect sends what it was promised. The byte count is taken off and put
+        // back by queueMessageUnlocked() - the message never left the session.
+        removeQueuedMessage(messageBytes(messageDispatch));
         queueMessageUnlocked(messageDispatch, false);
     }
 
     while (waitingCount() != 0)
     {
-        if (m_maxInflightMessages > 0 && m_inflightMessages.size() >= m_maxInflightMessages)
+        const auto& front = m_waitingMessages->front();
+        const auto bytes = messageBytes(front);
+        if (!canStartInflightUnlocked(bytes))
         {
             break;
         }
-        // Waiting to in flight: still held, so the byte count stays as it is.
+        // Waiting to in flight: still held, so the total held byte count stays as it is.
         auto messageDispatch = std::move(m_waitingMessages->front());
         m_waitingMessages->pop_front();
         forwardMessage(messageDispatch);
+        m_inflightBytes += bytes;
         m_inflightMessages[messageDispatch->m_deliveryId] = std::move(messageDispatch);
     }
 }
@@ -500,7 +543,7 @@ size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration,
         {
             if (isExpired(messageDispatch))
             {
-                removeQueuedBytes(messageBytes(messageDispatch));
+                removeQueuedMessage(messageBytes(messageDispatch));
             }
         }
         erase_if(*m_waitingMessages, isExpired);
@@ -512,7 +555,9 @@ size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration,
         {
             if (isExpired(it->second))
             {
-                removeQueuedBytes(messageBytes(it->second));
+                const auto bytes = messageBytes(it->second);
+                removeQueuedMessage(bytes);
+                m_inflightBytes -= std::min(m_inflightBytes, bytes);
                 it = m_inflightMessages.erase(it);
             }
             else

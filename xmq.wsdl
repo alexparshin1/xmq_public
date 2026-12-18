@@ -97,6 +97,16 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
+                    <xsd:element name="max_inflight_bytes" minOccurs="0">
+                        <xsd:annotation>
+                            <xsd:documentation>Payload and topic bytes of outgoing QoS 1 and 2 messages allowed in flight at once. Zero means no limit.</xsd:documentation>
+                        </xsd:annotation>
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                     <xsd:element name="max_bytes" minOccurs="0">
                         <xsd:annotation>
                             <xsd:documentation>Bytes a session may hold waiting for its client. Zero means no limit.</xsd:documentation>

@@ -391,8 +391,8 @@ string PrometheusExporter::render()
                      broker->publishDropped);
         appendMetric(body, "xmq_broker_retained_messages", "Retained messages held.", "gauge",
                      broker->messagesRetained);
-        appendMetric(body, "xmq_broker_stored_messages", "Messages held for later delivery.", "gauge",
-                     broker->messagesStored);
+        appendMetric(body, "xmq_broker_stored_messages", "Messages held for later delivery: retained plus queued.",
+                     "gauge", broker->messagesStored);
         appendMetric(body, "xmq_broker_bytes_received_total", "Bytes received from clients.", "counter",
                      broker->bytesReceived);
         appendMetric(body, "xmq_broker_bytes_sent_total", "Bytes sent to clients.", "counter",

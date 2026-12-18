@@ -193,12 +193,18 @@ ClientSession::ClientSession(Server*                          server,
     }
     setInflightLimit(static_cast<uint16_t>(maxInflightMessages));
 
+    // The byte twin of that window: the server cap on payload and topic bytes in flight, which the
+    // client cannot raise and is not announced as an MQTT property. Zero means no limit.
+    const auto& queueLimits = settings->m_queue_limits;
+    setInflightByteLimit(queueLimits.m_max_inflight_bytes.isNull()
+                             ? 0
+                             : static_cast<uint64_t>(queueLimits.m_max_inflight_bytes.asInteger()));
+
     // The broker-wide byte counter this session's queue reports to, so the limit the server
     // enforces sees every byte every session holds.
     setBrokerMemory(server->getBrokerMemory());
 
     // And the queue behind that window, which had no bound at all.
-    const auto& queueLimits = settings->m_queue_limits;
     setQueueLimits(static_cast<uint32_t>(queueLimits.m_max_size.asInteger()),
                    static_cast<uint64_t>(queueLimits.m_max_bytes.isNull() ? 0 : queueLimits.m_max_bytes.asInteger()));
 

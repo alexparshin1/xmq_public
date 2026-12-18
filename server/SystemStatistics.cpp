@@ -106,6 +106,12 @@ void SystemStatistics::setQueueDepthProvider(std::function<QueueDepths()> provid
     m_queueDepthProvider = std::move(provider);
 }
 
+void SystemStatistics::setQueuedMessageCountProvider(std::function<uint64_t()> provider)
+{
+    std::scoped_lock lock(m_mutex);
+    m_queuedMessageCountProvider = std::move(provider);
+}
+
 void SystemStatistics::registerReceivedData(const size_t dataSize, const size_t anyMessages, const size_t publishedMessages)
 {
     m_received.bytes.fetch_add(dataSize, memory_order_relaxed);
@@ -312,6 +318,15 @@ void SystemStatistics::scanMetricsThreadFunction()
             metric(BrokerQueuesReceive) = depths.receive;
             metric(BrokerQueuesSend) = depths.send;
             metric(BrokerQueuesDelivery) = depths.delivery;
+        }
+
+        // Held messages are the retained store plus everything waiting in session queues. The
+        // retained count is a metric already under this same scan lock; the queue count comes
+        // from the broker's lock-free counter. Republished every scan, like the queue depths, so
+        // a client sees zero as readily as a non-zero value.
+        if (m_queuedMessageCountProvider)
+        {
+            metric(BrokerMessagesStored) = m_queuedMessageCountProvider() + metric(BrokerMessagesRetainedCount).getValue();
         }
 
         // The broker's own cost, sampled at the same one-second beat as the queues. HostMetrics

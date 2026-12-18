@@ -238,6 +238,14 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
                                                  .send = m_clientSessionThreads.sendQueueLength(),
                                                  .delivery = m_messageDeliveryThreads.queueLength()};
         });
+    // The retained part is added by the statistics scan from its own metric; this supplies the
+    // queued part from the counter every session queue reports to.
+    const auto brokerMemory = getBrokerMemory();
+    m_systemStatistics->setQueuedMessageCountProvider(
+        [brokerMemory]
+        {
+            return brokerMemory->messages();
+        });
 
     bool sslKeysLoaded;
     try

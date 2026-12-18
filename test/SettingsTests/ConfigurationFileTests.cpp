@@ -265,6 +265,27 @@ TEST(XMQ_ConfigurationFile, bridgeConnectionOptionsRoundTrip)
     { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
+TEST(XMQ_ConfigurationFile, maxInflightBytesIsCheckedAndRoundTrips)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    Strings    warnings;
+
+    Buffer(configurationText(18888, R"(, "max_inflight_bytes": 4096)")).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    Settings settings;
+    settings.loadConfiguration(path, directory / "xmq_users.conf");
+    ASSERT_FALSE(settings.m_queue_limits.m_max_inflight_bytes.isNull());
+    EXPECT_EQ(4096, settings.m_queue_limits.m_max_inflight_bytes.asInteger());
+
+    Buffer(configurationText(18888, R"(, "max_inflight_bytes": -1)")).saveToFile(path);
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(error.find("queue_limits.max_inflight_bytes"), String::npos) << error.c_str();
+
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
+}
+
 TEST(XMQ_ConfigurationFile, brokenTlsMaterialMakesTheConfigurationUnusable)
 {
     const auto directory = testDirectory();

@@ -259,6 +259,7 @@ protected:
      * @brief Say how large the queue may grow, before there is a queue.
      */
     void         setInflightLimit(uint16_t maxInflightMessages);
+    void         setInflightByteLimit(uint64_t maxInflightBytes);
     MessageId    nextSendMessageId();
 
     virtual bool queueSendMessage(const MessageDispatch&)
@@ -270,6 +271,7 @@ private:
 
     mutable std::shared_ptr<MessageQueue>   m_inflightQueue;                   ///< Made on first use, from a const path as often as not.
     mutable std::atomic<uint16_t>           m_maxInflightMessages {0};         ///< What to build it with.
+    mutable std::atomic<uint64_t>           m_maxInflightBytes {0};            ///< Bytes in flight the session may hold at once, 0 = no limit.
     mutable std::atomic<uint32_t>           m_maxQueuedMessages {0};           ///< What the queue may hold for a client that lags.
     mutable std::atomic<uint64_t>           m_maxQueuedBytes {0};
     /// The next packet id to send. A 56-byte shared_mutex used to guard this one counter, on an

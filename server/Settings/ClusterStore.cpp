@@ -55,7 +55,7 @@ constexpr string_view listenerColumns =
 constexpr string_view nodeColumns =
     "node_id, name, host_port, state, last_error, redis_uri, database_uri,"
     " cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
-    " queue_max_size, queue_max_inflight, queue_max_bytes, logging_json,"
+    " queue_max_size, queue_max_inflight, queue_max_inflight_bytes, queue_max_bytes, logging_json,"
     " limits_send_threads, limits_receive_threads, limits_delivery_threads,"
     " limits_max_topic_alias, limits_max_packet_size, limits_memory_limit,"
     " limits_global_max_clients, limits_global_max_connections,"
@@ -213,6 +213,7 @@ ClusterStore::Node readNode(Query& query)
     node.m_certificate = query["certificate"].asString();
     if (!query["queue_max_size"].isNull()) node.m_queueMaxSize = static_cast<int>(query["queue_max_size"].asInteger());
     if (!query["queue_max_inflight"].isNull()) node.m_queueMaxInflight = static_cast<int>(query["queue_max_inflight"].asInteger());
+    if (!query["queue_max_inflight_bytes"].isNull()) node.m_queueMaxInflightBytes = query["queue_max_inflight_bytes"].asInteger();
     if (!query["queue_max_bytes"].isNull()) node.m_queueMaxBytes = query["queue_max_bytes"].asInteger();
     if (!query["logging_json"].isNull()) node.m_logging = query["logging_json"].asString();
     if (!query["limits_send_threads"].isNull()) node.m_sendThreads = static_cast<int>(query["limits_send_threads"].asInteger());
@@ -390,6 +391,10 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     auto& inflight = query.param("queue_max_inflight");
     if (node.m_queueMaxInflight) inflight = static_cast<int32_t>(*node.m_queueMaxInflight);
     else inflight.setNull(VariantDataType::VAR_INT);
+
+    auto& inflightBytes = query.param("queue_max_inflight_bytes");
+    if (node.m_queueMaxInflightBytes) inflightBytes = static_cast<int64_t>(*node.m_queueMaxInflightBytes);
+    else inflightBytes.setNull(VariantDataType::VAR_INT64);
 
     auto& bytes = query.param("queue_max_bytes");
     if (node.m_queueMaxBytes) bytes = static_cast<int64_t>(*node.m_queueMaxBytes);
@@ -703,6 +708,7 @@ void ClusterStore::createSchemaOnce()
                 "  certificate           TEXT,"
                 "  queue_max_size        int,"
                 "  queue_max_inflight    int,"
+                "  queue_max_inflight_bytes bigint,"
                 "  queue_max_bytes       bigint,"
                 "  logging_json          TEXT,"
                 "  limits_send_threads   int,"
@@ -859,7 +865,7 @@ void ClusterStore::createSchemaOnce()
     // Added with the queue limits moving out of the configuration file. Nullable and without a
     // default on purpose: a row written before this holds no opinion, and the file decides for it.
     // A default would silently overwrite the limits of every node that is already installed.
-    for (const auto* column: {"queue_max_size int", "queue_max_inflight int", "queue_max_bytes bigint", "logging_json text",
+    for (const auto* column: {"queue_max_size int", "queue_max_inflight int", "queue_max_inflight_bytes bigint", "queue_max_bytes bigint", "logging_json text",
                                     "limits_send_threads int", "limits_receive_threads int",
                                     "limits_delivery_threads int", "limits_max_topic_alias int",
                                     "limits_max_packet_size bigint",
@@ -988,7 +994,7 @@ void ClusterStore::insertNode(const Node& node)
     Query insert(connection->connection(), "INSERT INTO " + String(nodeTable) +
                  " (node_id, name, host_port, state, last_error, redis_uri, database_uri,"
                  "  cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
-                 "  queue_max_size, queue_max_inflight, queue_max_bytes, logging_json,"
+                 "  queue_max_size, queue_max_inflight, queue_max_inflight_bytes, queue_max_bytes, logging_json,"
                  "  limits_send_threads, limits_receive_threads, limits_delivery_threads,"
                  "  limits_max_topic_alias, limits_max_packet_size, limits_memory_limit,"
                  "  limits_global_max_clients, limits_global_max_connections,"
@@ -1000,7 +1006,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  persist_max_queued_writes, bridges_json, updated_at)"
                  " VALUES (:node_id, :name, :host_port, :state, :last_error, :redis_uri, :database_uri,"
                  "  :cluster_enabled, :cluster_lease_seconds, :cluster_links, :certificate,"
-                 "  :queue_max_size, :queue_max_inflight, :queue_max_bytes, :logging_json,"
+                 "  :queue_max_size, :queue_max_inflight, :queue_max_inflight_bytes, :queue_max_bytes, :logging_json,"
                  "  :limits_send_threads, :limits_receive_threads, :limits_delivery_threads,"
                  "  :limits_max_topic_alias, :limits_max_packet_size, :limits_memory_limit,"
                  "  :limits_global_max_clients, :limits_global_max_connections,"
@@ -1091,6 +1097,7 @@ void ClusterStore::writeNode(const std::shared_ptr<AutoDatabaseConnection>& conn
                  "  cluster_enabled = :cluster_enabled, cluster_lease_seconds = :cluster_lease_seconds,"
                  "  cluster_links = :cluster_links, certificate = :certificate,"
                  "  queue_max_size = :queue_max_size, queue_max_inflight = :queue_max_inflight,"
+                 "  queue_max_inflight_bytes = :queue_max_inflight_bytes,"
                  "  queue_max_bytes = :queue_max_bytes,"
                  "  limits_send_threads = :limits_send_threads,"
                  "  limits_receive_threads = :limits_receive_threads,"

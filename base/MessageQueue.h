@@ -49,6 +49,17 @@ public:
     void      setMaxInflightMessages(uint16_t maxInflightMessages);
 
     /**
+     * @brief Bound the payload and topic bytes of outgoing QoS 1 and 2 messages in flight at once.
+     *
+     * The byte twin of maxInflightMessages: once the in-flight window holds this many bytes,
+     * further messages wait in the queue instead of going out until acknowledgements free room.
+     * A single message larger than the limit is still allowed on its own, so a limit below the
+     * largest possible message does not stall a session. Zero means no limit. What is already in
+     * flight when the limit is lowered stays; the limit decides what is started next.
+     */
+    void setMaxInflightBytes(uint64_t maxInflightBytes);
+
+    /**
      * @brief Bounds on what a session may hold for a client that does not keep up.
      *
      * The in-flight window is the client's own (its CONNECT receive maximum, capped by the
@@ -156,8 +167,10 @@ private:
 
     mutable std::mutex               m_mutex;
     std::atomic_uint16_t             m_maxInflightMessages;
+    std::atomic_uint64_t             m_maxInflightBytes {0};
     std::atomic_uint32_t             m_maxQueuedMessages {0};
     std::atomic_uint64_t             m_maxQueuedBytes {0};
+    uint64_t                         m_inflightBytes {0};       ///< Sum of what is in flight, under m_mutex.
     uint64_t                         m_queuedBytes {0};         ///< Sum of what this queue holds, in flight and waiting, under m_mutex.
     std::shared_ptr<BrokerMemory>    m_brokerMemory;            ///< The broker-wide counter this queue's held bytes are reported to; null when the queue has no broker.
     size_t                           m_reservedMessages {0};
@@ -182,15 +195,19 @@ private:
     /// The number of waiting messages, without creating the queue.
     size_t waitingCount() const;
 
-    /// What this queue holds: the session's own byte count and the broker-wide counter move together,
-    /// so the two cannot disagree. The only way `m_queuedBytes` is ever written.
-    void addQueuedBytes(uint64_t bytes);
-    void removeQueuedBytes(uint64_t bytes);
+    /// What this queue holds: the session's own byte count and the broker-wide byte and message
+    /// counters move together, so they cannot disagree. The only way `m_queuedBytes` is ever written.
+    void addQueuedMessage(uint64_t bytes);
+    void removeQueuedMessage(uint64_t bytes, uint64_t messages = 1);
 
     MessageId nextDeliveryIdUnlocked();
 
     /// Whether accepting this message would take the session past either limit. Under m_mutex.
     [[nodiscard]] bool exceedsLimitsUnlocked(uint64_t messageBytes) const;
+
+    /// Whether a message of this size may leave the queue now: the count and byte windows both
+    /// have room, or the window is empty and a single oversized message is allowed through. Under m_mutex.
+    [[nodiscard]] bool canStartInflightUnlocked(uint64_t messageBytes) const;
 
     /**
      * @param applyLimits Refuse the message when it would exceed a limit. False when re-queuing

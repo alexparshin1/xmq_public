@@ -377,7 +377,8 @@ export default class DashboardScreen extends BasicScreen {
                             <Stat label="Topics" value={formatCount(broker.subscriptions)}
                                   hint="Topics the server knows, including its own $SYS topics"/>
                             <Stat label="Retained messages" value={formatCount(broker.messages_retained)}/>
-                            <Stat label="Stored messages" value={formatCount(broker.messages_stored)}/>
+                            <Stat label="Stored messages" value={formatCount(broker.messages_stored)}
+                                  hint="Retained messages plus messages held in session queues"/>
                             <Stat label="Dropped publishes" value={formatCount(broker.messages_publish_dropped)}/>
                             <Stat label="Broker up" value={formatDuration(broker.uptime_seconds)}
                                   hint="Since the broker was last started. Stopping it and starting it

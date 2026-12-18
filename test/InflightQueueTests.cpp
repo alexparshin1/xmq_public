@@ -304,3 +304,171 @@ TEST(XMQ_InflightQueue, durableReservationBytesAreReleasedOnRollback)
     queue.cancelReservation(13);
     EXPECT_TRUE(queue.canAccept(20));
 }
+
+// The in-flight window has a byte limit as well as a message count: a count of 128 says nothing
+// about how much a client that does not acknowledge holds when the payloads are large. Messages
+// over the byte window wait rather than drop, exactly as they do over the count window.
+TEST(XMQ_InflightQueue, maxInflightBytesQueuesBehindTheWindow)
+{
+    size_t forwarded = 0;
+    MessageQueue messageQueue(10,
+                              [&forwarded](const SMessageDispatch&)
+                              {
+                                  ++forwarded;
+                              });
+    messageQueue.setMaxInflightBytes(20);
+    messageQueue.setQueueLimits(0, 0);
+
+    const auto topicManager = make_shared<TopicManager>();
+    const auto payload = string("payload"); // 7 bytes; topic1 is 6, so each message is 13 bytes
+
+    const auto queue = [&](const char* topic)
+    {
+        SMessage message(new mqtt::PublishMessage(topicManager->getTopic(topic), string_view(payload)));
+        return messageQueue.queueMessage(make_shared<MessageDispatch>(message, Qos::Qos1));
+    };
+
+    const auto firstId = queue("topic1");
+    EXPECT_NE(0U, firstId);
+    EXPECT_EQ(1U, forwarded) << "the first message did not enter the empty window";
+
+    const auto secondId = queue("topic2");
+    EXPECT_NE(0U, secondId);
+    EXPECT_EQ(1U, forwarded) << "the second message crossed the in-flight byte limit";
+    EXPECT_EQ(0U, messageQueue.droppedMessages()) << "the byte window must queue, not drop";
+
+    const auto thirdId = queue("topic3");
+    EXPECT_NE(0U, thirdId);
+    EXPECT_EQ(3U, messageQueue.size());
+    EXPECT_EQ(1U, forwarded);
+
+    messageQueue.receiveAck(firstId, Message::Type::PublishAck);
+    EXPECT_EQ(2U, forwarded) << "an acknowledgement did not free the next waiting message";
+    EXPECT_EQ(2U, messageQueue.size());
+
+    messageQueue.receiveAck(secondId, Message::Type::PublishAck);
+    EXPECT_EQ(3U, forwarded);
+    EXPECT_EQ(1U, messageQueue.size());
+    messageQueue.receiveAck(thirdId, Message::Type::PublishAck);
+    EXPECT_EQ(0U, messageQueue.size());
+}
+
+// The byte limit is a window, not a minimum message size: a message larger than the limit is still
+// allowed through an empty window, because otherwise it could never be sent and the queue would
+// wait forever for room that no acknowledgement can free.
+TEST(XMQ_InflightQueue, maxInflightBytesAllowsOneOversizedMessage)
+{
+    size_t forwarded = 0;
+    MessageQueue messageQueue(10,
+                              [&forwarded](const SMessageDispatch&)
+                              {
+                                  ++forwarded;
+                              });
+    messageQueue.setMaxInflightBytes(10);
+
+    const auto topicManager = make_shared<TopicManager>();
+    const auto payload = string("payload"); // 13 bytes with "topic1"
+
+    const auto queue = [&](const char* topic)
+    {
+        SMessage message(new mqtt::PublishMessage(topicManager->getTopic(topic), string_view(payload)));
+        return messageQueue.queueMessage(make_shared<MessageDispatch>(message, Qos::Qos1));
+    };
+
+    const auto firstId = queue("topic1");
+    EXPECT_NE(0U, firstId);
+    EXPECT_EQ(1U, forwarded) << "a single message larger than the byte limit was refused";
+    EXPECT_EQ(0U, messageQueue.droppedMessages());
+
+    const auto secondId = queue("topic2");
+    EXPECT_NE(0U, secondId);
+    EXPECT_EQ(1U, forwarded) << "a second oversized message entered the occupied window";
+
+    messageQueue.receiveAck(firstId, Message::Type::PublishAck);
+    EXPECT_EQ(2U, forwarded) << "the second oversized message was not sent after the window emptied";
+
+    messageQueue.receiveAck(secondId, Message::Type::PublishAck);
+    EXPECT_EQ(0U, messageQueue.size());
+}
+
+// One acknowledgement can free room for several waiting messages when the window is limited by
+// bytes: the waiting queue is promoted until the next message no longer fits, not just one slot.
+TEST(XMQ_InflightQueue, maxInflightBytesPromotesAsManyAsFitAfterAnAck)
+{
+    size_t forwarded = 0;
+    MessageQueue messageQueue(10,
+                              [&forwarded](const SMessageDispatch&)
+                              {
+                                  ++forwarded;
+                              });
+    messageQueue.setMaxInflightBytes(12);
+
+    const auto topicManager = make_shared<TopicManager>();
+    const auto topic = topicManager->getTopic("t"); // 1 byte
+
+    const auto queue = [&](const string& payload)
+    {
+        SMessage message(new mqtt::PublishMessage(topic, string_view(payload)));
+        return messageQueue.queueMessage(make_shared<MessageDispatch>(message, Qos::Qos1));
+    };
+
+    const auto firstId = queue("12345678"); // 9 bytes, in flight
+    EXPECT_EQ(1U, forwarded);
+    const auto secondId = queue("12"); // 3 bytes, in flight with the first at 12
+    EXPECT_EQ(2U, forwarded);
+    const auto thirdId = queue("12"); // waits: 15 bytes
+    EXPECT_NE(0U, thirdId);
+    const auto fourthId = queue("12"); // waits
+    EXPECT_NE(0U, fourthId);
+    EXPECT_EQ(2U, forwarded);
+
+    messageQueue.receiveAck(firstId, Message::Type::PublishAck);
+    EXPECT_EQ(4U, forwarded) << "the acknowledgement freed room for both waiting messages";
+    EXPECT_EQ(3U, messageQueue.size());
+
+    messageQueue.receiveAck(secondId, Message::Type::PublishAck);
+    messageQueue.receiveAck(thirdId, Message::Type::PublishAck);
+    messageQueue.receiveAck(fourthId, Message::Type::PublishAck);
+    EXPECT_EQ(0U, messageQueue.size());
+}
+
+// A disconnect puts in-flight messages back into the waiting queue; the reconnect sends them
+// through the same byte window, not all at once.
+TEST(XMQ_InflightQueue, reconnectKeepsTheInflightByteWindow)
+{
+    vector<MessageId> forwarded;
+    MessageQueue      messageQueue(10,
+                                   [&forwarded](const SMessageDispatch& dispatch)
+                                   {
+                                       forwarded.push_back(dispatch->m_deliveryId);
+                                   });
+    messageQueue.setMaxInflightBytes(20);
+
+    const auto topicManager = make_shared<TopicManager>();
+    const auto payload = string("payload"); // 13 bytes with "topic1"
+    const auto queue = [&]()
+    {
+        SMessage message(new mqtt::PublishMessage(topicManager->getTopic("topic1"), string_view(payload)));
+        return messageQueue.queueMessage(make_shared<MessageDispatch>(message, Qos::Qos1));
+    };
+
+    queue();
+    queue();
+    queue();
+    ASSERT_EQ(1U, forwarded.size());
+    ASSERT_EQ(3U, messageQueue.size());
+
+    messageQueue.rescheduleMessagesWaitingForAck();
+
+    vector<MessageId> resumed;
+    messageQueue.sendWaitingMessages(
+        [&resumed](const SMessageDispatch& dispatch)
+        {
+            resumed.push_back(dispatch->m_deliveryId);
+        });
+    ASSERT_EQ(1U, resumed.size()) << "reconnect sent past the in-flight byte limit";
+    EXPECT_EQ(3U, messageQueue.size());
+
+    messageQueue.receiveAck(resumed.front(), Message::Type::PublishAck);
+    EXPECT_EQ(2U, forwarded.size()) << "an acknowledgement after reconnect did not start the next message";
+}
