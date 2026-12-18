@@ -31,13 +31,10 @@ void ClientSessionSendThread::processSession(SClientSession& clientSession)
         return;
     }
 
-    const auto sendBytes = socketWriteBuffer->bytes();
-    const auto messageCount = socketWriteBuffer->messageCount();
-    const auto publishCount = socketWriteBuffer->publishCount();
-    socketWriteBuffer->send(m_exchangeBuffer);
+    const auto sent = socketWriteBuffer->send(m_exchangeBuffer);
     if (server().systemStatistics())
     {
-        server().systemStatistics()->registerSentData(sendBytes, messageCount, publishCount);
+        server().systemStatistics()->registerSentData(sent.m_bytes, sent.m_messages, sent.m_publishes);
     }
 }
 
@@ -56,6 +53,7 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
     // Detach first, write second. Everything a session had queued leaves its buffer here, so the
     // delivery threads can carry on filling the fresh one while the round is on its way out.
     size_t index = 0;
+    SocketWriteMetrics totals {};
     for (auto& clientSession: sessions)
     {
         if (!clientSession)
@@ -80,18 +78,12 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
         // SocketWriteBuffer::send(), so without this the send-wait diagnostic sees nothing.
         socketWriteBuffer->noteFlushWait();
 
-        const auto sendBytes = socketWriteBuffer->bytes();
-        const auto messageCount = socketWriteBuffer->messageCount();
-        const auto publishCount = socketWriteBuffer->publishCount();
-
         auto& exchangeBuffer = m_exchangeBuffers[index];
-        socketWriteBuffer->detach(exchangeBuffer);
+        const auto detached = socketWriteBuffer->detach(exchangeBuffer);
         ++index;
-
-        if (server().systemStatistics())
-        {
-            server().systemStatistics()->registerSentData(sendBytes, messageCount, publishCount);
-        }
+        totals.m_bytes += detached.m_bytes;
+        totals.m_messages += detached.m_messages;
+        totals.m_publishes += detached.m_publishes;
 
         // The connection and the socket it carries, taken as one answer. Reading them separately -
         // the socket now, the connection a few lines later - let a takeover land in between, and
@@ -135,6 +127,10 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
         m_connectionOfItem.push_back(connection);
     }
 
+    if (totals.m_bytes && server().systemStatistics())
+    {
+        server().systemStatistics()->registerSentData(totals.m_bytes, totals.m_messages, totals.m_publishes);
+    }
     m_writer->writeAll(m_writeItems);
 
     for (size_t item = 0; item < m_writeItems.size(); ++item)

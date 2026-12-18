@@ -126,8 +126,6 @@ public:
     void setTopicAliasMaximum(uint16_t maxAliases);
 
     size_t bytes() const;
-    size_t messageCount() const;
-    size_t publishCount() const;
 
     /**
      * @brief Hands the accumulated bytes over and leaves the session ready to take more.
@@ -138,7 +136,7 @@ public:
      *
      * @param exchangeBuffer An empty buffer to leave behind; comes back holding what was queued.
      */
-    void detach(std::unique_ptr<sptk::Buffer>& exchangeBuffer);
+    SocketWriteMetrics detach(std::unique_ptr<sptk::Buffer>& exchangeBuffer);
 
 private:
     // TEMPORARY 2026-11-08: when this session's empty buffer was filled and queued to a send
@@ -148,8 +146,8 @@ private:
     const MessageWriter*          m_writer;
     std::unique_ptr<sptk::Buffer> m_buffer;
     ClientSession*                m_clientSession;
-    std::atomic_size_t            m_messageCount {0};
-    std::atomic_size_t            m_publishCount {0};
+    size_t                        m_messageCount {0};
+    size_t                        m_publishCount {0};
     /// Outbound broker-created topic aliases for this connection. Guarded by m_mutex: allocation
     /// and the write that establishes the alias must be one step, or a later empty-topic publish
     /// could overtake the publish that first named the topic.

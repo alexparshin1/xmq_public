@@ -98,18 +98,18 @@ string mountedFilterName(const Topic* topic, const string_view mount)
  *        broker-side topic. Used where the broker reports what a client did - extension events
  *        and message taps - because the client never sees the prefix.
  */
-string clientFacingTopicName(const Topic* destination, const string_view mount)
+string_view clientFacingTopicName(const Topic* destination, const string_view mount)
 {
     if (destination == nullptr)
     {
         return {};
     }
-    const auto name = destination->name();
-    if (!mount.empty() && name.size() > mount.size() && string_view(name).substr(0, mount.size()) == mount)
+    const string_view name = destination->name();
+    if (!mount.empty() && name.size() > mount.size() && name.starts_with(mount))
     {
-        return string(string_view(name).substr(mount.size()));
+        return name.substr(mount.size());
     }
-    return string(name);
+    return name;
 }
 /**
  * @brief The exchange buffer the inline send path flushes through, one for each thread.
