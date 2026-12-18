@@ -1,40 +1,38 @@
 Server:   FlashMQ
 Version:  1.27.4
-Host:     thinker11; systemd unit flashmq; MQTT1883
-Client:   thinker10, 30 bound source addresses, xmq_scn 1.2.3
-Started:  2026-12-17 17:05:56 AEDT
-Total execution time: 00:28:56
+Host:     thinker11
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-18
+Started:  2026-12-18 13:59:42 AEDT
+Total execution time: 39:58
 Campaign status: passed
-
-a bench xmq_server on thinker11 was stopped so the unit under test could use 1883
 
 Broker restarted before each scenario.
 
 Scenario: 500K-Connections-5000-rate
 Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-0ms             49997      562us         4999      382us      486us      532us     7232us     420 Mb     40%
-10000ms         50001      393us         5000      382us      480us      512us      652us     643 Mb     40%
-20000ms         49999      382us         4999      380us      476us      506us      616us     868 Mb     40%
-30000ms         49999      394us         4999      380us      478us      508us      620us    1090 Mb     41%
-40000ms         50001      378us         5000      380us      478us      506us      620us    1312 Mb     40%
-50000ms         50000      392us         5000      380us      478us      510us      640us    1536 Mb     41%
-60000ms         50001      379us         5000      382us      478us      508us      624us    1761 Mb     41%
-70000ms         49999      470us         4999      382us      480us      510us      648us    1983 Mb     40%
-80000ms         50000      381us         5000      382us      484us      520us      652us    2205 Mb     41%
-90000ms         50001      379us         5000      380us      480us      508us      620us    2239 Mb    269%
+0ms             49998      425us         4999      386us      492us      544us     2224us     222 Mb     42%
+10000ms         50000      386us         5000      384us      484us      520us      632us     416 Mb     40%
+20000ms         50000      384us         5000      380us      480us      516us      624us     657 Mb     40%
+30000ms         50000      400us         5000      380us      482us      516us      632us     903 Mb     41%
+40000ms         50000      379us         5000      380us      482us      516us      620us    1096 Mb     40%
+50000ms         50000      396us         5000      382us      482us      516us      632us    1340 Mb     41%
+60000ms         50001      388us         5000      382us      486us      524us      664us    1538 Mb     41%
+70000ms         50000      479us         5000      384us      488us      532us      732us    1785 Mb     41%
+80000ms         49999      382us         4999      382us      482us      516us      628us    1982 Mb     41%
+90000ms         50000      388us         5000      386us      484us      524us      644us    2229 Mb     41%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Total          499998                                                                        1406 Mb     63%
-Average                    411us         4999      382us      480us      510us      644us    1406 Mb     63%
+Total          499998                                                                        2229 Mb     42%
+Average                    401us         4999      382us      484us      520us      648us    2229 Mb     42%
 
 Percentiles
 p50    382us
-p90    480us
-p95    510us
-p99    644us
-p99.9  12224us
-max    64512us
-  interval p50 382us over 10 samples (as xmq_scn reports it), range 378-562us
-  server CPU   mean 66%, peak 337%
-  server RSS   2239 Mb peak
-  client NIC enp87s0: no dropped packets during the run
+p90    484us
+p95    520us
+p99    648us
+p99.9  5600us
+max    41984us
+  interval p50 382us over 10 samples (as xmq_scn reports it), range 380-386us
+  server CPU   mean 41%, peak 42%
+  server RSS   2229 Mb peak
