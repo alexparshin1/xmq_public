@@ -149,6 +149,18 @@
                         </xsd:simpleType>
                     </xsd:element>
                     <xsd:element name="max_packet_size" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Payload-only publish limit. A client PUBLISH whose payload exceeds this
+                         many bytes is not forwarded, retained or stored; QoS 1/2 completes its
+                         acknowledgement with the implementation-specific error reason code on
+                         MQTT 5. Zero (the default) means no limit. Cluster links and bridges are
+                         exempt, as they are for the other client publish policies. -->
+                    <xsd:element name="message_size_limit" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                     <!-- Duplicate-message control. True (the default) keeps today's behaviour:
                          a retransmitted publish is delivered again, as MQTT requires for QoS 1
                          and 2. False refuses the retransmission instead - a QoS 1 publisher gets

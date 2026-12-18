@@ -1123,6 +1123,24 @@ const ParameterHelp = {
         max: 268435456
     },
 
+    "server_limits.message_size_limit": {
+        title: "Max message size",
+        text: [
+            "Largest PUBLISH payload a client may send, in bytes. Zero means no limit.",
+            "A larger publication is not forwarded, retained or stored. MQTT 5 QoS 1 and QoS 2 " +
+            "publishers receive PUBACK or PUBREC with Implementation specific error (0x83); " +
+            "MQTT 3 clients complete the acknowledgement flow without a reason code, and QoS 0 " +
+            "publishers are simply not forwarded. The session stays open.",
+            "This is a payload limit, separate from Max packet size, which bounds the whole MQTT " +
+            "packet. Cluster links and bridges are exempt, as they are for the other client " +
+            "publish policies."
+        ],
+        range: "0 .. 268435455",
+        suggested: "0",
+        min: 0,
+        max: 268435455
+    },
+
     "server_limits.memory_limit": {
         title: "Memory limit",
         text: [

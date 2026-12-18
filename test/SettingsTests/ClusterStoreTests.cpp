@@ -263,6 +263,7 @@ ClusterStore::Node sampleNode(const String& nodeId)
     node.m_globalMaxConnections = 21;
     node.m_persistentClientExpiration = 42;
     node.m_maxKeepAlive = 900;
+    node.m_messageSizeLimit = 524'288;
     node.m_logging = R"({"log_to":"xmq_server.log","min_log_level":"DEBUG","log_level":{"publish":"DEBUG"}})";
     return node;
 }
@@ -393,6 +394,8 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(42, *stored->m_persistentClientExpiration) << name;
         ASSERT_TRUE(stored->m_maxKeepAlive.has_value()) << name;
         EXPECT_EQ(900, *stored->m_maxKeepAlive) << name;
+        ASSERT_TRUE(stored->m_messageSizeLimit.has_value()) << name << ": message_size_limit did not come back";
+        EXPECT_EQ(524'288, *stored->m_messageSizeLimit) << name;
         ASSERT_TRUE(stored->m_logging.has_value()) << name;
         EXPECT_NE(String::npos, stored->m_logging->find("DEBUG")) << name << ": the logging section was not stored";
 
@@ -404,6 +407,7 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         changed.m_persistAckAfterStore = false;
         changed.m_queueMaxSize = 64;
         changed.m_globalMaxClients = 9;
+        changed.m_messageSizeLimit = 65'536;
         store.updateNode(changed);
 
         const auto reread = store.node(nodeId);
@@ -429,6 +433,8 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(42, *reread->m_persistentClientExpiration) << name << ": an untouched field lost its value";
         ASSERT_TRUE(reread->m_maxKeepAlive.has_value()) << name;
         EXPECT_EQ(900, *reread->m_maxKeepAlive) << name << ": an untouched field lost its value";
+        ASSERT_TRUE(reread->m_messageSizeLimit.has_value()) << name << ": message_size_limit lost its value";
+        EXPECT_EQ(65'536, *reread->m_messageSizeLimit) << name << ": the edited message_size_limit was not written back";
 
         // One row per node, one node per name: the second declaration of a name is refused by the
         // database, which is the only place that can decide it for every node at once.
@@ -470,6 +476,8 @@ TEST_F(XMQ_ClusterStoreTests, aRowSurvivesBeingReadAndWrittenBackUnchanged)
         EXPECT_EQ(42, *read->m_persistentClientExpiration) << name;
         ASSERT_TRUE(read->m_maxKeepAlive.has_value()) << name << ": max_keepalive did not come back";
         EXPECT_EQ(900, *read->m_maxKeepAlive) << name;
+        ASSERT_TRUE(read->m_messageSizeLimit.has_value()) << name << ": message_size_limit did not come back";
+        EXPECT_EQ(524'288, *read->m_messageSizeLimit) << name;
 
         store.updateNode(*read);
 
@@ -486,6 +494,8 @@ TEST_F(XMQ_ClusterStoreTests, aRowSurvivesBeingReadAndWrittenBackUnchanged)
         EXPECT_EQ(42, *again->m_persistentClientExpiration) << name;
         ASSERT_TRUE(again->m_maxKeepAlive.has_value()) << name << ": max_keepalive did not survive";
         EXPECT_EQ(900, *again->m_maxKeepAlive) << name;
+        ASSERT_TRUE(again->m_messageSizeLimit.has_value()) << name << ": message_size_limit did not survive";
+        EXPECT_EQ(524'288, *again->m_messageSizeLimit) << name;
     }
 }
 

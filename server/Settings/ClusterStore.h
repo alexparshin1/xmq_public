@@ -135,6 +135,9 @@ public:
         std::optional<int>          m_deliveryThreads;
         std::optional<int>          m_maxTopicAlias;
         std::optional<int64_t>      m_maxPacketSize;
+        /// Payload-only limit on a client PUBLISH; 0 means no limit. Null when the row predates
+        /// the column, and the file decides for it, like the rest.
+        std::optional<int64_t>      m_messageSizeLimit;
         /// The broker-wide ceiling on message bytes held in session queues; 0 means no limit.
         /// Null when the row predates the column, and the file decides for it, like the rest.
         std::optional<int64_t>      m_memoryLimit;

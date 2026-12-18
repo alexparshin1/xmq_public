@@ -1929,6 +1929,35 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                     ackPublishMessage(msg, ReasonCode::QosNotSupported);
                     break;
                 }
+                // Payload-only publish ceiling. Unlike max_packet_size, which drops the whole
+                // packet at the reader, an oversized payload is decoded and still completes the
+                // QoS 1/2 acknowledgement so the publisher hears the refusal. Cluster links and
+                // bridge sessions are exempt like the other client publish policies: their
+                // traffic is the broker's own bookkeeping, not a client asking to publish. The
+                // limit also never applies to broker-generated state or retained delivery, which
+                // do not pass through this client PUBLISH path.
+                if (rc == ReasonCode::Success && !isClusterSession() && bridgeOrigin().empty())
+                {
+                    const auto& messageSizeLimit = server().getSettings()->m_server_limits.m_message_size_limit;
+                    const auto  limit = messageSizeLimit.isNull() ? int64_t{0} : messageSizeLimit.asInteger();
+                    const auto  payloadSize = static_cast<int64_t>(publishMessage->payloadSize());
+                    if (limit > 0 && payloadSize > limit)
+                    {
+                        const string topic(publishMessage->destination()->fullName());
+                        const string publisher =
+                            getUsername().empty() ? string(getClientId()) : string(getUsername());
+                        server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                            [publisher, topic, payloadSize, limit]
+                                            {
+                                                return publisher + ": publish to '" + topic +
+                                                       "' refused: payload of " + to_string(payloadSize) +
+                                                       " bytes exceeds server_limits.message_size_limit (" +
+                                                       to_string(limit) + ").";
+                                            });
+                        ackPublishMessage(msg, ReasonCode::ImplementationSpecificError);
+                        break;
+                    }
+                }
                 if (rc == ReasonCode::Success)
                 {
                     if (const auto* policies = server().publishSchemaPolicies(); policies &&

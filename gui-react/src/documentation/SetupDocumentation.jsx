@@ -986,6 +986,20 @@ bridge_protocol_version mqttv50`}</pre>
             </p>
 
             <p>
+                <code>message_size_limit</code> on the same page is a payload-only ceiling, in
+                bytes, on a client PUBLISH. Zero, the default, means no limit. A publication with
+                a payload larger than the limit is not forwarded, retained or stored: an MQTT 5
+                QoS 1 or QoS 2 publisher receives PUBACK or PUBREC with <i>Implementation specific
+                error</i> (0x83), an MQTT 3 publisher completes the acknowledgement flow without
+                a reason code, and a QoS 0 publication is not forwarded; the session stays open
+                in every case. Unlike <code>max_packet_size</code>, which bounds the whole MQTT
+                packet at the reader, this limit measures only the payload and lets the QoS flow
+                finish. Cluster links and bridges are exempt, as they are for the other client
+                publish policies, and the setting takes effect on the next message without a
+                restart.
+            </p>
+
+            <p>
                 Three smaller settings share the page. <code>sys_interval</code> is how often the
                 <code>$SYS</code> topics are refreshed, in seconds, one by default; it also sets
                 how often the broker samples its own CPU and memory. <code>bind_interface</code>

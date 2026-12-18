@@ -1141,6 +1141,52 @@ TEST_F(XMQ_ControlServiceTests, limitsControl)
     verifyResult(output.m_result);
 }
 
+TEST_F(XMQ_ControlServiceTests, limitsControlMessageSizeLimit)
+{
+    string token;
+    EXPECT_NO_THROW({ token = Login("admin", "admin"); });
+    EXPECT_FALSE(token.empty());
+    HttpAuthentication authentication("bearer " + token);
+
+    CLimitsControl         input;
+    CLimitsControlResponse output;
+
+    input.m_action = "get";
+    m_controlService->LimitsControl(input, output, &authentication);
+    verifyResult(output.m_result);
+    ASSERT_FALSE(output.m_server_limits.m_message_size_limit.isNull());
+    EXPECT_EQ(0, output.m_server_limits.m_message_size_limit.asInteger())
+        << "the Server Limits response did not carry the default message_size_limit";
+    const auto original = output.m_server_limits.m_message_size_limit.asInteger();
+    const auto queueLimits = output.m_queue_limits;
+
+    input.m_action = "set";
+    input.m_server_limits = output.m_server_limits;
+    input.m_server_limits.m_message_size_limit = 2048;
+    input.m_queue_limits = queueLimits;
+    CLimitsControlResponse setOutput;
+    m_controlService->LimitsControl(input, setOutput, &authentication);
+    verifyResult(setOutput.m_result);
+
+    input.m_action = "get";
+    input.m_server_limits.clear();
+    input.m_queue_limits.clear();
+    m_controlService->LimitsControl(input, output, &authentication);
+    verifyResult(output.m_result);
+    ASSERT_FALSE(output.m_server_limits.m_message_size_limit.isNull());
+    EXPECT_EQ(2048, output.m_server_limits.m_message_size_limit.asInteger())
+        << "the Server Limits response did not return the saved message_size_limit";
+
+    // Put the shared fixture back as it was.
+    input.m_action = "set";
+    input.m_server_limits = output.m_server_limits;
+    input.m_server_limits.m_message_size_limit = original;
+    input.m_queue_limits = queueLimits;
+    CLimitsControlResponse restoreOutput;
+    m_controlService->LimitsControl(input, restoreOutput, &authentication);
+    verifyResult(restoreOutput.m_result);
+}
+
 TEST_F(XMQ_ControlServiceTests, serviceControl)
 {
     string token;

@@ -21,6 +21,7 @@ export default class ServerLimitsScreen extends BasicScreen {
         delivery_threads: "auto",
         max_topic_alias: 128,
         max_packet_size: 256 * 1024 * 1024,
+        message_size_limit: 0,
         memory_limit: 0,
         max_keepalive: 0,
         sys_interval: 1,
@@ -56,6 +57,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                     delivery_threads: result.server_limits.delivery_threads,
                     max_topic_alias: result.server_limits.max_topic_alias,
                     max_packet_size: result.server_limits.max_packet_size,
+                    message_size_limit: result.server_limits.message_size_limit ?? 0,
                     memory_limit: result.server_limits.memory_limit ?? 0,
                     max_keepalive: result.server_limits.max_keepalive ?? 0,
                     sys_interval: result.server_limits.sys_interval ?? 1,
@@ -115,6 +117,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                                   "queue_limits.max_size", "110px")}
                 {this.renderInput("Max packet size", "max_packet_size",
                                   "server_limits.max_packet_size", "130px")}
+                {this.renderInput("Max message size", "message_size_limit",
+                                  "server_limits.message_size_limit", "130px")}
                 {this.renderInput("Memory limit", "memory_limit",
                                   "server_limits.memory_limit", "130px")}
                 {this.renderInput("Max keep alive, seconds", "max_keepalive",
@@ -197,6 +201,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                     delivery_threads: ServerLimitsScreen.threadCount(this.state.delivery_threads),
                     max_topic_alias: parseInt(this.state.max_topic_alias),
                     max_packet_size: parseInt(this.state.max_packet_size),
+                    message_size_limit: parseInt(this.state.message_size_limit),
                     memory_limit: parseInt(this.state.memory_limit),
                     max_keepalive: parseInt(this.state.max_keepalive),
                     sys_interval: parseInt(this.state.sys_interval),

@@ -192,6 +192,7 @@ const char* defaultConfigurationText()
     "send_threads": "auto",
     "receive_threads": "auto",
     "max_topic_alias": 128,
+    "message_size_limit": 0,
     "memory_limit": 0,
     "allow_duplicate_messages": true,
     "allow_duplicate_clientids": true,
@@ -1272,6 +1273,12 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         throw invalid_argument("The configuration key 'server_limits.memory_limit' should not be negative.");
     }
 
+    if (!configuration.m_server_limits.m_message_size_limit.isNull() &&
+        configuration.m_server_limits.m_message_size_limit.asInteger() < 0)
+    {
+        throw invalid_argument("The configuration key 'server_limits.message_size_limit' should not be negative.");
+    }
+
     // The policy values arrive from the configuration file and from the control API, so neither a
     // QoS outside the protocol's range nor a negative retain life may be stored as if it were a
     // valid limit.
@@ -1597,6 +1604,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (row->m_deliveryThreads) m_server_limits.m_delivery_threads = to_string(*row->m_deliveryThreads);
             if (row->m_maxTopicAlias) m_server_limits.m_max_topic_alias = *row->m_maxTopicAlias;
             if (row->m_maxPacketSize) m_server_limits.m_max_packet_size = *row->m_maxPacketSize;
+            if (row->m_messageSizeLimit) m_server_limits.m_message_size_limit = *row->m_messageSizeLimit;
             if (row->m_memoryLimit) m_server_limits.m_memory_limit = *row->m_memoryLimit;
             if (row->m_globalMaxClients) m_server_limits.m_global_max_clients = *row->m_globalMaxClients;
             if (row->m_globalMaxConnections) m_server_limits.m_global_max_connections = *row->m_globalMaxConnections;
@@ -1769,6 +1777,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (!updated.m_deliveryThreads) updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
             if (!updated.m_maxTopicAlias) updated.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
             if (!updated.m_maxPacketSize) updated.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+            if (!updated.m_messageSizeLimit) updated.m_messageSizeLimit = static_cast<int64_t>(m_server_limits.m_message_size_limit.isNull() ? 0 : m_server_limits.m_message_size_limit.asInteger());
             if (!updated.m_memoryLimit) updated.m_memoryLimit = static_cast<int64_t>(m_server_limits.m_memory_limit.isNull() ? 0 : m_server_limits.m_memory_limit.asInteger());
             if (!updated.m_globalMaxClients) updated.m_globalMaxClients = static_cast<int64_t>(m_server_limits.m_global_max_clients.isNull() ? 0 : m_server_limits.m_global_max_clients.asInteger());
             if (!updated.m_globalMaxConnections) updated.m_globalMaxConnections = static_cast<int64_t>(m_server_limits.m_global_max_connections.isNull() ? 0 : m_server_limits.m_global_max_connections.asInteger());
@@ -1844,6 +1853,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
         row.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
         row.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
         row.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+        row.m_messageSizeLimit = static_cast<int64_t>(m_server_limits.m_message_size_limit.isNull() ? 0 : m_server_limits.m_message_size_limit.asInteger());
         row.m_memoryLimit = static_cast<int64_t>(m_server_limits.m_memory_limit.isNull() ? 0 : m_server_limits.m_memory_limit.asInteger());
         row.m_globalMaxClients = static_cast<int64_t>(m_server_limits.m_global_max_clients.isNull() ? 0 : m_server_limits.m_global_max_clients.asInteger());
         row.m_globalMaxConnections = static_cast<int64_t>(m_server_limits.m_global_max_connections.isNull() ? 0 : m_server_limits.m_global_max_connections.asInteger());
@@ -2317,6 +2327,12 @@ void Settings::initialize()
     if (m_server_limits.m_max_packet_size.asInteger() < 1)
     {
         m_server_limits.m_max_packet_size = 256 * 1024 * 1024;
+    }
+    // The payload-only publish limit is off unless the configuration turns it on, including for
+    // a configuration written before the setting existed.
+    if (m_server_limits.m_message_size_limit.isNull())
+    {
+        m_server_limits.m_message_size_limit = 0;
     }
     // A configuration written before the limit existed says nothing about it, and a limit of
     // nothing is no limit at all: the counter keeps the broker's behaviour until a value is set.
@@ -2918,6 +2934,10 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             {
                 serverLimits.m_max_keepalive = m_server_limits.m_max_keepalive;
             }
+            if (serverLimits.m_message_size_limit.isNull())
+            {
+                serverLimits.m_message_size_limit = m_server_limits.m_message_size_limit;
+            }
             // The protocol policies follow the same rule: a caller that sends only the fields it
             // changed must not turn every other policy off by omission.
             if (serverLimits.m_upgrade_outgoing_qos.isNull())
@@ -3028,6 +3048,7 @@ void Settings::saveLimitsToNodeRow(const CServerLimits* serverLimits, const CQue
         updated.m_deliveryThreads = threadCountFrom(serverLimits->m_delivery_threads.asString());
         updated.m_maxTopicAlias = static_cast<int>(serverLimits->m_max_topic_alias.asInteger());
         updated.m_maxPacketSize = static_cast<int64_t>(serverLimits->m_max_packet_size.isNull() ? 0 : serverLimits->m_max_packet_size.asInteger());
+        updated.m_messageSizeLimit = static_cast<int64_t>(serverLimits->m_message_size_limit.isNull() ? 0 : serverLimits->m_message_size_limit.asInteger());
         updated.m_memoryLimit = static_cast<int64_t>(serverLimits->m_memory_limit.isNull() ? 0 : serverLimits->m_memory_limit.asInteger());
         updated.m_globalMaxClients = static_cast<int64_t>(serverLimits->m_global_max_clients.isNull() ? 0 : serverLimits->m_global_max_clients.asInteger());
         updated.m_globalMaxConnections = static_cast<int64_t>(serverLimits->m_global_max_connections.isNull() ? 0 : serverLimits->m_global_max_connections.asInteger());
@@ -4395,6 +4416,7 @@ std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)
                 updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
                 updated.m_maxTopicAlias = static_cast<int>(m_server_limits.m_max_topic_alias.asInteger());
                 updated.m_maxPacketSize = static_cast<int64_t>(m_server_limits.m_max_packet_size.isNull() ? 0 : m_server_limits.m_max_packet_size.asInteger());
+                updated.m_messageSizeLimit = static_cast<int64_t>(m_server_limits.m_message_size_limit.isNull() ? 0 : m_server_limits.m_message_size_limit.asInteger());
                 updated.m_memoryLimit = static_cast<int64_t>(m_server_limits.m_memory_limit.isNull() ? 0 : m_server_limits.m_memory_limit.asInteger());
                 updated.m_globalMaxClients = static_cast<int64_t>(m_server_limits.m_global_max_clients.isNull() ? 0 : m_server_limits.m_global_max_clients.asInteger());
                 updated.m_globalMaxConnections = static_cast<int64_t>(m_server_limits.m_global_max_connections.isNull() ? 0 : m_server_limits.m_global_max_connections.asInteger());

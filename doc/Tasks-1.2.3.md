@@ -199,6 +199,26 @@ the figures in Status stay as recorded.
   a session test shows a retain PUBLISH disconnecting the client; the Server Limits screen and the
   documentation in both repositories follow.
 
+- [ ] **Limits: `message_size_limit`.** No payload-only publish limit separate from
+  `server_limits.max_packet_size`; `max_packet_size` closes the connection on an oversized
+  packet instead of completing the QoS flow. Add `server_limits.message_size_limit`, default 0
+  (unlimited), persist it with the node limits, validate it in `--check-config`, and reject a
+  PUBLISH whose payload exceeds it without forwarding or storing it: Mosquitto 2.1 completes
+  QoS 1/2 with `PUBACK`/`PUBREC` (MQTT 5 reason `ImplementationSpecificError`), and QoS 0 is
+  not forwarded. Acceptance: boundary (`limit` accepted, `limit + 1` rejected) and MQTT 5
+  QoS 0/1/2 + MQTT 3.1.1 tests; `max_packet_size` unchanged; Server Limits screen and docs in
+  both repositories follow. Brief: `tasks/message-size-limit.md`.
+
+- [ ] **Per-listener options.** Missing per listener: `max_qos`, `use_username_as_clientid`,
+  `max_topic_alias_broker` (broker-created outbound aliases, default 10, cap min with client
+  TopicAliasMaximum, 0 disables) and `socket_domain` (`ipv4` or `ipv6`). Add them to
+  `CListener` in `xmq.wsdl`, validate/persist through `ListenerManager` and `listeners_json`,
+  and resolve per connection from `listenerKey`, falling back to the global setting where one
+  exists; overrides must not affect other listeners. Acceptance: two-listener tests per field
+  (including cross-family rejection for `socket_domain`, alias cap vs client maximum), settings
+  and `--check-config` tests, Listeners screen and docs in both repositories follow. Brief:
+  `tasks/per-listener-options.md`.
+
 - [ ] **Per-bridge TLS hardening and options.** No `bridge_insecure`, `bridge_alpn`,
   `bridge_require_ocsp`, `bridge_max_topic_alias`, `bridge_outgoing_retain`, `bridge_tcp_keepalive`,
   `bridge_tcp_user_timeout` (report §3). Add the fields to `CBridge` and honour them on the

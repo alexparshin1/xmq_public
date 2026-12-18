@@ -57,7 +57,7 @@ constexpr string_view nodeColumns =
     " cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
     " queue_max_size, queue_max_inflight, queue_max_inflight_bytes, queue_max_bytes, logging_json,"
     " limits_send_threads, limits_receive_threads, limits_delivery_threads,"
-    " limits_max_topic_alias, limits_max_packet_size, limits_memory_limit,"
+    " limits_max_topic_alias, limits_max_packet_size, limits_message_size_limit, limits_memory_limit,"
     " limits_global_max_clients, limits_global_max_connections,"
     " limits_persistent_client_expiration, limits_max_keepalive,"
     " limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
@@ -221,6 +221,7 @@ ClusterStore::Node readNode(Query& query)
     if (!query["limits_delivery_threads"].isNull()) node.m_deliveryThreads = static_cast<int>(query["limits_delivery_threads"].asInteger());
     if (!query["limits_max_topic_alias"].isNull()) node.m_maxTopicAlias = static_cast<int>(query["limits_max_topic_alias"].asInteger());
     if (!query["limits_max_packet_size"].isNull()) node.m_maxPacketSize = query["limits_max_packet_size"].asInteger();
+    if (!query["limits_message_size_limit"].isNull()) node.m_messageSizeLimit = query["limits_message_size_limit"].asInteger();
     if (!query["limits_memory_limit"].isNull()) node.m_memoryLimit = query["limits_memory_limit"].asInteger();
     if (!query["limits_global_max_clients"].isNull()) node.m_globalMaxClients = query["limits_global_max_clients"].asInteger();
     if (!query["limits_global_max_connections"].isNull()) node.m_globalMaxConnections = query["limits_global_max_connections"].asInteger();
@@ -418,6 +419,10 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     auto& packet = query.param("limits_max_packet_size");
     if (node.m_maxPacketSize) packet = static_cast<int64_t>(*node.m_maxPacketSize);
     else packet.setNull(VariantDataType::VAR_INT64);
+
+    auto& messageSizeLimit = query.param("limits_message_size_limit");
+    if (node.m_messageSizeLimit) messageSizeLimit = static_cast<int64_t>(*node.m_messageSizeLimit);
+    else messageSizeLimit.setNull(VariantDataType::VAR_INT64);
 
     auto& memoryLimit = query.param("limits_memory_limit");
     if (node.m_memoryLimit) memoryLimit = static_cast<int64_t>(*node.m_memoryLimit);
@@ -716,6 +721,7 @@ void ClusterStore::createSchemaOnce()
                 "  limits_delivery_threads int,"
                 "  limits_max_topic_alias int,"
                 "  limits_max_packet_size bigint,"
+                "  limits_message_size_limit bigint,"
                 "  limits_memory_limit bigint,"
                 "  limits_global_max_clients int,"
                 "  limits_global_max_connections int,"
@@ -868,7 +874,7 @@ void ClusterStore::createSchemaOnce()
     for (const auto* column: {"queue_max_size int", "queue_max_inflight int", "queue_max_inflight_bytes bigint", "queue_max_bytes bigint", "logging_json text",
                                     "limits_send_threads int", "limits_receive_threads int",
                                     "limits_delivery_threads int", "limits_max_topic_alias int",
-                                    "limits_max_packet_size bigint",
+                                    "limits_max_packet_size bigint", "limits_message_size_limit bigint",
                                     "limits_memory_limit bigint",
                                     "limits_global_max_clients int", "limits_global_max_connections int",
                                     "limits_persistent_client_expiration int", "limits_max_keepalive int",
@@ -996,7 +1002,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  cluster_enabled, cluster_lease_seconds, cluster_links, certificate,"
                  "  queue_max_size, queue_max_inflight, queue_max_inflight_bytes, queue_max_bytes, logging_json,"
                  "  limits_send_threads, limits_receive_threads, limits_delivery_threads,"
-                 "  limits_max_topic_alias, limits_max_packet_size, limits_memory_limit,"
+                 "  limits_max_topic_alias, limits_max_packet_size, limits_message_size_limit, limits_memory_limit,"
                  "  limits_global_max_clients, limits_global_max_connections,"
                  "  limits_persistent_client_expiration, limits_max_keepalive,"
                  "  limits_allow_duplicate_messages, limits_allow_duplicate_clientids,"
@@ -1008,7 +1014,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  :cluster_enabled, :cluster_lease_seconds, :cluster_links, :certificate,"
                  "  :queue_max_size, :queue_max_inflight, :queue_max_inflight_bytes, :queue_max_bytes, :logging_json,"
                  "  :limits_send_threads, :limits_receive_threads, :limits_delivery_threads,"
-                 "  :limits_max_topic_alias, :limits_max_packet_size, :limits_memory_limit,"
+                 "  :limits_max_topic_alias, :limits_max_packet_size, :limits_message_size_limit, :limits_memory_limit,"
                  "  :limits_global_max_clients, :limits_global_max_connections,"
                  "  :limits_persistent_client_expiration, :limits_max_keepalive,"
                  "  :limits_allow_duplicate_messages, :limits_allow_duplicate_clientids,"
@@ -1104,6 +1110,7 @@ void ClusterStore::writeNode(const std::shared_ptr<AutoDatabaseConnection>& conn
                  "  limits_delivery_threads = :limits_delivery_threads,"
                  "  limits_max_topic_alias = :limits_max_topic_alias,"
                  "  limits_max_packet_size = :limits_max_packet_size,"
+                 "  limits_message_size_limit = :limits_message_size_limit,"
                  "  limits_memory_limit = :limits_memory_limit,"
                  "  limits_global_max_clients = :limits_global_max_clients,"
                  "  limits_global_max_connections = :limits_global_max_connections,"

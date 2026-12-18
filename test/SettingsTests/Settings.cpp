@@ -243,6 +243,66 @@ TEST(XMQ_Settings, retainAvailableDefaultsOnAndAnAbsentFieldIsNotAClear)
         << "an absent retain_available must not change the running policy";
 }
 
+TEST(XMQ_Settings, messageSizeLimitDefaultsToZeroAndIsStoredInTheNodeRow)
+{
+    Settings defaults;
+    defaults.loadConfiguration(Buffer(g_testConfig));
+    EXPECT_EQ(0, defaults.m_server_limits.m_message_size_limit.asInteger())
+        << "an absent message_size_limit must default to 0 (unlimited)";
+
+    CServerLimits serverLimits;
+    CQueueLimits  queues;
+    defaults.limitsControl("get", serverLimits, queues);
+    ASSERT_FALSE(serverLimits.m_message_size_limit.isNull());
+    EXPECT_EQ(0, serverLimits.m_message_size_limit.asInteger());
+
+    serverLimits.m_message_size_limit = 1024;
+    defaults.limitsControl("set", serverLimits, queues);
+    EXPECT_EQ(1024, defaults.m_server_limits.m_message_size_limit.asInteger());
+
+    // A client that predates the field sends the limits without it; that is not a request to clear it.
+    serverLimits = defaults.m_server_limits;
+    serverLimits.m_message_size_limit.clear();
+    defaults.limitsControl("set", serverLimits, queues);
+    EXPECT_EQ(1024, defaults.m_server_limits.m_message_size_limit.asInteger())
+        << "an absent message_size_limit must not clear the running limit";
+
+    // A configuration with a path has a node row; the interface's save must land there and the
+    // next start must read it back from the row rather than from the file.
+    const auto directory = DirectoryNames::tempDirectory() / "xmq_message_size_limit";
+    error_code ignoredError;
+    filesystem::remove_all(directory, ignoredError);
+    filesystem::create_directories(directory);
+    const auto configurationPath = directory / "xmq_server.conf";
+    Settings::createConfiguration(configurationPath, directory / "no_such.conf.template");
+
+    Settings settings;
+    settings.loadConfiguration(configurationPath);
+    CServerLimits configured = settings.m_server_limits;
+    CQueueLimits configuredQueues = settings.m_queue_limits;
+    configured.m_message_size_limit = 4321;
+    settings.limitsControl("set", configured, configuredQueues);
+
+    CServerLimits response;
+    CQueueLimits responseQueues;
+    settings.limitsControl("get", response, responseQueues);
+    ASSERT_FALSE(response.m_message_size_limit.isNull());
+    EXPECT_EQ(4321, response.m_message_size_limit.asInteger());
+
+    auto store = make_shared<ClusterStore>(settings.accountsPool());
+    const auto row = store->node(settings.nodeIdentity());
+    ASSERT_TRUE(row.has_value()) << "the interface did not create/read this node's row";
+    ASSERT_TRUE(row->m_messageSizeLimit.has_value()) << "message_size_limit was not written to the node row";
+    EXPECT_EQ(4321, *row->m_messageSizeLimit);
+
+    Settings reloaded;
+    reloaded.loadConfiguration(configurationPath);
+    EXPECT_EQ(4321, reloaded.m_server_limits.m_message_size_limit.asInteger())
+        << "a restart did not read message_size_limit back from the node row";
+
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
+}
+
 TEST(XMQ_Settings, subjectLogLevels)
 {
     const Buffer config(g_testConfig);

@@ -145,6 +145,40 @@ TEST(XMQ_ConfigurationFile, protocolPolicyValuesAreCheckedAndDefaulted)
     { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
+TEST(XMQ_ConfigurationFile, messageSizeLimitDefaultsToZeroAndNegativeIsRefused)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    Strings    warnings;
+
+    Buffer(configurationText()).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    Settings settings;
+    const auto usersPath = directory / "xmq_users.conf";
+    Buffer(R"({"users": []})").saveToFile(usersPath);
+    settings.loadConfiguration(path, usersPath);
+    EXPECT_EQ(0, settings.m_server_limits.m_message_size_limit.asInteger())
+        << "an absent message_size_limit must default to 0 (unlimited)";
+
+    auto text = configurationText();
+    text = text.replace(R"("send_threads": 1)", R"("send_threads": 1, "message_size_limit": 0)");
+    Buffer(text).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    text = text.replace(R"("message_size_limit": 0)", R"("message_size_limit": 1024)");
+    Buffer(text).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    text = text.replace(R"("message_size_limit": 1024)", R"("message_size_limit": -1)");
+    Buffer(text).saveToFile(path);
+    const auto error = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(error.find("server_limits.message_size_limit"), String::npos)
+        << "a negative message_size_limit was not refused by its key: " << error.c_str();
+
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
+}
+
 TEST(XMQ_ConfigurationFile, tlsVersionFloorIsCheckedBeforeARestart)
 {
     const auto directory = testDirectory();
