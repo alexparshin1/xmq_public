@@ -2302,7 +2302,7 @@ int main(int argc, char** argv)
         else if (arg == "--help" || arg == "-h")
         {
             printf("Usage:\n"
-                   "  xmq_runner                                         choose a run file\n"
+                   "  xmq_runner                                         run a run file, browse results, compare runs\n"
                    "  xmq_runner --edit [run-file]                        fill in a run and write it\n"
                    "  xmq_runner --run <run-file> [--once]               watch, start, stop and file\n"
                    "  xmq_runner --run-headless <run-file>               run in-process via xmq_scn_worker\n"
@@ -2314,8 +2314,8 @@ int main(int argc, char** argv)
                    "  xmq_runner --results [--once]                      browse all filed results\n"
                    "\n"
                    "  No arguments:          Up/Down selects a file; F3 creates, F4 edits, F5 asks for\n"
-                   "                         the broker and version, then runs; F7 opens Results,\n"
-                   "                         F8 deletes, F10 exits.\n"
+                   "                         the broker and version, then runs; F7 opens Results\n"
+                   "                         (F6 compares two runs); F8 deletes, F10 exits.\n"
                    "  --edit [run-file]      A form over the settings a bench run needs. F2 writes the\n"
                    "                         file; it is a Python script that execs stand_run.py, so it\n"
                    "                         runs as it stands and can be edited by hand afterwards.\n"

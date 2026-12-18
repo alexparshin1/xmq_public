@@ -9,6 +9,7 @@
 #include "ScenarioApi.h"
 #include "ScenarioOutput.h"
 
+#include <sptk5/Exception.h>
 #include <sptk5/StreamLogEngine.h>
 
 #include <algorithm>
@@ -476,10 +477,17 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             }
             catch (const exception& e)
             {
-                failure = e.what();
+                if (const auto* xmqError = dynamic_cast<const sptk::Exception*>(&e))
+                {
+                    failure = string(xmqError->message());
+                }
+                else
+                {
+                    failure = e.what();
+                }
                 failed = true;
                 failureOut = failure;
-                out << "xmq_runner: scenario failed: " << e.what() << endl;
+                out << "xmq_runner: scenario failed: " << failure << endl;
             }
             done = true;
         });
