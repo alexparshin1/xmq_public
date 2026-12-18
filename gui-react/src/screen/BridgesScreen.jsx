@@ -42,6 +42,7 @@ const NewBridge = {
     protocol_version: 5,
     keepalive: 0,
     max_packet_size: 0,
+    notification_topic: "",
     topics: []
 };
 
@@ -144,6 +145,7 @@ export default class BridgesScreen extends BasicScreen {
             protocol_version: bridge.protocol_version ? bridge.protocol_version : 5,
             keepalive: bridge.keepalive ? bridge.keepalive : 0,
             max_packet_size: bridge.max_packet_size ? bridge.max_packet_size : 0,
+            notification_topic: bridge.notification_topic ? bridge.notification_topic : "",
             // The topics table needs a row id to tell an added row from an edited one.
             topics: topics.map((topic, index) => ({
                 id: index + 1,
@@ -213,6 +215,12 @@ export default class BridgesScreen extends BasicScreen {
         }
         if (parseInt(selected.max_packet_size)) {
             bridge.max_packet_size = parseInt(selected.max_packet_size);
+        }
+        // The notification topic: sent only when set, so a bridge saved before it existed keeps
+        // sending exactly what it did. Empty means no operator topic; the $SYS state topic is
+        // written whether or not one is configured.
+        if (selected.notification_topic && selected.notification_topic.trim()) {
+            bridge.notification_topic = selected.notification_topic.trim();
         }
 
         if (selected.encrypted) {
@@ -508,6 +516,15 @@ export default class BridgesScreen extends BasicScreen {
                                onChange={(e) => this.setField("max_packet_size", e.target.value)}/>
                         <HelpButton helpKey="bridge.max_packet_size"/>
                         <span className="inputScreenNote">0 sends nothing</span>
+                    </div>
+
+                    <div className="inputScreenRow">
+                        <label htmlFor="notification_topic" className="inputScreenLabel">Notification topic:</label>
+                        <input id="notification_topic" className="inputScreenInput" style={{width: '300px'}}
+                               placeholder="bridge/state"
+                               value={selected.notification_topic}
+                               onChange={(e) => this.setField("notification_topic", e.target.value)}/>
+                        <HelpButton helpKey="bridge.notification_topic"/>
                     </div>
 
                     <div className="inputScreenRow">

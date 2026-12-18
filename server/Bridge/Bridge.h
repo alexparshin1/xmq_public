@@ -18,6 +18,7 @@
 #include "common/Destination.h"
 #include "service/CBridge.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -128,6 +129,15 @@ private:
 
     void run();
 
+    /**
+     * @brief Announce the bridge's connection state to the topics it is announced to.
+     *
+     * Retained, with the Mosquitto 2.1 payloads: '1' connected, '0' dropped. Written under
+     * $SYS/broker/connection/<client id>/state always, and under the bridge's notification topic
+     * whenever one is configured - the topic never gates the announcement, only where it goes.
+     */
+    void publishConnectionState(bool connected);
+
     mutable std::mutex      m_mutex;              ///< Mutex for thread safety.
     Server*                 m_server;             ///< XMQ server.
     CBridge                 m_settings;           ///< The bridge configuration.
@@ -141,6 +151,8 @@ private:
 
     ProtocolVersion          m_protocolVersion {ProtocolVersion::MqttV5}; ///< What CONNECT asks for.
     std::chrono::milliseconds m_restartTimeout {0}; ///< Fixed retry wait, zero for the built-in schedule.
+    std::string              m_notificationTopic; ///< Where the connection state is announced; empty means no operator topic ($SYS is still written).
+    std::atomic<bool>        m_stateAnnounced {false}; ///< The state last announced, for announcing only on a change.
     client::MqttClient      m_mqttClient;         ///< The MQTT client to connect to remote node.
     SBridgeSubscriber       m_outboundSubscriber; ///< Local subscription feeding the outbound direction.
 

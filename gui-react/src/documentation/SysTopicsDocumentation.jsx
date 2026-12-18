@@ -194,6 +194,13 @@ export default function SysTopicsDocumentation() {
                         node.</td>
                     <td>On change.</td>
                 </tr>
+                <tr>
+                    <td><code>$SYS/broker/connection/&lt;client id&gt;/state</code></td>
+                    <td>A bridge's connection state, per Mosquitto 2.1: retained <code>1</code>
+                        when connected, <code>0</code> when the link dropped. The bridge's own
+                        client id, configured or derived.</td>
+                    <td>On change.</td>
+                </tr>
                 </tbody>
             </table>
 
