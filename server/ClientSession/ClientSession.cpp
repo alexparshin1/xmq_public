@@ -1897,6 +1897,19 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                     ackPublishMessage(msg, ReasonCode::Success);
                     break;
                 }
+                // The retain switch, and the one refusal here that is not an acknowledgement: with
+                // retain_available off the server stores no retained messages, so a PUBLISH asking
+                // for one is a protocol violation the session cannot continue around. Cluster links
+                // and bridges are exempt as they are for the policies above: a remote broker may
+                // still carry retained messages into this node, and the switch says what clients
+                // may ask for, not what the broker's own links may hand over.
+                if (rc == ReasonCode::Success && publishMessage->isRetain() && !isClusterSession() &&
+                    bridgeOrigin().empty() &&
+                    !server().getSettings()->m_server_limits.m_retain_available.asBool())
+                {
+                    throw ProtocolException(getProtocolVersion(), ReasonCode::ProtocolError,
+                                            "Retained publication refused: server_limits.retain_available is off");
+                }
                 // A ceiling on the QoS a client may publish at. Cluster links are exempt as they
                 // are for the duplicate policy: their state traffic is QoS 1, so a ceiling of
                 // zero would stop one node talking to another. MQTT 5 names the reason; MQTT 3

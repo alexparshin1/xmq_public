@@ -2164,7 +2164,9 @@ void fillConnectAckProperties(MessageProperties& properties, const Settings& set
     properties.setProperty(ReceiveMaximum, settings.m_queue_limits.m_max_inflight_messages.asInteger());
     properties.setProperty(MaximumPacketSize, settings.m_server_limits.m_max_packet_size.asInteger());
     properties.setProperty(TopicAliasMaximum, settings.m_server_limits.m_max_topic_alias.asInteger());
-    properties.setProperty(RetainAvailable, 1);
+    // Retain is on the wire exactly when the server stores retained messages: with the switch off a
+    // PUBLISH carrying the retain bit closes the session, so saying "available" would be a lie.
+    properties.setProperty(RetainAvailable, settings.m_server_limits.m_retain_available.asBool() ? 1 : 0);
     properties.setProperty(WildcardSubscriptionAvailable, 1);
     properties.setProperty(SubscriptionIdentifierAvailable, 1);
 

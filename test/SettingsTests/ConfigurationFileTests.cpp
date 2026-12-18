@@ -114,8 +114,8 @@ TEST(XMQ_ConfigurationFile, protocolPolicyValuesAreCheckedAndDefaulted)
     const auto path = directory / "xmq_server.conf";
     Strings    warnings;
 
-    // An absent policy is the old behaviour: upgrading and QoS 0 queueing on, the other four off,
-    // and no QoS ceiling.
+    // An absent policy is the old behaviour: upgrading, QoS 0 queueing and retained messages on,
+    // the other three off, and no QoS ceiling.
     Buffer(configurationText()).saveToFile(path);
     EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
 
@@ -127,6 +127,7 @@ TEST(XMQ_ConfigurationFile, protocolPolicyValuesAreCheckedAndDefaulted)
     EXPECT_TRUE(settings.m_server_limits.m_queue_qos0_messages.asBool());
     EXPECT_FALSE(settings.m_server_limits.m_check_retain_source.asBool());
     EXPECT_FALSE(settings.m_server_limits.m_use_username_as_clientid.asBool());
+    EXPECT_TRUE(settings.m_server_limits.m_retain_available.asBool());
     EXPECT_EQ(2, settings.m_server_limits.m_max_qos.asInteger());
     EXPECT_EQ(0, settings.m_server_limits.m_retain_expiry_interval.asInteger());
 

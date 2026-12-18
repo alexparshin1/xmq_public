@@ -414,6 +414,7 @@ String protocolPolicyJson(const CServerLimits& limits)
     root->set("check_retain_source", limits.m_check_retain_source.asBool());
     root->set("retain_expiry_interval", limits.m_retain_expiry_interval.asInteger());
     root->set("use_username_as_clientid", limits.m_use_username_as_clientid.asBool());
+    root->set("retain_available", limits.m_retain_available.asBool());
     Buffer output;
     document.exportTo(xdoc::DataFormat::JSON, output, false);
     return String(output.c_str(), output.bytes());
@@ -439,6 +440,7 @@ void applyProtocolPolicyJson(const String& text, CServerLimits& limits)
     readBool("check_retain_source", limits.m_check_retain_source);
     readInteger("retain_expiry_interval", limits.m_retain_expiry_interval);
     readBool("use_username_as_clientid", limits.m_use_username_as_clientid);
+    readBool("retain_available", limits.m_retain_available);
 }
 
 /// Reads that JSON back: the web service section, and nothing else - see webServiceJson().
@@ -2360,6 +2362,12 @@ void Settings::initialize()
     {
         m_server_limits.m_queue_qos0_messages = true;
     }
+    // Retained messages are what XMQ has always stored, so the switch stays on unless the
+    // configuration says otherwise.
+    if (m_server_limits.m_retain_available.isNull())
+    {
+        m_server_limits.m_retain_available = true;
+    }
     for (auto* policy: {&m_server_limits.m_check_retain_source,
                         &m_server_limits.m_use_username_as_clientid})
     {
@@ -2935,6 +2943,10 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             if (serverLimits.m_use_username_as_clientid.isNull())
             {
                 serverLimits.m_use_username_as_clientid = m_server_limits.m_use_username_as_clientid;
+            }
+            if (serverLimits.m_retain_available.isNull())
+            {
+                serverLimits.m_retain_available = m_server_limits.m_retain_available;
             }
         }
 

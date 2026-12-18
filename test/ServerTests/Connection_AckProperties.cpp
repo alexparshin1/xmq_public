@@ -168,6 +168,37 @@ TEST_F(XMQ_ConnectAckPropertiesTests, TheAckReportsTheServersLimitsAndNotTheClie
 }
 
 /**
+ * With server_limits.retain_available off, the CONNACK says so: RetainAvailable 0.
+ *
+ * The property is the client's only notice that the server will store no retained messages; a
+ * broker that kept answering 1 while refusing retained publications would leave the client
+ * believing the opposite.
+ */
+TEST_F(XMQ_ConnectAckPropertiesTests, TheAckReportsRetainUnavailableWhenTheServerHasNoRetainedMessages)
+{
+    using enum Property;
+
+    auto&      retainAvailable = server()->getSettings()->m_server_limits.m_retain_available;
+    const auto previous = retainAvailable.asBool();
+    retainAvailable = false;
+
+    TCPSocket socket;
+    socket.open(Host("localhost", TestTcpPortNumber), Socket::OpenMode::CONNECT, true, 5000ms);
+
+    const auto connect = connectDeclaringClientLimits("ack-properties-retain-off");
+    socket.write(connect.data(), connect.bytes());
+
+    const auto acknowledged = readConnectAckProperties(socket);
+    socket.close();
+
+    retainAvailable = previous;
+
+    ASSERT_FALSE(acknowledged.empty()) << "the broker sent no CONNACK, or none this test could read";
+    ASSERT_TRUE(acknowledged.contains(RetainAvailable)) << "the CONNACK carried no RetainAvailable";
+    EXPECT_EQ(0, acknowledged.at(RetainAvailable)) << "the server stores no retained messages and says otherwise";
+}
+
+/**
  * The client keeps to the Receive Maximum the server announces (MQTT 5 section 4.9).
  *
  * Setup: The broker announces Receive Maximum 3. A client connects with MQTT 5 and publishes 200
