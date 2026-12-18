@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Switch a broker's persistence mode on or off, locally on the broker host."""
+"""Switch a broker's persistence mode (off, on or durable), locally on the broker host."""
 
 from __future__ import annotations
 
@@ -170,11 +170,12 @@ def _flashmq_storage(text: str) -> Optional[Path]:
     return Path(match.group(1)) if match else None
 
 
-def read_flashmq(ctx: Context) -> bool:
-    return _flashmq_storage(read_text(ctx.config)) is not None
+def read_flashmq(ctx: Context) -> str:
+    return "on" if _flashmq_storage(read_text(ctx.config)) is not None else "off"
 
 
-def apply_flashmq(ctx: Context, enabled: bool) -> None:
+def apply_flashmq(ctx: Context, mode: str) -> None:
+    enabled = mode != "off"
     text = read_text(ctx.config)
     storage = _flashmq_storage(text)
     if enabled:
@@ -199,15 +200,16 @@ MOSQUITTO_CONFIG = "/etc/mosquitto/conf.d/zz-loadtest-persistence.conf"
 MOSQUITTO_DB = Path("/var/lib/mosquitto/mosquitto.db")
 
 
-def read_mosquitto(ctx: Context) -> bool:
+def read_mosquitto(ctx: Context) -> str:
     if not ctx.config.exists():
-        return False
+        return "off"
     text = read_text(ctx.config)
-    return any(re.match(r"^\s*persistence\s+true\s*$", line) for line in text.splitlines())
+    enabled = any(re.match(r"^\s*persistence\s+true\s*$", line) for line in text.splitlines())
+    return "on" if enabled else "off"
 
 
-def apply_mosquitto(ctx: Context, enabled: bool) -> None:
-    if enabled:
+def apply_mosquitto(ctx: Context, mode: str) -> None:
+    if mode != "off":
         write_text(ctx.config, "persistence true\npersistence_location /var/lib/mosquitto/\n")
     else:
         remove_path(ctx.config)
@@ -224,15 +226,16 @@ EMQX_ENABLE_RE = re.compile(r"durable_sessions\s*\{[^}]*\benable\s*=\s*true\b", 
 EMQX_DATA_RE = re.compile(r'(?m)^\s*data_dir\s*=\s*"([^"]+)"')
 
 
-def read_emqx(ctx: Context) -> bool:
+def read_emqx(ctx: Context) -> str:
     text = read_text(ctx.config)
     for match in EMQX_BLOCK_RE.finditer(text):
         if EMQX_ENABLE_RE.search(match.group(0)):
-            return True
-    return False
+            return "on"
+    return "off"
 
 
-def apply_emqx(ctx: Context, enabled: bool) -> None:
+def apply_emqx(ctx: Context, mode: str) -> None:
+    enabled = mode != "off"
     text = read_text(ctx.config)
     value = "true" if enabled else "false"
     block = f"{EMQX_BEGIN}\ndurable_sessions {{ enable = {value} }}\n{EMQX_END}\n"
@@ -251,15 +254,16 @@ def apply_emqx(ctx: Context, enabled: bool) -> None:
 HIVE_PERSISTENCE_RE = re.compile(r"<persistence>\s*<mode>\s*([^<\s]+)\s*</mode>", re.S)
 
 
-def read_hivemq(ctx: Context) -> bool:
+def read_hivemq(ctx: Context) -> str:
     text = read_text(ctx.config)
     match = HIVE_PERSISTENCE_RE.search(text)
     if match is None:
         raise BrokerError(f"{ctx.config}: missing persistence mode")
-    return match.group(1).strip().lower() == "file"
+    return "on" if match.group(1).strip().lower() == "file" else "off"
 
 
-def apply_hivemq(ctx: Context, enabled: bool) -> None:
+def apply_hivemq(ctx: Context, mode: str) -> None:
+    enabled = mode != "off"
     template = ctx.config.parent / ("config.file.xml" if enabled else "config.in-memory.xml")
     if not template.exists():
         raise BrokerError(f"{template}: file not found")
@@ -291,11 +295,24 @@ def _xmq_json(path: Path) -> dict:
     return value
 
 
-def _xmq_file_state(config: dict) -> Optional[bool]:
+def _xmq_persistence_mode(persistence: dict) -> str:
+    if not bool(persistence.get("enabled", False)):
+        return "off"
+    return "durable" if bool(persistence.get("ack_after_store", False)) else "on"
+
+
+def _xmq_file_state(config: dict) -> Optional[str]:
     persistence = config.get("persistence")
     if isinstance(persistence, dict) and isinstance(persistence.get("enabled"), bool):
-        return persistence["enabled"]
+        return _xmq_persistence_mode(persistence)
     return None
+
+
+def _xmq_check_result(response: dict, path: str) -> None:
+    result = response.get("result")
+    if isinstance(result, dict) and result.get("success") is False:
+        description = result.get("description") or "request failed"
+        raise BrokerError(f"{XMQ_API}{path}: {description}")
 
 
 def _xmq_http(path: str, payload: dict, token: Optional[str] = None) -> dict:
@@ -335,29 +352,39 @@ def _xmq_admin_password() -> str:
 def _xmq_rest_persistence() -> tuple[dict, str]:
     user = os.environ.get("XMQ_ADMIN_USER", "admin")
     login = _xmq_http("/Login", {"username": user, "password": _xmq_admin_password()})
+    _xmq_check_result(login, "/Login")
     token = login.get("token")
     if not isinstance(token, str) or not token:
         raise BrokerError(f"{XMQ_API}/Login: returned no token")
     response = _xmq_http("/PersistenceControl", {"action": "get"}, token)
+    _xmq_check_result(response, "/PersistenceControl")
     persistence = response.get("persistence")
     if not isinstance(persistence, dict):
         raise BrokerError(f"{XMQ_API}/PersistenceControl: returned no persistence section")
     return persistence, token
 
 
-def _xmq_modified_persistence(persistence: dict, enabled: bool) -> dict:
+def _xmq_modified_persistence(persistence: dict, mode: str) -> dict:
     modified = dict(persistence)
-    if enabled:
+    if mode == "durable":
+        modified["enabled"] = True
+        modified["clean_start"] = False
+        modified["max_redis_connections"] = XMQ_BENCH_CONNECTIONS
+        modified["max_queued_writes"] = 0
+        modified["ack_after_store"] = True
+    elif mode == "on":
         modified["enabled"] = True
         modified["clean_start"] = True
         modified["max_redis_connections"] = XMQ_BENCH_CONNECTIONS
         modified["max_queued_writes"] = XMQ_BENCH_QUEUED_WRITES
+        modified["ack_after_store"] = False
     else:
         modified["enabled"] = False
+        modified["ack_after_store"] = False
     return modified
 
 
-def read_xmq(ctx: Context, for_status: bool = False) -> bool:
+def read_xmq(ctx: Context, for_status: bool = False) -> str:
     config = _xmq_json(ctx.config)
     state = _xmq_file_state(config)
     if state is not None:
@@ -366,7 +393,7 @@ def read_xmq(ctx: Context, for_status: bool = False) -> bool:
         try:
             if os.environ.get("XMQ_ADMIN_PASSWORD") and ctx.active_units:
                 persistence, _ = _xmq_rest_persistence()
-                return bool(persistence.get("enabled", False))
+                return _xmq_persistence_mode(persistence)
         except BrokerError:
             pass
         lastgood = Path(str(ctx.config) + ".lastgood")
@@ -377,41 +404,56 @@ def read_xmq(ctx: Context, for_status: bool = False) -> bool:
                 return previous_state
         except BrokerError:
             pass
-        return False
+        return "off"
     _xmq_admin_password()
     if not ctx.active_units:
         raise BrokerError(f"{ctx.config}: persistence is in the node database and the broker is not running")
     persistence, _ = _xmq_rest_persistence()
-    return bool(persistence.get("enabled", False))
+    return _xmq_persistence_mode(persistence)
 
 
-def apply_xmq(ctx: Context, enabled: bool) -> None:
+def apply_xmq(ctx: Context, mode: str) -> None:
     config = _xmq_json(ctx.config)
     persistence = config.get("persistence")
     if not isinstance(persistence, dict):
         persistence = {}
-    if enabled:
-        persistence["enabled"] = True
-        persistence["clean_start"] = True
-        persistence["max_redis_connections"] = XMQ_BENCH_CONNECTIONS
-        persistence["max_queued_writes"] = XMQ_BENCH_QUEUED_WRITES
-    else:
-        persistence["enabled"] = False
-    config["persistence"] = persistence
+    config["persistence"] = _xmq_modified_persistence(persistence, mode)
     write_text(ctx.config, json.dumps(config, indent=2) + "\n")
 
 
-def apply_xmq_database(ctx: Context, enabled: bool) -> None:
+def _wait_for_xmq_apply(token: str, response: dict, timeout: float = 120.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while response.get("pending") is True and time.monotonic() < deadline:
+        time.sleep(0.5)
+        response = _xmq_http("/PersistenceControl", {"action": "get"}, token)
+        _xmq_check_result(response, "/PersistenceControl")
+    if response.get("pending") is True:
+        raise BrokerError(f"{XMQ_API}/PersistenceControl: apply did not complete within {int(timeout)} seconds")
+    message = response.get("message")
+    if isinstance(message, str) and message.startswith("Persistence mode was not applied"):
+        raise BrokerError(f"{XMQ_API}/PersistenceControl: {message}")
+    return response
+
+
+def apply_xmq_database(ctx: Context, mode: str) -> None:
     persistence, token = _xmq_rest_persistence()
-    modified = _xmq_modified_persistence(persistence, enabled)
-    _xmq_http("/PersistenceControl", {"action": "set", "persistence": modified}, token)
+    current = _xmq_persistence_mode(persistence)
+    modified = _xmq_modified_persistence(persistence, mode)
+    if mode == "durable" or current == "durable":
+        # Transitioning to or from durable requires apply: it configures Redis AOF and
+        # restarts MQTT safely. set is refused while ack_after_store is set on either side.
+        response = _xmq_http("/PersistenceControl", {"action": "apply", "persistence": modified}, token)
+        _xmq_check_result(response, "/PersistenceControl")
+        _wait_for_xmq_apply(token, response)
+    else:
+        response = _xmq_http("/PersistenceControl", {"action": "set", "persistence": modified}, token)
+        _xmq_check_result(response, "/PersistenceControl")
     service_action("restart", ctx.active_units)
     wait_for_services(ctx.active_units)
-    actual = bool(_xmq_rest_persistence()[0].get("enabled", False))
-    if actual != enabled:
+    actual = _xmq_persistence_mode(_xmq_rest_persistence()[0])
+    if actual != mode:
         raise BrokerError(
-            f"{ctx.config}: persistence is {'on' if actual else 'off'}, asked for {'on' if enabled else 'off'} - "
-            "the broker overwrote it")
+            f"{ctx.config}: persistence is {actual}, asked for {mode} - the broker overwrote it")
 
 
 # --- Registry ---
@@ -423,9 +465,9 @@ class Adapter:
     aliases: tuple[str, ...]
     default_config: str
     units: tuple[str, ...]
-    read_state: Callable[[Context], bool]
-    apply_state: Callable[[Context, bool], None]
-    status_reader: Optional[Callable[[Context], bool]] = None
+    read_state: Callable[[Context], str]
+    apply_state: Callable[[Context, str], None]
+    status_reader: Optional[Callable[[Context], str]] = None
 
 
 ADAPTERS = (
@@ -471,17 +513,18 @@ def resolve_config(adapter: Adapter, override: Optional[str]) -> Path:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=os.path.basename(sys.argv[0]),
-        usage="%(prog)s <broker> <on|off> [--force-restart] [--config PATH] "
+        usage="%(prog)s <broker> <off|on|durable> [--force-restart] [--config PATH] "
               "[--service NAME] [--status]",
-        description="Switch broker persistence on or off on the broker host.")
+        description="Switch broker persistence off, on or durable on the broker host.")
     parser.add_argument("broker", help="Broker name: " + KNOWN_BROKERS)
-    parser.add_argument("mode", nargs="?", choices=("on", "off"), help="Persistence mode to apply")
+    parser.add_argument("mode", nargs="?", choices=("off", "on", "durable"),
+                        help="Persistence mode to apply (off, on, durable)")
     parser.add_argument("--force-restart", action="store_true",
                         help="Restart a running broker even when the mode is unchanged")
     parser.add_argument("--config", metavar="PATH", help="Broker configuration file")
     parser.add_argument("--service", metavar="NAME", help="Systemd unit name")
     parser.add_argument("--status", action="store_true",
-                        help="Print the current mode (on or off) and exit")
+                        help="Print the current mode (off, on or durable) and exit")
     return parser
 
 
@@ -489,13 +532,11 @@ def _active_units(units: list[str]) -> list[str]:
     return [unit for unit in units if service_is_active(unit)]
 
 
-def _verify_state(ctx: Context, adapter: Adapter, enabled: bool) -> None:
+def _verify_state(ctx: Context, adapter: Adapter, mode: str) -> None:
     actual = adapter.read_state(ctx)
-    if actual != enabled:
-        requested = "on" if enabled else "off"
-        actual_text = "on" if actual else "off"
+    if actual != mode:
         raise BrokerError(
-            f"{ctx.config}: persistence is {actual_text}, asked for {requested} - "
+            f"{ctx.config}: persistence is {actual}, asked for {mode} - "
             "the broker overwrote it")
 
 
@@ -503,7 +544,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.status and args.mode is None:
-        parser.error("say on, off, or --status")
+        parser.error("say off, on, durable, or --status")
 
     adapter = resolve_adapter(args.broker)
     if adapter is None:
@@ -518,30 +559,33 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if args.status:
             reader = adapter.status_reader or adapter.read_state
-            print("on" if reader(ctx) else "off")
+            print(reader(ctx))
             return 0
 
-        enabled = args.mode == "on"
+        requested = args.mode
+        if adapter.key != "xmq" and requested == "durable":
+            # The other adapters have one persistent state; durable is their strongest mode.
+            requested = "on"
         current = adapter.read_state(ctx)
 
-        if current == enabled:
+        if current == requested:
             if args.force_restart and active_units:
                 service_action("restart", active_units)
                 wait_for_services(active_units)
             return 0
 
         if adapter.key == "xmq" and _xmq_file_state(_xmq_json(config)) is None:
-            apply_xmq_database(ctx, enabled)
+            apply_xmq_database(ctx, requested)
             return 0
 
         running = bool(active_units)
         if running:
             service_action("stop", active_units)
-        adapter.apply_state(ctx, enabled)
+        adapter.apply_state(ctx, requested)
         if running:
             service_action("restart", active_units)
             wait_for_services(active_units)
-        _verify_state(ctx, adapter, enabled)
+        _verify_state(ctx, adapter, requested)
         return 0
     except BrokerError as error:
         print(f"{adapter.display}: {error}", file=sys.stderr)

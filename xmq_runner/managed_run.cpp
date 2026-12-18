@@ -403,11 +403,28 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             out << "xmq_runner: " << failureOut << endl;
             return 1;
         }
-        // Switch persistence for every scenario: a name carrying "persistent" asks for it on,
-        // everything else for off. The helper restarts the broker when the mode changes, and
-        // with --force-restart also when the run asks for a restart before every scenario.
-        // A failed switch aborts the scenario.
-        const auto persistenceMode = scenarioFile.filename().string().find("persistent") != string::npos ? "on" : "off";
+        xmq::scn::ScenarioRunner runner(scenarioFile.string());
+        auto persistenceMode = string {"off"};
+        const auto& configuredPersistence = runner.scenario().m_parameters.m_persistence;
+        if (!configuredPersistence.isNull())
+        {
+            const auto configured = string {configuredPersistence.asString().c_str()};
+            if (!configured.empty())
+            {
+                if (configured != "off" && configured != "on" && configured != "durable")
+                {
+                    failureOut = "scenario " + scenarioFile.filename().string() +
+                                 ": parameters.persistence is '" + configured +
+                                 "'; expected off, on or durable";
+                    out << "xmq_runner: " << failureOut << endl;
+                    return 1;
+                }
+                persistenceMode = configured;
+            }
+        }
+        // Switch persistence for every scenario to the mode its parameters name. The helper
+        // restarts the broker when the mode changes, and with --force-restart also when the run
+        // asks for a restart before every scenario. A failed switch aborts the scenario.
         const auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
                                         shellQuote(spec.broker) + " " + persistenceMode +
                                         (spec.restartBroker ? " --force-restart" : "");
@@ -423,7 +440,6 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         out << "xmq_runner: " << name << " running" << endl;
         results.push_back(ScenarioResult {name, {}, {}});
 
-        xmq::scn::ScenarioRunner runner(scenarioFile.string());
         auto& scenario = runner.scenario();
         scenario.m_server.m_hostname = sptk::String(spec.server);
         // Keep the scenario's own port: a plain scenario names 1883, while an encrypted scenario

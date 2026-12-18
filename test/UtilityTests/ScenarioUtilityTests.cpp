@@ -598,6 +598,94 @@ TEST(ScenarioNamespaces, NamespaceIsStableWithinProcess)
     EXPECT_EQ(original, first.topicNamespace());
 }
 
+TEST(ScenarioUtilityTests, PersistenceModeIsParsedAndValidated)
+{
+    const auto tempDir = makeEmptyTempDirectory("scenario-persistence");
+    for (const string mode: {"off", "on", "durable"})
+    {
+        const auto scenarioFile = tempDir / (mode + ".json");
+        ofstream file(scenarioFile);
+        file << R"({
+  "name": "persistence-test",
+  "type": "Point-To-Point",
+  "publishers": {
+    "id_prefix": "p-",
+    "protocol_version": 5,
+    "client_count": 1,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic"
+  },
+  "subscribers": {
+    "id_prefix": "s-",
+    "protocol_version": 5,
+    "client_count": 1,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic"
+  },
+  "server": {
+    "hostname": "localhost",
+    "port": 1883,
+    "username": "user",
+    "password": "secret"
+  },
+  "parameters": {
+    "duration_sec": 1,
+    "payload_size": 16,
+    "publish_rate": 1,
+    "persistence": ")" << mode << R"("
+  }
+})";
+        file.close();
+
+        ScenarioEngine engine;
+        ASSERT_NO_THROW(engine.load(scenarioFile));
+        EXPECT_EQ(string(engine.scenario().m_parameters.m_persistence.asString().c_str()), mode);
+    }
+
+    const auto invalidFile = tempDir / "invalid.json";
+    {
+        ofstream file(invalidFile);
+        file << R"({
+  "name": "persistence-test",
+  "type": "Point-To-Point",
+  "publishers": {
+    "id_prefix": "p-",
+    "protocol_version": 5,
+    "client_count": 1,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic"
+  },
+  "subscribers": {
+    "id_prefix": "s-",
+    "protocol_version": 5,
+    "client_count": 1,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic"
+  },
+  "server": {
+    "hostname": "localhost",
+    "port": 1883,
+    "username": "user",
+    "password": "secret"
+  },
+  "parameters": {
+    "duration_sec": 1,
+    "payload_size": 16,
+    "publish_rate": 1,
+    "persistence": "bogus"
+  }
+})";
+    }
+    ScenarioEngine engine;
+    EXPECT_THROW(engine.load(invalidFile), Exception);
+
+    filesystem::remove_all(tempDir);
+}
+
 TEST(ScenarioUtilityTests, LoadsTwelveNode500KConnections)
 {
     ScenarioEngine engine;

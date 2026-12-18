@@ -447,6 +447,15 @@ std::string ScenarioEngine::typeToString(const Type type)
 
 void ScenarioEngine::verifyScenario() const
 {
+    if (!m_scenario.m_parameters.m_persistence.isNull())
+    {
+        const auto mode = m_scenario.m_parameters.m_persistence.asString();
+        if (mode != "off" && mode != "on" && mode != "durable")
+        {
+            throw std::invalid_argument("Invalid scenario persistence mode '" + string(mode.c_str()) +
+                                        "'; expected off, on or durable");
+        }
+    }
     for (const auto* group: {&m_scenario.m_publishers, &m_scenario.m_subscribers})
     {
         const auto start = group->m_client_index_start.isNull() ? 0 : group->m_client_index_start.asInteger();

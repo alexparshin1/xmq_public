@@ -101,15 +101,14 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
             </p>
             <p>
                 Before every scenario <code>xmq_runner</code> runs
-                <code> broker_persistent_mode.py</code> on the broker host over SSH. It asks for
-                persistence <code>on</code> when the scenario file name contains
-                <code> persistent</code> and <code>off</code> otherwise; when
-                <b>Restart broker</b> is <code>yes</code>, it also passes
+                <code> broker_persistent_mode.py</code> on the broker host over SSH with the
+                scenario's <code>parameters.persistence</code> value: <code>off</code>,
+                <code>on</code> or <code>durable</code> (default <code>off</code> when the scenario
+                omits it). When <b>Restart broker</b> is <code>yes</code>, it also passes
                 <code> --force-restart</code>. The helper changes the broker's persistence
                 configuration and storage, and restarts the running service with
                 <code> systemctl restart</code> when the persistence mode changes or
-                <code>--force-restart</code> is given. The old <code>restart.sh</code> profiles are
-                not used by <code>xmq_runner</code> any more.
+                <code>--force-restart</code> is given.
             </p>
         </section>
         <section>

@@ -2642,6 +2642,17 @@
             				</xsd:restriction>
             			</xsd:simpleType>
             		</xsd:element>
+            		<!-- Broker persistence mode for this scenario: off, on (persistent), or
+            		     durable (wait for the storage fsync before acknowledging a publish). -->
+            		<xsd:element name="persistence" maxOccurs="1" minOccurs="0">
+            			<xsd:simpleType>
+            				<xsd:restriction base="xsd:string">
+            					<xsd:enumeration value="off"></xsd:enumeration>
+            					<xsd:enumeration value="on"></xsd:enumeration>
+            					<xsd:enumeration value="durable"></xsd:enumeration>
+            				</xsd:restriction>
+            			</xsd:simpleType>
+            		</xsd:element>
             	</xsd:sequence>
             </xsd:complexType>
         </xsd:schema>
