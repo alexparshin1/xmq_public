@@ -1916,8 +1916,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                 // zero would stop one node talking to another. MQTT 5 names the reason; MQTT 3
                 // gets only the log line, as with every other refusal here.
                 if (rc == ReasonCode::Success && !isClusterSession() &&
-                    publishMessage->getQos() >
-                        static_cast<Qos>(server().getSettings()->m_server_limits.m_max_qos.asInteger()))
+                    publishMessage->getQos() > static_cast<Qos>(maxPublishQos()))
                 {
                     const string topic(publishMessage->destination()->fullName());
                     server().logMessage(LogSubject::Publish, LogPriority::Info,
@@ -2682,6 +2681,16 @@ void ClientSession::closeSessionIfNoConnectMessageAfter(const std::chrono::milli
     setSessionStateUnlocked(SessionState::Accepted);
 }
 
+void ClientSession::setBrokerTopicAliasMaximum(const uint16_t maxAliases)
+{
+    m_brokerTopicAliasMaximum.store(maxAliases, std::memory_order_release);
+    const std::scoped_lock lock(m_socketWriteBufferMutex);
+    if (const auto buffer = m_socketWriteBuffer.load(std::memory_order_acquire))
+    {
+        buffer->setTopicAliasMaximum(maxAliases);
+    }
+}
+
 void ClientSession::setProtocol(const GenericProtocol& protocol)
 {
     BaseClientSession::setProtocol(protocol);
@@ -2713,6 +2722,7 @@ SSocketWriteBuffer ClientSession::socketWriteBuffer() const
         return buffer;
     }
     auto buffer = make_shared<SocketWriteBuffer>(const_cast<ClientSession*>(this), m_messageWriter, initialWriteBufferSize);
+    buffer->setTopicAliasMaximum(m_brokerTopicAliasMaximum.load(std::memory_order_acquire));
     m_socketWriteBuffer.store(buffer, std::memory_order_release);
     return buffer;
 }

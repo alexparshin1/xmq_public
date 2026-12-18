@@ -163,6 +163,18 @@ public:
     {
         m_mountPoint = std::move(mountPoint);
     }
+
+    /// Highest QoS this session may publish at, resolved at CONNECT from the listener policy
+    /// or the global server_limits.max_qos. Read on the publish path.
+    [[nodiscard]] int maxPublishQos() const noexcept
+    {
+        return m_maxPublishQos.load(std::memory_order_relaxed);
+    }
+
+    void setMaxPublishQos(const int maxQos) noexcept
+    {
+        m_maxPublishQos.store(maxQos, std::memory_order_relaxed);
+    }
     [[nodiscard]] SMessageProperties getConnectProperties() const;
     [[nodiscard]] SMessageProperties getConnectPropertiesUnlocked() const;
     void                                    setConnectProperties(const SMessageProperties& properties);
@@ -346,6 +358,8 @@ private:
     const std::string*        m_nodeName {nullptr};             ///< Node name, in the shared table.
     /// The listener's topic prefix, empty when the listener mounts nothing. See mountPoint().
     std::string               m_mountPoint;
+    /// Effective publish QoS ceiling for this connection.
+    std::atomic<int>          m_maxPublishQos {2};
 };
 
 } // namespace xmq

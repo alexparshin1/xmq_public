@@ -1016,6 +1016,91 @@ TEST_F(XMQ_ControlServiceTests, listenerControl)
     EXPECT_FALSE(acceptsConnections(testPort)) << "the removed listener still serves its port";
 }
 
+TEST_F(XMQ_ControlServiceTests, ListenerOptionsControlApiRoundTrip)
+{
+    const auto token = Login("admin", "admin");
+    HttpAuthentication authentication("bearer " + token);
+
+    constexpr uint16_t testPort = 9885;
+    CListenerControl         add;
+    CListenerControlResponse added;
+    add.m_action = "add";
+    add.m_listener.m_name = "Per-listener options";
+    add.m_listener.m_protocol = "MQTT";
+    add.m_listener.m_bind_ip = "0.0.0.0";
+    add.m_listener.m_port = testPort;
+    add.m_listener.m_threads = 1;
+    add.m_listener.m_enable = false;
+    add.m_listener.m_max_qos = 1;
+    add.m_listener.m_use_username_as_clientid = true;
+    add.m_listener.m_max_topic_alias_broker = 7;
+    add.m_listener.m_socket_domain = "ipv6";
+    m_controlService->ListenerControl(add, added, &authentication);
+    verifyResult(added.m_result);
+
+    CListenerControl         list;
+    CListenerControlResponse listed;
+    list.m_action = "list";
+    m_controlService->ListenerControl(list, listed, &authentication);
+    verifyResult(listed.m_result);
+
+    auto found = ranges::find_if(listed.m_list, [testPort](const auto& listener)
+    {
+        return listener.m_port.asInteger() == testPort;
+    });
+    ASSERT_NE(found, listed.m_list.end()) << "the listener added through the control API is missing";
+    const auto addedId = found->m_id.asInteger();
+    EXPECT_EQ(1, found->m_max_qos.asInteger());
+    EXPECT_TRUE(found->m_use_username_as_clientid.asBool());
+    EXPECT_EQ(7, found->m_max_topic_alias_broker.asInteger());
+    EXPECT_EQ("ipv6", found->m_socket_domain.asString());
+
+    // A listener that never set these fields reports them absent, not as defaults materialised by
+    // the control API or by the saved configuration.
+    const auto defaultListener = ranges::find_if(listed.m_list, [addedId](const auto& listener)
+    {
+        return listener.m_id.asInteger() != addedId;
+    });
+    ASSERT_NE(defaultListener, listed.m_list.end());
+    EXPECT_TRUE(defaultListener->m_max_qos.isNull());
+    EXPECT_TRUE(defaultListener->m_use_username_as_clientid.isNull());
+    EXPECT_TRUE(defaultListener->m_max_topic_alias_broker.isNull());
+    EXPECT_TRUE(defaultListener->m_socket_domain.isNull());
+
+    // Modify, then read back: every value changed and survived the control API.
+    CListenerControl modify;
+    CListenerControlResponse modified;
+    modify.m_action = "modify";
+    modify.m_listener = *found;
+    modify.m_listener.m_max_qos = 0;
+    modify.m_listener.m_use_username_as_clientid = false;
+    modify.m_listener.m_max_topic_alias_broker = 0;
+    modify.m_listener.m_socket_domain = "ipv4";
+    m_controlService->ListenerControl(modify, modified, &authentication);
+    verifyResult(modified.m_result);
+
+    CListenerControlResponse reread;
+    list.m_action = "list";
+    m_controlService->ListenerControl(list, reread, &authentication);
+    verifyResult(reread.m_result);
+    found = ranges::find_if(reread.m_list, [addedId](const auto& listener)
+    {
+        return listener.m_id.asInteger() == addedId;
+    });
+    ASSERT_NE(found, reread.m_list.end());
+    EXPECT_EQ(0, found->m_max_qos.asInteger());
+    EXPECT_FALSE(found->m_use_username_as_clientid.asBool());
+    EXPECT_EQ(0, found->m_max_topic_alias_broker.asInteger());
+    EXPECT_EQ("ipv4", found->m_socket_domain.asString());
+
+    CListenerControl         remove;
+    CListenerControlResponse removed;
+    remove.m_action = "remove";
+    remove.m_listener = *found;
+    m_controlService->ListenerControl(remove, removed, &authentication);
+    verifyResult(removed.m_result);
+}
+
 TEST_F(XMQ_ControlServiceTests, listenerControlRefusesTlsMaterialThatCannotBeLoaded)
 {
     const auto token = Login("admin", "admin");

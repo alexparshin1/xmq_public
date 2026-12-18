@@ -19,7 +19,9 @@ export default function ListenersDocumentation() {
                 A listener names either a port or a Unix-domain socket path, never both. The
                 editor asks which of the two it is - the <b>Socket domain</b> field, <code>TCP</code>
                 or <code>Local socket</code> - and shows the port or the socket path that goes with
-                the choice. Socket listeners are described on the
+                the choice. The <code>socket_domain</code> configuration field is a different
+                choice: the listener's IP address family, <code>ipv4</code> or <code>ipv6</code>,
+                shown in the editor as <b>Address family</b>. Socket listeners are described on the
                 <Link to="/xmq_doc_unix_domain_socket">Unix-Domain Socket Listeners</Link> page.
             </p>
 
@@ -179,6 +181,37 @@ export default function ListenersDocumentation() {
                         or the server-not-available code (3.1.1). A takeover of an existing
                         connection is never refused by it.</td>
                     <td>No limit: every client is accepted.</td>
+                </tr>
+                <tr>
+                    <td><code>max_qos</code></td>
+                    <td>The highest QoS a client on this listener may publish at, 0 to 2. A higher
+                        QoS publication is refused with QoS not supported (MQTT 5), like the global
+                        <code>server_limits.max_qos</code>.</td>
+                    <td>Inherits the global <code>server_limits.max_qos</code>.</td>
+                </tr>
+                <tr>
+                    <td><code>use_username_as_clientid</code></td>
+                    <td>When on, an empty CONNECT client id becomes the authenticated username
+                        instead of a generated id, with the same zero-length and clean-session
+                        rules as the global option.</td>
+                    <td>Inherits the global <code>server_limits.use_username_as_clientid</code>.</td>
+                </tr>
+                <tr>
+                    <td><code>max_topic_alias_broker</code></td>
+                    <td>Maximum broker-created outbound topic aliases for an MQTT 5 client on this
+                        listener, 0 to 65535. The effective cap is the smaller of this value and
+                        the client&apos;s CONNECT TopicAliasMaximum; 0 disables broker-created
+                        aliases. This does not change the inbound
+                        <code>server_limits.max_topic_alias</code> CONNACK property.</td>
+                    <td>Uses Mosquitto&apos;s default 10.</td>
+                </tr>
+                <tr>
+                    <td><code>socket_domain</code></td>
+                    <td>IP address family the listener binds: <code>ipv4</code> or
+                        <code>ipv6</code>. An IPv6 listener uses IPV6_V6ONLY and therefore accepts
+                        no IPv4 connections; an IPv4 listener accepts no IPv6 connections.
+                        Empty/0.0.0.0 on an IPv6 listener binds every IPv6 address.</td>
+                    <td>Empty keeps the existing IPv4 listener behaviour.</td>
                 </tr>
                 <tr>
                     <td><code>certfile</code></td>

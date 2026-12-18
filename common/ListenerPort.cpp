@@ -24,12 +24,58 @@ using namespace sptk;
 
 namespace xmq {
 
-bool isListenerPortAvailable(const std::string& bindAddress, const std::uint16_t port)
+bool isListenerPortAvailable(const std::string& bindAddress, const std::uint16_t port, const bool ipv6)
 {
     if (port == 0)
     {
         // Any port: nothing to be unavailable about.
         return true;
+    }
+
+    if (ipv6)
+    {
+        sockaddr_in6 address {};
+        address.sin6_family = AF_INET6;
+        address.sin6_port = htons(port);
+        if (bindAddress.empty() || bindAddress == "0.0.0.0")
+        {
+            address.sin6_addr = in6addr_any;
+        }
+        else if (inet_pton(AF_INET6, bindAddress.c_str(), &address.sin6_addr) != 1)
+        {
+            // A malformed or non-IPv6 literal is left to addIpv6Listener(), which reports it.
+            return true;
+        }
+#ifdef _WIN32
+        const auto socketHandle = ::socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+        if (socketHandle == INVALID_SOCKET)
+        {
+            return true;
+        }
+        const int one = 1;
+        ::setsockopt(socketHandle, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&one), sizeof(one));
+        const BOOL exclusive = TRUE;
+        ::setsockopt(socketHandle, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                     reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+        const auto result = ::bind(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        const auto error = result == 0 ? 0 : ::WSAGetLastError();
+        ::closesocket(socketHandle);
+        return error != WSAEADDRINUSE;
+#else
+        const auto socketHandle = ::socket(AF_INET6, SOCK_STREAM, 0);
+        if (socketHandle < 0)
+        {
+            return true;
+        }
+        int reuse = 1;
+        ::setsockopt(socketHandle, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+        const int one = 1;
+        ::setsockopt(socketHandle, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one));
+        const auto result = ::bind(socketHandle, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        const auto error = result == 0 ? 0 : errno;
+        ::close(socketHandle);
+        return error != EADDRINUSE;
+#endif
     }
 
     sockaddr_in address {};
@@ -93,15 +139,17 @@ bool isListenerPortAvailable(const std::string& bindAddress, const std::uint16_t
 }
 
 void checkListenerPortAvailable(const std::string& listener, const std::string& bindAddress,
-                                const std::uint16_t port)
+                                const std::uint16_t port, const bool ipv6)
 {
-    if (isListenerPortAvailable(bindAddress, port))
+    if (isListenerPortAvailable(bindAddress, port, ipv6))
     {
         return;
     }
 
+    const auto address = bindAddress.empty() ? (ipv6 ? "::" : "0.0.0.0") : bindAddress;
+    const auto text = ipv6 ? "[" + string(address) + "]" : string(address);
     throw Exception(format("{} cannot listen on {}:{}: the port is already in use by another process.",
-                           listener, bindAddress.empty() ? "0.0.0.0" : bindAddress, port));
+                           listener, text, port));
 }
 
 void checkUnixSocketPathFree(const std::string& listener, const std::string& path)

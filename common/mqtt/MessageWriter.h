@@ -56,7 +56,7 @@ public:
      */
     bool appendMessageToBuffer(sptk::Buffer& buffer, const Message& message, MessageFlags messageFlags,
                                const MessageId& deliveryId, uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds,
-                               size_t maxPacketSize) const override;
+                               size_t maxPacketSize, OutboundTopicAlias topicAlias = {}) const override;
 
     /**
      * @brief Write ack to buffer.
@@ -93,7 +93,7 @@ public:
      */
     bool appendPublishToBuffer(sptk::Buffer& buffer, const xmq::PublishMessage& message, MessageFlags messageFlags,
                                const MessageId& deliveryId, uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds,
-                               size_t maxPacketSize) const override;
+                               size_t maxPacketSize, OutboundTopicAlias topicAlias = {}) const override;
 
     /**
      * @brief Append subscribe message to buffer.

@@ -280,16 +280,34 @@ void MessageWriter::appendAckToBuffer(Buffer& messageBuffer, int frameType, cons
 }
 
 bool MessageWriter::appendPublishToBuffer(Buffer& buffer, const PublishMessage& message, const MessageFlags messageFlags, const MessageId& deliveryId,
-                                          const uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds, const size_t maxPacketSize) const
+                                          const uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds, const size_t maxPacketSize,
+                                          OutboundTopicAlias topicAlias) const
 {
-    const SMessageProperties& messageProperties = message.getProperties();
-    uint32_t                  expectedPropertiesSize = 0;
-    uint32_t                  extraPacketSize = 0;
-    computePropertiesMetrics(messageProperties, subscriptionIds, expectedPropertiesSize, extraPacketSize);
+    SMessageProperties effectiveProperties = message.getProperties();
+    if (topicAlias.alias != 0 && getProtocolVersion() == ProtocolVersion::MqttV5)
+    {
+        // Never mutate the message's shared properties: the same message may be delivered to other
+        // clients with different alias tables or none. The alias is a property of this copy on the
+        // wire only.
+        effectiveProperties = effectiveProperties
+                                  ? effectiveProperties->clone()
+                                  : std::make_shared<MessageProperties>();
+        effectiveProperties->setProperty(Property::TopicAlias, static_cast<int64_t>(topicAlias.alias));
+    }
+    else
+    {
+        topicAlias = {};
+    }
+
+    uint32_t expectedPropertiesSize = 0;
+    uint32_t extraPacketSize = 0;
+    computePropertiesMetrics(effectiveProperties, subscriptionIds, expectedPropertiesSize, extraPacketSize);
 
     constexpr auto dataLengthSize {2};
     const auto&    topic = message.destination();
-    auto           packetLength = static_cast<uint32_t>(topic->size() + dataLengthSize + message.payloadSize()) + extraPacketSize;
+    const bool     omitTopic = topicAlias.alias != 0 && topicAlias.omitTopic;
+    const auto     topicLength = omitTopic ? size_t {0} : topic->size();
+    auto           packetLength = static_cast<uint32_t>(topicLength + dataLengthSize + message.payloadSize()) + extraPacketSize;
     if (messageFlags.getQos() != Qos::Qos0)
     {
         // Need the extra two bytes for the message id
@@ -324,7 +342,7 @@ bool MessageWriter::appendPublishToBuffer(Buffer& buffer, const PublishMessage& 
     appendVariableLength(tail, packetLength);
 
     // Variable header
-    appendVariableHeader(tail, topic->name().data(), static_cast<uint16_t>(topic->size()));
+    appendVariableHeader(tail, omitTopic ? nullptr : topic->name().data(), static_cast<uint16_t>(topicLength));
     if (messageFlags.getQos() != Qos::Qos0)
     {
         if (deliveryId == 0)
@@ -335,7 +353,7 @@ bool MessageWriter::appendPublishToBuffer(Buffer& buffer, const PublishMessage& 
     }
 
     // Properties
-    appendProperties(tail, message.getProperties(), expectedPropertiesSize, remainingExpirationSeconds, subscriptionIds);
+    appendProperties(tail, effectiveProperties, expectedPropertiesSize, remainingExpirationSeconds, subscriptionIds);
 
     // Payload
     appendData(tail, message.payloadData(), message.payloadSize());
@@ -482,7 +500,7 @@ void MessageWriter::appendSubscribeAckToBuffer(Buffer& buffer, const uint16_t ac
 
 bool MessageWriter::appendMessageToBuffer(Buffer& buffer, const Message& message, const MessageFlags messageFlags,
                                           const MessageId& deliveryId, const uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds,
-                                          const size_t maxPacketSize) const
+                                          const size_t maxPacketSize, OutboundTopicAlias topicAlias) const
 {
     bool sent = false;
     switch (message.type())
@@ -490,7 +508,7 @@ bool MessageWriter::appendMessageToBuffer(Buffer& buffer, const Message& message
         using enum Message::Type;
         case Publish:
             sent = appendPublishToBuffer(buffer, *bit_cast<const PublishMessage*>(&message), messageFlags, deliveryId,
-                                         remainingExpirationSeconds, subscriptionIds, maxPacketSize);
+                                         remainingExpirationSeconds, subscriptionIds, maxPacketSize, topicAlias);
             break;
         case PublishReceived:
             appendAckToBuffer(buffer, static_cast<int>(FrameTypeTests::PubRec), message.getId(), ReasonCode::Success);

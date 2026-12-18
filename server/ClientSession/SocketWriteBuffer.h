@@ -16,6 +16,8 @@
 #include "common/MessageWriter.h"
 
 #include <atomic>
+#include <map>
+#include <string>
 
 namespace xmq {
 
@@ -115,6 +117,14 @@ public:
      */
     void noteFlushWait();
 
+    /**
+     * @brief Set the broker-created outbound topic-alias cap for this connection.
+     *
+     * Clears the per-connection mapping: topic alias assignments do not survive a new CONNECT.
+     * The cap is the minimum of the listener's limit and the client's CONNECT TopicAliasMaximum.
+     */
+    void setTopicAliasMaximum(uint16_t maxAliases);
+
     size_t bytes() const;
     size_t messageCount() const;
     size_t publishCount() const;
@@ -140,6 +150,12 @@ private:
     ClientSession*                m_clientSession;
     std::atomic_size_t            m_messageCount {0};
     std::atomic_size_t            m_publishCount {0};
+    /// Outbound broker-created topic aliases for this connection. Guarded by m_mutex: allocation
+    /// and the write that establishes the alias must be one step, or a later empty-topic publish
+    /// could overtake the publish that first named the topic.
+    uint16_t                      m_topicAliasMaximum {0};
+    uint16_t                      m_nextOutboundTopicAlias {1};
+    std::map<std::string, uint16_t, std::less<>> m_outboundTopicAliases;
 
     /**
      * @brief The one mutex a flush holds across taking the bytes and putting them on the wire.

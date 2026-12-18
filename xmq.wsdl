@@ -610,6 +610,42 @@
                          absent or empty value mounts nothing. -->
                     <xsd:element name="mount_point" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
+                    <!-- Highest QoS a client may publish at on this listener, 0..2. Absent
+                         inherits server_limits.max_qos. -->
+                    <xsd:element name="max_qos" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                                <xsd:maxInclusive value="2"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Whether an empty client id is replaced by the authenticated username
+                         on this listener. Absent inherits server_limits.use_username_as_clientid. -->
+                    <xsd:element name="use_username_as_clientid" type="xsd:boolean" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Maximum broker-created outbound topic aliases for an MQTT 5 client on
+                         this listener, 0..65535. Absent uses Mosquitto's default 10; 0 disables
+                         broker-created outbound aliases. -->
+                    <xsd:element name="max_topic_alias_broker" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                                <xsd:maxInclusive value="65535"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Address family the listener binds: empty, "ipv4" or "ipv6". Empty keeps
+                         the existing IPv4 behaviour; ipv6 creates an IPv6-only listener. -->
+                    <xsd:element name="socket_domain" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:enumeration value=""/>
+                                <xsd:enumeration value="ipv4"/>
+                                <xsd:enumeration value="ipv6"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 

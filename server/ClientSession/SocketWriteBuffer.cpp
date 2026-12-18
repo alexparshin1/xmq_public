@@ -128,8 +128,43 @@ bool SocketWriteBuffer::appendMessageToBuffer(const Message& message, const Mess
     std::scoped_lock lock(m_mutex);
 
     const auto bufferWasEmpty = m_buffer->empty();
+    OutboundTopicAlias topicAlias;
+    bool               newTopicAlias = false;
+    std::string        aliasedTopic;
+    if (m_topicAliasMaximum > 0 && m_writer->getProtocolVersion() == ProtocolVersion::MqttV5 &&
+        message.is(Message::Type::Publish))
+    {
+        const auto& publish = static_cast<const PublishMessage&>(message);
+        const auto* destination = publish.destination();
+        if (destination != nullptr && !destination->empty())
+        {
+            const auto name = destination->name();
+            if (const auto iterator = m_outboundTopicAliases.find(name); iterator != m_outboundTopicAliases.end())
+            {
+                topicAlias.alias = iterator->second;
+                topicAlias.omitTopic = true;
+            }
+            else if (m_nextOutboundTopicAlias >= 1 && m_nextOutboundTopicAlias <= m_topicAliasMaximum)
+            {
+                topicAlias.alias = m_nextOutboundTopicAlias;
+                topicAlias.omitTopic = false;
+                aliasedTopic.assign(name);
+                m_outboundTopicAliases.emplace(aliasedTopic, topicAlias.alias);
+                ++m_nextOutboundTopicAlias;
+                newTopicAlias = true;
+            }
+        }
+    }
+
     const auto rc = m_writer->appendMessageToBuffer(*m_buffer, message, messageFlags, deliveryId, remainingExpirationSeconds,
-                                                    subscriptionIds, maxPacketSize);
+                                                    subscriptionIds, maxPacketSize, topicAlias);
+    if (!rc && newTopicAlias)
+    {
+        // The packet did not fit, so the client never learned this alias. Release it before the
+        // next message tries to establish it, or a later publish would use an unknown alias.
+        m_outboundTopicAliases.erase(aliasedTopic);
+        m_nextOutboundTopicAlias = topicAlias.alias;
+    }
     queueMessageIfBufferWasEmpty(bufferWasEmpty, notifySendWorker);
     ++m_messageCount;
     if (message.is(Message::Type::Publish))
@@ -240,6 +275,14 @@ SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchan
     }
 
     return {bytes, messages, publishes};
+}
+
+void SocketWriteBuffer::setTopicAliasMaximum(const uint16_t maxAliases)
+{
+    std::scoped_lock lock(m_mutex);
+    m_topicAliasMaximum = maxAliases;
+    m_nextOutboundTopicAlias = 1;
+    m_outboundTopicAliases.clear();
 }
 
 size_t SocketWriteBuffer::bytes() const

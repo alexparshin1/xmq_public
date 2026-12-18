@@ -963,6 +963,69 @@ TEST_F(XMQ_ClusterStoreTests, removingConfigurationKeepsATombstoneAndHidesItFrom
     }
 }
 
+TEST_F(XMQ_ClusterStoreTests, listenerOptionsSurviveTheDetailRows)
+{
+    const String listeners =
+        R"({"listener":[)"
+        R"({"id":1,"name":"IPv6 edge","bind_ip":"0.0.0.0","port":1883,"threads":4,"protocol":"MQTT","enable":true,)"
+        R"("max_qos":1,"use_username_as_clientid":true,"max_topic_alias_broker":7,"socket_domain":"ipv6"},)"
+        R"({"id":2,"name":"Plain","bind_ip":"0.0.0.0","port":1884,"threads":1,"protocol":"MQTT","enable":true})"
+        R"(],"ssl_keys":{"keyfile":"/etc/xmq/node.key","certfile":"/etc/xmq/node.crt","verify_depth":"0"}})";
+
+    for (const auto& [name, uri]: m_databases)
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(uri, 2));
+        store.createSchema();
+
+        const String nodeId = "4d9e8f7a-1b2c-4d3e-9f40-5a6b7c8d9e02";
+        auto         node = sampleNode(nodeId);
+        node.m_name = "listener-options-row";
+        node.m_listeners = listeners;
+        store.insertNode(node);
+
+        {
+            DatabaseConnectionPool       pool(uri, 2);
+            const AutoDatabaseConnection connection(pool);
+            Query query(connection.connection(),
+                        "SELECT max_qos, use_username_as_clientid, max_topic_alias_broker, socket_domain,"
+                        " port FROM xmq_listener WHERE node_id = :node_id ORDER BY listener_id");
+            query.param("node_id") = nodeId;
+            query.open();
+            ASSERT_FALSE(query.eof()) << name;
+            EXPECT_EQ(1, query["max_qos"].asInteger()) << name;
+            EXPECT_EQ(1, query["use_username_as_clientid"].asInteger()) << name;
+            EXPECT_EQ(7, query["max_topic_alias_broker"].asInteger()) << name;
+            EXPECT_EQ(String("ipv6"), query["socket_domain"].asString()) << name;
+            query.next();
+            ASSERT_FALSE(query.eof()) << name;
+            EXPECT_TRUE(query["max_qos"].isNull()) << name;
+            EXPECT_TRUE(query["use_username_as_clientid"].isNull()) << name;
+            EXPECT_TRUE(query["max_topic_alias_broker"].isNull()) << name;
+            EXPECT_TRUE(query["socket_domain"].isNull()) << name;
+            query.close();
+        }
+
+        const auto stored = store.node(nodeId);
+        ASSERT_TRUE(stored.has_value()) << name;
+        ASSERT_TRUE(stored->m_listeners.has_value()) << name;
+        EXPECT_NE(String::npos, stored->m_listeners->find("\"max_qos\":1")) << name << stored->m_listeners->c_str();
+        EXPECT_NE(String::npos, stored->m_listeners->find("\"use_username_as_clientid\":true")) << name;
+        EXPECT_NE(String::npos, stored->m_listeners->find("\"max_topic_alias_broker\":7")) << name;
+        EXPECT_NE(String::npos, stored->m_listeners->find("\"socket_domain\":\"ipv6\"")) << name;
+
+        auto changed = *stored;
+        changed.m_listeners = String(changed.m_listeners->c_str())
+                                  .replace("\"max_qos\":1", "\"max_qos\":2")
+                                  .replace("\"socket_domain\":\"ipv6\"", "\"socket_domain\":\"ipv4\"");
+        store.updateNode(changed);
+        const auto reread = store.node(nodeId);
+        ASSERT_TRUE(reread.has_value()) << name;
+        ASSERT_TRUE(reread->m_listeners.has_value()) << name;
+        EXPECT_NE(String::npos, reread->m_listeners->find("\"max_qos\":2")) << name;
+        EXPECT_NE(String::npos, reread->m_listeners->find("\"socket_domain\":\"ipv4\"")) << name;
+    }
+}
+
 TEST_F(XMQ_ClusterStoreTests, theBridgeEraTableIsDroppedWhenTheSchemaIsCreated)
 {
     for (const auto& [name, uri]: m_databases)

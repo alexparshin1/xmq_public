@@ -51,6 +51,7 @@ class RedisStorage;
 class ReliableMessageStore;
 
 class Bridge;
+class Ipv6Listener;
 
 /**
  * @brief A listener's resolved policy and settings, from its configuration.
@@ -84,6 +85,16 @@ struct ListenerSecurity
     /// listener uses before the ACL check, and stripped from the messages sent back to it; the
     /// client never sees it. An empty value (the default) mounts nothing.
     std::string              mountPoint;
+    /// Highest QoS a client on this listener may publish at; absent inherits server_limits.max_qos.
+    std::optional<int>       maxQos;
+    /// Whether an empty client id becomes the authenticated username; absent inherits
+    /// server_limits.use_username_as_clientid.
+    std::optional<bool>      useUsernameAsClientId;
+    /// Maximum broker-created outbound topic aliases; absent uses the Mosquitto default 10.
+    std::optional<int>       maxTopicAliasBroker;
+    /// Empty, "ipv4" or "ipv6": the configured address family of the listener. Kept in the
+    /// resolved policy so the effective listener configuration is readable in one place.
+    std::string              socketDomain;
 };
 
 /**
@@ -643,6 +654,13 @@ protected:
     bool allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
                          const SocketType connectionSocket, const std::string& listenerPath) override;
 
+    /// IPv6 equivalent of allowConnection for the listener accepted by XMQ's own IPv6 path.
+    bool allowIpv6Connection(sockaddr_storage* peer, uint16_t listenerPort, SocketType connectionSocket);
+
+    /// Build a session for an accepted IPv6 connection once allowIpv6Connection() accepted it.
+    void acceptIpv6Connection(sptk::ServerConnection::Type connectionType, SocketType connectionSocket,
+                              sockaddr_storage peer, uint16_t listenerPort);
+
 private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
     AtomicSharedPtr<sptk::Timer>         m_sessionTimer; ///< Session events timer; see getTimer().
@@ -715,6 +733,10 @@ private:
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
     mutable std::mutex                                 m_listenerConnectionsMutex;
     std::unordered_map<std::string, std::size_t>       m_listenerConnections;
+    /// IPv6 listeners, keyed by the same listener key as the IPv4 maps. They have their own accept
+    /// threads because SPTK's listener only binds AF_INET.
+    mutable std::mutex                                 m_ipv6ListenersMutex;
+    std::unordered_map<std::string, std::shared_ptr<Ipv6Listener>> m_ipv6Listeners;
 
 
     static const sptk::String         Version;                                                   ///< Server version.
@@ -789,7 +811,7 @@ private:
     /// What this start does about the stored state: the caller's answer when it gave one, the
     /// configured persistence.clean_start otherwise.
     [[nodiscard]] static bool cleanStartFor(const Settings& settings, const std::optional<bool>& cleanStart);
-    static void                   handleMqtt5ConnectProperties(const SClientSession& clientSession, const SConnectMessage& connectMessage, ReasonCode& reasonCode);
+    void                          handleMqtt5ConnectProperties(const SClientSession& clientSession, const SConnectMessage& connectMessage, ReasonCode& reasonCode);
     SClientSession                takeOverExistingClientSession(const SClientSession& newSession, const SClientSession& existingSession) const;
     sptk::Buffer                  sendConnectAckMessage(const SConnectMessage& connectMessage, ReasonCode reasonCode, const SClientSession& existingClientSession, const SClientSession& clientSession);
     void                          createMqttListeners(const std::shared_ptr<Settings>& settings, bool sslKeysLoaded, sptk::LogPriority startupMessagesLogPriority);
@@ -846,6 +868,23 @@ public:
      * actually carrying traffic.
      */
     [[nodiscard]] bool bridgesConnected() const;
+
+    /**
+     * @brief Start an IPv6-only TCP listener.
+     *
+     * The SPTK listener path is IPv4 only, so XMQ accepts IPv6 connections itself. The socket is
+     * bound synchronously (a bind/option failure throws before the accept thread starts) and has
+     * IPV6_V6ONLY set, so it accepts no IPv4 connection. bindAddress empty or "0.0.0.0" means
+     * every IPv6 address.
+     */
+    void addIpv6Listener(sptk::ServerConnection::Type connectionType, const std::string& bindAddress,
+                         uint16_t port, uint16_t listenerCount = 1);
+
+    /// Stop and forget the IPv6 listener serving the given port, if any.
+    void removeIpv6Listener(uint16_t port);
+
+    /// Stop and forget every IPv6 listener. Safe to call more than once.
+    void stopIpv6Listeners();
 
     /**
      * @brief Rebuilds the per-listener IP allow lists from the current configuration.

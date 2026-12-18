@@ -32,6 +32,11 @@ ClientSessionData::ClientSessionData(Server*                   server,
     , m_connectProperties(std::move(connectMessageProperties))
     , m_nodeName(server->getNodeNameShared())
 {
+    if (server && server->getSettings())
+    {
+        m_maxPublishQos.store(static_cast<int>(server->getSettings()->m_server_limits.m_max_qos.asInteger()),
+                              std::memory_order_relaxed);
+    }
     applyConnectParametersUnlocked(connectMessageParameters, 0);
 }
 

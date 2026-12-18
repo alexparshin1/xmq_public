@@ -199,12 +199,20 @@ void ServerController::startService()
             continue;
         }
 
-        const auto bindIP = listener.m_bind_ip.asString().empty()
-                                ? String("0.0.0.0")
-                                : listener.m_bind_ip.asString();
+        const bool ipv6 = !listener.m_socket_domain.isNull() &&
+                          listener.m_socket_domain.asString() == "ipv6";
+        auto bindIP = listener.m_bind_ip.asString();
+        if (ipv6 && (bindIP.empty() || bindIP == "0.0.0.0"))
+        {
+            bindIP = "::";
+        }
+        else if (bindIP.empty())
+        {
+            bindIP = "0.0.0.0";
+        }
         checkListenerPortAvailable("Listener " + listener.m_name.asString() + " (" +
                                        listener.m_protocol.asString().toUpperCase() + ")",
-                                   bindIP.c_str(), static_cast<uint16_t>(listener.m_port.asInteger()));
+                                   bindIP.c_str(), static_cast<uint16_t>(listener.m_port.asInteger()), ipv6);
     }
 
     if (const auto servicePort = m_settings->m_web_service.m_listener_port.asInteger(); servicePort > 0)

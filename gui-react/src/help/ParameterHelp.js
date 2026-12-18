@@ -361,7 +361,7 @@ const ParameterHelp = {
         suggested: "a name that says what the port is for"
     },
 
-    "listener.socket_domain": {
+    "listener.transport": {
         title: "Socket domain",
         text: [
             "What kind of address this listener serves: a TCP port, or a local Unix-domain " +
@@ -375,6 +375,20 @@ const ParameterHelp = {
             "read back from whichever of the two a saved listener carries."
         ],
         suggested: "TCP, unless the listener serves only this host"
+    },
+
+    "listener.socket_domain": {
+        title: "Address family",
+        text: [
+            "Which IP address family the listener binds: empty keeps the existing IPv4 behaviour, " +
+            "\"ipv4\" opens an IPv4-only listener, and \"ipv6\" opens an IPv6-only listener.",
+            "An IPv6 listener sets IPV6_V6ONLY, so it refuses IPv4 connections and an IPv4 " +
+            "listener does not accept IPv6. The bind IP address stays an IPv4 literal or empty; " +
+            "an empty or 0.0.0.0 address on an IPv6 listener binds every IPv6 address.",
+            "A Unix-domain socket listener has no IP address family, so leave the field empty " +
+            "there. The IP white list is IPv4-only and cannot be used on an IPv6 listener."
+        ],
+        suggested: "empty, unless the port must be restricted to one address family"
     },
 
     "listener.port": {
@@ -608,6 +622,44 @@ const ParameterHelp = {
             "new one and is never refused by this limit."
         ],
         suggested: "0 (no limit), unless the port should cap its clients"
+    },
+
+    "listener.max_qos": {
+        title: "Max QoS",
+        text: [
+            "The highest QoS a client on this listener may publish at: 0, 1 or 2. A publish above " +
+            "the ceiling is refused with QoS not supported (MQTT 5), just as the global " +
+            "server_limits.max_qos does.",
+            "Empty inherits the global server_limits.max_qos. Cluster links remain exempt from " +
+            "the publish ceiling."
+        ],
+        range: "0 .. 2",
+        suggested: "empty, unless this port has a tighter publish ceiling"
+    },
+
+    "listener.use_username_as_clientid": {
+        title: "Use username as client ID",
+        text: [
+            "When a client connects with an empty client id, use the username it authenticated " +
+            "as instead of a generated id, as server_limits.use_username_as_clientid does.",
+            "\"true\" enables it for this listener, \"false\" disables it even when the global " +
+            "setting is on, and empty inherits the global setting."
+        ],
+        suggested: "empty, unless this port should differ from the global setting"
+    },
+
+    "listener.max_topic_alias_broker": {
+        title: "Max broker topic aliases",
+        text: [
+            "The most broker-created outbound topic aliases an MQTT 5 client may receive on this " +
+            "listener. The effective cap is the smaller of this value and the client's CONNECT " +
+            "TopicAliasMaximum.",
+            "0 disables broker-created outbound aliases. Empty uses the Mosquitto default 10. " +
+            "This is separate from the inbound server_limits.max_topic_alias announced in the " +
+            "CONNACK."
+        ],
+        range: "0 .. 65535",
+        suggested: "empty (default 10), or 0 to disable outbound aliases"
     },
 
     "listener.certfile": {

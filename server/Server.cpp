@@ -45,10 +45,14 @@
 #include <io.h>
 #else
 #include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 #if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__APPLE__)
@@ -58,10 +62,12 @@
 #endif
 
 #include <array>
+#include <atomic>
 #include <format>
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <thread>
 
 #include <openssl/rand.h>
 
@@ -69,6 +75,278 @@ using namespace std;
 using namespace sptk;
 using namespace chrono;
 using namespace xmq;
+
+namespace xmq {
+
+/**
+ * @brief An IPv6-only TCP listener with its own accept thread(s).
+ *
+ * SPTK's FastTCPServer listener path is AF_INET only, so an IPv6 listener needs its own socket
+ * and accept loop. Accepted sockets are handed to the same Server connection path as IPv4 ones;
+ * only the bind/accept side is different. The listening socket sets IPV6_V6ONLY, so IPv4-mapped
+ * peers are refused by the kernel and the listener really is IPv6-only.
+ */
+class Ipv6Listener
+{
+public:
+    using AcceptCallback = std::function<void(SocketType, const sockaddr_storage&)>;
+
+    Ipv6Listener(Server& server, ServerConnection::Type connectionType, std::string bindAddress,
+                 uint16_t port, uint16_t threadCount, AcceptCallback acceptCallback)
+        : m_server(server)
+        , m_connectionType(connectionType)
+        , m_bindAddress(std::move(bindAddress))
+        , m_port(port)
+        , m_threadCount(threadCount == 0 ? 1 : threadCount)
+        , m_acceptCallback(std::move(acceptCallback))
+    {
+    }
+
+    ~Ipv6Listener()
+    {
+        stop();
+    }
+
+    Ipv6Listener(const Ipv6Listener&) = delete;
+    Ipv6Listener& operator=(const Ipv6Listener&) = delete;
+
+    void start();
+    void stop();
+
+    [[nodiscard]] uint16_t port() const noexcept
+    {
+        return m_port;
+    }
+
+private:
+    void acceptLoop();
+
+    Server&                    m_server;
+    ServerConnection::Type     m_connectionType;
+    std::string                m_bindAddress;
+    uint16_t                   m_port;
+    uint16_t                   m_threadCount;
+    AcceptCallback             m_acceptCallback;
+    SocketType                 m_fd {INVALID_SOCKET};
+    int                        m_wakeRead {-1};
+    int                        m_wakeWrite {-1};
+    std::atomic_bool           m_stopping {false};
+    std::vector<std::thread>   m_threads;
+};
+
+void Ipv6Listener::start()
+{
+#ifdef _WIN32
+    throw Exception("IPv6 listeners are not available on Windows.");
+#else
+    auto bindAddress = m_bindAddress;
+    if (bindAddress.empty() || bindAddress == "0.0.0.0")
+    {
+        bindAddress = "::";
+    }
+
+    sockaddr_in6 address {};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(m_port);
+    if (inet_pton(AF_INET6, bindAddress.c_str(), &address.sin6_addr) != 1)
+    {
+        throw Exception("Listener IPv6 address '" + bindAddress + "' is not a valid IPv6 address.");
+    }
+
+    m_fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (m_fd == INVALID_SOCKET)
+    {
+        throw Exception("Can't create IPv6 listener on [" + bindAddress + "]:" + to_string(m_port) + ": " +
+                        strerror(errno) + ".");
+    }
+#ifdef SOCK_CLOEXEC
+    (void) ::fcntl(m_fd, F_SETFD, ::fcntl(m_fd, F_GETFD, 0) | FD_CLOEXEC);
+#endif
+    // Non-blocking: several accept threads share this descriptor, and after one of them accepts a
+    // connection another that woke for the same poll must get EAGAIN rather than block in accept().
+    (void) ::fcntl(m_fd, F_SETFL, ::fcntl(m_fd, F_GETFL, 0) | O_NONBLOCK);
+    const auto fail = [this, &bindAddress](const std::string& operation)
+    {
+        const auto error = errno;
+        if (m_fd != INVALID_SOCKET)
+        {
+            ::close(m_fd);
+            m_fd = INVALID_SOCKET;
+        }
+        throw Exception("Can't " + operation + " IPv6 listener on [" + bindAddress + "]:" +
+                        to_string(m_port) + ": " + strerror(error) + ".");
+    };
+
+    const int one = 1;
+    if (::setsockopt(m_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0)
+    {
+        fail("configure");
+    }
+#ifdef SO_REUSEPORT
+    if (::setsockopt(m_fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) != 0)
+    {
+        fail("configure");
+    }
+#endif
+    // The whole point of the family option: an IPv6 listener must not accept IPv4 clients.
+    if (::setsockopt(m_fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof(one)) != 0)
+    {
+        fail("configure IPv6-only");
+    }
+    if (::bind(m_fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
+    {
+        fail("bind");
+    }
+    if (::listen(m_fd, DEFAULT_LISTEN_BACKLOG) != 0)
+    {
+        fail("listen on");
+    }
+
+    int wake[2] = {-1, -1};
+    if (::pipe(wake) != 0)
+    {
+        fail("create wake pipe for");
+    }
+    m_wakeRead = wake[0];
+    m_wakeWrite = wake[1];
+    for (const auto fd: {m_wakeRead, m_wakeWrite})
+    {
+        (void) ::fcntl(fd, F_SETFD, ::fcntl(fd, F_GETFD, 0) | FD_CLOEXEC);
+        (void) ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    }
+
+    m_threads.reserve(m_threadCount);
+    for (uint16_t i = 0; i < m_threadCount; ++i)
+    {
+        m_threads.emplace_back(
+            [this]
+            {
+                acceptLoop();
+            });
+    }
+#endif
+}
+
+void Ipv6Listener::stop()
+{
+    if (m_stopping.exchange(true))
+    {
+        return;
+    }
+#ifndef _WIN32
+    if (m_wakeWrite >= 0)
+    {
+        const char wake = 1;
+        for (size_t i = 0; i < m_threads.size(); ++i)
+        {
+            (void) ::write(m_wakeWrite, &wake, 1);
+        }
+    }
+    for (auto& thread: m_threads)
+    {
+        if (thread.joinable())
+        {
+            thread.join();
+        }
+    }
+    m_threads.clear();
+    if (m_fd != INVALID_SOCKET)
+    {
+        ::close(m_fd);
+        m_fd = INVALID_SOCKET;
+    }
+    if (m_wakeRead >= 0)
+    {
+        ::close(m_wakeRead);
+        m_wakeRead = -1;
+    }
+    if (m_wakeWrite >= 0)
+    {
+        ::close(m_wakeWrite);
+        m_wakeWrite = -1;
+    }
+#endif
+}
+
+void Ipv6Listener::acceptLoop()
+{
+#ifndef _WIN32
+    while (!m_stopping.load(std::memory_order_relaxed))
+    {
+        pollfd descriptors[2] = {{m_fd, POLLIN, 0}, {m_wakeRead, POLLIN, 0}};
+        const auto ready = ::poll(descriptors, 2, 100);
+        if (ready < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            break;
+        }
+        if (m_stopping.load(std::memory_order_relaxed))
+        {
+            break;
+        }
+        if (ready == 0)
+        {
+            continue;
+        }
+        if (descriptors[1].revents & POLLIN)
+        {
+            char byte = 0;
+            (void) ::read(m_wakeRead, &byte, 1);
+            break;
+        }
+        if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+        {
+            break;
+        }
+        if (!(descriptors[0].revents & POLLIN))
+        {
+            continue;
+        }
+
+        for (;;)
+        {
+            if (m_stopping.load(std::memory_order_relaxed))
+            {
+                break;
+            }
+            sockaddr_storage peer {};
+            socklen_t        peerLength = sizeof(peer);
+#if defined(__linux__)
+            const auto acceptFlags = SOCK_CLOEXEC | (ServerConnection::isEncrypted(m_connectionType) ? 0 : SOCK_NONBLOCK);
+            const auto connection = ::accept4(m_fd, reinterpret_cast<sockaddr*>(&peer), &peerLength, acceptFlags);
+#else
+            const auto connection = ::accept(m_fd, reinterpret_cast<sockaddr*>(&peer), &peerLength);
+#endif
+            if (connection == INVALID_SOCKET)
+            {
+                if (errno == EINTR)
+                {
+                    continue;
+                }
+                if (errno == EAGAIN || errno == EWOULDBLOCK || m_stopping.load(std::memory_order_relaxed))
+                {
+                    break;
+                }
+                m_server.logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                                    format("IPv6 listener on port {}: accept failed: {}.", m_port, strerror(errno)));
+                break;
+            }
+#if !defined(__linux__)
+            if (!ServerConnection::isEncrypted(m_connectionType))
+            {
+                (void) ::fcntl(connection, F_SETFL, ::fcntl(connection, F_GETFL, 0) | O_NONBLOCK);
+            }
+#endif
+            m_acceptCallback(connection, peer);
+        }
+    }
+#endif
+}
+
+} // namespace xmq
 
 const String Server::Version{XMQ_VERSION_NUMBER};
 
@@ -875,6 +1153,180 @@ string unixPeerIdentity(const SocketType connectionSocket)
 
 } // namespace
 
+void Server::addIpv6Listener(const ServerConnection::Type connectionType, const std::string& bindAddress,
+                             const uint16_t port, const uint16_t listenerCount)
+{
+    if (ServerConnection::isEncrypted(connectionType) && !getSSLKeys())
+    {
+        throw Exception("Cannot add SSL listener: server SSL keys are not set");
+    }
+
+    const auto key = tcpListenerKey(port);
+    {
+        const std::scoped_lock lock(m_ipv6ListenersMutex);
+        if (m_ipv6Listeners.contains(key))
+        {
+            throw Exception("Port is already used");
+        }
+    }
+
+    auto listener = std::make_shared<Ipv6Listener>(
+        *this, connectionType, bindAddress, port, listenerCount,
+        [this, connectionType, port](const SocketType connectionSocket, const sockaddr_storage& peer)
+        {
+            acceptIpv6Connection(connectionType, connectionSocket, peer, port);
+        });
+    listener->start();
+
+    {
+        const std::scoped_lock lock(m_ipv6ListenersMutex);
+        if (!m_ipv6Listeners.emplace(key, listener).second)
+        {
+            listener->stop();
+            throw Exception("Port is already used");
+        }
+    }
+}
+
+void Server::removeIpv6Listener(const uint16_t port)
+{
+    std::shared_ptr<Ipv6Listener> listener;
+    {
+        const std::scoped_lock lock(m_ipv6ListenersMutex);
+        if (const auto iterator = m_ipv6Listeners.find(tcpListenerKey(port)); iterator != m_ipv6Listeners.end())
+        {
+            listener = std::move(iterator->second);
+            m_ipv6Listeners.erase(iterator);
+        }
+    }
+    if (listener)
+    {
+        listener->stop();
+    }
+}
+
+void Server::stopIpv6Listeners()
+{
+    std::unordered_map<std::string, std::shared_ptr<Ipv6Listener>> listeners;
+    {
+        const std::scoped_lock lock(m_ipv6ListenersMutex);
+        listeners.swap(m_ipv6Listeners);
+    }
+    for (const auto& entry: listeners)
+    {
+        if (entry.second)
+        {
+            entry.second->stop();
+        }
+    }
+}
+
+void Server::acceptIpv6Connection(const ServerConnection::Type connectionType, const SocketType connectionSocket,
+                                  const sockaddr_storage peer, const uint16_t listenerPort)
+{
+    sockaddr_storage admitted = peer;
+    if (!allowIpv6Connection(&admitted, listenerPort, connectionSocket))
+    {
+#ifndef _WIN32
+        ::close(connectionSocket);
+#else
+        closesocket(connectionSocket);
+#endif
+        return;
+    }
+    (void) createConnectionWithListenerKey(connectionType, connectionSocket,
+                                           reinterpret_cast<const sockaddr_in*>(&admitted),
+                                           tcpListenerKey(listenerPort));
+}
+
+bool Server::allowIpv6Connection(sockaddr_storage* peer, const uint16_t listenerPort,
+                                 const SocketType connectionSocket)
+{
+    if (!peer)
+    {
+        return false;
+    }
+    const auto listenerKey = tcpListenerKey(listenerPort);
+
+    std::optional<ProxyHeader> proxy;
+    if (m_listenerProxyProtocolCount.load(std::memory_order_relaxed) != 0)
+    {
+        std::shared_lock lock(m_listenerProxyProtocolsMutex);
+        const auto       iterator = m_listenerProxyProtocols.find(listenerKey);
+        const ProxyProtocol::Version version = iterator != m_listenerProxyProtocols.end()
+                                               ? iterator->second
+                                               : ProxyProtocol::Version::None;
+        if (version != ProxyProtocol::Version::None)
+        {
+            try
+            {
+                proxy = readProxyHeader(connectionSocket, version);
+            }
+            catch (const Exception& e)
+            {
+                logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                           std::string("A PROXY protocol header was refused: ") + e.what() +
+                           ". The connection was closed.");
+                return false;
+            }
+        }
+    }
+
+    if (proxy && !proxy->useLocalAddresses())
+    {
+        // Replace the accepted peer with the client the proxy advertised. Both families are
+        // accepted here; the listener's own family limits the socket, not the address the proxy
+        // reports for the client behind it.
+        sockaddr_storage advertised {};
+        bool             parsed = false;
+        if (inet_pton(AF_INET6, proxy->sourceAddress().c_str(),
+                      &reinterpret_cast<sockaddr_in6&>(advertised).sin6_addr) == 1)
+        {
+            auto& address = reinterpret_cast<sockaddr_in6&>(advertised);
+            address.sin6_family = AF_INET6;
+            address.sin6_port = htons(proxy->sourcePort());
+            parsed = true;
+        }
+        else if (const auto ipv4 = proxy->sourceIPv4(); ipv4)
+        {
+            auto& address = reinterpret_cast<sockaddr_in&>(advertised);
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = *ipv4;
+            address.sin_port = htons(proxy->sourcePort());
+            parsed = true;
+        }
+        if (!parsed)
+        {
+            logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                       std::string("A PROXY protocol header advertised '") + proxy->sourceAddress() +
+                       "', which is not an IP address; the connection was refused.");
+            return false;
+        }
+        *peer = advertised;
+        logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                   [clientAddress = proxy->sourceAddress(), clientPort = proxy->sourcePort()]
+                   {
+                       return format("PROXY protocol: connection claims client {}:{}.", clientAddress, clientPort);
+                   });
+    }
+
+    if (m_listenerWhitelistCount.load(std::memory_order_relaxed) != 0)
+    {
+        std::shared_lock lock(m_listenerWhitelistsMutex);
+        const auto       iterator = m_listenerWhitelists.find(listenerKey);
+        if (iterator != m_listenerWhitelists.end() && !iterator->second.empty())
+        {
+            // The allow list is IPv4-only and Settings refuses a non-empty one on an IPv6
+            // listener. Fail closed if a configuration bypassed that validation.
+            logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                       format("IPv6 listener on port {}: IPv4 whitelist cannot admit an IPv6 connection.",
+                              listenerPort));
+            return false;
+        }
+    }
+    return true;
+}
+
 void Server::createMqttListeners(const shared_ptr<Settings>& settings, const bool sslKeysLoaded, LogPriority startupMessagesLogPriority)
 {
     // An interface name is resolved once, before the ports are checked, so a name that does not
@@ -883,9 +1335,17 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
                                    ? String{}
                                    : settings->m_server_limits.m_bind_interface.asString();
     const auto interfaceBindAddress = bindInterface.empty() ? String{} : interfaceAddress(bindInterface);
-    const auto bindIpFor = [&interfaceBindAddress](const CListener& listener) -> String
+    const auto isIpv6Listener = [](const CListener& listener)
+    {
+        return !listener.m_socket_domain.isNull() && listener.m_socket_domain.asString() == "ipv6";
+    };
+    const auto bindIpFor = [&interfaceBindAddress, &isIpv6Listener](const CListener& listener) -> String
     {
         const auto configured = listener.m_bind_ip.asString();
+        if (isIpv6Listener(listener))
+        {
+            return configured.empty() || configured == "0.0.0.0" ? String("::") : String(configured);
+        }
         if (!interfaceBindAddress.empty() && (configured.empty() || configured == "0.0.0.0"))
         {
             return interfaceBindAddress;
@@ -948,7 +1408,8 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         const auto bindIP = bindIpFor(listener);
         checkListenerPortAvailable("Listener " + listener.m_name.asString() + " (" +
                                    listener.m_protocol.asString().toUpperCase() + ")",
-                                   bindIP.c_str(), static_cast<uint16_t>(listener.m_port.asInteger()));
+                                   bindIP.c_str(), static_cast<uint16_t>(listener.m_port.asInteger()),
+                                   isIpv6Listener(listener));
     }
 
     // Once, before any port opens, and only when the kernel is the one imposing the smaller number.
@@ -976,7 +1437,9 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
         for (const auto& listener: settings->m_connections.m_listener)
         {
             // A Unix-domain listener has no network interface and no receive queue of its own.
-            if (!listener.m_path.asString().empty())
+            // The steering scan reads IPv4 interface addresses; an IPv6 listener is left to the
+            // host's own IPv6 receive steering.
+            if (!listener.m_path.asString().empty() || isIpv6Listener(listener))
             {
                 continue;
             }
@@ -1060,6 +1523,12 @@ void Server::createMqttListeners(const shared_ptr<Settings>& settings, const boo
             // The socket file is bound here; a path that already exists is refused by bind() with
             // the path in the message, and is never removed - it may belong to a running broker.
             addUnixListener(connectionType, unixPath);
+        }
+        else if (isIpv6Listener(listener))
+        {
+            addIpv6Listener(connectionType, bindIpFor(listener).c_str(),
+                            static_cast<uint16_t>(listener.m_port.asInteger()),
+                            static_cast<uint16_t>(listenerThreads));
         }
         else
         {
@@ -1245,6 +1714,37 @@ void Server::rebuildListenerSecurity()
                 if (!listener.m_mount_point.isNull())
                 {
                     policy->mountPoint = listener.m_mount_point.asString();
+                }
+                if (!listener.m_max_qos.isNull())
+                {
+                    const auto value = listener.m_max_qos.asInteger();
+                    if (value < 0 || value > 2)
+                    {
+                        throw std::invalid_argument("max_qos must be between 0 and 2");
+                    }
+                    policy->maxQos = static_cast<int>(value);
+                }
+                if (!listener.m_use_username_as_clientid.isNull())
+                {
+                    policy->useUsernameAsClientId = listener.m_use_username_as_clientid.asBool();
+                }
+                if (!listener.m_max_topic_alias_broker.isNull())
+                {
+                    const auto value = listener.m_max_topic_alias_broker.asInteger();
+                    if (value < 0 || value > 65535)
+                    {
+                        throw std::invalid_argument("max_topic_alias_broker must be between 0 and 65535");
+                    }
+                    policy->maxTopicAliasBroker = static_cast<int>(value);
+                }
+                if (!listener.m_socket_domain.isNull())
+                {
+                    const auto domain = string(listener.m_socket_domain.asString());
+                    if (!domain.empty() && domain != "ipv4" && domain != "ipv6")
+                    {
+                        throw std::invalid_argument("socket_domain must be empty, ipv4 or ipv6");
+                    }
+                    policy->socketDomain = domain;
                 }
             }
             catch (const std::exception& e)
@@ -1767,6 +2267,7 @@ void Server::stopServer()
 
         m_clientSessionThreads.stop();
 
+        stopIpv6Listeners();
         FastTCPServer::stop();
 
         // No new receive/authentication work can submit records after this fence. Complete
@@ -1960,6 +2461,7 @@ void Server::closeConnections()
     m_storage->disconnect();
     getClientSessionManager()->clear();
 
+    stopIpv6Listeners();
     FastTCPServer::stop();
 }
 
@@ -2227,6 +2729,14 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
 
     const auto& protocol = clientSession->protocol();
     const auto& messageWriter = protocol.messageWriter();
+
+    // A new connection starts with no outbound topic aliases until its CONNECT properties and the
+    // listener's limit say which aliases the client accepts. The mapping is per network connection
+    // and must not survive into the next one.
+    if (clientSession)
+    {
+        clientSession->setBrokerTopicAliasMaximum(0);
+    }
 
     SMessageProperties ackProperties;
     if (reasonCode == ReasonCode::Success && protocol.version() == ProtocolVersion::MqttV5)
@@ -2803,7 +3313,8 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
     {
         const auto username = connectMessage->getUsername();
         const bool useUsername = !username.empty() &&
-                                 getSettings()->m_server_limits.m_use_username_as_clientid.asBool();
+                                 security->useUsernameAsClientId.value_or(
+                                     getSettings()->m_server_limits.m_use_username_as_clientid.asBool());
         // With the policy on, the account the client authenticated as is its name; this is what a
         // migration from a broker that identified clients by account expects. Still an assigned id
         // (the CONNACK says so), still subject to the listener's zero-length and clean-session
@@ -3057,6 +3568,15 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
         }
     }
 
+    if (reasonCode == ReasonCode::Success)
+    {
+        // The listener's publish ceiling, resolved at CONNECT and fixed for this connection. A
+        // cluster link keeps its exemption on the publish path; every other client uses the value
+        // chosen for the listener it connected to.
+        clientSession->setMaxPublishQos(security->maxQos.value_or(
+            static_cast<int>(getSettings()->m_server_limits.m_max_qos.asInteger())));
+    }
+
     if (clientSession->protocol().version() != protocolVersion)
     {
         const auto& newProtocol = getGenericProtocols()->getProtocol(protocolVersion);
@@ -3137,6 +3657,10 @@ void Server::handleMqtt5ConnectProperties(const SClientSession& clientSession, c
     const auto properties = connectMessage->getProperties();
     if (!properties)
     {
+        if (clientSession)
+        {
+            clientSession->setBrokerTopicAliasMaximum(0);
+        }
         return;
     }
     reasonCode = properties->validate();
@@ -3163,10 +3687,28 @@ void Server::handleMqtt5ConnectProperties(const SClientSession& clientSession, c
         clientSession->setMaxInflightMessages(static_cast<uint16_t>(value));
     }
 
-    if (int64_t value = 0;
-        clientSession && properties->getProperty(TopicAliasMaximum, value))
+    int64_t clientTopicAliasMaximum = 0;
+    if (clientSession && properties->getProperty(TopicAliasMaximum, clientTopicAliasMaximum))
     {
-        clientSession->setTopicAliasMaximum(static_cast<uint16_t>(value));
+        clientSession->setTopicAliasMaximum(static_cast<uint16_t>(clientTopicAliasMaximum));
+    }
+
+    if (clientSession)
+    {
+        // Broker-created outbound topic aliases: the listener's cap (Mosquitto default 10 when
+        // the field is absent) capped by what the client announced it accepts in CONNECT.
+        std::uint16_t listenerCap = 10;
+        if (const auto connection = clientSession->getConnection())
+        {
+            if (const auto security = listenerSecurityFor(connection->listenerKey());
+                security && security->maxTopicAliasBroker)
+            {
+                listenerCap = static_cast<std::uint16_t>(std::clamp(*security->maxTopicAliasBroker, 0, 65535));
+            }
+        }
+        const auto clientCap = static_cast<std::uint16_t>(
+            std::clamp<int64_t>(clientTopicAliasMaximum, 0, 65535));
+        clientSession->setBrokerTopicAliasMaximum(std::min(listenerCap, clientCap));
     }
 }
 

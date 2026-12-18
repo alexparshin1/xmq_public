@@ -73,7 +73,16 @@ export default class ListenersScreen extends React.Component {
                 headerName: "Socket domain", field: "socket_domain", width: 130,
                 cellClass: "ViewCellLeftAligned", hide: true,
                 context: {inputType: 'select', options: ["TCP", "Local socket"],
-                          default: "TCP", helpKey: "listener.socket_domain"}
+                          default: "TCP", helpKey: "listener.transport"}
+            },
+            {
+                // The listener schema field socket_domain is the IP address family. The editor's
+                // transient socket_domain above is its TCP/Local-socket selector, so the real
+                // value is held under address_family while editing and written back on save.
+                headerName: "Address family", field: "address_family", width: 130,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'select', options: ["", "ipv4", "ipv6"],
+                          helpKey: "listener.socket_domain"}
             },
             {
                 // The editor shows either the port or the socket path, never both: the Socket
@@ -145,6 +154,21 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'integer', required: false, helpKey: "listener.max_connections"}
             },
             {
+                headerName: "Max QoS", field: "max_qos", type: 'numericColumn', width: 110,
+                context: {inputType: 'integer', required: false, helpKey: "listener.max_qos"}
+            },
+            {
+                headerName: "Use username as client ID", field: "use_username_as_clientid", width: 190,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'select', options: ["", "true", "false"],
+                          helpKey: "listener.use_username_as_clientid"}
+            },
+            {
+                headerName: "Max broker topic aliases", field: "max_topic_alias_broker", type: 'numericColumn',
+                width: 170,
+                context: {inputType: 'integer', required: false, helpKey: "listener.max_topic_alias_broker"}
+            },
+            {
                 headerName: "Certificate file", field: "certfile", width: 200,
                 cellClass: "ViewCellLeftAligned",
                 context: {inputType: 'text', helpKey: "listener.certfile"}
@@ -199,12 +223,18 @@ export default class ListenersScreen extends React.Component {
                         // port - and a new one that names nothing yet - is TCP. The domain is not
                         // stored; it is re-derived from whichever address the row carries.
                         socket_domain: listener.path ? "Local socket" : "TCP",
+                        address_family: listener.socket_domain || "",
                         // The three checkboxes are real booleans: an absent or null value is off,
                         // which is also what the server does when the key is left out.
                         enable: listener.enable === true,
                         allow_anonymous: listener.allow_anonymous === true,
                         allow_zero_length_clientid: listener.allow_zero_length_clientid === true,
                         use_identity_as_username: listener.use_identity_as_username === true,
+                        use_username_as_clientid: listener.use_username_as_clientid == null
+                            ? "" : String(listener.use_username_as_clientid),
+                        max_qos: listener.max_qos == null ? "" : listener.max_qos,
+                        max_topic_alias_broker: listener.max_topic_alias_broker == null
+                            ? "" : listener.max_topic_alias_broker,
                         protocol_versions: listener.protocol_versions || "",
                         clientid_prefixes: listener.clientid_prefixes || "",
                         auto_id_prefix: listener.auto_id_prefix || ""
@@ -303,6 +333,19 @@ export default class ListenersScreen extends React.Component {
                 return "The socket path must be absolute, for example /run/xmq/mqtt.sock.";
             }
         }
+        if (data.max_qos !== "" && data.max_qos != null && !Number.isNaN(data.max_qos)) {
+            const maxQos = Number(data.max_qos);
+            if (!Number.isInteger(maxQos) || maxQos < 0 || maxQos > 2) {
+                return "Max QoS must be 0, 1, or 2, or left empty to inherit the server limit.";
+            }
+        }
+        if (data.max_topic_alias_broker !== "" && data.max_topic_alias_broker != null
+            && !Number.isNaN(data.max_topic_alias_broker)) {
+            const maxAlias = Number(data.max_topic_alias_broker);
+            if (!Number.isInteger(maxAlias) || maxAlias < 0 || maxAlias > 65535) {
+                return "Max broker topic aliases must be between 0 and 65535, or left empty for the default 10.";
+            }
+        }
         return null;
     }
 
@@ -337,12 +380,16 @@ export default class ListenersScreen extends React.Component {
             ...(domain === "TCP" && data.port !== "" && data.port != null
                 ? {port: parseInt(String(data.port).trim())} : {}),
             ...(domain === "Local socket" ? {path: String(data.path ?? "").trim()} : {}),
-            // Threads and max connections are optional in the listener API. Leave an empty field
-            // out of the request; the server defaults threads to one accept thread and max
-            // connections to no limit.
+            // Threads, max connections, max QoS and max broker topic aliases are optional in the
+            // listener API. Leave an empty field out of the request.
             ...(data.threads === "" || data.threads == null ? {} : {threads: parseInt(data.threads)}),
             ...(data.max_connections === "" || data.max_connections == null ? {} :
                 {max_connections: parseInt(data.max_connections)}),
+            ...(data.max_qos === "" || data.max_qos == null || Number.isNaN(Number(data.max_qos)) ? {} :
+                {max_qos: parseInt(String(data.max_qos))}),
+            ...(data.max_topic_alias_broker === "" || data.max_topic_alias_broker == null ||
+                Number.isNaN(Number(data.max_topic_alias_broker))
+                ? {} : {max_topic_alias_broker: parseInt(String(data.max_topic_alias_broker))}),
             // The four checkboxes are always sent as real booleans: an absent value means off,
             // which is also what the server does when the key is left out.
             enable: data.enable === true,
@@ -350,8 +397,23 @@ export default class ListenersScreen extends React.Component {
             allow_zero_length_clientid: data.allow_zero_length_clientid === true,
             use_identity_as_username: data.use_identity_as_username === true
         };
-        // The editor's own field, and the address of the other domain: neither is sent.
+        // The editor's own transport selector, and the address of the other domain: neither is sent.
         delete listener.socket_domain;
+        // The real listener socket_domain is the IP family held in address_family while editing.
+        // An empty selection means inherit the default behaviour, so it is left out.
+        delete listener.address_family;
+        if (domain === "TCP" && data.address_family) {
+            listener.socket_domain = data.address_family;
+        }
+        // use_username_as_clientid is tri-state: empty inherits the global setting, "true"/"false"
+        // explicitly overrides it. It is a real JSON boolean when sent.
+        delete listener.use_username_as_clientid;
+        if (typeof data.use_username_as_clientid === "boolean") {
+            listener.use_username_as_clientid = data.use_username_as_clientid;
+        }
+        else if (data.use_username_as_clientid === "true" || data.use_username_as_clientid === "false") {
+            listener.use_username_as_clientid = data.use_username_as_clientid === "true";
+        }
         if (domain === "TCP") {
             delete listener.path;
         }

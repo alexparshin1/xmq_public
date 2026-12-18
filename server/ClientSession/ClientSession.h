@@ -141,6 +141,15 @@ public:
     void clearSession();
 
     /**
+     * @brief Set the effective broker-created outbound topic-alias cap for this connection.
+     *
+     * Called at CONNECT with min(listener max_topic_alias_broker, client CONNECT
+     * TopicAliasMaximum), and with 0 on a new connection before those are known. The mapping is
+     * cleared so aliases never leak across connections.
+     */
+    void setBrokerTopicAliasMaximum(uint16_t maxAliases);
+
+    /**
      * @brief Continue the session.
      * Preserves queued messages and existing subscriptions.
      * @param connectMessage    The Connect message.
@@ -683,6 +692,7 @@ private:
     std::atomic_bool                        m_awaitingWriteCapacity {false}; ///< Reading paused for Redis; see awaitingWriteCapacity().
     const std::string*                      m_bridgeOrigin {nullptr};     ///< What bridge this session is connected to.
     bool                                    m_logPublishMessages;         ///< Is logging of Publish messages enabled?
+    std::atomic<uint16_t>                   m_brokerTopicAliasMaximum {0}; ///< Outbound alias cap for the current connection.
     static ClientSessionSerial              m_serial;                     ///< Session serial.
 
     void handleConnectionHangup();

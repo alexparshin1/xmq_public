@@ -1053,6 +1053,11 @@ void closeListenerAddress(Server& server, const CListener& listener)
     const auto path = listener.m_path.asString();
     if (path.empty())
     {
+        if (!listener.m_socket_domain.isNull() && listener.m_socket_domain.asString() == "ipv6")
+        {
+            server.removeIpv6Listener(static_cast<uint16_t>(listener.m_port.asInteger()));
+            return;
+        }
         server.removeListener({listener.m_bind_ip.asString().empty() ? String("0.0.0.0")
                                                                     : listener.m_bind_ip.asString(),
                                static_cast<uint16_t>(listener.m_port.asInteger())});
@@ -1169,13 +1174,23 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
                 if ((listener.m_enable.isNull() || listener.m_enable.asBool()) &&
                     !runningServer->listenerTlsFailed(listenerKey))
                 {
-                    if (unixPath.empty())
+                    if (!unixPath.empty())
                     {
-                        runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
+                        runningServer->addUnixListener(connectionType, unixPath);
+                    }
+                    else if (!listener.m_socket_domain.isNull() &&
+                             listener.m_socket_domain.asString() == "ipv6")
+                    {
+                        const auto bindIp6 = listener.m_bind_ip.asString().empty() ||
+                                                     listener.m_bind_ip.asString() == "0.0.0.0"
+                                                 ? std::string("::")
+                                                 : std::string(listener.m_bind_ip.asString());
+                        runningServer->addIpv6Listener(connectionType, bindIp6, port,
+                                                       static_cast<uint16_t>(listener.m_threads.asInteger()));
                     }
                     else
                     {
-                        runningServer->addUnixListener(connectionType, unixPath);
+                        runningServer->addListener(connectionType, {bindIp, port}, static_cast<uint16_t>(listener.m_threads.asInteger()));
                     }
                 }
             }

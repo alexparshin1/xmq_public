@@ -32,6 +32,19 @@ namespace xmq {
 using TweakMessageCallback = std::function<void(sptk::Buffer& message)>;
 
 /**
+ * @brief A broker-created outbound topic alias selected for one PUBLISH.
+ *
+ * A zero alias means no alias property is sent and the topic name is written in full. A non-zero
+ * alias is attached as the MQTT 5 TopicAlias property; omitTopic is true once the client already
+ * has that alias bound, so the topic name is sent empty.
+ */
+struct OutboundTopicAlias
+{
+    uint16_t alias {0};
+    bool     omitTopic {false};
+};
+
+/**
  * @brief Generic message writer.
  */
 class XMQ_EXPORT MessageWriter : public BaseProtocolVersion
@@ -60,7 +73,8 @@ public:
      * @param maxPacketSize     Maximum packet size.
      */
     virtual bool appendMessageToBuffer(sptk::Buffer& buffer, const Message& message, MessageFlags messageFlags, const MessageId& deliveryId,
-                                       uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds, size_t maxPacketSize) const = 0;
+                                       uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds, size_t maxPacketSize,
+                                       OutboundTopicAlias topicAlias = {}) const = 0;
 
     /**
      * @brief Write the Connect message.
@@ -82,7 +96,7 @@ public:
      */
     virtual bool appendPublishToBuffer(sptk::Buffer& buffer, const PublishMessage& message, MessageFlags messageFlags,
                                        const MessageId& deliveryId, uint32_t remainingExpirationSeconds, const SubscriptionIdSet& subscriptionIds,
-                                       size_t maxPacketSize) const = 0;
+                                       size_t maxPacketSize, OutboundTopicAlias topicAlias = {}) const = 0;
 
     /**
      * @brief Append the Subscribe message to the buffer.

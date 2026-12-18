@@ -50,7 +50,8 @@ constexpr string_view listenerColumns =
     "listener_id, name, bind_ip, path, port, threads, protocol, enable, whitelist,"
     " proxy_protocol, allow_anonymous, protocol_versions, clientid_prefixes,"
     " allow_zero_length_clientid, auto_id_prefix, use_identity_as_username, max_connections,"
-    " certfile, keyfile, cafile, crlfile, verify_depth";
+    " certfile, keyfile, cafile, crlfile, verify_depth,"
+    " max_qos, use_username_as_clientid, max_topic_alias_broker, socket_domain";
 
 constexpr string_view nodeColumns =
     "node_id, name, host_port, state, last_error, redis_uri, database_uri,"
@@ -274,6 +275,12 @@ CListener readListener(Query& query)
     if (!query["cafile"].isNull()) listener.m_cafile = query["cafile"].asString();
     if (!query["crlfile"].isNull()) listener.m_crlfile = query["crlfile"].asString();
     if (!query["verify_depth"].isNull()) listener.m_verify_depth = query["verify_depth"].asString();
+    if (!query["max_qos"].isNull()) listener.m_max_qos = static_cast<int>(query["max_qos"].asInteger());
+    if (!query["use_username_as_clientid"].isNull())
+        listener.m_use_username_as_clientid = query["use_username_as_clientid"].asInteger() != 0;
+    if (!query["max_topic_alias_broker"].isNull())
+        listener.m_max_topic_alias_broker = static_cast<int>(query["max_topic_alias_broker"].asInteger());
+    if (!query["socket_domain"].isNull()) listener.m_socket_domain = query["socket_domain"].asString();
     return listener;
 }
 
@@ -377,6 +384,10 @@ void bindListener(Query& query, const CListener& listener)
     bindText("cafile", listener.m_cafile);
     bindText("crlfile", listener.m_crlfile);
     bindText("verify_depth", listener.m_verify_depth);
+    bindInt("max_qos", listener.m_max_qos);
+    bindBool("use_username_as_clientid", listener.m_use_username_as_clientid);
+    bindInt("max_topic_alias_broker", listener.m_max_topic_alias_broker);
+    bindText("socket_domain", listener.m_socket_domain);
 }
 
 /// Binds the queue-limit columns for a write, as SQL NULL when the row has no opinion: the
@@ -811,6 +822,10 @@ void ClusterStore::createSchemaOnce()
                              "  cafile                TEXT,"
                              "  crlfile               TEXT,"
                              "  verify_depth          varchar(32),"
+                             "  max_qos               int,"
+                             "  use_username_as_clientid int,"
+                             "  max_topic_alias_broker int,"
+                             "  socket_domain         varchar(16),"
                              "  CONSTRAINT fk_xmq_listener_node FOREIGN KEY (node_id)"
                              "    REFERENCES " + String(nodeTable) + "(node_id) ON DELETE CASCADE)" + tableSuffix());
 
@@ -892,6 +907,27 @@ void ClusterStore::createSchemaOnce()
             alter.exec();
         } catch (const Exception&) {
             // Column already exists.
+        }
+    }
+
+    // Per-listener options added in 1.2.3. Existing rows leave them NULL, which is the absent
+    // value the settings layer reads as inherit/default.
+    if (tableExists(String(listenerTable)))
+    {
+        for (const auto* column: {"max_qos int", "use_username_as_clientid int",
+                                  "max_topic_alias_broker int", "socket_domain varchar(16)"})
+        {
+            try
+            {
+                const AutoDatabaseConnection connection(*m_database);
+                Query alter(connection.connection(),
+                            "ALTER TABLE " + String(listenerTable) + " ADD COLUMN " + column);
+                alter.exec();
+            }
+            catch (const Exception&)
+            {
+                // Column already exists.
+            }
         }
     }
 
@@ -1256,7 +1292,10 @@ vector<int64_t> ClusterStore::replaceListenerRows(const shared_ptr<AutoDatabaseC
                          "  use_identity_as_username = :use_identity_as_username,"
                          "  max_connections = :max_connections, certfile = :certfile,"
                          "  keyfile = :keyfile, cafile = :cafile, crlfile = :crlfile,"
-                         "  verify_depth = :verify_depth"
+                         "  verify_depth = :verify_depth, max_qos = :max_qos,"
+                         "  use_username_as_clientid = :use_username_as_clientid,"
+                         "  max_topic_alias_broker = :max_topic_alias_broker,"
+                         "  socket_domain = :socket_domain"
                          " WHERE listener_id = :listener_id");
             bindListener(update, listener);
             update.param("listener_id") = requested;
@@ -1272,12 +1311,14 @@ vector<int64_t> ClusterStore::replaceListenerRows(const shared_ptr<AutoDatabaseC
                            "  whitelist, proxy_protocol, allow_anonymous, protocol_versions,"
                            "  clientid_prefixes, allow_zero_length_clientid, auto_id_prefix,"
                            "  use_identity_as_username, max_connections, certfile, keyfile, cafile,"
-                           "  crlfile, verify_depth)"
+                           "  crlfile, verify_depth, max_qos, use_username_as_clientid,"
+                           "  max_topic_alias_broker, socket_domain)"
                            " VALUES (:node_id, :name, :bind_ip, :path, :port, :threads, :protocol,"
                            "  :enable, :whitelist, :proxy_protocol, :allow_anonymous,"
                            "  :protocol_versions, :clientid_prefixes, :allow_zero_length_clientid,"
                            "  :auto_id_prefix, :use_identity_as_username, :max_connections,"
-                           "  :certfile, :keyfile, :cafile, :crlfile, :verify_depth)",
+                           "  :certfile, :keyfile, :cafile, :crlfile, :verify_depth, :max_qos,"
+                           "  :use_username_as_clientid, :max_topic_alias_broker, :socket_domain)",
                            "listener_id");
         insert.param("node_id") = nodeId;
         bindListener(insert, listener);

@@ -20,7 +20,10 @@
 #include <filesystem>
 
 #ifndef _WIN32
+#include <arpa/inet.h>
 #include <sys/un.h>
+#else
+#include <ws2tcpip.h>
 #endif
 
 using namespace std;
@@ -29,8 +32,100 @@ using namespace xmq;
 
 namespace xmq {
 
+namespace {
+
+/// How an error about one listener identifies it: its name, protocol and address.
+std::string listenerLabel(const CListener& listener)
+{
+    const auto name = string(listener.m_name.asString());
+    auto       protocol = string(listener.m_protocol.asString().toUpperCase());
+    if (protocol.empty())
+    {
+        protocol = "listener";
+    }
+    string address;
+    if (const auto path = listener.m_path.asString(); !path.empty())
+    {
+        address = "socket " + string(path);
+    }
+    else if (!listener.m_port.isNull())
+    {
+        address = "port " + to_string(listener.m_port.asInteger());
+    }
+    else
+    {
+        address = "no address";
+    }
+    return "Listener '" + name + "' (" + protocol + " " + address + "): ";
+}
+
+bool isValidIpv4(const std::string& text)
+{
+    in_addr address {};
+    return inet_pton(AF_INET, text.c_str(), &address) == 1;
+}
+
+bool isValidIpv6(const std::string& text)
+{
+    in6_addr address {};
+    return inet_pton(AF_INET6, text.c_str(), &address) == 1;
+}
+
+} // namespace
+
 void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix)
 {
+    const auto context = listenerLabel(listener);
+
+    // max_qos: the highest QoS a client on this listener may publish at. Absent inherits the
+    // global server_limits.max_qos, so only a set value is bounded here.
+    if (!listener.m_max_qos.isNull())
+    {
+        const auto value = listener.m_max_qos.asInteger();
+        if (value < 0 || value > 2)
+        {
+            throw invalid_argument(context + "configuration key '" + keyPrefix +
+                                   ".max_qos' must be between 0 and 2.");
+        }
+    }
+
+    // max_topic_alias_broker: the broker-created outbound topic-alias ceiling. Absent uses the
+    // Mosquitto default of 10; 0 disables broker-created aliases, 65535 is the protocol maximum.
+    if (!listener.m_max_topic_alias_broker.isNull())
+    {
+        const auto value = listener.m_max_topic_alias_broker.asInteger();
+        if (value < 0 || value > 65535)
+        {
+            throw invalid_argument(context + "configuration key '" + keyPrefix +
+                                   ".max_topic_alias_broker' must be between 0 and 65535.");
+        }
+    }
+
+    // socket_domain: empty keeps the existing IPv4 listener behaviour; "ipv4" and "ipv6" select
+    // one address family. A Unix-domain listener has no address family, and an IPv4 allow list
+    // cannot judge an IPv6 client - both are refused rather than silently ignored.
+    if (!listener.m_socket_domain.isNull())
+    {
+        const auto text = string(listener.m_socket_domain.asString());
+        if (!text.empty() && text != "ipv4" && text != "ipv6")
+        {
+            throw invalid_argument(context + "configuration key '" + keyPrefix +
+                                   ".socket_domain' should be empty, \"ipv4\" or \"ipv6\".");
+        }
+        if (!text.empty() && !listener.m_path.asString().empty())
+        {
+            throw invalid_argument(context + "configuration key '" + keyPrefix +
+                                   ".socket_domain' is set on a Unix-domain socket listener. A "
+                                   "Unix-domain socket has no address family; leave it empty.");
+        }
+        if (text == "ipv6" && !listener.m_whitelist.asString().empty())
+        {
+            throw invalid_argument(context + "configuration key '" + keyPrefix +
+                                   ".whitelist' is an IPv4 allow list and cannot judge an IPv6 "
+                                   "listener; leave it empty on a socket_domain \"ipv6\" listener.");
+        }
+    }
+
     // protocol_versions: empty accepts every version; otherwise a comma-separated list of the
     // MQTT versions 3, 4 and 5, each once. Split the way the IP white list is, so a trailing or
     // doubled comma is an empty entry and refused rather than silently dropped.
@@ -208,6 +303,30 @@ void validateListenerAddress(const CListener& listener, const std::string& keyPr
     }
     if (!hasPath)
     {
+        const auto domain = listener.m_socket_domain.isNull()
+                                ? string()
+                                : string(listener.m_socket_domain.asString());
+        const auto bindIp = string(listener.m_bind_ip.asString());
+        if (domain == "ipv6")
+        {
+            // The per-listener bind_ip type predates IPv6 and only names an IPv4 literal. Empty
+            // and the existing "0.0.0.0" default mean every address, which for this listener is
+            // every IPv6 address. A specific IPv4 address cannot be honoured on an IPv6 socket.
+            if (!bindIp.empty() && bindIp != "0.0.0.0" && !isValidIpv6(bindIp))
+            {
+                throw invalid_argument(listenerLabel(listener) + "configuration key '" +
+                                       keyPrefix + ".bind_ip': '" + bindIp +
+                                       "' is not an IPv6 address for a listener with socket_domain "
+                                       "\"ipv6\".");
+            }
+        }
+        else if (domain == "ipv4" && !bindIp.empty() && !isValidIpv4(bindIp))
+        {
+            throw invalid_argument(listenerLabel(listener) + "configuration key '" +
+                                   keyPrefix + ".bind_ip': '" + bindIp +
+                                   "' is not an IPv4 address for a listener with socket_domain "
+                                   "\"ipv4\".");
+        }
         return;
     }
 
@@ -326,10 +445,20 @@ void validateListenersAreDistinct(const sptk::WSArray<CListener>& listeners)
         }
         else
         {
-            const auto bindIp = listener.m_bind_ip.asString().empty()
-                                    ? std::string("0.0.0.0")
-                                    : listener.m_bind_ip.asString();
-            address = "address " + bindIp + ":" + to_string(listener.m_port.asInteger());
+            const auto domain = listener.m_socket_domain.isNull()
+                                    ? string()
+                                    : string(listener.m_socket_domain.asString());
+            const auto configured = string(listener.m_bind_ip.asString());
+            if (domain == "ipv6")
+            {
+                const auto bindIp = configured.empty() || configured == "0.0.0.0" ? "::" : configured;
+                address = "address [" + bindIp + "]:" + to_string(listener.m_port.asInteger());
+            }
+            else
+            {
+                const auto bindIp = configured.empty() ? std::string("0.0.0.0") : configured;
+                address = "address " + bindIp + ":" + to_string(listener.m_port.asInteger());
+            }
         }
 
         const auto [claim, inserted] = claims.emplace(address, Claim {prefix, listener.m_name.asString()});

@@ -25,11 +25,13 @@ namespace xmq {
  * it is what makes a second broker able to share a port with a first one instead of failing. The
  * probe is closed before returning, so a true answer leaves the port as it was found.
  *
- * @param bindAddress   IPv4 address to bind, or empty for every address.
+ * @param bindAddress   IP address to bind, or empty for every address.
  * @param port          TCP port to test. Zero is always available, as it asks for any port.
+ * @param ipv6          Whether to test an IPv6-only listener address.
  * @return true when nothing else on this host holds the address and port.
  */
-[[nodiscard]] bool isListenerPortAvailable(const std::string& bindAddress, std::uint16_t port);
+[[nodiscard]] bool isListenerPortAvailable(const std::string& bindAddress, std::uint16_t port,
+                                           bool ipv6 = false);
 
 /**
  * @brief Throws unless a listener could open the address and port.
@@ -38,12 +40,13 @@ namespace xmq {
  * SO_REUSEPORT makes the same check pass and the conflict is invisible.
  *
  * @param listener      What the error should name, such as "Listener Default (MQTT)".
- * @param bindAddress   IPv4 address the listener would use, or empty for every address.
+ * @param bindAddress   IP address the listener would use, or empty for every address.
  * @param port          TCP port the listener would use.
+ * @param ipv6          Whether the listener is IPv6-only.
  * @throws sptk::Exception naming the listener, address and port when the port is already in use.
  */
 void checkListenerPortAvailable(const std::string& listener, const std::string& bindAddress,
-                                std::uint16_t port);
+                                std::uint16_t port, bool ipv6 = false);
 
 /**
  * @brief Throws when a Unix-domain socket file already exists at the path a listener would bind.

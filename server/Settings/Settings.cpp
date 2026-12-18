@@ -456,6 +456,66 @@ void applyWebServiceJson(const String& text, CWebService& webService)
 }
 
 /**
+ * Refuse an unknown listener socket_domain before the generated type's own restriction sees it.
+ *
+ * The generated CListener checks its enumeration with a message that names only the type field,
+ * while every other listener validation names the listener, its protocol and its port. Reading
+ * the raw element first keeps that error in the same shape as the rest of the listener errors.
+ */
+void validateRawListenerSocketDomains(const xdoc::SNode& root)
+{
+    const auto connections = root->findFirst("connections", xdoc::SearchMode::ImmediateChild);
+    if (!connections)
+    {
+        return;
+    }
+    const auto listeners = connections->findFirst("listener", xdoc::SearchMode::ImmediateChild);
+    if (!listeners)
+    {
+        return;
+    }
+
+    size_t index = 0;
+    for (const auto& listener: listeners->nodes())
+    {
+        const auto prefix = "connections.listener[" + to_string(index++) + "]";
+        const auto domainNode = listener->findFirst("socket_domain", xdoc::SearchMode::ImmediateChild);
+        if (!domainNode)
+        {
+            continue;
+        }
+        const auto domain = string(domainNode->getString());
+        if (domain.empty() || domain == "ipv4" || domain == "ipv6")
+        {
+            continue;
+        }
+
+        const auto name = string(listener->getString("name"));
+        auto       protocol = string(listener->getString("protocol").toUpperCase());
+        if (protocol.empty())
+        {
+            protocol = "listener";
+        }
+        string address;
+        if (const auto pathNode = listener->findFirst("path", xdoc::SearchMode::ImmediateChild); pathNode)
+        {
+            address = "socket " + string(pathNode->getString());
+        }
+        else if (const auto portNode = listener->findFirst("port", xdoc::SearchMode::ImmediateChild); portNode)
+        {
+            address = "port " + to_string(portNode->getInteger());
+        }
+        else
+        {
+            address = "no address";
+        }
+        throw invalid_argument("Listener '" + name + "' (" + protocol + " " + address +
+                               "): configuration key '" + prefix +
+                               ".socket_domain' should be empty, \"ipv4\" or \"ipv6\".");
+    }
+}
+
+/**
  * Loads a configuration file of either shape.
  *
  * The whole configuration, or the StartupSettings form a node writes once its row in a shared
@@ -465,6 +525,7 @@ void applyWebServiceJson(const String& text, CWebService& webService)
  */
 void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
 {
+    validateRawListenerSocketDomains(root);
     if (root->findFirst("queue_limits") || root->findFirst("server_limits") || root->findFirst("logging"))
     {
         target.load(root);
