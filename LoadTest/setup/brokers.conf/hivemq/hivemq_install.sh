@@ -6,7 +6,7 @@
 #   sudo ./hivemq_install.sh hivemq-ce-2026.5.zip
 #
 # The scenario set switches between config.in-memory.xml and config.file.xml before each scenario
-# (set_hivemq_persistence.sh); file persistence only for the persistent scenario.
+# (broker_persistent_mode.py); file persistence only for the persistent scenario.
 set -euo pipefail
 
 zip=${1:?usage: $0 hivemq-ce-<version>.zip}

@@ -23,6 +23,7 @@ LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/stand_readiness.py")
 # checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/broker_versions\\.sh$")
 LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/broker_versions.py")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/broker_persistent_mode.py")
 # make_ip_addresses.sh became make_ip_addresses.py in 1.2.1; the filter keeps a stale copy in an old
 # checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/make_ip_addresses\\.sh$")

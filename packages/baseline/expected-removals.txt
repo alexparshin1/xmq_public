@@ -34,3 +34,6 @@ usr/local/share/xmq/xmq_runner/Diag-P2P-50K-180s.json
 usr/local/share/xmq/xmq_runner/Diag-P2P-Few100K-180s.json
 usr/local/share/xmq/xmq_runner/Diag-P2P-Scale10K-180s.json
 usr/local/share/xmq/xmq_runner/Diag-P2P-Scale1K-180s.json
+
+# Replaced by broker_persistent_mode.py in 1.2.3.
+usr/local/share/xmq/set_persistence.sh

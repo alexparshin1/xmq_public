@@ -431,6 +431,19 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             out << "xmq_runner: " << failureOut << endl;
             return 1;
         }
+        // Switch persistence before the restart step, for every scenario: a name carrying
+        // "persistent" asks for it on, everything else for off. The helper is idempotent; a
+        // second restart in the chain below is accepted. A failed switch aborts the scenario.
+        const auto persistenceMode = scenarioFile.filename().string().find("persistent") != string::npos ? "on" : "off";
+        const auto persistenceRemote = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
+                                       shellQuote(spec.broker) + " " + persistenceMode;
+        const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
+        if (call(persistence, out, logFile) != 0)
+        {
+            failureOut = "broker persistence switch failed on " + spec.server;
+            out << "xmq_runner: " << failureOut << endl;
+            return 1;
+        }
         if (spec.restartBroker)
         {
             const auto benchDir = spec.benchDir.empty() ? "bench-" + spec.version : spec.benchDir;
