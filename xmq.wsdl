@@ -485,12 +485,17 @@
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1" minOccurs="0"></xsd:element>
                     <xsd:element name="name" type="xsd:string"></xsd:element>
+                    <!-- Local address to bind: empty, an IPv4 literal, or an IPv6 literal
+                         (including an embedded IPv4 suffix such as ::ffff:192.0.2.1). The
+                         address family a listener requires is checked in ListenerManager
+                         against socket_domain; this pattern only keeps values to the two
+                         literal forms. -->
                     <xsd:element name="bind_ip" maxOccurs="1"
                                  minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:string">
                                 <xsd:pattern
-                                        value="^(|\d+\.\d+\.\d+\.\d+)$">
+                                        value="^(|\d+\.\d+\.\d+\.\d+|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)$">
                                 </xsd:pattern>
                             </xsd:restriction>
                         </xsd:simpleType>

@@ -29,6 +29,15 @@
 #include <filesystem>
 #include "common/DirectoryNames.h"
 
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 using namespace std;
 using namespace sptk;
 
@@ -72,6 +81,64 @@ void XMQ_ControlServiceTests::TearDown()
 }
 
 namespace {
+#ifndef _WIN32
+bool ipv6LoopbackAvailable()
+{
+    const auto fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+    sockaddr_in6 address {};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    const auto bound = ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    ::close(fd);
+    return bound;
+}
+
+bool canConnectIPv6Loopback(const uint16_t port)
+{
+    const auto fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+    sockaddr_in6 address {};
+    address.sin6_family = AF_INET6;
+    address.sin6_port = htons(port);
+    address.sin6_addr = in6addr_loopback;
+
+    const auto flags = ::fcntl(fd, F_GETFL, 0);
+    ::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    const auto result = ::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+    if (result != 0 && errno != EINPROGRESS)
+    {
+        ::close(fd);
+        return false;
+    }
+    if (result != 0)
+    {
+        pollfd descriptor {fd, POLLOUT, 0};
+        if (::poll(&descriptor, 1, 1000) <= 0)
+        {
+            ::close(fd);
+            return false;
+        }
+        int error = 0;
+        socklen_t errorLength = sizeof(error);
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &errorLength) != 0 || error != 0)
+        {
+            ::close(fd);
+            return false;
+        }
+    }
+    ::fcntl(fd, F_SETFL, flags);
+    ::close(fd);
+    return true;
+}
+#endif
+
 uint16_t freePrometheusPort()
 {
     TCPSocket probe;
@@ -1099,6 +1166,99 @@ TEST_F(XMQ_ControlServiceTests, ListenerOptionsControlApiRoundTrip)
     remove.m_listener = *found;
     m_controlService->ListenerControl(remove, removed, &authentication);
     verifyResult(removed.m_result);
+}
+
+TEST_F(XMQ_ControlServiceTests, ListenerOptionsControlApiLiveIpv6Listener)
+{
+#ifdef _WIN32
+    GTEST_SKIP() << "IPv6 listeners are not available on Windows";
+#else
+    if (!ipv6LoopbackAvailable())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
+    }
+
+    const auto token = Login("admin", "admin");
+    HttpAuthentication authentication("bearer " + token);
+    constexpr uint16_t testPort = 9886;
+
+    CListenerControl add;
+    CListenerControlResponse added;
+    add.m_action = "add";
+    add.m_listener.m_name = "Live IPv6";
+    add.m_listener.m_protocol = "MQTT";
+    add.m_listener.m_bind_ip = "::1";
+    add.m_listener.m_port = testPort;
+    add.m_listener.m_threads = 1;
+    add.m_listener.m_enable = true;
+    add.m_listener.m_socket_domain = "ipv6";
+    m_controlService->ListenerControl(add, added, &authentication);
+    verifyResult(added.m_result);
+    EXPECT_TRUE(canConnectIPv6Loopback(testPort))
+        << "the control API added an enabled IPv6 listener but nothing accepts on it";
+
+    CListenerControl list;
+    CListenerControlResponse listed;
+    list.m_action = "list";
+    m_controlService->ListenerControl(list, listed, &authentication);
+    verifyResult(listed.m_result);
+    const auto found = ranges::find_if(listed.m_list, [testPort](const auto& listener)
+    {
+        return listener.m_port.asInteger() == testPort;
+    });
+    ASSERT_NE(found, listed.m_list.end());
+
+    // Live rebind from IPv6-only to IPv4-only: the old IPv6 address closes and the IPv4 one opens.
+    CListenerControl modify;
+    CListenerControlResponse modified;
+    modify.m_action = "modify";
+    modify.m_listener = *found;
+    modify.m_listener.m_bind_ip = "127.0.0.1";
+    modify.m_listener.m_socket_domain = "ipv4";
+    m_controlService->ListenerControl(modify, modified, &authentication);
+    verifyResult(modified.m_result);
+    EXPECT_FALSE(canConnectIPv6Loopback(testPort))
+        << "the IPv6 socket remained open after the listener was changed to ipv4";
+    {
+        TCPSocket ipv4;
+        bool connected = false;
+        try
+        {
+            ipv4.open(Host("127.0.0.1", testPort), Socket::OpenMode::CONNECT, true, 1000ms);
+            connected = true;
+        }
+        catch (const Exception&)
+        {
+        }
+        EXPECT_TRUE(connected) << "the IPv4 socket did not open after the live listener modify";
+    }
+
+    CListenerControl remove;
+    CListenerControlResponse removed;
+    remove.m_action = "remove";
+    remove.m_listener = *found;
+    remove.m_listener.m_bind_ip = "127.0.0.1";
+    remove.m_listener.m_socket_domain = "ipv4";
+    m_controlService->ListenerControl(remove, removed, &authentication);
+    verifyResult(removed.m_result);
+    for (int attempt = 0; attempt < 20; ++attempt)
+    {
+        TCPSocket ipv4;
+        try
+        {
+            ipv4.open(Host("127.0.0.1", testPort), Socket::OpenMode::CONNECT, true, 200ms);
+        }
+        catch (const Exception&)
+        {
+            break;
+        }
+        if (attempt == 19)
+        {
+            FAIL() << "the live-removed IPv4 listener still accepts connections";
+        }
+        this_thread::sleep_for(50ms);
+    }
+#endif
 }
 
 TEST_F(XMQ_ControlServiceTests, listenerControlRefusesTlsMaterialThatCannotBeLoaded)

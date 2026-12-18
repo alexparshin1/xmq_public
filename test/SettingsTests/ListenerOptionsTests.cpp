@@ -165,6 +165,84 @@ TEST(XMQ_ListenerOptionsSettings, ListenerOptionsLoadAndSaveThroughConfiguration
     filesystem::remove_all(directory, ignored);
 }
 
+TEST(XMQ_ListenerOptionsSettings, Ipv6BindAddressAcceptedBySchemaAndRoundTrips)
+{
+    const auto directory = temporaryDirectory("ipv6_bind_address");
+    const auto path = directory / "xmq_server.conf";
+    const auto usersPath = directory / "xmq_users.conf";
+
+    const String listener = R"({"id": 1, "name": "Alpha", "protocol": "MQTT",
+        "bind_ip": "::1", "port": 19001, "threads": 1, "enable": true,
+        "socket_domain": "ipv6"})";
+    Buffer(listenerOptionsConfig(listener)).saveToFile(path);
+    Buffer(R"({"users": []})").saveToFile(usersPath);
+
+    Strings warnings;
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+
+    Settings settings;
+    ASSERT_NO_THROW(settings.loadConfiguration(path, usersPath));
+    ASSERT_EQ(1U, settings.m_connections.m_listener.size());
+    EXPECT_EQ("::1", settings.m_connections.m_listener[0].m_bind_ip.asString());
+    EXPECT_EQ("ipv6", settings.m_connections.m_listener[0].m_socket_domain.asString());
+
+    // Saving through the listener control runs the generated WSDL restriction again and writes
+    // the IPv6 literal back unchanged.
+    auto modified = settings.m_connections.m_listener[0];
+    modified.m_bind_ip = "2001:db8::1";
+    settings.listenerControl("modify", modified);
+    Settings reloaded;
+    reloaded.loadConfiguration(path, usersPath);
+    ASSERT_EQ(1U, reloaded.m_connections.m_listener.size());
+    EXPECT_EQ("2001:db8::1", reloaded.m_connections.m_listener[0].m_bind_ip.asString());
+
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+}
+
+TEST(XMQ_ListenerOptionsSettings, SocketDomainValidationRefusesFamilyMismatchAndUnixListeners)
+{
+    const auto directory = temporaryDirectory("socket_domain_validation");
+    const auto path = directory / "xmq_server.conf";
+    const auto usersPath = directory / "xmq_users.conf";
+
+    const auto expectRefused = [&](const String& listenerJson, const char* expectedField)
+    {
+        const auto text = listenerOptionsConfig(listenerJson);
+        Buffer(text).saveToFile(path);
+        Strings warnings;
+        const auto error = Settings::checkConfiguration(path, warnings);
+        EXPECT_NE(error.find("Alpha"), String::npos) << error.c_str();
+        EXPECT_NE(error.find(expectedField), String::npos) << error.c_str();
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(Buffer(text)), invalid_argument) << expectedField;
+    };
+
+    // An IPv4 bind address cannot be honoured by an IPv6-only listener.
+    expectRefused(R"({"id": 1, "name": "Alpha", "protocol": "MQTT", "bind_ip": "127.0.0.1",
+        "port": 19001, "threads": 1, "enable": true, "socket_domain": "ipv6"})", "bind_ip");
+
+    // A Unix-domain socket has no IP address family.
+    const String unixListener = R"({"id": 1, "name": "Alpha", "protocol": "MQTT",
+        "path": "/tmp/xmq-listener-options-invalid.sock", "threads": 1, "enable": true,
+        "socket_domain": "ipv4"})";
+    const auto unixError = [&]
+    {
+        const auto text = listenerOptionsConfig(unixListener);
+        Buffer(text).saveToFile(path);
+        Strings warnings;
+        const auto error = Settings::checkConfiguration(path, warnings);
+        EXPECT_NE(error.find("Alpha"), String::npos) << error.c_str();
+        EXPECT_NE(error.find("socket_domain"), String::npos) << error.c_str();
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(Buffer(text)), invalid_argument);
+    };
+    unixError();
+
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+}
+
 TEST(XMQ_ListenerOptionsSettings, InvalidListenerOptionsAreRefusedWithListenerContext)
 {
     const auto directory = temporaryDirectory("validation");

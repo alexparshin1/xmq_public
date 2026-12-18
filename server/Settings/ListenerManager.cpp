@@ -309,9 +309,9 @@ void validateListenerAddress(const CListener& listener, const std::string& keyPr
         const auto bindIp = string(listener.m_bind_ip.asString());
         if (domain == "ipv6")
         {
-            // The per-listener bind_ip type predates IPv6 and only names an IPv4 literal. Empty
-            // and the existing "0.0.0.0" default mean every address, which for this listener is
-            // every IPv6 address. A specific IPv4 address cannot be honoured on an IPv6 socket.
+            // Empty and the existing "0.0.0.0" default mean every address, which for this
+            // listener is every IPv6 address. The bind_ip schema admits IPv4 and IPv6 literals;
+            // a specific IPv4 address cannot be honoured on an IPv6 socket.
             if (!bindIp.empty() && bindIp != "0.0.0.0" && !isValidIpv6(bindIp))
             {
                 throw invalid_argument(listenerLabel(listener) + "configuration key '" +

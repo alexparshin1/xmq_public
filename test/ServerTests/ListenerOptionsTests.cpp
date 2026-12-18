@@ -42,6 +42,10 @@ constexpr uint16_t OptionsPortAliasCapped = 19506;
 constexpr uint16_t OptionsPortAliasClientMax = 19507;
 constexpr uint16_t OptionsPortIpv4 = 19508;
 constexpr uint16_t OptionsPortIpv6 = 19509;
+constexpr uint16_t OptionsPortIpv6PubSub = 19510;
+constexpr uint16_t OptionsPortIpv6Policy = 19511;
+constexpr uint16_t OptionsPortIpv6Live = 19512;
+constexpr uint16_t OptionsPortIpv6Loopback = 19513;
 
 void appendString(vector<uint8_t>& payload, const string& text)
 {
@@ -244,6 +248,38 @@ vector<uint8_t> mqttSubscribe(const string& topic, const uint16_t packetId = 1)
     appendVariableLength(packet, body.size());
     packet.insert(packet.end(), body.begin(), body.end());
     return packet;
+}
+
+vector<uint8_t> mqttPublish(const uint8_t version, const string& topic, const string& payload,
+                            const uint8_t qos, const uint16_t packetId = 0)
+{
+    vector<uint8_t> body;
+    appendString(body, topic);
+    if (qos != 0)
+    {
+        body.push_back(static_cast<uint8_t>(packetId >> 8));
+        body.push_back(static_cast<uint8_t>(packetId & 0xFF));
+    }
+    if (version == 5)
+    {
+        body.push_back(0x00); // No PUBLISH properties.
+    }
+    body.insert(body.end(), payload.begin(), payload.end());
+
+    vector<uint8_t> packet;
+    packet.push_back(static_cast<uint8_t>(0x30 | (qos << 1)));
+    appendVariableLength(packet, body.size());
+    packet.insert(packet.end(), body.begin(), body.end());
+    return packet;
+}
+
+uint16_t packetIdOf(const Packet& packet)
+{
+    if (packet.body.size() < 2)
+    {
+        return 0;
+    }
+    return static_cast<uint16_t>((packet.body[0] << 8) | packet.body[1]);
 }
 
 struct ConnAck
@@ -486,6 +522,49 @@ bool sendConnectAndReadConnAck(const int fd, const string& clientId)
     }
     uint8_t response[4] = {};
     return readExact(fd, response, sizeof(response)) && response[0] == 0x20 && response[3] == 0;
+}
+
+bool ipv6LoopbackAvailable()
+{
+    const auto fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+    sockaddr_in6 address {};
+    address.sin6_family = AF_INET6;
+    address.sin6_addr = in6addr_loopback;
+    const auto bound = ::bind(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+    ::close(fd);
+    return bound;
+}
+
+/// Open a client connection over IPv6 loopback and hand its descriptor to a TCPSocket, so the
+/// existing packet readers can drive an MQTT session over the IPv6 listener.
+bool openIpv6Client(TCPSocket& socket, const uint16_t port)
+{
+    const auto fd = connectRawSocket(AF_INET6, "::1", port);
+    if (fd < 0)
+    {
+        return false;
+    }
+    socket.attach(fd, false);
+    return true;
+}
+
+bool connectIpv6Mqtt(TCPSocket& socket, const uint16_t port, const string& clientId)
+{
+    if (!openIpv6Client(socket, port))
+    {
+        return false;
+    }
+    const auto connect = mqttConnect(5, clientId, true, "user", "secret");
+    if (socket.write(connect.data(), connect.size()) != connect.size())
+    {
+        return false;
+    }
+    const auto ack = readConnAck(socket);
+    return ack.received && ack.reasonCode == static_cast<uint8_t>(ReasonCode::Success);
 }
 
 #endif
@@ -780,9 +859,9 @@ TEST_F(ListenerOptionsTests, SocketDomainIpv4ListenerAcceptsIpv4AndRejectsIpv6)
     EXPECT_TRUE(sendConnectAndReadConnAck(ipv4, "socket-v4-client"));
     ::close(ipv4);
 
-    if (::socket(AF_INET6, SOCK_STREAM, 0) < 0)
+    if (!ipv6LoopbackAvailable())
     {
-        GTEST_SKIP() << "IPv6 is not available on this host";
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
     }
     const auto ipv6 = connectRawSocket(AF_INET6, "::1", OptionsPortIpv4);
     EXPECT_LT(ipv6, 0) << "the IPv4-only listener accepted an IPv6 connection";
@@ -798,14 +877,15 @@ TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerAcceptsIpv6AndRejectsIpv4)
     {
         settings.m_connections.m_listener[0].m_socket_domain = "ipv6";
         settings.m_connections.m_listener[0].m_bind_ip = "0.0.0.0";
+        settings.m_connections.m_listener[0].m_threads = 2;
     });
 
-    const auto ipv6 = connectRawSocket(AF_INET6, "::1", OptionsPortIpv6);
-    if (ipv6 < 0)
+    if (!ipv6LoopbackAvailable())
     {
         GTEST_SKIP() << "IPv6 loopback is not available on this host";
     }
-    ASSERT_GE(ipv6, 0);
+    const auto ipv6 = connectRawSocket(AF_INET6, "::1", OptionsPortIpv6);
+    ASSERT_GE(ipv6, 0) << "the IPv6-only listener did not accept an IPv6 connection";
     EXPECT_TRUE(sendConnectAndReadConnAck(ipv6, "socket-v6-client"))
         << "the IPv6-only listener did not answer MQTT over IPv6";
     ::close(ipv6);
@@ -815,6 +895,175 @@ TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerAcceptsIpv6AndRejectsIpv4)
     if (ipv4 >= 0)
     {
         ::close(ipv4);
+    }
+}
+
+TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerServesMqttPubSubEndToEnd)
+{
+    startOptionsServer(OptionsPortIpv6PubSub, 0, [](Settings& settings)
+    {
+        settings.m_connections.m_listener[0].m_socket_domain = "ipv6";
+        settings.m_connections.m_listener[0].m_bind_ip = "0.0.0.0";
+        settings.m_connections.m_listener[0].m_threads = 2;
+    });
+
+    if (!ipv6LoopbackAvailable())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
+    }
+
+    TCPSocket subscriber;
+    ASSERT_TRUE(connectIpv6Mqtt(subscriber, OptionsPortIpv6PubSub, "ipv6-pubsub-subscriber"))
+        << "IPv6 subscriber did not receive CONNACK";
+    const auto subscribe = mqttSubscribe("ipv6/listener/#");
+    ASSERT_EQ(subscriber.write(subscribe.data(), subscribe.size()), subscribe.size());
+    ASSERT_TRUE(readPacketOfType(subscriber, 0x90).has_value()) << "no SUBACK over IPv6";
+
+    TCPSocket publisher;
+    ASSERT_TRUE(connectIpv6Mqtt(publisher, OptionsPortIpv6PubSub, "ipv6-pubsub-publisher"))
+        << "IPv6 publisher did not receive CONNACK";
+    const auto publish = mqttPublish(5, "ipv6/listener/temp", "over ipv6", 0);
+    ASSERT_EQ(publisher.write(publish.data(), publish.size()), publish.size());
+
+    const auto delivered = readPublish(subscriber);
+    ASSERT_TRUE(delivered.has_value()) << "no PUBLISH delivered over IPv6";
+    EXPECT_EQ("ipv6/listener/temp", delivered->topic);
+    EXPECT_EQ("over ipv6", delivered->payload);
+
+    subscriber.close();
+    publisher.close();
+}
+
+TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerResolvesListenerSecurity)
+{
+    startOptionsServer(OptionsPortIpv6Policy, 0, [](Settings& settings)
+    {
+        settings.m_connections.m_listener[0].m_socket_domain = "ipv6";
+        settings.m_connections.m_listener[0].m_bind_ip = "0.0.0.0";
+        settings.m_connections.m_listener[0].m_max_qos = 1;
+        settings.m_connections.m_listener[0].m_allow_zero_length_clientid = true;
+        settings.m_connections.m_listener[0].m_use_username_as_clientid = true;
+    });
+
+    if (!ipv6LoopbackAvailable())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
+    }
+
+    // A policy field resolved from the IPv6 listener's key: an empty client id gets the username.
+    TCPSocket usernameClient;
+    ASSERT_TRUE(openIpv6Client(usernameClient, OptionsPortIpv6Policy));
+    const auto emptyIdConnect = mqttConnect(5, "", true);
+    ASSERT_EQ(usernameClient.write(emptyIdConnect.data(), emptyIdConnect.size()), emptyIdConnect.size());
+    const auto ack = readConnAck(usernameClient);
+    ASSERT_TRUE(ack.received);
+    EXPECT_EQ(static_cast<uint8_t>(ReasonCode::Success), ack.reasonCode);
+    EXPECT_EQ("user", ack.assignedClientId);
+    usernameClient.close();
+
+    // max_qos is enforced on the IPv6 listener as on an IPv4 listener.
+    TCPSocket qosClient;
+    ASSERT_TRUE(connectIpv6Mqtt(qosClient, OptionsPortIpv6Policy, "ipv6-qos-client"));
+    const auto publishQos2 = mqttPublish(5, "ipv6/qos", "too high", 2, 7);
+    ASSERT_EQ(qosClient.write(publishQos2.data(), publishQos2.size()), publishQos2.size());
+    const auto pubrec = readPacketOfType(qosClient, 0x50);
+    ASSERT_TRUE(pubrec.has_value()) << "no PUBREC over IPv6";
+    EXPECT_EQ(7, packetIdOf(*pubrec));
+    ASSERT_GE(pubrec->body.size(), 3U);
+    EXPECT_EQ(static_cast<uint8_t>(ReasonCode::QosNotSupported), pubrec->body[2]);
+    qosClient.close();
+}
+
+TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerCanBeAddedAndRemovedWhileRunning)
+{
+    startOptionsServer(OptionsPortA, 0);
+    if (!ipv6LoopbackAvailable())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
+    }
+
+    ASSERT_NO_THROW(server()->addIpv6Listener(ServerConnection::Type::TCP, "::", OptionsPortIpv6Live, 2));
+
+    TCPSocket first;
+    ASSERT_TRUE(connectIpv6Mqtt(first, OptionsPortIpv6Live, "ipv6-live-client"))
+        << "a live-added IPv6 listener did not accept an IPv6 connection";
+    first.close();
+
+    server()->removeIpv6Listener(OptionsPortIpv6Live);
+
+    const auto removed = connectRawSocket(AF_INET6, "::1", OptionsPortIpv6Live);
+    EXPECT_LT(removed, 0) << "a live-removed IPv6 listener still accepts connections";
+    if (removed >= 0)
+    {
+        ::close(removed);
+    }
+
+    // Removing the IPv6 listener leaves the existing IPv4 listener serving.
+    const auto ipv4 = connectRawSocket(AF_INET, "127.0.0.1", OptionsPortA);
+    ASSERT_GE(ipv4, 0) << "the IPv4 listener stopped when the IPv6 listener was removed";
+    EXPECT_TRUE(sendConnectAndReadConnAck(ipv4, "ipv4-after-ipv6-remove"));
+    ::close(ipv4);
+}
+
+TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerBindsExplicitLoopbackAddress)
+{
+    startOptionsServer(OptionsPortIpv6Loopback, 0, [](Settings& settings)
+    {
+        settings.m_connections.m_listener[0].m_socket_domain = "ipv6";
+        // An explicit IPv6 bind address must be honoured, not only the :: wildcard.
+        settings.m_connections.m_listener[0].m_bind_ip = "::1";
+    });
+
+    if (!ipv6LoopbackAvailable())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
+    }
+
+    TCPSocket loopback;
+    ASSERT_TRUE(connectIpv6Mqtt(loopback, OptionsPortIpv6Loopback, "ipv6-loopback-client"))
+        << "the IPv6 listener bound to ::1 did not accept an IPv6 loopback connection";
+    loopback.close();
+
+    const auto ipv4 = connectRawSocket(AF_INET, "127.0.0.1", OptionsPortIpv6Loopback);
+    EXPECT_LT(ipv4, 0) << "the IPv6 listener bound to ::1 accepted an IPv4 connection";
+    if (ipv4 >= 0)
+    {
+        ::close(ipv4);
+    }
+}
+
+TEST_F(ListenerOptionsTests, SocketDomainIpv6ListenerRefusesAPortAlreadyInUse)
+{
+    startOptionsServer(OptionsPortIpv6, 0, [](Settings& settings)
+    {
+        settings.m_connections.m_listener[0].m_socket_domain = "ipv6";
+        settings.m_connections.m_listener[0].m_bind_ip = "0.0.0.0";
+    });
+    if (!ipv6LoopbackAvailable())
+    {
+        GTEST_SKIP() << "IPv6 loopback is not available on this host";
+    }
+
+    try
+    {
+        createServer(OptionsPortIpv6, 0, 0, true, "listener-options-duplicate", "user", "secret",
+                     LogPriority::Info, false, false,
+                     [](Settings& settings)
+                     {
+                         settings.m_connections.m_listener[0].m_protocol = "MQTT";
+                         settings.m_connections.m_listener[0].m_port = OptionsPortIpv6;
+                         settings.m_connections.m_listener[0].m_bind_ip = "0.0.0.0";
+                         settings.m_connections.m_listener[0].m_enable = true;
+                         settings.m_connections.m_listener[0].m_socket_domain = "ipv6";
+                         settings.m_connections.m_listener[1].m_enable = false;
+                     });
+        FAIL() << "a second broker bound an IPv6 listener port already held by the first";
+    }
+    catch (const std::exception& exception)
+    {
+        const string message(exception.what());
+        EXPECT_NE(message.find("already in use"), string::npos) << message;
+        EXPECT_NE(message.find(to_string(OptionsPortIpv6)), string::npos) << message;
     }
 }
 
