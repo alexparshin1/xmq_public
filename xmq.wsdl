@@ -2098,6 +2098,41 @@
                          $SYS/broker/connection/<client id>/state always, and on this topic as
                          well when set; empty, the default, means no operator topic. -->
                     <xsd:element name="notification_topic" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Disable checking the remote certificate's host name against host_port, in
+                         the Mosquitto bridge_insecure sense. The chain is still verified as
+                         ssl_keys.verify_depth asks. Absent or false checks the host name. -->
+                    <xsd:element name="bridge_insecure" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- ALPN protocol offered in the bridge's TLS handshake, one protocol name as
+                         Mosquitto's bridge_alpn carries it. Empty, the default, offers none. -->
+                    <xsd:element name="bridge_alpn" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Require a stapled OCSP response from the remote and reject the connection
+                         when the response is missing, invalid, expired, revoked or not good.
+                         Absent or false does not ask for one. -->
+                    <xsd:element name="bridge_require_ocsp" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Maximum topic aliases the bridge allows the remote broker to configure,
+                         from 0 to 65535: 0 disables incoming aliases and 10 is the default when
+                         absent (Mosquitto bridge_max_topic_alias). Announced as the MQTT 5
+                         TopicAliasMaximum CONNECT property; an older remote protocol does not
+                         carry it. -->
+                    <xsd:element name="bridge_max_topic_alias" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                                <xsd:maxInclusive value="65535"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- Remove the retain bit from every outgoing message to the remote, the
+                         Mosquitto bridge_outgoing_retain=false behaviour. Absent or true keeps it. -->
+                    <xsd:element name="bridge_outgoing_retain" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- TCP keepalive idle and interval, in seconds, set on the bridge's socket
+                         after connect (SO_KEEPALIVE, TCP_KEEPIDLE, TCP_KEEPINTVL). Absent or 0
+                         disables it. -->
+                    <xsd:element name="bridge_tcp_keepalive" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- Maximum time, in milliseconds, that data on the bridge's TCP connection may
+                         stay unacknowledged (TCP_USER_TIMEOUT). Absent or negative leaves the
+                         system default. -->
+                    <xsd:element name="bridge_tcp_user_timeout" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

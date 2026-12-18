@@ -14,6 +14,17 @@ Requires SPTK 5.6.25.
 
 ### Added
 
+- **Per-bridge TLS and TCP options.** Bridges gain the Mosquitto 2.1 options
+  `bridge_insecure` (disable the remote host name check while keeping chain verification),
+  `bridge_alpn` (one ALPN protocol offered in the TLS handshake), `bridge_require_ocsp` (require
+  a valid stapled OCSP response), `bridge_max_topic_alias` (0..65535, default 10, 0 disables
+  incoming aliases; announced as the MQTT 5 TopicAliasMaximum CONNECT property),
+  `bridge_outgoing_retain` (default true; false strips the retain bit from every outgoing bridge
+  message), `bridge_tcp_keepalive` (seconds; SO_KEEPALIVE and TCP keepalive idle/interval set on
+  the connected socket) and `bridge_tcp_user_timeout` (milliseconds; TCP_USER_TIMEOUT on Linux).
+  All seven are exposed in the Bridges dialog and documented in the manual. Host name
+  verification is now on by default for TLS bridges.
+
 - **Automatic receive thread count and plaintext split.** `server_limits.receive_threads: auto`
   now runs one receive worker per logical CPU core (up to 256) instead of six. Unencrypted
   connections rotate across the first half of those workers; encrypted (TLS and WSS) connections

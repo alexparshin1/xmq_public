@@ -847,6 +847,93 @@ bridge_protocol_version mqttv50`}</pre>
                 the origin marking applies.
             </p>
 
+            <h5>Per-bridge TLS and TCP hardening</h5>
+
+            <p>
+                A bridge carries its own outbound connection, and the Bridges dialog exposes the
+                Mosquitto 2.1 options that apply to that connection alone. A bridge saved before
+                these fields existed keeps the Mosquitto defaults, so its behaviour does not change
+                until one of them is set.
+            </p>
+
+            <table className="userManualTable">
+                <thead>
+                <tr>
+                    <th>Option</th>
+                    <th>Default</th>
+                    <th>Effect</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr>
+                    <td><code>bridge_insecure</code></td>
+                    <td>false</td>
+                    <td>Skip checking the remote certificate's host name against the bridge host.
+                        The certificate chain is still verified as the bridge's verify depth asks;
+                        only the name match is disabled. Off, a certificate issued for another host
+                        name is refused.</td>
+                </tr>
+                <tr>
+                    <td><code>bridge_alpn</code></td>
+                    <td>empty</td>
+                    <td>One ALPN protocol name offered in the bridge's TLS handshake, sent as a
+                        single length-prefixed entry (at most 254 bytes), the way Mosquitto's
+                        <code>bridge_alpn</code> does. Empty offers no ALPN extension.</td>
+                </tr>
+                <tr>
+                    <td><code>bridge_require_ocsp</code></td>
+                    <td>false</td>
+                    <td>Ask the remote for a stapled OCSP response and refuse the connection unless
+                        it is present, correctly signed, current and reports a good status for the
+                        certificate. Missing, expired, invalid, revoked or unknown responses fail
+                        the handshake.</td>
+                </tr>
+                <tr>
+                    <td><code>bridge_max_topic_alias</code></td>
+                    <td>10</td>
+                    <td>How many topic aliases the bridge accepts from the remote broker when
+                        speaking MQTT 5, from 0 to 65535. Sent as the CONNECT
+                        <code>TopicAliasMaximum</code> property; 0 disables incoming aliases
+                        completely. Ignored on MQTT 3.1.1 and 3.1.</td>
+                </tr>
+                <tr>
+                    <td><code>bridge_outgoing_retain</code></td>
+                    <td>true</td>
+                    <td>Keep the retain bit on messages forwarded to the remote broker. Set to false
+                        to remove the retain bit from every outgoing message, regardless of its
+                        setting on this broker - useful for an MQTT 3.1.1 or 3.1 remote that does
+                        not support retained messages.</td>
+                </tr>
+                <tr>
+                    <td><code>bridge_tcp_keepalive</code></td>
+                    <td>0</td>
+                    <td>TCP keepalive idle and probe interval, in seconds, set on the bridge's
+                        connected socket (<code>SO_KEEPALIVE</code>, <code>TCP_KEEPIDLE</code> and
+                        <code>TCP_KEEPINTVL</code>). Zero disables it. Lets a long MQTT keepalive
+                        coexist with faster detection of a dropped link, or a remote that bills for
+                        PINGREQ messages.</td>
+                </tr>
+                <tr>
+                    <td><code>bridge_tcp_user_timeout</code></td>
+                    <td>system default</td>
+                    <td>Maximum time, in milliseconds, that data on the bridge's TCP connection may
+                        remain unacknowledged before TCP abandons it
+                        (<code>TCP_USER_TIMEOUT</code>, Linux). Zero or unset leaves the system
+                        default; with TCP keepalive it can change how keepalive behaves.</td>
+                </tr>
+                </tbody>
+            </table>
+
+            <p>
+                The three TLS options apply only when the bridge is encrypted. All seven travel with
+                the bridge across reconnects, so a link that re-establishes after a drop keeps the
+                same hardening, and a change made in the Bridges dialog takes effect when
+                <b>Save and Apply</b> rebuilds the bridges. The host name checked by
+                <code>bridge_insecure=false</code> is the host part of the bridge's address; the
+                chain is verified according to the bridge's CA file and verify depth, or the
+                system trust store when <b>Use OS certificates</b> is ticked.
+            </p>
+
             <h5>Server limits</h5>
 
             <p>

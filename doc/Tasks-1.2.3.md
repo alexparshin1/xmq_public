@@ -219,16 +219,27 @@ the figures in Status stay as recorded.
   and `--check-config` tests, Listeners screen and docs in both repositories follow. Brief:
   `tasks/per-listener-options.md`.
 
-- [ ] **Per-bridge TLS hardening and options.** No `bridge_insecure`, `bridge_alpn`,
-  `bridge_require_ocsp`, `bridge_max_topic_alias`, `bridge_outgoing_retain`, `bridge_tcp_keepalive`,
-  `bridge_tcp_user_timeout` (report §3). Add the fields to `CBridge` and honour them on the
-  bridge's own connection: the TLS options on the bridge's SSL context, the alias cap on the
-  bridge's CONNECT, keepalive and user-timeout as socket options after connect, outgoing retain per
-  Mosquitto 2.1 semantics. Acceptance: `test/BridgeTests/BridgeOptionsTests.cpp`-style cases per
-  option — with `bridge_insecure: true` a bridge to a peer whose certificate does not match the
-  host name connects, and with `bridge_tcp_keepalive: 30` the connected socket carries
-  `SO_KEEPALIVE` with a 30 s interval; the Bridges dialog and the documentation in both repositories
-  follow.
+- [x] **Per-bridge TLS hardening and options.** *(Done 2026-12-18.)*
+  No `bridge_insecure`, `bridge_alpn`, `bridge_require_ocsp`, `bridge_max_topic_alias`,
+  `bridge_outgoing_retain`, `bridge_tcp_keepalive`, `bridge_tcp_user_timeout` (report §3). Add the
+  fields to `CBridge` and honour them on the bridge's own connection: the TLS options on the
+  bridge's SSL context, the alias cap on the bridge's CONNECT, keepalive and user-timeout as
+  socket options after connect, outgoing retain per Mosquitto 2.1 semantics. Acceptance:
+  `test/BridgeTests/BridgeOptionsTests.cpp`-style cases per option — with `bridge_insecure: true` a
+  bridge to a peer whose certificate does not match the host name connects, and with
+  `bridge_tcp_keepalive: 30` the connected socket carries `SO_KEEPALIVE` with a 30 s interval; the
+  Bridges dialog and the documentation in both repositories follow.
+
+  **Landed:** the seven fields are in `CBridge` (`xmq.wsdl`) and the Bridges dialog.
+  `Bridge` applies TLS host name verification by default and passes `bridge_insecure`,
+  `bridge_alpn` and `bridge_require_ocsp` to SPTK's `SSLSocket` (`configureClientHostName`,
+  `setALPNProtocols`, `requireOCSPStapling`); `bridge_max_topic_alias` is announced as the CONNECT
+  `TopicAliasMaximum` property and also caps aliases accepted from the remote;
+  `bridge_outgoing_retain=false` clears the retain bit in `MqttClient::publish` without losing
+  properties or QoS; `bridge_tcp_keepalive` and `bridge_tcp_user_timeout` are applied in
+  `Session::sendConnect` after connect (and on the reconnect path via `ConnectParameters`).
+  `BridgeOptionsTests` covers each option, and the manual is updated in `xmq_public` and
+  `xmq_web_site`.
 
 ## Status
 

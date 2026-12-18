@@ -854,6 +854,88 @@ const ParameterHelp = {
         suggested: "empty unless an operator or a monitoring tool subscribes to it"
     },
 
+    "bridge.bridge_insecure": {
+        title: "Insecure TLS",
+        text: [
+            "Skip checking the remote certificate's host name against the bridge's host. The " +
+            "certificate chain is still verified as the bridge's verify depth asks; only the name " +
+            "match is disabled, which is Mosquitto's bridge_insecure.",
+            "Off, the default, a certificate issued for another host name is refused. Turning it on " +
+            "lets any trusted certificate answer in the remote's place, so use it only for testing " +
+            "or with a certificate check some other layer provides."
+        ],
+        suggested: "off, except for testing"
+    },
+
+    "bridge.bridge_alpn": {
+        title: "ALPN protocol",
+        text: [
+            "Application-layer protocol offered in the bridge's TLS handshake, in Mosquitto's " +
+            "bridge_alpn form: one protocol name, at most 254 bytes, sent as a single entry.",
+            "Useful where the remote TLS port serves more than one protocol and needs to know " +
+            "which one this connection speaks. Empty offers no ALPN extension."
+        ],
+        suggested: "empty unless the remote requires a particular protocol name"
+    },
+
+    "bridge.bridge_require_ocsp": {
+        title: "Require OCSP stapling",
+        text: [
+            "Ask the remote for a stapled OCSP response and refuse the connection unless the " +
+            "response is present, correctly signed, current and says the certificate is good.",
+            "A missing, expired, invalid, revoked or unknown status fails the handshake, so a " +
+            "certificate that has been revoked cannot be used to impersonate the remote even when " +
+            "its signature still verifies."
+        ],
+        suggested: "off, unless the remote broker staples OCSP responses"
+    },
+
+    "bridge.bridge_max_topic_alias": {
+        title: "Max topic aliases",
+        text: [
+            "How many topic aliases this bridge accepts from the remote broker when speaking MQTT " +
+            "5: 0 disables incoming aliases, 10 is the default and 65535 is the maximum.",
+            "Sent as the CONNECT TopicAliasMaximum property, so the remote knows the limit before " +
+            "it publishes. Ignored on protocol version 4 or 3, which cannot carry topic aliases."
+        ],
+        suggested: "10, or 0 to disable incoming topic aliases"
+    },
+
+    "bridge.bridge_outgoing_retain": {
+        title: "Outgoing retain",
+        text: [
+            "Keep the retain bit on messages forwarded to the remote broker. Off, every outgoing " +
+            "message crosses as an ordinary one, whatever retain flag it had on this server.",
+            "Mosquitto's bridge_outgoing_retain exists for remotes that do not support retained " +
+            "messages - commonly MQTT 3.1.1 brokers, which cannot say so themselves. It defaults to " +
+            "on."
+        ],
+        suggested: "on, unless the remote does not support retained messages"
+    },
+
+    "bridge.bridge_tcp_keepalive": {
+        title: "TCP keepalive",
+        text: [
+            "TCP keepalive idle and probe interval, in seconds, set on the bridge's connected " +
+            "socket (SO_KEEPALIVE with TCP_KEEPIDLE and TCP_KEEPINTVL). Zero disables it.",
+            "Lets a long MQTT keepalive coexist with faster detection of a dropped link, or a " +
+            "remote that bills for PINGREQ messages. It does not replace the MQTT keepalive."
+        ],
+        suggested: "0, unless the link is idle and the remote charges for PINGREQ"
+    },
+
+    "bridge.bridge_tcp_user_timeout": {
+        title: "TCP user timeout",
+        text: [
+            "Maximum time, in milliseconds, that data written on the bridge's TCP connection may " +
+            "remain unacknowledged before TCP gives up on the connection (TCP_USER_TIMEOUT on " +
+            "Linux). Zero or empty leaves the system default.",
+            "One way to notice a silently dropped link sooner than the kernel's default retry " +
+            "schedule allows. It combines with TCP keepalive and can change how keepalive behaves."
+        ],
+        suggested: "empty or 0; a value such as 30000 detects a dead link faster"
+    },
+
     "bridge.mode": {
         title: "Bridge mode",
         text: [

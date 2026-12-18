@@ -391,6 +391,15 @@ const string& MqttClient::getClientId() const
     return emptyString;
 }
 
+STCPSocket MqttClient::getSocket() const
+{
+    if (const auto session = m_session.load())
+    {
+        return session->getSocket();
+    }
+    return {};
+}
+
 void MqttClient::disconnect(const ReasonCode reasonCode) const
 {
     // Said here, where the caller is the one disconnecting: a disconnection from anywhere else is
@@ -583,7 +592,13 @@ void MqttClient::scheduleReconnectAttempt(const shared_ptr<ReconnectPlan>& plan)
             const auto& arguments = *next->m_arguments;
             try
             {
-                auto socket = SocketFactory::createSocket(arguments.m_sslKeys);
+                SocketFactory::ClientTlsOptions tlsOptions;
+                tlsOptions.m_peerName = host.hostname();
+                tlsOptions.m_verifyHostName = arguments.m_parameters.m_tlsVerifyHostName;
+                tlsOptions.m_insecure = arguments.m_parameters.m_tlsInsecure;
+                tlsOptions.m_alpn = arguments.m_parameters.m_tlsAlpn;
+                tlsOptions.m_requireOcsp = arguments.m_parameters.m_tlsRequireOcsp;
+                auto socket = SocketFactory::createSocket(arguments.m_sslKeys, tlsOptions);
                 socket->attach(fd, false);
                 socket->blockingMode(false);
 
@@ -838,10 +853,15 @@ MessageId MqttClient::publish(const PublishMessage& publishMessage)
 
 MessageId MqttClient::publish(const PublishMessage& publishMessage, const Topic* destination)
 {
+    return publish(publishMessage, destination, publishMessage.isRetain());
+}
+
+MessageId MqttClient::publish(const PublishMessage& publishMessage, const Topic* destination, const bool retain)
+{
     // Pass the payload straight through as a string_view - no intermediate Buffer copy.
     return publishPayload(destination, publishMessage.payload(),
                           publishMessage.getQos(), publishMessage.getProperties(),
-                          publishMessage.isRetain(), publishMessage.isDuplicate());
+                          retain, publishMessage.isDuplicate());
 }
 
 MessageId MqttClient::ping()

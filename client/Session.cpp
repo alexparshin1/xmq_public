@@ -70,6 +70,57 @@ size_t clientSessionThreadCount()
  */
 constexpr uint16_t defaultReceiveMaximum = 32768;
 
+/**
+ * @brief Apply the TCP options a connection asked for to its socket.
+ *
+ * Called after the socket is connected (and, for TLS, after the handshake) because the kernel
+ * answers them for a live TCP connection. The bridge options live here rather than in Bridge:
+ * the reconnect path reconnects through the same session without passing Bridge again.
+ */
+void applyTcpOptions(const Socket& socket, const ConnectParameters& parameters)
+{
+    if (socket.isUnix())
+    {
+        return;
+    }
+
+    if (parameters.m_tcpKeepAliveSeconds > 0)
+    {
+        try
+        {
+            socket.setOption(SOL_SOCKET, SO_KEEPALIVE, 1);
+#ifdef TCP_KEEPIDLE
+            socket.setOption(IPPROTO_TCP, TCP_KEEPIDLE, parameters.m_tcpKeepAliveSeconds);
+#endif
+#ifdef TCP_KEEPINTVL
+            socket.setOption(IPPROTO_TCP, TCP_KEEPINTVL, parameters.m_tcpKeepAliveSeconds);
+#endif
+        }
+        catch (const Exception& exception)
+        {
+            throw Exception("Can't set TCP keepalive " + to_string(parameters.m_tcpKeepAliveSeconds) +
+                            " s: " + exception.what());
+        }
+    }
+
+#ifdef TCP_USER_TIMEOUT
+    if (parameters.m_tcpUserTimeoutMs >= 0)
+    {
+        try
+        {
+            socket.setOption(IPPROTO_TCP, TCP_USER_TIMEOUT, parameters.m_tcpUserTimeoutMs);
+        }
+        catch (const Exception& exception)
+        {
+            throw Exception("Can't set TCP user timeout " + to_string(parameters.m_tcpUserTimeoutMs) +
+                            " ms: " + exception.what());
+        }
+    }
+#else
+    (void) parameters.m_tcpUserTimeoutMs;
+#endif
+}
+
 } // namespace
 
 SessionThreads   Session::m_allClientThreads(clientSessionThreadCount());
@@ -264,7 +315,13 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
     }
     else
     {
-        socket = SocketFactory::createSocket(sslKeys);
+        SocketFactory::ClientTlsOptions tlsOptions;
+        tlsOptions.m_peerName = host.hostname();
+        tlsOptions.m_verifyHostName = connectParameters.m_tlsVerifyHostName;
+        tlsOptions.m_insecure = connectParameters.m_tlsInsecure;
+        tlsOptions.m_alpn = connectParameters.m_tlsAlpn;
+        tlsOptions.m_requireOcsp = connectParameters.m_tlsRequireOcsp;
+        socket = SocketFactory::createSocket(sslKeys, tlsOptions);
 
         Latency::SNAP_LATENCY(connectMessageProperties, LatencyPhase::ServerWireOut);
 
@@ -279,9 +336,11 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
     if (!socket->isUnix())
     {
         socket->setOption(IPPROTO_TCP, TCP_NODELAY, 1);
+        applyTcpOptions(*socket, connectParameters);
     }
 
     setInflightLimit(connectParameters.m_maxInflightMessages);
+    setTopicAliasMaximum(connectParameters.m_topicAliasMaximum);
 
     setSocket(socket);
 
@@ -297,8 +356,9 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
     // shared with the caller - the latency marks are written into them - so they are copied rather
     // than added to.
     auto connectProperties = connectMessageProperties;
-    if (connectParameters.m_maxInflightMessages > 0 || (connectParameters.m_maxPacketSize > 0 &&
-                                                        protocolVersion == ProtocolVersion::MqttV5))
+    if (connectParameters.m_maxInflightMessages > 0 ||
+        (protocolVersion == ProtocolVersion::MqttV5 &&
+         (connectParameters.m_maxPacketSize > 0 || connectParameters.m_topicAliasMaximum > 0)))
     {
         // A copy, not the caller's object: it is shared with the caller, and the latency marks are
         // written into it.
@@ -315,6 +375,14 @@ void Session::sendConnect(const Host& host, const ConnectCredentials& credential
         {
             connectProperties->setProperty(Property::MaximumPacketSize,
                                            static_cast<int64_t>(connectParameters.m_maxPacketSize));
+        }
+
+        // How many topic aliases the remote may use when publishing to this client. Zero is what
+        // no property says, which is also what disables incoming aliases.
+        if (connectParameters.m_topicAliasMaximum > 0 && protocolVersion == ProtocolVersion::MqttV5)
+        {
+            connectProperties->setProperty(Property::TopicAliasMaximum,
+                                           static_cast<int64_t>(connectParameters.m_topicAliasMaximum));
         }
     }
 

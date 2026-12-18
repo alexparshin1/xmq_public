@@ -110,6 +110,11 @@ public:
     [[nodiscard]] const std::string& getClientId() const;
 
     /**
+     * @return The connected socket, or nullptr when not connected.
+     */
+    [[nodiscard]] sptk::STCPSocket getSocket() const;
+
+    /**
      * @brief Connect the client to a server over a Unix-domain socket.
      *
      * The same session as connect(), on a socket file instead of an address: the socket is opened
@@ -278,6 +283,18 @@ public:
      */
     MessageId publish(const PublishMessage& publishMessage);
     MessageId publish(const PublishMessage& publishMessage, const Topic* destination);
+
+    /**
+     * @brief Publish a message with the retain bit overridden.
+     *
+     * The payload, QoS, duplicate flag and properties are kept as they arrived; only the retain
+     * bit on the wire is what the caller names. A bridge with outgoing retain disabled uses this.
+     *
+     * @param publishMessage    Publish message.
+     * @param destination       Destination (topic name).
+     * @param retain            Retain flag to send.
+     */
+    MessageId publish(const PublishMessage& publishMessage, const Topic* destination, bool retain);
 
     /**
      * @brief Send ping.

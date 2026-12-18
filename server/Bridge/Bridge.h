@@ -84,6 +84,11 @@ public:
     [[nodiscard]] bool isConnected() const;
 
     /**
+     * @brief The connected client socket, or nullptr when the bridge is not connected.
+     */
+    [[nodiscard]] sptk::STCPSocket getSocket() const;
+
+    /**
      * @brief How long to wait before the next attempt.
      *
      * Separated from the thread so that the schedule can be checked without waiting for it: a
@@ -152,6 +157,13 @@ private:
     ProtocolVersion          m_protocolVersion {ProtocolVersion::MqttV5}; ///< What CONNECT asks for.
     std::chrono::milliseconds m_restartTimeout {0}; ///< Fixed retry wait, zero for the built-in schedule.
     std::string              m_notificationTopic; ///< Where the connection state is announced; empty means no operator topic ($SYS is still written).
+    bool                     m_tlsInsecure {false}; ///< Do not verify the remote certificate's host name.
+    std::string              m_tlsAlpn;          ///< ALPN protocol offered in the TLS handshake; empty for none.
+    bool                     m_requireOcsp {false}; ///< Require a stapled OCSP response from the remote.
+    uint16_t                 m_maxTopicAlias {10}; ///< Topic aliases the bridge accepts from the remote.
+    bool                     m_outgoingRetain {true}; ///< Send the retain bit on outgoing messages.
+    int                      m_tcpKeepAliveSeconds {0}; ///< TCP keepalive idle and interval; zero disables it.
+    int                      m_tcpUserTimeoutMs {-1}; ///< TCP_USER_TIMEOUT, milliseconds; negative leaves the system default.
     std::atomic<bool>        m_stateAnnounced {false}; ///< The state last announced, for announcing only on a change.
     client::MqttClient      m_mqttClient;         ///< The MQTT client to connect to remote node.
     SBridgeSubscriber       m_outboundSubscriber; ///< Local subscription feeding the outbound direction.

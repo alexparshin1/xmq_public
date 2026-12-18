@@ -53,6 +53,23 @@ struct ConnectParameters
     size_t                             m_maxPacketSize {0};
     bool                               m_cleanSession {true};
 
+    /// Client TLS options, applied when sslKeys gives the connection TLS. The defaults preserve
+    /// the previous behaviour: no host name check, no ALPN, no OCSP requirement.
+    bool        m_tlsVerifyHostName {false}; ///< Check the peer certificate name against the host.
+    bool        m_tlsInsecure {false};       ///< Send SNI but do not check the host name.
+    std::string m_tlsAlpn;                   ///< ALPN protocol name to offer; empty means none.
+    bool        m_tlsRequireOcsp {false};    ///< Require a stapled OCSP response.
+
+    /// TCP keepalive idle and interval, in seconds, set on the connected socket; 0 disables it.
+    int m_tcpKeepAliveSeconds {0};
+
+    /// TCP_USER_TIMEOUT in milliseconds; negative leaves the system default.
+    int m_tcpUserTimeoutMs {-1};
+
+    /// Maximum topic aliases announced in CONNECT and accepted on incoming publications.
+    /// Zero sends no TopicAliasMaximum property and accepts no aliases.
+    uint16_t m_topicAliasMaximum {0};
+
     /// Whether the client connects again after a disconnect it did not ask for, and how.
     ///
     /// Off by default, and that is the point: a client that comes back on its own hides a broker

@@ -43,6 +43,13 @@ const NewBridge = {
     keepalive: 0,
     max_packet_size: 0,
     notification_topic: "",
+    bridge_insecure: false,
+    bridge_alpn: "",
+    bridge_require_ocsp: false,
+    bridge_max_topic_alias: 10,
+    bridge_outgoing_retain: true,
+    bridge_tcp_keepalive: 0,
+    bridge_tcp_user_timeout: 0,
     topics: []
 };
 
@@ -146,6 +153,15 @@ export default class BridgesScreen extends BasicScreen {
             keepalive: bridge.keepalive ? bridge.keepalive : 0,
             max_packet_size: bridge.max_packet_size ? bridge.max_packet_size : 0,
             notification_topic: bridge.notification_topic ? bridge.notification_topic : "",
+            bridge_insecure: bridge.bridge_insecure === true,
+            bridge_alpn: bridge.bridge_alpn ? bridge.bridge_alpn : "",
+            bridge_require_ocsp: bridge.bridge_require_ocsp === true,
+            bridge_max_topic_alias: (bridge.bridge_max_topic_alias === undefined ||
+                                     bridge.bridge_max_topic_alias === null)
+                                        ? 10 : bridge.bridge_max_topic_alias,
+            bridge_outgoing_retain: bridge.bridge_outgoing_retain !== false,
+            bridge_tcp_keepalive: bridge.bridge_tcp_keepalive ? bridge.bridge_tcp_keepalive : 0,
+            bridge_tcp_user_timeout: bridge.bridge_tcp_user_timeout ? bridge.bridge_tcp_user_timeout : 0,
             // The topics table needs a row id to tell an added row from an edited one.
             topics: topics.map((topic, index) => ({
                 id: index + 1,
@@ -221,6 +237,31 @@ export default class BridgesScreen extends BasicScreen {
         // written whether or not one is configured.
         if (selected.notification_topic && selected.notification_topic.trim()) {
             bridge.notification_topic = selected.notification_topic.trim();
+        }
+
+        // Per-bridge TLS and TCP hardening. Each is omitted at its default, since the server
+        // replaces the whole bridge entry on save and an absent field takes the Mosquitto default.
+        if (selected.bridge_insecure) {
+            bridge.bridge_insecure = true;
+        }
+        if (selected.bridge_alpn && selected.bridge_alpn.trim()) {
+            bridge.bridge_alpn = selected.bridge_alpn.trim();
+        }
+        if (selected.bridge_require_ocsp) {
+            bridge.bridge_require_ocsp = true;
+        }
+        const maxTopicAlias = parseInt(selected.bridge_max_topic_alias);
+        if (!isNaN(maxTopicAlias) && maxTopicAlias !== 10) {
+            bridge.bridge_max_topic_alias = maxTopicAlias;
+        }
+        if (selected.bridge_outgoing_retain === false) {
+            bridge.bridge_outgoing_retain = false;
+        }
+        if (parseInt(selected.bridge_tcp_keepalive) > 0) {
+            bridge.bridge_tcp_keepalive = parseInt(selected.bridge_tcp_keepalive);
+        }
+        if (parseInt(selected.bridge_tcp_user_timeout) > 0) {
+            bridge.bridge_tcp_user_timeout = parseInt(selected.bridge_tcp_user_timeout);
         }
 
         if (selected.encrypted) {
@@ -466,6 +507,37 @@ export default class BridgesScreen extends BasicScreen {
                     {this.renderCheckField("Clean session", "clean_session", "bridge.clean_session")}
                     {this.renderCheckField("Encrypted", "encrypted", "bridge.encrypted")}
                     {this.renderSslKeys()}
+                    <div className="inputScreenRow">
+                        <label htmlFor="bridge_alpn" className="inputScreenLabel">ALPN protocol:</label>
+                        <input name="bridge_alpn" type="text" style={{width: '140px'}}
+                               value={selected.bridge_alpn}
+                               onChange={(e) => this.setField("bridge_alpn", e.target.value)}/>
+                        <HelpButton helpKey="bridge.bridge_alpn"/>
+                        <label htmlFor="bridge_max_topic_alias" className="inputScreenLabel">Max topic aliases:</label>
+                        <input name="bridge_max_topic_alias" type="number" style={{width: '90px'}}
+                               min={0} max={65535}
+                               value={selected.bridge_max_topic_alias}
+                               onChange={(e) => this.setField("bridge_max_topic_alias", e.target.value)}/>
+                        <HelpButton helpKey="bridge.bridge_max_topic_alias"/>
+                        <span className="inputScreenNote">0 disables</span>
+                    </div>
+                    {this.renderCheckField("Insecure TLS (skip host name check)", "bridge_insecure", "bridge.bridge_insecure")}
+                    {this.renderCheckField("Require OCSP stapling", "bridge_require_ocsp", "bridge.bridge_require_ocsp")}
+                    {this.renderCheckField("Outgoing retain", "bridge_outgoing_retain", "bridge.bridge_outgoing_retain")}
+                    <div className="inputScreenRow">
+                        <label htmlFor="bridge_tcp_keepalive" className="inputScreenLabel">TCP keepalive (s):</label>
+                        <input name="bridge_tcp_keepalive" type="number" style={{width: '80px'}} min={0}
+                               value={selected.bridge_tcp_keepalive}
+                               onChange={(e) => this.setField("bridge_tcp_keepalive", e.target.value)}/>
+                        <HelpButton helpKey="bridge.bridge_tcp_keepalive"/>
+                        <span className="inputScreenNote">0 disables</span>
+                        <label htmlFor="bridge_tcp_user_timeout" className="inputScreenLabel">TCP user timeout (ms):</label>
+                        <input name="bridge_tcp_user_timeout" type="number" style={{width: '100px'}} min={0}
+                               value={selected.bridge_tcp_user_timeout}
+                               onChange={(e) => this.setField("bridge_tcp_user_timeout", e.target.value)}/>
+                        <HelpButton helpKey="bridge.bridge_tcp_user_timeout"/>
+                        <span className="inputScreenNote">0 system default</span>
+                    </div>
                     <div className="inputScreenRow">
                         <label htmlFor="receive_maximum" className="inputScreenLabel">Receive maximum:</label>
                         <input name="receive_maximum" type="number" style={{width: '90px'}}

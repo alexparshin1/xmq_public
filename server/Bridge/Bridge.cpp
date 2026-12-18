@@ -19,6 +19,7 @@
 #include "server/Subscription/SubscriptionManager.h"
 
 #include <chrono>
+#include <limits>
 
 using namespace std;
 using namespace sptk;
@@ -167,6 +168,63 @@ Bridge::Bridge(Server* server, const CBridge& settings)
     {
         m_notificationTopic = m_settings.m_notification_topic.asString().trim();
     }
+
+    // The Mosquitto 2.1 bridge options. Each is optional and has the Mosquitto default when
+    // absent, so a bridge written before these fields existed keeps the connection it had.
+    if (!m_settings.m_bridge_insecure.isNull())
+    {
+        m_tlsInsecure = m_settings.m_bridge_insecure.asBool();
+    }
+    if (!m_settings.m_bridge_alpn.isNull())
+    {
+        m_tlsAlpn = m_settings.m_bridge_alpn.asString();
+    }
+    if (!m_settings.m_bridge_require_ocsp.isNull())
+    {
+        m_requireOcsp = m_settings.m_bridge_require_ocsp.asBool();
+    }
+    if (!m_settings.m_bridge_max_topic_alias.isNull())
+    {
+        const auto value = m_settings.m_bridge_max_topic_alias.asInteger();
+        if (value < 0 || value > 65535)
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "' has bridge_max_topic_alias " +
+                            to_string(value) + "; expected 0..65535.");
+        }
+        m_maxTopicAlias = static_cast<uint16_t>(value);
+    }
+    if (!m_settings.m_bridge_outgoing_retain.isNull())
+    {
+        m_outgoingRetain = m_settings.m_bridge_outgoing_retain.asBool();
+    }
+    if (!m_settings.m_bridge_tcp_keepalive.isNull())
+    {
+        const auto value = m_settings.m_bridge_tcp_keepalive.asInteger();
+        if (value > numeric_limits<int>::max())
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "' has bridge_tcp_keepalive " +
+                            to_string(value) + " s; maximum is " +
+                            to_string(numeric_limits<int>::max()) + ".");
+        }
+        if (value > 0)
+        {
+            m_tcpKeepAliveSeconds = static_cast<int>(value);
+        }
+    }
+    if (!m_settings.m_bridge_tcp_user_timeout.isNull())
+    {
+        const auto value = m_settings.m_bridge_tcp_user_timeout.asInteger();
+        if (value > numeric_limits<int>::max())
+        {
+            throw Exception("Bridge '" + m_remoteNodeName + "' has bridge_tcp_user_timeout " +
+                            to_string(value) + " ms; maximum is " +
+                            to_string(numeric_limits<int>::max()) + ".");
+        }
+        if (value >= 0)
+        {
+            m_tcpUserTimeoutMs = static_cast<int>(value);
+        }
+    }
 }
 
 Bridge::~Bridge()
@@ -248,6 +306,11 @@ void Bridge::stop()
 bool Bridge::isConnected() const
 {
     return m_mqttClient.isConnected();
+}
+
+STCPSocket Bridge::getSocket() const
+{
+    return m_mqttClient.getSocket();
 }
 
 void Bridge::publishConnectionState(const bool connected)
@@ -386,6 +449,16 @@ bool Bridge::connectAndSubscribe()
 
     client::ConnectParameters connectParameters;
     connectParameters.m_cleanSession = m_settings.m_clean_session.isNull() || m_settings.m_clean_session.asBool();
+
+    // Per-bridge TLS and socket options, carried through every reconnect too because the client
+    // keeps the ConnectParameters it was given.
+    connectParameters.m_tlsVerifyHostName = !m_tlsInsecure;
+    connectParameters.m_tlsInsecure = m_tlsInsecure;
+    connectParameters.m_tlsAlpn = m_tlsAlpn;
+    connectParameters.m_tlsRequireOcsp = m_requireOcsp;
+    connectParameters.m_topicAliasMaximum = m_maxTopicAlias;
+    connectParameters.m_tcpKeepAliveSeconds = m_tcpKeepAliveSeconds;
+    connectParameters.m_tcpUserTimeoutMs = m_tcpUserTimeoutMs;
 
     // The bridge's own keep alive: absent leaves the client's 60 s, zero asks for none, which MQTT
     // spells as a keep alive of 0 - the remote then holds no deadline on this connection.
@@ -681,7 +754,7 @@ void Bridge::forwardToRemote(const SPublishMessage& message)
         const auto remote = m_settings.m_remote_prefix.asString();
         if (local.empty() && remote.empty())
         {
-            m_mqttClient.publish(*message);
+            m_mqttClient.publish(*message, message->destination(), m_outgoingRetain);
             return;
         }
         const string_view name = message->destination()->fullName();
@@ -692,7 +765,7 @@ void Bridge::forwardToRemote(const SPublishMessage& message)
         const auto mapped = remote + string(name.substr(local.size()));
         if (!mapped.empty() && mapped.size() <= 65535)
         {
-            m_mqttClient.publish(*message, client::MqttClient::getTopic(mapped));
+            m_mqttClient.publish(*message, client::MqttClient::getTopic(mapped), m_outgoingRetain);
         }
     }
     catch (const Exception& exception)

@@ -65,11 +65,9 @@ One part of the Mosquitto list is still a gap:
 
 ### 3. Bridge capabilities
 
-XMQ bridges (`service/CBridge.h`, `server/Bridge/Bridge.cpp`) now support local/remote topic prefixes, directions (`in`/`out`/`inout`), `receive_maximum`, `session_expiry_interval`, `tls_use_os_certs`, TLS, `restart_timeout`, `addresses` (a list tried in order, rotating only on failure, keeping the address that worked), `protocol_version` (3, 4 or 5), `keepalive` and `max_packet_size`. The bridge subscription sets MQTT 5 No Local and Retain As Published (`server/Bridge/Bridge.cpp:503-504`), the standard equivalent of Mosquitto's `try_private`; the CONNECT flag itself is not set. Missing compared with Mosquitto:
+XMQ bridges (`service/CBridge.h`, `server/Bridge/Bridge.cpp`) now support local/remote topic prefixes, directions (`in`/`out`/`inout`), `receive_maximum`, `session_expiry_interval`, `tls_use_os_certs`, TLS, `restart_timeout`, `addresses` (a list tried in order, rotating only on failure, keeping the address that worked), `protocol_version` (3, 4 or 5), `keepalive`, `max_packet_size`, `notification_topic` with `$SYS/broker/connection/<id>/state`, and the per-bridge TLS/TCP hardening options `bridge_insecure`, `bridge_alpn`, `bridge_require_ocsp`, `bridge_max_topic_alias`, `bridge_outgoing_retain`, `bridge_tcp_keepalive` and `bridge_tcp_user_timeout`. The bridge subscription sets MQTT 5 No Local and Retain As Published (`server/Bridge/Bridge.cpp:503-504`), the standard equivalent of Mosquitto's `try_private`; the CONNECT flag itself is not set. Missing compared with Mosquitto:
 
 - **`round_robin`** — Mosquitto rotates between addresses on every attempt; XMQ's list is failover-only, the working address sticks.
-- **Bridge notifications** — no `notification_topic` and no `$SYS/broker/connection/<id>/state` message on bridge state change; a failed bridge is visible only in the log.
-- **Per-bridge TLS hardening** — no `bridge_insecure`, `bridge_alpn`, `bridge_require_ocsp`, `bridge_max_topic_alias`, `bridge_outgoing_retain`, `bridge_tcp_keepalive`, `bridge_tcp_user_timeout`.
 - **Split clean-session control** — Mosquitto sets local and remote `clean_session` separately (`local_cleansession`/`remote_cleansession`); XMQ has one `clean_session` field and derives the remote behaviour from it.
 - **Lazy start** — `start_type` `lazy` (connect on first publish) is not an option; a bridge starts with the broker. Mosquitto's `idle_timeout` belongs to that lazy-start mode and has no XMQ counterpart.
 
@@ -135,9 +133,7 @@ Mosquitto's configuration surface is larger because a single-instance broker has
 
 `mount_point` — multi-tenancy without separate brokers, previously the first item in this list — is now closed (XMQ 1.2.3, `3ed1993`, merged in `4be9304`), and `max_inflight_bytes` — the byte-based half of the inflight ceiling — is closed in the working tree after `4be9304`. The gaps that are real regardless of architecture, in the order they would be closed:
 
-- **Bridge notifications** — a failed bridge is XMQ's only wide-area link, and a silent failure visible only in the log is an operational blind spot.
 - **`retain_available`** — a one-line policy switch that some regulated deployments require.
-- **Per-bridge TLS hardening** (`bridge_insecure`, `bridge_alpn`, `bridge_require_ocsp`) — the bridge's own TLS is configured, but cannot be pinned down the way a client's can.
 
 The remaining items (`socket_domain`, `websockets_*`, `http_dir`, `round_robin`, `ciphers`, `log_dest`/`log_type`, `dhparamfile`, `tls_engine`, `psk_hint`) are compatibility niceties: they smooth migration from a `mosquitto.conf`, and closing them is cheap once the configuration plumbing exists.
 
