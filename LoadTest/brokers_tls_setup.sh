@@ -10,7 +10,7 @@
 # One self-signed certificate for all of them, /etc/bench-tls/bench.{crt,key,p12}, the key readable
 # by everyone: a closed bench, and the load client verifies nothing. TLS ports:
 #
-#     XMQ 8884 (its own configuration)   FlashMQ 8885   Mosquitto 8883   EMQX 8882   HiveMQ CE 8886
+#     XMQ 8884 (its own configuration)   FlashMQ 8883   Mosquitto 8883   EMQX 8882   HiveMQ CE 8883
 #
 set -u
 host=${1:?ssh host}
@@ -24,7 +24,7 @@ backup() { [ -f "$1" ] && [ ! -f "$1.bak-before-tls" ] && sudo -n cp -p "$1" "$1
 
 if [ "$CHECK" = 1 ]; then
     for f in /etc/bench-tls/bench.crt /etc/flashmq/flashmq.conf /etc/mosquitto/conf.d/tls.conf /etc/emqx/emqx.conf /opt/hivemq-ce-*/conf/config.xml; do
-        printf '%s: ' "$f"; sudo -n grep -c "bench-tls\|8885\|8883\|8882\|tls-tcp-listener" $f 2>/dev/null || echo missing
+        printf '%s: ' "$f"; sudo -n grep -c "bench-tls\|8883\|8882\|tls-tcp-listener" $f 2>/dev/null || echo missing
     done
     exit 0
 fi
@@ -41,22 +41,22 @@ if [ ! -f /etc/bench-tls/bench.crt ]; then
     say "certificate made"
 fi
 
-# --- FlashMQ, 8885
-if [ -f /etc/flashmq/flashmq.conf ] && ! sudo -n grep -q "port 8885" /etc/flashmq/flashmq.conf; then
+# --- FlashMQ, 8883
+if [ -f /etc/flashmq/flashmq.conf ] && ! sudo -n grep -q "port 8883" /etc/flashmq/flashmq.conf; then
     backup /etc/flashmq/flashmq.conf
     sudo -n tee -a /etc/flashmq/flashmq.conf > /dev/null <<E
 
 listen {
   protocol mqtt
   inet_protocol ip4
-  port 8885
+  port 8883
   fullchain /etc/bench-tls/bench.crt
   privkey /etc/bench-tls/bench.key
   allow_anonymous true
   tcp_nodelay     true
 }
 E
-    say "FlashMQ: TLS listener 8885"
+    say "FlashMQ: TLS listener 8883"
 fi
 
 # --- Mosquitto, 8883. Its AppArmor profile reads /etc/mosquitto and not /etc/bench-tls.
@@ -103,7 +103,7 @@ E
     say "EMQX: TLS listener 8882"
 fi
 
-# --- HiveMQ CE, 8886: a PKCS12 keystore
+# --- HiveMQ CE, 8883: a PKCS12 keystore
 for c in /opt/hivemq-ce-*/conf/config.xml; do
     [ -f "$c" ] || continue
     if ! sudo -n grep -q "tls-tcp-listener" "$c"; then
@@ -113,7 +113,7 @@ import sys
 p = sys.argv[1]
 s = open(p).read()
 tls = '''        <tls-tcp-listener>
-            <port>8886</port>
+            <port>8883</port>
             <bind-address>0.0.0.0</bind-address>
             <tls>
                 <keystore>
@@ -127,7 +127,7 @@ tls = '''        <tls-tcp-listener>
 assert s.count("    </listeners>") == 1
 open(p, "w").write(s.replace("    </listeners>", tls))
 E
-        say "HiveMQ: TLS listener 8886"
+        say "HiveMQ: TLS listener 8883"
     fi
 done
 REMOTE
