@@ -662,37 +662,34 @@ struct ScenarioPlan
     long   durationSec {0};
 };
 
-ScenarioPlan readScenarioPlan(const filesystem::path& setFile)
+/// The plan of a run's scenarios: how many, and how long they are declared to take. The names
+/// come from the run's own scenario list, with .json added; a set file's names are read the same
+/// way run_scenario_set.py reads them.
+ScenarioPlan readScenarioPlan(const vector<string>& scenarios)
 {
     ScenarioPlan plan;
-    if (setFile.empty())
+    if (scenarios.empty())
     {
         return plan;
     }
-    ifstream input(setFile);
-    string line;
     const regex durationPattern {R"("duration_sec"\s*:\s*(\d+))"};
-    while (getline(input, line))
+    for (const auto& scenario: scenarios)
     {
-        const auto comment = line.find('#');
-        if (comment != string::npos)
+        auto scenarioFile = filesystem::path(scenario);
+        if (!scenarioFile.is_absolute())
         {
-            line.erase(comment);
+            scenarioFile = stand::loadTestDirectory() / scenarioFile;
         }
-        // Like run_scenario_set.py, take the first field of each non-comment line.
-        istringstream fields(line);
-        string scenario;
-        if (!(fields >> scenario))
+        if (scenarioFile.extension() != ".json")
+        {
+            scenarioFile += ".json";
+        }
+        error_code error;
+        if (!filesystem::is_regular_file(scenarioFile, error))
         {
             continue;
         }
         ++plan.count;
-        auto scenarioFile = setFile.parent_path() / scenario;
-        error_code error;
-        if (!filesystem::is_regular_file(scenarioFile, error))
-        {
-            scenarioFile = stand::loadTestDirectory() / scenario;
-        }
         smatch match;
         const auto content = readLog(scenarioFile);
         if (regex_search(content, match, durationPattern))
@@ -701,6 +698,21 @@ ScenarioPlan readScenarioPlan(const filesystem::path& setFile)
         }
     }
     return plan;
+}
+
+/// The scenarios a run is set to execute: its own array, or the names of the set file an older
+/// run file names.
+vector<string> scenarioNamesOf(const stand::RunSpec& spec)
+{
+    if (!spec.scenarios.empty())
+    {
+        return spec.scenarios;
+    }
+    if (!spec.setFile.empty())
+    {
+        return stand::scenariosOfSet(spec.setFile);
+    }
+    return {};
 }
 
 /// A fresh run is one whose log was written after this screen opened (or after the operator pressed
@@ -762,7 +774,7 @@ Report buildReport(const filesystem::path& dir,
                    const chrono::system_clock::time_point since = chrono::system_clock::time_point {},
                    const bool managedScreen = false,
                    const bool ownRunRunning = false,
-                   const filesystem::path& scenarioSet = {},
+                   const vector<string>& scenarioNames = {},
                    const stand::ManagedRun::Snapshot* live = nullptr)
 {
     Report report;
@@ -897,14 +909,14 @@ Report buildReport(const filesystem::path& dir,
         }
     }
     report.etaSec = remaining;
-    if (!scenarioSet.empty())
+    if (!scenarioNames.empty())
     {
         long knownDuration = 0;
         for (const auto& scenario: report.scenarios)
         {
             knownDuration += scenario.durationSec;
         }
-        const auto plan = readScenarioPlan(scenarioSet);
+        const auto plan = readScenarioPlan(scenarioNames);
         report.plannedTests = plan.count;
         report.etaSec += max(0L, plan.durationSec - knownDuration);
     }
@@ -2585,7 +2597,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
         const auto live = control ? control->liveSnapshot() : stand::ManagedRun::Snapshot {};
         auto report = buildReport(logDir, logDir, {}, control.has_value(),
                                   control && control->state().phase == stand::RunPhase::Running,
-                                  runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {},
+                                  runSpec ? scenarioNamesOf(*runSpec) : vector<string> {},
                                   control ? &live : nullptr);
         report.broker = watch.load();
         printOnce(report);
@@ -2641,7 +2653,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
         auto report = buildReport(logDir, logDir,
                                   control ? managedRunSince : chrono::system_clock::time_point {},
                                   control.has_value(), managedRunStarted,
-                                  runSpec ? stand::loadTestDirectory() / runSpec->setFile : filesystem::path {},
+                                  runSpec ? scenarioNamesOf(*runSpec) : vector<string> {},
                                   control ? &live : nullptr);
         report.broker = watch.load();
 

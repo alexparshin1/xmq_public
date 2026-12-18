@@ -177,6 +177,58 @@ vector<string> availableScenarioSets()
     return sets;
 }
 
+vector<string> availableScenarios()
+{
+    vector<string> scenarios;
+    error_code     error;
+    const auto     directory = loadTestDirectory();
+    for (const auto& entry: fs::directory_iterator(directory, error))
+    {
+        const auto name = entry.path().filename().string();
+        if (entry.is_regular_file(error) && name.ends_with(".json"))
+        {
+            scenarios.push_back(name.substr(0, name.size() - 5));
+        }
+    }
+    sort(scenarios.begin(), scenarios.end());
+    return scenarios;
+}
+
+vector<string> scenariosOfSet(const string& setFile)
+{
+    vector<string> names;
+    error_code     error;
+    const auto     path = fs::path(setFile).is_absolute() ? fs::path(setFile)
+                                                          : loadTestDirectory() / setFile;
+    ifstream input(path);
+    if (!input)
+    {
+        return names;
+    }
+    string line;
+    while (getline(input, line))
+    {
+        // Like run_scenario_set.py: '#' starts a comment wherever it appears and the first field
+        // of the rest of the line is the scenario.
+        if (const auto comment = line.find('#'); comment != string::npos)
+        {
+            line.erase(comment);
+        }
+        const auto first = line.find_first_not_of(" \t\r\n");
+        if (first == string::npos)
+        {
+            continue;
+        }
+        istringstream fields(line.substr(first));
+        string        name;
+        if (fields >> name)
+        {
+            names.push_back(name);
+        }
+    }
+    return names;
+}
+
 namespace {
 
 /// A result set is a directory of test tables at <env>/<broker>/<version>. The names come from the
@@ -522,10 +574,6 @@ fs::path defaultRunFile(const RunSpec& spec)
 string toScript(const RunSpec& spec)
 {
     const auto script = loadTestDirectory() / "stand_run.py";
-    // stand_run.py resolves --set against the current directory, not its own, so the file names it
-    // in full: this script has to work when run from anywhere, including from screen's home.
-    const auto setPath = fs::path(spec.setFile).is_absolute() ? fs::path(spec.setFile)
-                                                              : loadTestDirectory() / spec.setFile;
 
     ostringstream text;
     text << "#!/usr/bin/env python3\n"
@@ -547,14 +595,39 @@ string toScript(const RunSpec& spec)
          << "# The exit status of this file is the exit status of the run.\n"
          << "import os\n"
          << "import sys\n"
-         << "\n"
-         << "os.execv(" << pyQuote(script.string()) << ", [\n"
+         << "\n";
+    if (!spec.scenarios.empty())
+    {
+        // The scenarios are the set: a Python array the file keeps readable and editable, passed to
+        // stand_run.py as one --set value of names joined by '|', each resolved to <name>.json.
+        text << "# Scenarios to run, in order: the names stand_run.py resolves to <name>.json next\n"
+             << "# to its own script. Edit this list to change the set; xmq_runner --edit shows the\n"
+             << "# same choices as a checklist.\n"
+             << "scenarios = [";
+        for (size_t at = 0; at < spec.scenarios.size(); ++at)
+        {
+            text << (at == 0 ? "\n    " : ",\n    ") << pyQuote(spec.scenarios[at]);
+        }
+        text << ",\n]\n\n";
+    }
+    text << "os.execv(" << pyQuote(script.string()) << ", [\n"
          << "    \"stand_run.py\",\n"
          << "    " << (spec.restartBroker ? "\"--managed-profile\"" : "\"--existing-broker\"") << ",\n"
          << "    \"--results-dir\", " << pyQuote(resultsDirectory().string()) << ",\n"
-         << "    \"--env\", " << pyQuote(spec.env.empty() ? "Bench" : spec.env) << ",\n"
-         << "    \"--set\", " << pyQuote(setPath.string()) << ",\n"
-         << "    \"--server\", " << pyQuote(spec.server) << ",\n"
+         << "    \"--env\", " << pyQuote(spec.env.empty() ? "Bench" : spec.env) << ",\n";
+    if (!spec.scenarios.empty())
+    {
+        text << "    \"--set\", \"|\".join(scenarios),\n";
+    }
+    else
+    {
+        // The old shape, kept for a run file that names a Scenario-Set-*.txt file: stand_run.py
+        // resolves --set against the current directory, not its own, so the file names it in full.
+        const auto setPath = fs::path(spec.setFile).is_absolute() ? fs::path(spec.setFile)
+                                                                  : loadTestDirectory() / spec.setFile;
+        text << "    \"--set\", " << pyQuote(setPath.string()) << ",\n";
+    }
+    text << "    \"--server\", " << pyQuote(spec.server) << ",\n"
          << "    \"--user\", " << pyQuote(spec.brokerUser) << ",\n"
          << "    \"--password\", " << pyQuote(spec.brokerPassword) << ",\n"
          << "    \"--nic\", " << pyQuote(spec.nic) << ",\n"
@@ -611,36 +684,139 @@ bool fromScript(const fs::path& file, RunSpec& spec)
     const bool python = file.filename().string().ends_with(".run.py") ||
                         text.find("os.execv(") != string::npos;
     vector<string> arguments;
+    bool           scenarioArray = false;
+    // Reads one double-quoted literal at `at`, unescaping \n, \t, \r and \<char>, and returns the
+    // value with the position just past its closing quote. Both the scenarios array and the exec
+    // list hold literals and must be read the same way.
+    const auto readLiteral = [&text](size_t at, size_t limit) -> std::pair<string, size_t>
+    {
+        string value;
+        for (++at; at < limit && text[at] != '"'; ++at)
+        {
+            if (text[at] == '\\' && at + 1 < limit)
+            {
+                const char escaped = text[++at];
+                switch (escaped)
+                {
+                case 'n':  value += '\n'; break;
+                case 't':  value += '\t'; break;
+                case 'r':  value += '\r'; break;
+                default:   value += escaped; break;
+                }
+            }
+            else
+            {
+                value += text[at];
+            }
+        }
+        return {value, at + 1};
+    };
     if (python)
     {
+        // The scenarios are read from their own `scenarios = [...]` array, before `os.execv(`,
+        // which the literal scanner below starts from: the array is not part of the exec list. A
+        // run file with no array is the older shape and keeps its "--set" path.
+        const auto arrayStart = text.find("scenarios = [");
+        scenarioArray = arrayStart != string::npos;
+        if (scenarioArray)
+        {
+            // The array ends at the first ']' that is not inside a quoted literal, so a scenario
+            // name could hold a bracket without ending the scan early.
+            size_t  arrayEnd = string::npos;
+            bool    inLiteral = false;
+            for (size_t at = arrayStart; at < text.size(); ++at)
+            {
+                const auto character = text[at];
+                if (inLiteral)
+                {
+                    if (character == '\\')
+                    {
+                        ++at;
+                    }
+                    else if (character == '"')
+                    {
+                        inLiteral = false;
+                    }
+                    continue;
+                }
+                if (character == '"')
+                {
+                    inLiteral = true;
+                }
+                else if (character == ']')
+                {
+                    arrayEnd = at;
+                    break;
+                }
+            }
+            for (size_t at = arrayStart; arrayEnd != string::npos && at + 1 < arrayEnd; ++at)
+            {
+                if (text[at] != '"')
+                {
+                    continue;
+                }
+                const auto [value, next] = readLiteral(at, arrayEnd);
+                if (!value.empty())
+                {
+                    spec.scenarios.push_back(value);
+                }
+                at = next;
+            }
+        }
         // The Python run file spells every element of the exec list as its own double-quoted
-        // literal, in order; the header comments avoid the character so nothing else matches.
-        for (size_t at = 0; at < text.size(); ++at)
+        // literal, in order; the header comments avoid the character so nothing else matches. The
+        // scan starts at `os.execv(` so the scenarios array above is not read as arguments. An
+        // element may be a composition - `"|".join(scenarios)` - which is skipped whole, balanced
+        // parentheses and inner literals included: the array already carries those names.
+        const auto execStart = text.find("os.execv(");
+        for (size_t at = execStart == string::npos ? 0 : execStart; at < text.size(); ++at)
         {
             if (text[at] != '"')
             {
                 continue;
             }
-            string value;
-            for (++at; at < text.size() && text[at] != '"'; ++at)
+            const auto [value, next] = readLiteral(at, text.size());
+            if (next < text.size() && text.compare(next, 5, ".join") == 0)
             {
-                if (text[at] == '\\' && at + 1 < text.size())
+                size_t stop = next + 5;
+                while (stop < text.size() && text[stop] != '(')
                 {
-                    const char escaped = text[++at];
-                    switch (escaped)
+                    ++stop;
+                }
+                if (stop < text.size())
+                {
+                    size_t depth = 0;
+                    while (stop < text.size())
                     {
-                    case 'n':  value += '\n'; break;
-                    case 't':  value += '\t'; break;
-                    case 'r':  value += '\r'; break;
-                    default:   value += escaped; break;
+                        const auto character = text[stop];
+                        if (character == '"')
+                        {
+                            const auto [ignored, inner] = readLiteral(stop, text.size());
+                            (void) ignored;
+                            stop = inner;
+                            continue;
+                        }
+                        if (character == '(')
+                        {
+                            ++depth;
+                        }
+                        else if (character == ')')
+                        {
+                            --depth;
+                            if (depth == 0)
+                            {
+                                break;
+                            }
+                        }
+                        ++stop;
                     }
                 }
-                else
-                {
-                    value += text[at];
-                }
+                // Leave the for-loop's ++at on the character just past the closing ')'.
+                at = stop;
+                continue;
             }
             arguments.push_back(value);
+            at = next;
         }
     }
     else
@@ -680,7 +856,51 @@ bool fromScript(const fs::path& file, RunSpec& spec)
         }
         else if (argument == "--set")
         {
-            spec.setFile = valueAfter(at);
+            // A run file written by this program carries the names in its own scenarios array and
+            // passes them to stand_run.py as `"|".join(scenarios)`; the scanner above skipped that
+            // composition and the array is the set, so this flag is not read again. A hand-written
+            // file without the array may name a Scenario-Set-*.txt file or a joined list here; a
+            // value with '|' is split into scenarios, extension dropped.
+            if (scenarioArray)
+            {
+                continue;
+            }
+            const auto value = valueAfter(at);
+            if (value.find('|') == string::npos)
+            {
+                if (value.ends_with(".json"))
+                {
+                    // A single scenario chosen by file name: a list of one, not a set file.
+                    spec.scenarios.push_back(value.substr(0, value.size() - 5));
+                }
+                else
+                {
+                    spec.setFile = value;
+                }
+            }
+            else
+            {
+                // The list shape: keep the names as scenarios, extension dropped.
+                size_t start = 0;
+                while (start <= value.size())
+                {
+                    const auto bar = value.find('|', start);
+                    auto       name = value.substr(start, bar == string::npos ? string::npos : bar - start);
+                    if (!name.empty() && name.ends_with(".json"))
+                    {
+                        name.resize(name.size() - 5);
+                    }
+                    if (!name.empty())
+                    {
+                        spec.scenarios.push_back(name);
+                    }
+                    if (bar == string::npos)
+                    {
+                        break;
+                    }
+                    start = bar + 1;
+                }
+            }
         }
         else if (argument == "--server")
         {
@@ -764,9 +984,26 @@ vector<string> validate(const RunSpec& spec)
         problems.push_back("--env is Bench or AWS: they are different instruments and a record cannot belong to both");
     }
 
-    if (spec.setFile.empty())
+    if (!spec.scenarios.empty())
     {
-        problems.push_back("--set is required");
+        error_code error;
+        for (const auto& name: spec.scenarios)
+        {
+            if (name.empty())
+            {
+                problems.push_back("an empty scenario name in the list");
+                continue;
+            }
+            const auto scenarioPath = loadTestDirectory() / (name + ".json");
+            if (!fs::is_regular_file(scenarioPath, error))
+            {
+                problems.push_back("scenario not found: " + scenarioPath.string());
+            }
+        }
+    }
+    else if (spec.setFile.empty())
+    {
+        problems.push_back("no scenarios selected: choose at least one scenario");
     }
     else
     {

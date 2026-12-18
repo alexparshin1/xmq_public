@@ -148,6 +148,16 @@ That set is one short scenario and exists only to show that restart, readiness w
 sampling and record writing all work against this profile. Its numbers are not a measurement:
 never file or publish them.
 
+`--set` also accepts a list of scenario names instead of a set file: names without extensions,
+separated by `|`, each resolved to `<name>.json` next to the script:
+
+```bash
+./stand_run.py --version 1.1.2 --set 'Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate'
+```
+
+A published set stays a `Scenario-Set-*.txt` file - that is what `regression.py`,
+`stand_readiness.py` and the documentation name - and the list form is for ad-hoc runs.
+
 The full set takes about 40 minutes. Scenario by scenario it prints `restarting the broker`,
 `running`, then `p50 Nus over M samples`. The end looks like:
 
@@ -214,8 +224,11 @@ the administrator must make the state directory writable by the account running 
 Existing results and run files are not migrated automatically.
 
 Enter edits a value, Enter again keeps it, arrows move, F2 writes the file, Esc leaves without
-writing. A value that cannot work - a set that is not there, a host that is empty - is refused with
-the reason, and the form stays open.
+writing. The Scenarios field is a checklist of the `*.json` scenarios next to `stand_run.py`:
+`Tab`/`Shift-Tab` move between fields, `↑`/`↓` move inside the list (Home/End and PageUp/PageDown
+jump), and Space or Enter toggles a scenario. The chosen names become the `scenarios = [...]` array
+at the top of the run file. A value that cannot work - a scenario that is not there, a host that is
+empty - is refused with the reason, and the form stays open.
 
 The file it writes is a Python script, not a private format: the invocation `stand_run.py` would
 get from a person, one flag per line and each value its own list element, so nothing needs shell

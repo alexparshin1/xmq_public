@@ -25,6 +25,7 @@ enum class Kind
     Text,
     Choice,
     Toggle,
+    ScenarioList,
 };
 
 struct Field
@@ -75,18 +76,39 @@ private:
     {
         static const vector<string> yesNo {"no", "yes"};
 
-        vector<string> sets = availableScenarioSets();
-        if (find(sets.begin(), sets.end(), m_spec.setFile) == sets.end() && !m_spec.setFile.empty())
+        // The scenarios are the set: the form shows every *.json next to stand_run.py as a
+        // checklist, and the chosen names are the run file's scenarios array. A name the file
+        // already selected stays on the list even when its *.json is gone, so it can be unchecked;
+        // a run file read from disk with an older --set file keeps its set from that file.
+        m_scenarios = availableScenarios();
+        for (const auto& name: m_spec.scenarios)
         {
-            sets.push_back(m_spec.setFile);
+            if (find(m_scenarios.begin(), m_scenarios.end(), name) == m_scenarios.end())
+            {
+                m_scenarios.push_back(name);
+            }
         }
-        if (sets.empty())
+        if (!m_spec.setFile.empty())
         {
-            sets.push_back("Scenario-Set-Bench.txt");
+            const auto names = scenariosOfSet(m_spec.setFile);
+            for (const auto& name: names)
+            {
+                auto bare = name;
+                if (bare.ends_with(".json"))
+                {
+                    bare.resize(bare.size() - 5);
+                }
+                if (find(m_scenarios.begin(), m_scenarios.end(), bare) == m_scenarios.end())
+                {
+                    m_scenarios.push_back(bare);
+                }
+                m_spec.scenarios.push_back(bare);
+            }
+            m_spec.setFile.clear();
         }
 
         m_fields.push_back({"Environment", "Bench (home stand) or AWS: different instruments, never one series", Kind::Choice, &m_spec.env, nullptr, {"Bench", "AWS"}});
-        m_fields.push_back({"Test set", "Scenario set to run, from the *.txt files next to stand_run.py", Kind::Choice, &m_spec.setFile, nullptr, sets});
+        m_fields.push_back({"Scenarios", "The scenarios to run: Space or Enter toggles a name, Up/Down move", Kind::ScenarioList, nullptr, nullptr, {}});
         m_fields.push_back({"Broker", "Broker host under test", Kind::Text, &m_spec.server, nullptr, {}});
         m_fields.push_back({"Broker username", "Account used by the broker subscriber and load test", Kind::Text, &m_spec.brokerUser, nullptr, {}});
         m_fields.push_back({"Broker password", "Password used by the broker subscriber and load test", Kind::Text, &m_spec.brokerPassword, nullptr, {}});
@@ -108,6 +130,12 @@ private:
         if (field.kind == Kind::Toggle)
         {
             return *field.flag ? "[X]" : "[ ]";
+        }
+        if (field.kind == Kind::ScenarioList)
+        {
+            // The checklist below the fields is the value: the field line itself shows how many
+            // scenarios are chosen, so the person sees the count without scrolling to the list.
+            return to_string(m_spec.scenarios.size()) + " chosen";
         }
         const string value = *field.value;
         if (value.empty() && field.placeholder != nullptr)
@@ -149,6 +177,17 @@ private:
         // clipped rather than pushing its keyboard instructions off-screen.
         const auto bottom = min(height - 1, max(helpRow + 4, height - 1));
         const auto buttonRow = bottom - 1;
+
+        // The scenario checklist owns the rows below the fields: as many as the dialog has, with
+        // the cursor's row kept on screen and the rest scrolled past.
+        const auto listTop = problemRow + static_cast<int>(m_problems.size());
+        const auto listRoom = max(0, buttonRow - listTop - 1);
+        m_listHeight = min(listRoom, static_cast<int>(m_scenarios.size()));
+        const auto listHeight = m_listHeight;
+        const auto listStart = m_listCursor < static_cast<size_t>(listHeight)
+                                   ? 0
+                                   : static_cast<size_t>(min(m_listCursor - static_cast<size_t>(listHeight) + 1,
+                                                             static_cast<size_t>(max(0, static_cast<int>(m_scenarios.size()) - listHeight))));
 
         const auto put = [this](const int row, const int column, const char* color, const string& text)
         {
@@ -276,6 +315,30 @@ private:
             }
         }
 
+        // The scenario checklist: one row per scenario, [X]/[ ] on the left, the cursor's row in
+        // the selection colour. Scrolling shows the cursor's row and as much of the list as fits;
+        // the list is skipped entirely when the dialog has no room below the fields.
+        if (listHeight > 0)
+        {
+            for (int index = 0; index < listHeight; ++index)
+            {
+                const auto scenarioIndex = listStart + index;
+                const auto  name = m_scenarios[static_cast<size_t>(scenarioIndex)];
+                const auto  checked = any_of(m_spec.scenarios.begin(), m_spec.scenarios.end(),
+                                             [&name](const string& chosen) { return chosen == name; });
+                const bool  selected = static_cast<size_t>(scenarioIndex) == m_listCursor &&
+                                       static_cast<int>(m_current) == scenarioListField();
+                const auto  row = listTop + index;
+
+                fill(row, left + 1, innerWidth, theme::desktop);
+                auto text = checked ? string("[X] ") : string("[ ] ");
+                text += name;
+                const auto shown = clip(text, innerWidth - 4);
+                put(row, contentLeft + 1, selected ? theme::fileListSelected : theme::input,
+                    shown + blank(static_cast<size_t>(max(0, innerWidth - 4 - tui::Terminal::displayWidth(shown)))));
+            }
+        }
+
         // The help for the field the keyboard is on, then anything that was refused.
         {
             const auto help = clip(m_fields[m_current].help, innerWidth - 4);
@@ -292,10 +355,19 @@ private:
         // Turbo Vision screen put the keys it offered. A second copy inside the dialog was one
         // place too many to keep in step.
 
-        // The status bar, grey with red keys, always owns the final terminal row.
+        // The status bar, grey with red keys, always owns the final terminal row. On the checklist
+        // Up/Down move inside the list and Space toggles, so the hints say that instead of "edit".
         fill(height, 1, width, theme::status);
-        tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                       "~↑↓~ move   ~Enter~ edit   ~F2~ save   ~F10~ leave without saving");
+        if (static_cast<int>(m_current) == scenarioListField())
+        {
+            tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
+                           "~↑↓~ move   ~Space~ toggle   ~Tab~ next field   ~F2~ save   ~F10~ leave without saving");
+        }
+        else
+        {
+            tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
+                           "~↑↓~ move   ~Enter~ edit   ~F2~ save   ~F10~ leave without saving");
+        }
 
         m_frame.flush();
 
@@ -320,6 +392,46 @@ private:
             return;
         }
 
+        // On the scenario field the arrows belong to the checklist, not to the field list: the
+        // checklist is the field's whole body, and Up/Down on a checkbox is what moves a cursor.
+        // Tab and BackTab still leave for the next field, so the list cannot trap the keyboard.
+        if (static_cast<int>(m_current) == scenarioListField())
+        {
+            switch (press.key)
+            {
+                case tui::Key::Up:
+                    m_listCursor = m_scenarios.empty() ? 0
+                                                       : (m_listCursor == 0 ? m_scenarios.size() - 1 : m_listCursor - 1);
+                    return;
+                case tui::Key::Down:
+                    m_listCursor = m_scenarios.empty() ? 0 : (m_listCursor + 1) % m_scenarios.size();
+                    return;
+                case tui::Key::Home:
+                    m_listCursor = 0;
+                    return;
+                case tui::Key::End:
+                    m_listCursor = m_scenarios.empty() ? 0 : m_scenarios.size() - 1;
+                    return;
+                case tui::Key::PageUp:
+                    m_listCursor = m_listCursor >= static_cast<size_t>(m_listHeight) ? m_listCursor - m_listHeight : 0;
+                    return;
+                case tui::Key::PageDown:
+                    m_listCursor = min(m_listCursor + m_listHeight, m_scenarios.empty() ? size_t {0} : m_scenarios.size() - 1);
+                    return;
+                case tui::Key::Enter:
+                    toggleScenario(m_listCursor);
+                    return;
+                case tui::Key::Character:
+                    if (press.text == " ")
+                    {
+                        toggleScenario(m_listCursor);
+                    }
+                    return;
+                default:
+                    break;
+            }
+        }
+
         switch (press.key)
         {
             case tui::Key::Up:
@@ -328,6 +440,10 @@ private:
             case tui::Key::Down:
             case tui::Key::Tab:
                 m_current = (m_current + 1) % m_fields.size();
+                if (static_cast<int>(m_current) == scenarioListField() && m_scenarios.empty())
+                {
+                    m_listCursor = 0;
+                }
                 return;
             case tui::Key::BackTab:
                 m_current = m_current == 0 ? m_fields.size() - 1 : m_current - 1;
@@ -349,6 +465,10 @@ private:
                             m_fields[m_current].value->insert(m_cursor, " ");
                             ++m_cursor;
                         }
+                    }
+                    else if (m_fields[m_current].kind == Kind::ScenarioList)
+                    {
+                        toggleScenario(m_listCursor);
                     }
                     else
                     {
@@ -459,6 +579,39 @@ private:
         step(1);
     }
 
+    /// The index of the scenario checklist field, or -1 when the form has none.
+    [[nodiscard]] int scenarioListField() const
+    {
+        for (size_t index = 0; index < m_fields.size(); ++index)
+        {
+            if (m_fields[index].kind == Kind::ScenarioList)
+            {
+                return static_cast<int>(index);
+            }
+        }
+        return -1;
+    }
+
+    /// Toggles a scenario name in the run's scenario list, keeping the order the list was chosen
+    /// in: a checked name is appended, an unchecked one is removed.
+    void toggleScenario(size_t index)
+    {
+        if (index >= m_scenarios.size())
+        {
+            return;
+        }
+        const auto& name = m_scenarios[index];
+        const auto  found = find(m_spec.scenarios.begin(), m_spec.scenarios.end(), name);
+        if (found != m_spec.scenarios.end())
+        {
+            m_spec.scenarios.erase(found);
+        }
+        else
+        {
+            m_spec.scenarios.push_back(name);
+        }
+    }
+
     /// Cycles a choice or a toggle. Text fields keep their value: arrows in edit mode move the
     /// cursor, and out of it they belong to whatever else the field can be.
     void step(const int direction)
@@ -539,6 +692,12 @@ private:
     vector<string> m_problems;
     bool           m_saved {false};
     bool           m_done {false};
+
+    // The scenario checklist: every *.json next to stand_run.py, the cursor's row, and how many
+    // rows the dialog gives it.
+    vector<string> m_scenarios;
+    size_t         m_listCursor {0};
+    int            m_listHeight {0};
 };
 
 } // namespace

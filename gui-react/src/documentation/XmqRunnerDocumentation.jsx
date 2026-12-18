@@ -39,13 +39,22 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 by the runner component, together with the scenario sets
                 <code> Scenario-Set-*.txt</code> (for example
                 <code> Scenario-Set-Bench.txt</code>) and the helper scripts such as
-                <code> stand_run.py</code>. The <b>Test set</b> field in the run form lists the
-                <code> Scenario-Set-*.txt</code> files from that directory. Each non-comment line
-                of a set is a scenario JSON file name resolved relative to that same resource
-                directory; <code>.json</code> is appended when the line omits the extension.
-                Commands and arguments can include an absolute scenario path, which is used as is.
-                Putting a new <code>Scenario-Set-*.txt</code> or JSON file in the resource
-                directory makes it available to the runner without rebuilding it.
+                <code> stand_run.py</code>. The <b>Scenarios</b> field in the run form is a
+                checklist: every <code>*.json</code> in that directory, each row toggled with
+                Space or Enter, and the chosen names are what the run executes. Each non-comment
+                line of a set file is also a scenario JSON file name resolved relative to that same
+                resource directory; <code>.json</code> is appended when the line omits the
+                extension. Commands and arguments can include an absolute scenario path, which is
+                used as is. Putting a new <code>Scenario-Set-*.txt</code> or JSON file in the
+                resource directory makes it available to the runner without rebuilding it.
+            </p>
+            <p>
+                <code>stand_run.py --set</code> takes either a set file or a list of scenario
+                names separated by <code>|</code>, each without its extension - for example
+                <code> --set 'Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate'</code>. The
+                list form is for ad-hoc runs; a published set stays a
+                <code> Scenario-Set-*.txt</code> file, which is what the regression and readiness
+                scripts name.
             </p>
             <p>
                 A scenario marked <code>"encrypted": true</code> runs over TLS and uses the port
@@ -67,8 +76,10 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 <code> ~/.local/var/lib/xmq/xmq_runner/2026-12-18-1729.run.py</code>. Passing a
                 path to <code>--edit</code> writes there instead. Run files are ordinary Python
                 scripts that invoke <code>stand_run.py</code> from the resource directory with
-                the selected flags, so they can be read, edited or executed by hand. Older run
-                files named <code>*.run.sh</code> are still loaded.
+                the selected flags, so they can be read, edited or executed by hand. The chosen
+                scenarios sit in a <code>scenarios = [...]</code> array at the top of the file;
+                edit that list to change the set. Older run files named <code>*.run.sh</code> or
+                carrying a <code>--set</code> file are still loaded.
             </p>
             <p>
                 Results under the same state directory are kept separately from run files. Each

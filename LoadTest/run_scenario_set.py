@@ -34,6 +34,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASH = shutil.which("bash") or "/bin/sh"
 
 set_file = ""
+scenario_args = []
 restart_cmd = ""
 allow_no_stats = 0
 stats_host = ""
@@ -79,10 +80,15 @@ def usage(stream=None):
     if stream is None:
         stream = sys.stdout
     text = """Usage: {script} [options] <set file> [-- <run_load_test.py options>]
+       {script} [options] --scenario NAME --scenario NAME [-- <run_load_test.py options>]
 
   <set file>                A Scenario-Set-*.txt file: one scenario per line, '#' comments and
                             blank lines ignored. Scenario names are resolved relative to the set
                             file's own directory.
+  --scenario NAME           One scenario, repeatable: names the set itself instead of a set file.
+                            A name carries no extension (run_scenario_set adds .json), is resolved
+                            next to this script and may also be given as a full file name.
+                            Mutually exclusive with a set file.
 
 Options:
   --setup-cmd CMD           Shell command run before the restart, with the scenario's file name
@@ -152,7 +158,7 @@ def die(message):
 
 
 def parse_args(argv):
-    global set_file, restart_cmd, allow_no_stats, stats_host, stats_process
+    global set_file, scenario_args, restart_cmd, allow_no_stats, stats_host, stats_process
     global sys_host, sys_user, sys_pass, output_mode, setup_cmd, wait_host, wait_port
     global out_dir, record, version, broker, server_note, client_note, notes, passthrough, nic
 
@@ -161,6 +167,10 @@ def parse_args(argv):
         arg = argv[i]
         if arg == "--setup-cmd":
             setup_cmd = argv[i + 1]; i += 2
+        elif arg == "--scenario":
+            if i + 1 >= len(argv):
+                die("--scenario needs a name: the scenario to run, without its extension")
+            scenario_args.append(argv[i + 1]); i += 2
         elif arg == "--restart-cmd":
             restart_cmd = argv[i + 1]; i += 2
         elif arg == "--allow-no-stats":
@@ -823,25 +833,40 @@ def main():
     parse_args(sys.argv[1:])
     find_sys_credentials()
 
-    if not set_file:
-        sys.stderr.write("No set file given.\n")
-        usage()
-        sys.exit(1)
+    # The directory scenario names are resolved against: the set file's own directory when a set
+    # file is given, otherwise this script's directory, where the scenario files live.
+    set_dir = SCRIPT_DIR
+    if scenario_args:
+        # The scenarios were named on the command line: that is the whole set. A set file besides
+        # them would be two answers to which scenarios run.
+        if set_file:
+            sys.stderr.write("Pass either a set file or --scenario names, not both.\n")
+            usage(sys.stderr)
+            sys.exit(1)
+        for name in scenario_args:
+            if not name:
+                die("--scenario cannot be empty")
+            scenarios.append(name if name.endswith('.json') else name + '.json')
+    else:
+        if not set_file:
+            sys.stderr.write("No set file given.\n")
+            usage()
+            sys.exit(1)
+        if not os.path.isfile(set_file) or not os.access(set_file, os.R_OK):
+            die("Cannot read set file: " + set_file)
+
+        set_dir = os.path.dirname(os.path.abspath(set_file))
+        for line in open(set_file, encoding='utf-8', errors='replace'):
+            line = line.split('#', 1)[0]
+            fields = line.split()
+            if fields:
+                scenarios.append(fields[0])
     if record and not version:
         die("--record needs --version: a recorded figure without the version that produced it cannot be reproduced later.")
     if record and not stats_host and not allow_no_stats:
         die("--record needs --stats-host: every recorded test shows the broker's CPU and memory, and a record without them is one the site would show with dashes.")
-    if not os.path.isfile(set_file) or not os.access(set_file, os.R_OK):
-        die("Cannot read set file: " + set_file)
-
-    set_dir = os.path.dirname(os.path.abspath(set_file))
-    for line in open(set_file, encoding='utf-8', errors='replace'):
-        line = line.split('#', 1)[0]
-        fields = line.split()
-        if fields:
-            scenarios.append(fields[0])
     if not scenarios:
-        die("No scenarios in " + set_file)
+        die("No scenarios in " + (set_file or "--scenario"))
 
     # Next to the set file, or next to this script: a set kept somewhere else - a one-off tail of a
     # series, a set under review - still names scenarios that live here.

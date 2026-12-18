@@ -21,7 +21,12 @@ struct RunSpec
     std::string version;              ///< Broker version under test, e.g. 1.1.2.
     std::string broker {"XMQ"};       ///< Broker product name, e.g. FlashMQ.
     std::string env {"Bench"};        ///< Bench (home stand) or AWS: they are different instruments.
-    std::string setFile {"Scenario-Set-Bench.txt"};
+    /// Scenarios to run, without extensions, in run order: the run file's own Python array and
+    /// the --scenario list stand_run.py passes to run_scenario_set.py. Empty means the run file
+    /// names a set file in setFile, or that no scenario has been chosen yet.
+    std::vector<std::string> scenarios;
+    std::string setFile;              ///< A Scenario-Set-*.txt name, kept for run files written
+                                      ///< before scenarios were an array; empty when scenarios is set.
     std::string server {"thinker11"};
     std::string brokerUser {"user"};
     std::string brokerPassword {"Secret#123"};
@@ -59,6 +64,14 @@ std::filesystem::path newestRunDirectory(const RunSpec& spec);
 
 /// Scenario set files that exist next to stand_run.py, sorted, for the form's chooser.
 std::vector<std::string> availableScenarioSets();
+
+/// Scenario JSON files that exist next to stand_run.py, without their extension, sorted, for the
+/// form's scenario checklist.
+std::vector<std::string> availableScenarios();
+
+/// The scenario names a set file lists, comments and blank lines dropped, exactly as
+/// run_scenario_set.py reads them. Empty when the file cannot be read.
+std::vector<std::string> scenariosOfSet(const std::string& setFile);
 
 /// One filed result set: the directory file_results.py wrote for a broker and a version.
 struct ResultInfo

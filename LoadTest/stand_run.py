@@ -35,7 +35,11 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 version = ""
 broker = ""
 bench_dir = ""
+# --set holds either a set file (Scenario-Set-*.txt) or scenario names without extensions,
+# separated by '|'. resolve_set() turns it into one of the two in main().
+set_arg = None
 set_file = os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt")
+scenario_names = []
 server = "thinker11"
 nic = "enp86s0"
 subnet = "10.1.1"
@@ -87,7 +91,10 @@ def usage(stream=None):
 Options:
   --existing-broker      Test the running MQTT endpoint without SSH, setup, or broker restarts (default).
   --managed-profile      Opt in to the legacy home-stand procedure that restarts the broker.
-  --set FILE             Scenario set to run (default: Scenario-Set-Bench.txt next to this script).
+  --set SET              Scenarios to run, without extensions and separated by '|', e.g.
+                         Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate. Each name is
+                         resolved to <name>.json next to this script. A set file (default:
+                         Scenario-Set-Bench.txt, one scenario per line) is still accepted.
   --server HOST          Server host (default: thinker11).
   --nic IFACE            Client NIC to watch for drops (default: enp86s0).
   --subnet NET           Client source subnet (default: 10.1.1).
@@ -152,7 +159,7 @@ def parse_args(argv):
             "--broker": lambda v: _set("broker", v),
             "--bench-dir": lambda v: _set("bench_dir", v),
             "--systemd-unit": lambda v: _set("systemd_unit", v),
-            "--set": lambda v: _set("set_file", v),
+            "--set": lambda v: _set("set_arg", v),
             "--server": lambda v: _set("server", v),
             "--nic": lambda v: _set("nic", v),
             "--subnet": lambda v: _set("subnet", v),
@@ -257,6 +264,44 @@ def xmq_scn_running():
     return False
 
 
+def resolve_set():
+    """Turns --set into a set file or a scenario list.
+
+    Returns the set file when --set names one (or was omitted, leaving the default), and None
+    when --set is a scenario list: names separated by '|', without extensions, each resolved to
+    <name>.json next to this script.
+    """
+    global set_file, scenario_names
+    if set_arg is None:
+        return set_file
+    if not set_arg:
+        die("--set is empty")
+    # A readable file path is a set file - the published Scenario-Set-*.txt sets and the run
+    # files that name one. A scenario file (*.json) is one scenario, not a set of them.
+    if not set_arg.endswith(".json"):
+        for candidate in (set_arg, os.path.join(SCRIPT_DIR, set_arg)):
+            if os.path.isfile(candidate) and os.access(candidate, os.R_OK):
+                set_file = candidate
+                return set_file
+    if "|" not in set_arg and set_arg.endswith(".txt"):
+        die("cannot read set file: " + set_arg)
+    # Names separated by '|'; a name carries no path and no extension in the canonical form,
+    # and an extension that is present is dropped rather than doubled.
+    for raw in set_arg.split("|"):
+        name = raw.strip()
+        if not name:
+            die("empty scenario name in --set: " + set_arg)
+        if name.endswith(".json"):
+            name = name[:-5]
+        scenario_path = os.path.join(SCRIPT_DIR, name + ".json")
+        if not os.path.isfile(scenario_path) or not os.access(scenario_path, os.R_OK):
+            die("no scenario {0} (looked for {1})".format(name, scenario_path))
+        scenario_names.append(name)
+    if not scenario_names:
+        die("empty scenario list in --set")
+    return None
+
+
 def main():
     global version, broker, bench_dir, systemd_unit, existing_broker, set_file
     global server, nic, subnet, first_octet, count, user, password, tls_port, stats_process
@@ -292,7 +337,8 @@ def main():
     if not bench_dir:
         bench_dir = "bench-" + version
         bench_dir_note = " (from --version)"
-    if not os.path.isfile(set_file) or not os.access(set_file, os.R_OK):
+    resolve_set()
+    if not scenario_names and (not set_file or not os.path.isfile(set_file) or not os.access(set_file, os.R_OK)):
         die("cannot read set file: " + set_file)
     if existing_broker and setup_cmd:
         die("--setup-cmd is not supported when testing an existing broker")
@@ -458,9 +504,16 @@ echo no
 
     if not existing_broker and not skip_readiness and not systemd_unit:
         # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
-        # numbers by tens of percent and looks exactly like a broker regression.
+        # numbers by tens of percent and looks exactly like a broker regression. stand_readiness.py
+        # reads the set file's name, not its lines, for its "persist" rule: a list of names is
+        # named the way a persistent set is when a chosen scenario is a persistent one.
+        readiness_set = set_file
+        if scenario_names:
+            persistent = any("persist" in name.lower() for name in scenario_names)
+            readiness_set = os.path.join(SCRIPT_DIR, "Scenario-Set-Persistent.txt" if persistent
+                                                     else "Scenario-Set-List.txt")
         result = subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"),
-                                  "--server", server, "--set", set_file,
+                                  "--server", server, "--set", readiness_set,
                                   "--node", os.path.basename(bench_dir)])
         if result != 0:
             sys.exit(1)
@@ -549,8 +602,13 @@ echo no
         client_note = "{0}, {1} bound source addresses, xmq_scn {2}".format(
             socket.gethostname().split(".")[0], bound_addresses, client_version)
 
-    cmd = [os.path.join(SCRIPT_DIR, "run_scenario_set.py"), set_file,
-           "--wait-for", "{0}:1883".format(server),
+    cmd = [os.path.join(SCRIPT_DIR, "run_scenario_set.py")]
+    if scenario_names:
+        for name in scenario_names:
+            cmd += ["--scenario", name]
+    else:
+        cmd.append(set_file)
+    cmd += ["--wait-for", "{0}:1883".format(server),
            "--nic", nic,
            "--out", out_dir,
            "--record", record,
@@ -601,7 +659,10 @@ echo no
         print("  restart    : {0}".format(restart_cmd))
     if tls_port:
         print("  TLS port   : {0}".format(tls_port))
-    print("  set        : {0}".format(set_file))
+    if scenario_names:
+        print("  scenarios  : {0}".format(", ".join(name + ".json" for name in scenario_names)))
+    else:
+        print("  set        : {0}".format(set_file))
     print("  logs       : {0}".format(out_dir))
     print("  record     : {0}".format(record))
 

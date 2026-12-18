@@ -243,16 +243,28 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     } outputGuard(out);
 
     const auto loadTest = loadTestDirectory();
-    const auto setFile = loadTest / spec.setFile;
-    if (!filesystem::exists(setFile))
+    // The run's scenarios: the array the run file carries, or the names of a Scenario-Set-*.txt
+    // file for a run file written before scenarios were an array.
+    vector<string> names = spec.scenarios;
+    if (names.empty() && !spec.setFile.empty())
     {
-        out << "xmq_runner: no scenario set at " << setFile << endl;
+        const auto setFile = filesystem::path(spec.setFile).is_absolute() ? filesystem::path(spec.setFile)
+                                                                          : loadTest / spec.setFile;
+        if (!filesystem::exists(setFile))
+        {
+            out << "xmq_runner: no scenario set at " << setFile << endl;
+            return 2;
+        }
+        names = scenarioNames(setFile);
+    }
+    if (names.empty())
+    {
+        out << "xmq_runner: no scenarios to run" << endl;
         return 2;
     }
     const auto outDir = filesystem::path(outOverride.empty() ? runOutputDirectory(spec) : outOverride);
     filesystem::create_directories(outDir);
     const auto record = outDir / "record.txt";
-    const auto names = scenarioNames(setFile);
     out << "xmq_runner: " << names.size() << " scenario(s), output " << outDir << endl;
 
     if (!spec.skipPreflight)
