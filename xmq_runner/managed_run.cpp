@@ -50,47 +50,6 @@ using Sink = function<void(const string&, const LiveInterval&)>;
 /// A scenario of the set is starting: the screen begins a table of its own here.
 using ScenarioBegin = function<void(const string&, long durationSec)>;
 
-bool waitForPort(const string& host, uint16_t port, seconds timeout)
-{
-    addrinfo hints {};
-    hints.ai_family = AF_INET;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* resolved = nullptr;
-    if (getaddrinfo(host.c_str(), nullptr, &hints, &resolved) != 0 || resolved == nullptr)
-    {
-        return false;
-    }
-    const auto deadline = steady_clock::now() + timeout;
-    bool connected = false;
-    while (steady_clock::now() < deadline && !connected)
-    {
-        for (auto* entry = resolved; entry != nullptr; entry = entry->ai_next)
-        {
-            const int socketFd = socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
-            if (socketFd < 0)
-            {
-                continue;
-            }
-            reinterpret_cast<sockaddr_in*>(entry->ai_addr)->sin_port = htons(port);
-            if (connect(socketFd, entry->ai_addr, entry->ai_addrlen) == 0)
-            {
-                connected = true;
-            }
-            close(socketFd);
-            if (connected)
-            {
-                break;
-            }
-        }
-        if (!connected)
-        {
-            this_thread::sleep_for(milliseconds(500));
-        }
-    }
-    freeaddrinfo(resolved);
-    return connected;
-}
-
 string shellQuote(const string& text)
 {
     string quoted = "'";
@@ -431,29 +390,20 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             out << "xmq_runner: " << failureOut << endl;
             return 1;
         }
-        // Switch persistence before the restart step, for every scenario: a name carrying
-        // "persistent" asks for it on, everything else for off. The helper is idempotent; a
-        // second restart in the chain below is accepted. A failed switch aborts the scenario.
+        // Switch persistence for every scenario: a name carrying "persistent" asks for it on,
+        // everything else for off. The helper restarts the broker when the mode changes, and
+        // with --force-restart also when the run asks for a restart before every scenario.
+        // A failed switch aborts the scenario.
         const auto persistenceMode = scenarioFile.filename().string().find("persistent") != string::npos ? "on" : "off";
         const auto persistenceRemote = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
-                                       shellQuote(spec.broker) + " " + persistenceMode;
+                                       shellQuote(spec.broker) + " " + persistenceMode +
+                                       (spec.restartBroker ? " --force-restart" : "");
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
         if (call(persistence, out, logFile) != 0)
         {
             failureOut = "broker persistence switch failed on " + spec.server;
             out << "xmq_runner: " << failureOut << endl;
             return 1;
-        }
-        if (spec.restartBroker)
-        {
-            const auto benchDir = spec.benchDir.empty() ? "bench-" + spec.version : spec.benchDir;
-            const auto restart = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " '~/" + benchDir + "/restart.sh'";
-            if (call(restart, out, logFile) != 0 || !waitForPort(spec.server, 1883, seconds(60)))
-            {
-                failureOut = "broker did not come back on " + spec.server;
-                out << "xmq_runner: " << failureOut << endl;
-                return 1;
-            }
         }
         out << "xmq_runner: " << name << " running" << endl;
         results.push_back(ScenarioResult {name, {}, {}});
