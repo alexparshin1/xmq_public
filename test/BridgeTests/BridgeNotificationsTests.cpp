@@ -19,6 +19,9 @@
 #include "client/MqttClient.h"
 #include "server/Bridge/Bridge.h"
 
+#include <utility>
+#include <vector>
+
 using namespace std;
 using namespace sptk;
 using namespace std::chrono_literals;
@@ -52,17 +55,30 @@ public:
         m_messages.emplace_back(topic, string(message->payload()));
     }
 
-    /// True once a message with the given topic and payload has been recorded, within the timeout.
-    bool saw(const string_view topic, const string_view payload, const chrono::milliseconds timeout = 5000ms) const
+    /// How many messages have been recorded so far, for a check that only a new message counts.
+    size_t count() const
+    {
+        lock_guard lock(m_mutex);
+        return m_messages.size();
+    }
+
+    /// True once a message with the given topic and payload has been recorded at or after the
+    /// given index, within the timeout. Used after an earlier state has been observed: the
+    /// retained copy a subscriber received on subscribe must not satisfy a check for a new
+    /// announcement.
+    bool sawAfter(const size_t fromIndex,
+                  const string_view topic,
+                  const string_view payload,
+                  const chrono::milliseconds timeout = 5000ms) const
     {
         const auto deadline = chrono::steady_clock::now() + timeout;
         while (chrono::steady_clock::now() < deadline)
         {
             {
                 lock_guard lock(m_mutex);
-                for (const auto& [seenTopic, seenPayload]: m_messages)
+                for (auto index = fromIndex; index < m_messages.size(); ++index)
                 {
-                    if (seenTopic == topic && seenPayload == payload)
+                    if (m_messages[index].first == topic && m_messages[index].second == payload)
                     {
                         return true;
                     }
@@ -71,6 +87,12 @@ public:
             this_thread::sleep_for(50ms);
         }
         return false;
+    }
+
+    /// True once a message with the given topic and payload has been recorded, within the timeout.
+    bool saw(const string_view topic, const string_view payload, const chrono::milliseconds timeout = 5000ms) const
+    {
+        return sawAfter(0, topic, payload, timeout);
     }
 
 private:
@@ -191,9 +213,13 @@ TEST_F(BridgeNotificationsTests, TheSubscriberSeesOfflineWhenTheRemoteStopsAndOn
     EXPECT_TRUE(offlineRecorder.saw(NotificationTopic, "0", 15000ms))
         << "the bridge never announced the drop when the remote broker stopped";
 
+    // The subscriber already holds '1' from before the drop - either retained on subscribe or the
+    // first announcement - so only an announcement recorded after this point proves the return.
+    const auto afterDrop = offlineRecorder.count();
+
     // Bring the remote back. The bridge reconnects on its retry schedule and announces '1' again.
     createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);
-    EXPECT_TRUE(offlineRecorder.saw(NotificationTopic, "1", 30000ms))
+    EXPECT_TRUE(offlineRecorder.sawAfter(afterDrop, NotificationTopic, "1", 30000ms))
         << "the bridge never announced the return when the remote broker came back";
 }
 
@@ -211,8 +237,12 @@ TEST_F(BridgeNotificationsTests, TheSystemTopicCarriesTheSameSequence)
     EXPECT_TRUE(systemRecorder.saw(SystemTopic, "0", 15000ms))
         << "the drop was never announced under $SYS";
 
+    // The subscriber saw a '1' before the drop; only a later one proves the bridge re-announced
+    // its return.
+    const auto afterDrop = systemRecorder.count();
+
     createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);
-    EXPECT_TRUE(systemRecorder.saw(SystemTopic, "1", 30000ms))
+    EXPECT_TRUE(systemRecorder.sawAfter(afterDrop, SystemTopic, "1", 30000ms))
         << "the return was never announced under $SYS";
 }
 

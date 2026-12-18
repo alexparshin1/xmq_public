@@ -2041,9 +2041,9 @@
                     <xsd:element name="max_packet_size" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                     <!-- Topic the bridge publishes its connection state to, in the Mosquitto 2.1
                          form: retained '1' when connected, retained '0' when the link dropped.
-                         The state is announced on this topic and under
-                         $SYS/broker/connection/<client id>/state as well; empty, the default,
-                         turns the announcements off. -->
+                         The state is announced under
+                         $SYS/broker/connection/<client id>/state always, and on this topic as
+                         well when set; empty, the default, means no operator topic. -->
                     <xsd:element name="notification_topic" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>

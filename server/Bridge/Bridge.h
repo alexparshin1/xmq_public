@@ -151,7 +151,7 @@ private:
 
     ProtocolVersion          m_protocolVersion {ProtocolVersion::MqttV5}; ///< What CONNECT asks for.
     std::chrono::milliseconds m_restartTimeout {0}; ///< Fixed retry wait, zero for the built-in schedule.
-    std::string              m_notificationTopic; ///< Where the connection state is announced; empty means the operator's topic only.
+    std::string              m_notificationTopic; ///< Where the connection state is announced; empty means no operator topic ($SYS is still written).
     std::atomic<bool>        m_stateAnnounced {false}; ///< The state last announced, for announcing only on a change.
     client::MqttClient      m_mqttClient;         ///< The MQTT client to connect to remote node.
     SBridgeSubscriber       m_outboundSubscriber; ///< Local subscription feeding the outbound direction.
