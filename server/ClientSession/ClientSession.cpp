@@ -1671,6 +1671,20 @@ SendReceiveResult ClientSession::receiveMessages()
             result.bytes += packet.fullSize();
             const auto packetSize = packet.fullSize();
             m_readBufferSizer.packet(packetSize);
+            // The common successful PUBACK consists of just the packet identifier. Once the
+            // session is established it can reach the in-flight queue without an AckMessage.
+            if (packet.header()[0] == static_cast<uint8_t>(mqtt::FrameTypeTests::PubAck) &&
+                packet.bytes() == sizeof(MessageId) && getMaximumPacketSize() >= sizeof(MessageId) &&
+                connectMessageReceived() && isConnected() && !authenticationPending())
+            {
+                ++result.anyMessages;
+                receivedAck(packet.readId(), Message::Type::PublishAck);
+                if (authenticationPending())
+                {
+                    break;
+                }
+                continue;
+            }
             if (const auto message = decodePacket(std::move(packet), packetReceivedTS))
             {
                 // Carries the reactor's own timestamp into the trace, so the wait between the

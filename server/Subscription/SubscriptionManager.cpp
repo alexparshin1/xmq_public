@@ -243,7 +243,10 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
 
     auto dynamicRoute = false;
     m_topics.matchSessionsForDelivery(destination, msg, false, deliverToSessions, deliverToBridges, dynamicRoute, domain);
-    m_wildcards.matchSessionsForDelivery(destination, msg, true, deliverToSessions, deliverToBridges, dynamicRoute, domain);
+    if (m_hasUsedWildcards.load(memory_order_acquire))
+    {
+        m_wildcards.matchSessionsForDelivery(destination, msg, true, deliverToSessions, deliverToBridges, dynamicRoute, domain);
+    }
 
     if (!destination->isSystem())
     {
@@ -443,6 +446,9 @@ shared_ptr<Subscription> SubscriptionManager::subscribe(const Topic*            
         // Wildcard subscription can't start from '$', unless it's $SYS, $CLUSTER, or $share.
         if (topic->isSystem() || topic->isCluster() || topic->isShared() || topic->name()[0] != '$')
         {
+            // Once enabled, keep matching during unsubscribe and clear as well. A concurrent
+            // publish must never skip a wildcard that was already installed.
+            m_hasUsedWildcards.store(true, memory_order_release);
             subscription = m_wildcards.subscribe(topic, clientSession, qos, subscriptionId, options);
         }
         else
