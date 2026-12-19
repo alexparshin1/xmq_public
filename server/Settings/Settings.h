@@ -13,6 +13,7 @@
 
 #pragma once
 #include "service/CNodeSettings.h"
+#include <atomic>
 #include <functional>
 
 #include "base/xmq.h"
@@ -130,11 +131,13 @@ public:
      *
      * The server's certificate identity policy cache is built from the settings once; anything
      * that writes them directly - a control-API save does, a unit test does - bumps this, and the
-     * cache is rebuilt on the next read instead of serving a stale policy.
+     * cache is rebuilt on the next read instead of serving a stale policy. Atomic because the
+     * control API bumps it under the settings write lock while a CONNECT handler reads it without
+     * taking that lock.
      */
     [[nodiscard]] uint64_t sslKeysRevision() const
     {
-        return m_sslKeysRevision;
+        return m_sslKeysRevision.load(std::memory_order_relaxed);
     }
 
     void         limitsControl(const std::string& action, CServerLimits& serverLimits, CQueueLimits& queueLimits);
@@ -407,7 +410,8 @@ private:
     std::map<std::string, std::string> m_pskIdentities;
     /// Bumped on every write of the global ssl_keys, so the server's certificate identity policy
     /// cache - built once from the settings - can tell a changed policy from the one it holds.
-    uint64_t                           m_sslKeysRevision {0};
+    /// Atomic: written under the settings write lock, read by CONNECT handlers without it.
+    std::atomic<uint64_t>              m_sslKeysRevision {0};
     /// Where applyPskChanges() reads from: the database's clock at the last read, less the window.
     int64_t                            m_pskCursor {0};
     std::shared_ptr<sptk::DatabaseConnectionPool> m_accountsPool;

@@ -25,15 +25,18 @@ using namespace xmq;
 // coordinated-omission accounting.
 TEST(PaceMakerTests, StallIsCaughtUpAtCappedRate)
 {
-    PaceMaker paceMaker(1000); // 1 ms between slots
+    // 50 ms between slots, so the 5% catch-up step is 2.5 ms and the re-base threshold (50 ms)
+    // sits well above the OS sleep granularity - a 1 ms interval is finer than a Windows timer
+    // tick, where every wake-up would re-base and the debt could never be paid back.
+    PaceMaker paceMaker(20);
 
     microseconds late {0};
     ASSERT_TRUE(paceMaker.next(&late));
     EXPECT_LT(late.count(), 500);
 
-    this_thread::sleep_for(20ms);
+    this_thread::sleep_for(200ms);
     ASSERT_TRUE(paceMaker.next(&late));
-    EXPECT_GE(late.count(), 15000) << "The call after the stall must still report how late it is";
+    EXPECT_GE(late.count(), 140000) << "The call after the stall must still report how late it is";
     EXPECT_GE(paceMaker.reBases(), 1U);
     const auto debtAfterStall = paceMaker.catchUpDebt();
     EXPECT_GT(debtAfterStall.count(), 0);
@@ -43,14 +46,13 @@ TEST(PaceMakerTests, StallIsCaughtUpAtCappedRate)
     {
         ASSERT_TRUE(paceMaker.next());
     }
-    const auto elapsed = duration_cast<microseconds>(steady_clock::now() - started);
+    const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - started);
 
-    // During recovery each interval is shortened by at most 5%, so twenty slots take about
-    // twenty intervals minus a twentieth of the debt each - tens of microseconds at this rate.
-    // An unbounded catch-up would fire them at once (elapsed near zero); a schedule that never
-    // shortens would take the full twenty milliseconds.
-    EXPECT_GE(elapsed.count(), 1);
-    EXPECT_LE(elapsed.count(), 20000);
+    // During recovery each interval is shortened by at most 5% - 2.5 ms of the 50 ms - so twenty
+    // slots take about 950 ms. An unbounded catch-up would fire them at once; a schedule that
+    // never shortens would take the full second and leave the debt unpaid.
+    EXPECT_GE(elapsed.count(), 500);
+    EXPECT_LE(elapsed.count(), 3000);
     EXPECT_LT(paceMaker.catchUpDebt().count(), debtAfterStall.count());
 
     paceMaker.resetReBases();
