@@ -2249,43 +2249,50 @@ void ClientSession::handlePublishMessage(const SMessage& message)
         return;
     }
 
-    const auto notifyExtensions = [self = shared(), publishMessage]
+    const auto notifyExtensions = [](ClientSession& session, const auto& published)
     {
+        auto& extensions = session.server().extensions();
+        const auto watching = extensions.watching();
+        const auto tapping = extensions.tapping();
+        if (!watching && !tapping)
+        {
+            return;
+        }
+
         // Extensions see the topic as the client named it, without the listener's mount prefix -
         // the same view XMQ_EVENT_SUBSCRIBED reports. The prefix is the broker's internal storage
         // detail, not something a plugin should have to know about.
-        const auto topicName = clientFacingTopicName(publishMessage->destination(), self->mountPoint());
-        if (self->server().extensions().watching())
+        const auto topicName = clientFacingTopicName(published->destination(), session.mountPoint());
+        if (watching)
         {
             // Raised where the broker accepted the message, before delivery: an observer is watching
             // what clients did, not what subscribers received. The payload is not passed on - copying
             // every message body through the queue would make observation cost more than delivery.
-            self->server().extensions().publishEvent(XMQ_EVENT_PUBLISHED, self->getClientId(), self->getUsername(),
-                                                     topicName,
-                                                     publishMessage->payload().size(),
-                                                     static_cast<uint8_t>(publishMessage->getQos()),
-                                                     publishMessage->isRetain());
+            extensions.publishEvent(XMQ_EVENT_PUBLISHED, session.getClientId(), session.getUsername(), topicName,
+                                    published->payloadSize(), static_cast<uint8_t>(published->getQos()),
+                                    published->isRetain());
         }
 
-        if (self->server().extensions().tapping())
+        if (tapping)
         {
             // Only the taps that asked for this topic pay for the body; the broker copies it no
             // further than the extensions that have a matching filter.
-            self->server().extensions().publishMessage(self->getClientId(), self->getUsername(),
-                                                       topicName,
-                                                       reinterpret_cast<const char*>(publishMessage->payloadData()),
-                                                       publishMessage->payloadSize(),
-                                                       static_cast<uint8_t>(publishMessage->getQos()),
-                                                       publishMessage->isRetain());
+            extensions.publishMessage(session.getClientId(), session.getUsername(), topicName,
+                                      reinterpret_cast<const char*>(published->payloadData()),
+                                      published->payloadSize(), static_cast<uint8_t>(published->getQos()),
+                                      published->isRetain());
         }
     };
     if (auto* transaction = ReliableMessageStore::Transaction::current())
     {
-        transaction->onCommit(notifyExtensions);
+        transaction->onCommit([self = shared(), publishMessage, notifyExtensions]
+        {
+            notifyExtensions(*self, publishMessage);
+        });
     }
     else
     {
-        notifyExtensions();
+        notifyExtensions(*this, publishMessage);
     }
 
     if (publishMessage->destination()->fullName() == "cluster/hello" && getUsername() == "cluster")
