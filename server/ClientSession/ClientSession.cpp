@@ -253,7 +253,13 @@ ClientSession::~ClientSession() noexcept
     const unique_lock lock(m_mutex);
 
     m_sessionState.store(SessionState::Gone, std::memory_order_relaxed);
-    serverUnlocked().unwatchConnectTimeout(this);
+    // Read without the server lock: a session a caller still holds can outlive its server (tests do
+    // exactly that), and calling unwatch on a destroyed server locks a destroyed mutex. Stopping
+    // the server has already cleared the flag on every session it watched.
+    if (m_connectTimeoutWatched.load(std::memory_order_acquire))
+    {
+        serverUnlocked().unwatchConnectTimeout(this);
+    }
     if (m_sessionTimerEvent)
     {
         if (const auto timer = serverUnlocked().getTimer())

@@ -658,7 +658,7 @@ private:
     ClientSession*                          m_connectTimeoutPrev {nullptr}; ///< Previous session in Server's CONNECT-timeout list while watched.
     ClientSession*                          m_connectTimeoutNext {nullptr}; ///< Next session in Server's CONNECT-timeout list while watched.
     std::weak_ptr<PersistentObject>         m_connectTimeoutWeak;         ///< Weak self for CONNECT-timeout wakeups; see Server::watchConnectTimeout().
-    bool                                    m_connectTimeoutWatched {false}; ///< On Server's CONNECT-timeout list; protected by Server::m_connectTimeoutsMutex.
+    std::atomic_bool                        m_connectTimeoutWatched {false}; ///< On Server's CONNECT-timeout list; protected by Server::m_connectTimeoutsMutex, read without it by the destructor.
     sptk::DateTime::time_point              m_connectDeadline;     ///< When the CONNECT message stops being waited for; default once it has arrived.
     sptk::DateTime::time_point              m_sessionExpirationDeadline;  ///< When a session with no client is removed; default when it does not expire.
     /// When the last will is due, when the CONNECT asked for a delay; default when none is waiting.
