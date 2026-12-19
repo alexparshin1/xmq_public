@@ -1463,7 +1463,9 @@ TEST_F(BridgeOptionsTests, bridgeTcpKeepAliveIsSetOnTheConnectedSocket)
 
     int keepAlive = 0;
     socket->getOption(SOL_SOCKET, SO_KEEPALIVE, keepAlive);
-    EXPECT_EQ(1, keepAlive) << "SO_KEEPALIVE is not set on the bridge socket";
+    // FreeBSD returns the option's bit from so_options (8), not a normalized 1, so any non-zero
+    // value is "set".
+    EXPECT_NE(0, keepAlive) << "SO_KEEPALIVE is not set on the bridge socket";
 #ifdef TCP_KEEPIDLE
     int keepIdle = 0;
     socket->getOption(IPPROTO_TCP, TCP_KEEPIDLE, keepIdle);
