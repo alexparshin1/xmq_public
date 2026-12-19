@@ -125,6 +125,7 @@ void Cluster::releaseSessions()
                         if (!moved.m_nodeName.empty() && !moved.m_filters.empty())
                         {
                             const scoped_lock movedLock(m_movedMutex);
+                            m_hasMovedSessions.store(true, memory_order_release);
                             m_movedSessions[clientId] = std::move(moved);
                         }
                     }
@@ -955,6 +956,7 @@ void Cluster::disconnectNode(const SNode& node)
         // Nothing can be sent there any more.
         const scoped_lock lock(m_movedMutex);
         erase_if(m_movedSessions, [&node](const auto& moved) { return moved.second.m_nodeName == node->getName(); });
+        m_hasMovedSessions.store(!m_movedSessions.empty(), memory_order_release);
     }
     logMessage(LogPriority::Info, [&node]
                {
@@ -1494,6 +1496,11 @@ constexpr auto HeldMessageLifetime = 10s;
 
 vector<pair<string, string>> Cluster::movedSessionsMatching(const string_view topicName)
 {
+    if (!m_hasMovedSessions.load(memory_order_acquire))
+    {
+        return {};
+    }
+
     vector<pair<string, string>> matching;
     const scoped_lock            lock(m_movedMutex);
     if (m_movedSessions.empty())
@@ -1502,6 +1509,10 @@ vector<pair<string, string>> Cluster::movedSessionsMatching(const string_view to
     }
     const auto now = chrono::steady_clock::now();
     erase_if(m_movedSessions, [now](const auto& moved) { return now - moved.second.m_movedAt > MovedSessionLifetime; });
+    if (m_movedSessions.empty())
+    {
+        m_hasMovedSessions.store(false, memory_order_release);
+    }
     for (const auto& [clientId, moved]: m_movedSessions)
     {
         if (ranges::any_of(moved.m_filters, [topicName](const string& filter) { return RetainedMessages::matches(filter, topicName); }))
@@ -1608,6 +1619,7 @@ void Cluster::forgetCoveredMoves(const string& nodeName)
                  return moved.second.m_nodeName == nodeName &&
                         ranges::all_of(moved.second.m_filters, [&advertised](const string& filter) { return advertised.contains(filter); });
              });
+    m_hasMovedSessions.store(!m_movedSessions.empty(), memory_order_release);
 }
 
 set<string> Cluster::getNodeSubscriptions(const string_view nodeName) const

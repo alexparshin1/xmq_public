@@ -415,6 +415,7 @@ private:
     };
 
     std::mutex                                           m_movedMutex;    ///< Guards m_movedSessions and m_heldMessages.
+    std::atomic_bool                                     m_hasMovedSessions {false}; ///< Updated under m_movedMutex.
     std::map<std::string, MovedSession>                  m_movedSessions; ///< By client id.
     std::map<std::string, std::vector<HeldMessage>>      m_heldMessages;  ///< By client id.
     std::map<std::string, std::chrono::steady_clock::time_point> m_arrivedSessions; ///< Moved here and connected, by client id.

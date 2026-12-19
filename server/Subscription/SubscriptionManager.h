@@ -197,6 +197,7 @@ private:
     sptk::Logger                          m_logger;
     Subscriptions                         m_topics;
     Subscriptions                         m_wildcards;
+    std::atomic_bool                      m_hasUsedWildcards {false};
     XMQ_MAP_TYPE<RecordId, SSubscription> m_subscriptionIndex;
     RetainedMessages                      m_retainedMessages;
     Server*                               m_server;

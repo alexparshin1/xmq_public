@@ -140,7 +140,8 @@ void MessageDeliveryThreads::publishMessage(const SPublishMessage& message) cons
 
 void MessageDeliveryThreads::deliverNow(const SPublishMessage& message) const
 {
-    fanOutMessage(message, std::hash<std::string> {}(message->getSender()) % m_threads.size());
+    // The publisher's worker index matters only if this fan-out needs shards.
+    fanOutMessage(message, m_threads.size());
 }
 
 void MessageDeliveryThreads::fanOutMessage(const SPublishMessage& message, const size_t originThreadIndex) const
@@ -202,7 +203,10 @@ void MessageDeliveryThreads::fanOutMessage(const SPublishMessage& message, const
         // The origin thread keeps one shard for itself so it works in parallel with the others.
         // ownShard is stable per publisher (the publisher is pinned to the origin thread), so
         // per-publisher per-subscriber delivery stays on one thread and ordered.
-        const auto ownShard = originThreadIndex % shardCount;
+        const auto publisherWorker = originThreadIndex < m_threads.size()
+            ? originThreadIndex
+            : std::hash<std::string> {}(message->getSender()) % m_threads.size();
+        const auto ownShard = publisherWorker % shardCount;
         // The other shards run on other threads after this one has moved on, so they get their own
         // copy - one allocation spread over a fan-out large enough to be worth sharding.
         const auto shared = make_shared<const mqtt::SubscriptionIds>(sessions);

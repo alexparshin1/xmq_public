@@ -197,32 +197,40 @@ void SocketWriteBuffer::queueMessageIfBufferWasEmpty(const bool bufferWasEmpty, 
 {
     if (bufferWasEmpty && notifySendWorker && !m_buffer->empty())
     {
-        // TEMPORARY 2026-11-08, see the header note.
-        sendpathdiagnostics::g_noticeQueued.fetch_add(1, std::memory_order_relaxed);
-        const_cast<std::atomic<uint64_t>&>(m_enqueuedNs).store(std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count());
+        if (sendpathdiagnostics::sendPathDiagnosticsEnabled())
+        {
+            sendpathdiagnostics::g_noticeQueued.fetch_add(1, std::memory_order_relaxed);
+            const_cast<std::atomic<uint64_t>&>(m_enqueuedNs).store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count());
+        }
         m_clientSession->enqueueSend(m_clientSession->shared());
     }
 }
 
-void SocketWriteBuffer::detach(std::unique_ptr<Buffer>& exchangeBuffer)
+SocketWriteMetrics SocketWriteBuffer::detach(std::unique_ptr<Buffer>& exchangeBuffer)
 {
     std::scoped_lock lock(m_mutex);
+    const SocketWriteMetrics metrics {m_buffer->bytes(), m_messageCount, m_publishCount};
     m_buffer.swap(exchangeBuffer);
     m_buffer->bytes(0);
     m_messageCount = 0;
     m_publishCount = 0;
+    return metrics;
 }
 
 void SocketWriteBuffer::noteFlushWait()
 {
+    if (!sendpathdiagnostics::sendPathDiagnosticsEnabled())
+    {
+        return;
+    }
     if (const auto enqueued = m_enqueuedNs.exchange(0); enqueued != 0)
     {
         sendpathdiagnostics::g_flushCleared.fetch_add(1, std::memory_order_relaxed);
         const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const auto waited = static_cast<uint64_t>(now) > enqueued ? static_cast<uint64_t>(now) - enqueued : 0;
         sendpathdiagnostics::noteSendWait(waited);
-        if (waited >= 1000000 && sendpathdiagnostics::sendPathDiagnosticsEnabled())
+        if (waited >= 1000000)
         {
             const auto snapshot = m_clientSession->serverUnlockedForDiagnostics().sendQueueSnapshot();
             const auto own = m_clientSession->clientSessionSendThread()->sessionQueueLength();
@@ -240,15 +248,11 @@ SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchan
 
     noteFlushWait();
 
-    const auto bytes = m_buffer->bytes();
-    const auto messages = m_messageCount.load(std::memory_order_relaxed);
-    const auto publishes = m_publishCount.load(std::memory_order_relaxed);
-
-    detach(exchangeBuffer);
+    const auto metrics = detach(exchangeBuffer);
 
     // The session may have disconnected (and cleared its socket) between the flush being queued
     // and this task running; if so, there is nothing left to write to.
-    if (!bytes)
+    if (!metrics.m_bytes)
     {
         return {};
     }
@@ -274,7 +278,7 @@ SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchan
         }
     }
 
-    return {bytes, messages, publishes};
+    return metrics;
 }
 
 void SocketWriteBuffer::setTopicAliasMaximum(const uint16_t maxAliases)
@@ -289,14 +293,4 @@ size_t SocketWriteBuffer::bytes() const
 {
     std::scoped_lock lock(m_mutex);
     return m_buffer->bytes();
-}
-
-size_t SocketWriteBuffer::messageCount() const
-{
-    return m_messageCount;
-}
-
-size_t SocketWriteBuffer::publishCount() const
-{
-    return m_publishCount;
 }

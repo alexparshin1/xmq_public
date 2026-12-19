@@ -52,9 +52,17 @@ public:
     }
 
     Packet(const uint8_t* header, const uint16_t headerSize, const uint8_t* payload, const size_t dataSize)
-        : m_data(payload, payload + dataSize)
     {
         setHeader(header, headerSize);
+        if (dataSize <= m_inlineData.size())
+        {
+            std::copy_n(payload, dataSize, m_inlineData.begin());
+            m_inlineSize = static_cast<uint8_t>(dataSize);
+        }
+        else
+        {
+            m_data.assign(payload, payload + dataSize);
+        }
     }
 
     /**
@@ -70,10 +78,10 @@ public:
 
     [[nodiscard]] Packet clone() const;
 
-    [[nodiscard]] uint8_t* data() { return m_data.data(); }
-    [[nodiscard]] const uint8_t* data() const { return m_data.data(); }
-    [[nodiscard]] size_t bytes() const { return m_data.size(); }
-    void bytes(const size_t size) { m_data.resize(size); }
+    [[nodiscard]] uint8_t* data() { return m_inlineSize ? m_inlineData.data() : m_data.data(); }
+    [[nodiscard]] const uint8_t* data() const { return m_inlineSize ? m_inlineData.data() : m_data.data(); }
+    [[nodiscard]] size_t bytes() const { return m_inlineSize ? m_inlineSize : m_data.size(); }
+    void bytes(size_t size);
 
     /**
      * @brief Release the packet body, leaving the read state behind.
@@ -81,7 +89,7 @@ public:
      * PublishMessage keeps only the body once it has been parsed; taking the
      * vector moves it out without a copy.
      */
-    std::vector<uint8_t> takeData() && { return std::move(m_data); }
+    std::vector<uint8_t> takeData() &&;
 
     [[nodiscard]] size_t fullSize() const
     {
@@ -201,6 +209,9 @@ private:
     std::vector<uint8_t> m_data; ///< Packet body
     size_t m_headerSize {0}; ///< Full wire header size, including variable-length bytes
     std::array<uint8_t, 2> m_header {}; ///< MQTT fixed header
+    // PUBACK and the other short control packets do not need a heap allocation for their body.
+    alignas(uint16_t) std::array<uint8_t, 4> m_inlineData {};
+    uint8_t m_inlineSize {0};
     size_t m_offset {0};     ///< Packet read offset
 };
 

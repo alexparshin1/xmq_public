@@ -17,6 +17,7 @@
 #include "base/AckMessage.h"
 #include "base/ReasonCode.h"
 #include "client/Session.h"
+#include "common/Packet.h"
 #include "common/SubscribeAckMessage.h"
 #include "common/SubscribeMessage.h"
 #include "common/UnsubscribeMessage.h"
@@ -29,6 +30,27 @@ using namespace sptk;
 using namespace xmq;
 
 const uint16_t XMQ_MessageReaderTests::m_portNumber = 3000;
+
+TEST_F(XMQ_MessageReaderTests, ShortPacketClonePreservesBodyAndReadOffset)
+{
+    const array<uint8_t, 2> header {0x40, 4};
+    const array<uint8_t, 4> body {0, 7, 0x80, 0};
+    Packet packet(header.data(), header.size(), body.data(), body.size());
+    packet.setHeaderSize(header.size());
+    ASSERT_EQ(packet.readId(), 7);
+
+    auto cloned = packet.clone();
+    EXPECT_EQ(cloned.fullSize(), header.size() + body.size());
+    EXPECT_EQ(cloned.readByte(), 0x80);
+    auto extracted = std::move(cloned).takeData();
+    EXPECT_EQ(extracted, (vector<uint8_t>{0, 7, 0x80, 0}));
+
+    packet.bytes(5);
+    EXPECT_EQ(packet.readByte(), 0x80);
+    EXPECT_EQ(packet.readByte(), 0);
+    EXPECT_EQ(packet.readByte(), 0);
+    EXPECT_THROW(packet.readByte(), Exception);
+}
 
 class MessageReaderServer : public FastTCPServer
 {

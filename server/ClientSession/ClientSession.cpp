@@ -98,18 +98,18 @@ string mountedFilterName(const Topic* topic, const string_view mount)
  *        broker-side topic. Used where the broker reports what a client did - extension events
  *        and message taps - because the client never sees the prefix.
  */
-string clientFacingTopicName(const Topic* destination, const string_view mount)
+string_view clientFacingTopicName(const Topic* destination, const string_view mount)
 {
     if (destination == nullptr)
     {
         return {};
     }
-    const auto name = destination->name();
-    if (!mount.empty() && name.size() > mount.size() && string_view(name).substr(0, mount.size()) == mount)
+    const string_view name = destination->name();
+    if (!mount.empty() && name.size() > mount.size() && name.starts_with(mount))
     {
-        return string(string_view(name).substr(mount.size()));
+        return name.substr(mount.size());
     }
-    return string(name);
+    return name;
 }
 /**
  * @brief The exchange buffer the inline send path flushes through, one for each thread.
@@ -1432,19 +1432,22 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
     const auto& inflightQueue = inflightQueueUnlocked();
 
     // Allocated up front, from the queue that owns this session's packet id space, because
-    // MessageDelivery::create() persists the record before the message is ever queued. An id
-    // assigned afterwards would leave the record stored under a different id than the one sent to
-    // the client, and an acknowledgement arriving after the session moved could not be matched.
-    const MessageId deliveryId = (qos != Qos::Qos0 && inflightQueue) ? inflightQueue->nextDeliveryId() : 0;
+    // a persistent delivery can be stored before queueing. An ordinary clean-session publish has
+    // no record to store or shared subscription to hand back; its queue assigns the wire id.
+    const bool isPublish = message->is(Message::Type::Publish);
+    const bool cleanPublish = isPublish && isCleanSession();
+    const MessageId deliveryId = (qos != Qos::Qos0 && inflightQueue && !cleanPublish) ? inflightQueue->nextDeliveryId() : 0;
 
-    const auto messageDelivery = MessageDelivery::create(shared(), message, qos, deliveryId, subscriptionIds, retain);
+    const SMessageDispatch messageDelivery = cleanPublish
+        ? make_shared<MessageDispatch>(message, qos, deliveryId, retain, subscriptionIds)
+        : MessageDelivery::create(shared(), message, qos, deliveryId, subscriptionIds, retain);
     // The queue does not read this, only the forward path does: this delivery goes straight to the
     // socket in the forward path rather than waking a send worker for it.
     messageDelivery->m_inlineSend = inlineSend;
 
     if (inflightQueue)
     {
-        if (message->is(Message::Type::Publish))
+        if (isPublish)
         {
             incrementPublishScheduledCount();
         }
@@ -1455,7 +1458,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
 
         // The queue refuses a publish of its own accord when another thread filled it between the
         // check at the top of this function and this call - the limits are checked there and here.
-        if (queuedId == 0 && qos != Qos::Qos0 && message->is(Message::Type::Publish))
+        if (queuedId == 0 && qos != Qos::Qos0 && isPublish)
         {
             countDroppedPublish();
         }
@@ -1463,7 +1466,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
 
     armExpiryIfUnattached();
 
-    return deliveryId;
+    return messageDelivery->m_deliveryId;
 }
 
 void ClientSession::queueMessageDelivery(SMessageDispatch& messageDispatch) const
@@ -1668,6 +1671,20 @@ SendReceiveResult ClientSession::receiveMessages()
             result.bytes += packet.fullSize();
             const auto packetSize = packet.fullSize();
             m_readBufferSizer.packet(packetSize);
+            // The common successful PUBACK consists of just the packet identifier. Once the
+            // session is established it can reach the in-flight queue without an AckMessage.
+            if (packet.header()[0] == static_cast<uint8_t>(mqtt::FrameTypeTests::PubAck) &&
+                packet.bytes() == sizeof(MessageId) && getMaximumPacketSize() >= sizeof(MessageId) &&
+                connectMessageReceived() && isConnected() && !authenticationPending())
+            {
+                ++result.anyMessages;
+                receivedAck(packet.readId(), Message::Type::PublishAck);
+                if (authenticationPending())
+                {
+                    break;
+                }
+                continue;
+            }
             if (const auto message = decodePacket(std::move(packet), packetReceivedTS))
             {
                 // Carries the reactor's own timestamp into the trace, so the wait between the
@@ -2232,43 +2249,50 @@ void ClientSession::handlePublishMessage(const SMessage& message)
         return;
     }
 
-    const auto notifyExtensions = [self = shared(), publishMessage]
+    const auto notifyExtensions = [](ClientSession& session, const auto& published)
     {
+        auto& extensions = session.server().extensions();
+        const auto watching = extensions.watching();
+        const auto tapping = extensions.tapping();
+        if (!watching && !tapping)
+        {
+            return;
+        }
+
         // Extensions see the topic as the client named it, without the listener's mount prefix -
         // the same view XMQ_EVENT_SUBSCRIBED reports. The prefix is the broker's internal storage
         // detail, not something a plugin should have to know about.
-        const auto topicName = clientFacingTopicName(publishMessage->destination(), self->mountPoint());
-        if (self->server().extensions().watching())
+        const auto topicName = clientFacingTopicName(published->destination(), session.mountPoint());
+        if (watching)
         {
             // Raised where the broker accepted the message, before delivery: an observer is watching
             // what clients did, not what subscribers received. The payload is not passed on - copying
             // every message body through the queue would make observation cost more than delivery.
-            self->server().extensions().publishEvent(XMQ_EVENT_PUBLISHED, self->getClientId(), self->getUsername(),
-                                                     topicName,
-                                                     publishMessage->payload().size(),
-                                                     static_cast<uint8_t>(publishMessage->getQos()),
-                                                     publishMessage->isRetain());
+            extensions.publishEvent(XMQ_EVENT_PUBLISHED, session.getClientId(), session.getUsername(), topicName,
+                                    published->payloadSize(), static_cast<uint8_t>(published->getQos()),
+                                    published->isRetain());
         }
 
-        if (self->server().extensions().tapping())
+        if (tapping)
         {
             // Only the taps that asked for this topic pay for the body; the broker copies it no
             // further than the extensions that have a matching filter.
-            self->server().extensions().publishMessage(self->getClientId(), self->getUsername(),
-                                                       topicName,
-                                                       reinterpret_cast<const char*>(publishMessage->payloadData()),
-                                                       publishMessage->payloadSize(),
-                                                       static_cast<uint8_t>(publishMessage->getQos()),
-                                                       publishMessage->isRetain());
+            extensions.publishMessage(session.getClientId(), session.getUsername(), topicName,
+                                      reinterpret_cast<const char*>(published->payloadData()),
+                                      published->payloadSize(), static_cast<uint8_t>(published->getQos()),
+                                      published->isRetain());
         }
     };
     if (auto* transaction = ReliableMessageStore::Transaction::current())
     {
-        transaction->onCommit(notifyExtensions);
+        transaction->onCommit([self = shared(), publishMessage, notifyExtensions]
+        {
+            notifyExtensions(*self, publishMessage);
+        });
     }
     else
     {
-        notifyExtensions();
+        notifyExtensions(*this, publishMessage);
     }
 
     if (publishMessage->destination()->fullName() == "cluster/hello" && getUsername() == "cluster")
