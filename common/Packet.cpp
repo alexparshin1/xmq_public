@@ -20,8 +20,34 @@ Packet Packet::clone() const
     packet.m_data = m_data;
     packet.m_headerSize = m_headerSize;
     packet.m_header = m_header;
+    packet.m_inlineData = m_inlineData;
+    packet.m_inlineSize = m_inlineSize;
     packet.m_offset = m_offset;
     return packet;
+}
+
+void Packet::bytes(const size_t size)
+{
+    if (m_inlineSize)
+    {
+        std::vector<uint8_t> resized(size);
+        std::copy_n(m_inlineData.begin(), std::min<size_t>(m_inlineSize, size), resized.begin());
+        m_data = std::move(resized);
+        m_inlineSize = 0;
+        return;
+    }
+    m_data.resize(size);
+}
+
+std::vector<uint8_t> Packet::takeData() &&
+{
+    if (m_inlineSize)
+    {
+        std::vector<uint8_t> body(m_inlineData.begin(), m_inlineData.begin() + m_inlineSize);
+        m_inlineSize = 0;
+        return body;
+    }
+    return std::move(m_data);
 }
 
 uint32_t Packet::readVariableLength(unsigned multiplier)

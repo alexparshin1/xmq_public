@@ -1432,19 +1432,22 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
     const auto& inflightQueue = inflightQueueUnlocked();
 
     // Allocated up front, from the queue that owns this session's packet id space, because
-    // MessageDelivery::create() persists the record before the message is ever queued. An id
-    // assigned afterwards would leave the record stored under a different id than the one sent to
-    // the client, and an acknowledgement arriving after the session moved could not be matched.
-    const MessageId deliveryId = (qos != Qos::Qos0 && inflightQueue) ? inflightQueue->nextDeliveryId() : 0;
+    // a persistent delivery can be stored before queueing. An ordinary clean-session publish has
+    // no record to store or shared subscription to hand back; its queue assigns the wire id.
+    const bool isPublish = message->is(Message::Type::Publish);
+    const bool cleanPublish = isPublish && isCleanSession();
+    const MessageId deliveryId = (qos != Qos::Qos0 && inflightQueue && !cleanPublish) ? inflightQueue->nextDeliveryId() : 0;
 
-    const auto messageDelivery = MessageDelivery::create(shared(), message, qos, deliveryId, subscriptionIds, retain);
+    const SMessageDispatch messageDelivery = cleanPublish
+        ? make_shared<MessageDispatch>(message, qos, deliveryId, retain, subscriptionIds)
+        : MessageDelivery::create(shared(), message, qos, deliveryId, subscriptionIds, retain);
     // The queue does not read this, only the forward path does: this delivery goes straight to the
     // socket in the forward path rather than waking a send worker for it.
     messageDelivery->m_inlineSend = inlineSend;
 
     if (inflightQueue)
     {
-        if (message->is(Message::Type::Publish))
+        if (isPublish)
         {
             incrementPublishScheduledCount();
         }
@@ -1455,7 +1458,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
 
         // The queue refuses a publish of its own accord when another thread filled it between the
         // check at the top of this function and this call - the limits are checked there and here.
-        if (queuedId == 0 && qos != Qos::Qos0 && message->is(Message::Type::Publish))
+        if (queuedId == 0 && qos != Qos::Qos0 && isPublish)
         {
             countDroppedPublish();
         }
@@ -1463,7 +1466,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
 
     armExpiryIfUnattached();
 
-    return deliveryId;
+    return messageDelivery->m_deliveryId;
 }
 
 void ClientSession::queueMessageDelivery(SMessageDispatch& messageDispatch) const
