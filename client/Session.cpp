@@ -100,8 +100,9 @@ void applyTcpOptions(const Socket& socket, const ConnectParameters& parameters)
             {
                 throw Exception("value does not fit in a Winsock keepalive interval");
             }
-            const tcp_keepalive keepAlive {1, static_cast<ULONG>(milliseconds),
-                                           static_cast<ULONG>(milliseconds)};
+            // WSAIoctl(SIO_KEEPALIVE_VALS) takes a writable LPVOID buffer.
+            tcp_keepalive keepAlive {1, static_cast<ULONG>(milliseconds),
+                                     static_cast<ULONG>(milliseconds)};
             DWORD transferred = 0;
             if (WSAIoctl(static_cast<SOCKET>(socket.fd()), SIO_KEEPALIVE_VALS, &keepAlive,
                          sizeof(keepAlive), nullptr, 0, &transferred, nullptr, nullptr) != 0)
