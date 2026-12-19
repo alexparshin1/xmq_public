@@ -71,23 +71,26 @@ public:
      */
     PublishMessage& operator=(const PublishMessage& other)
     {
-        Message::operator=(other);
-        m_sender = other.m_sender;
-        m_fromCluster = other.m_fromCluster;
-        if (other.m_clusterAssignments)
+        if (this != &other)
         {
-            if (m_clusterAssignments)
+            Message::operator=(other);
+            m_sender = other.m_sender;
+            m_fromCluster = other.m_fromCluster;
+            if (other.m_clusterAssignments)
             {
-                *m_clusterAssignments = *other.m_clusterAssignments;
+                if (m_clusterAssignments)
+                {
+                    *m_clusterAssignments = *other.m_clusterAssignments;
+                }
+                else
+                {
+                    m_clusterAssignments = std::make_unique<ClusterAssignments>(*other.m_clusterAssignments);
+                }
             }
             else
             {
-                m_clusterAssignments = std::make_unique<ClusterAssignments>(*other.m_clusterAssignments);
+                m_clusterAssignments.reset();
             }
-        }
-        else
-        {
-            m_clusterAssignments.reset();
         }
         return *this;
     }
@@ -204,8 +207,7 @@ public:
 
     [[nodiscard]] const std::vector<std::string>& clusterShares() const
     {
-        static const std::vector<std::string> empty {};
-        return m_clusterAssignments ? m_clusterAssignments->m_shares : empty;
+        return m_clusterAssignments ? m_clusterAssignments->m_shares : emptyClusterList();
     }
 
     [[nodiscard]] bool isAssignedClusterShare(std::string_view share) const
@@ -230,8 +232,7 @@ public:
     /// their subscriptions are here yet.
     [[nodiscard]] const std::vector<std::string>& clusterSessions() const
     {
-        static const std::vector<std::string> empty {};
-        return m_clusterAssignments ? m_clusterAssignments->m_sessions : empty;
+        return m_clusterAssignments ? m_clusterAssignments->m_sessions : emptyClusterList();
     }
 
     void setClusterSessions(std::vector<std::string> sessions)
@@ -241,6 +242,14 @@ public:
     }
 
 private:
+    /// The empty list both clusterShares() and clusterSessions() return when the message carries
+    /// no cluster assignments.
+    [[nodiscard]] static const std::vector<std::string>& emptyClusterList()
+    {
+        static const std::vector<std::string> empty {};
+        return empty;
+    }
+
     /// The cluster assignments, created on the first setClusterShares/setClusterSessions call.
     [[nodiscard]] ClusterAssignments& ensureClusterAssignments()
     {
