@@ -726,8 +726,12 @@ private:
     /// The certificate identity policy resolved per listener; built with the TLS material and when
     /// the global ssl_keys change, read per CONNECT without copying CSSLKeys.
     mutable std::shared_mutex                         m_listenerCertificatePoliciesMutex;
-    std::unordered_map<std::string, std::shared_ptr<const ListenerCertificatePolicy>> m_listenerCertificatePolicies;
-    std::shared_ptr<const ListenerCertificatePolicy>  m_defaultCertificatePolicy {std::make_shared<ListenerCertificatePolicy>()};
+    mutable std::unordered_map<std::string, std::shared_ptr<const ListenerCertificatePolicy>> m_listenerCertificatePolicies;
+    mutable std::shared_ptr<const ListenerCertificatePolicy>  m_defaultCertificatePolicy {std::make_shared<ListenerCertificatePolicy>()};
+    /// The ssl_keys revision the policies above were built from: a settings write that did not go
+    /// through setSSLKeys() - the tests do write them directly - bumps the revision, and the next
+    /// resolve rebuilds instead of trusting a stale cache.
+    mutable std::uint64_t                              m_cachedCertificatePolicyKeys {0};
     /// Clients currently connected on each listener, keyed by listener key. Incremented in
     /// ClientSession::registerConnectedClient() and decremented in closeSession(), the exactly-once
     /// places a counted connection begins and ends. Read at CONNECT to enforce max_connections.
@@ -929,7 +933,7 @@ public:
      * Called with the TLS material and whenever the global ssl_keys change, so a CONNECT reads the
      * resolved policy by reference instead of copying CSSLKeys for every connection.
      */
-    void rebuildListenerCertificatePolicies();
+    void rebuildListenerCertificatePolicies() const;
 
     /**
      * @brief Set SSL keys for SSL connections, updating the cached listener certificate policies.

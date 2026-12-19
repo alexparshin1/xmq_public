@@ -124,6 +124,19 @@ public:
     uint64_t     listenerControl(const std::string& action, const CListener& listener);
     CPersistence persistenceControl(const std::string& action, const CPersistence& persistence);
     CSSLKeys     sslKeysControl(const std::string& action, const CSSLKeys& sslKeys);
+
+    /**
+     * @brief The revision of the global ssl_keys, bumped on every write.
+     *
+     * The server's certificate identity policy cache is built from the settings once; anything
+     * that writes them directly - a control-API save does, a unit test does - bumps this, and the
+     * cache is rebuilt on the next read instead of serving a stale policy.
+     */
+    [[nodiscard]] uint64_t sslKeysRevision() const
+    {
+        return m_sslKeysRevision;
+    }
+
     void         limitsControl(const std::string& action, CServerLimits& serverLimits, CQueueLimits& queueLimits);
     void         loggingControl(const std::string& action, CLogging& logging);
     CWebService  serviceControl(const std::string& action, const CWebService& webService);
@@ -392,6 +405,9 @@ private:
     /// Pre-shared keys read from the shared table, by identity. Guarded by m_mutex, like the rest
     /// of the configuration: applyPskChanges() replaces entries, and a reload is what reads them.
     std::map<std::string, std::string> m_pskIdentities;
+    /// Bumped on every write of the global ssl_keys, so the server's certificate identity policy
+    /// cache - built once from the settings - can tell a changed policy from the one it holds.
+    uint64_t                           m_sslKeysRevision {0};
     /// Where applyPskChanges() reads from: the database's clock at the last read, less the window.
     int64_t                            m_pskCursor {0};
     std::shared_ptr<sptk::DatabaseConnectionPool> m_accountsPool;

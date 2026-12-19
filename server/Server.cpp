@@ -1917,7 +1917,7 @@ bool Server::listenerTlsFailed(const std::string& listenerKey) const
 /// reads. A listener that sets a policy field but no pair uses its own policy with the global
 /// certificate. A key with no entry (a listener that sets nothing, or a connection from no listener)
 /// resolves to the global policy.
-void Server::rebuildListenerCertificatePolicies()
+void Server::rebuildListenerCertificatePolicies() const
 {
     const auto settings = getSettings();
     std::unordered_map<std::string, std::shared_ptr<const ListenerCertificatePolicy>> rebuilt;
@@ -1964,10 +1964,29 @@ void Server::rebuildListenerCertificatePolicies()
     const std::unique_lock lock(m_listenerCertificatePoliciesMutex);
     m_listenerCertificatePolicies = std::move(rebuilt);
     m_defaultCertificatePolicy = std::move(defaultPolicy);
+    m_cachedCertificatePolicyKeys = settings ? settings->sslKeysRevision() : 0;
 }
 
 std::shared_ptr<const ListenerCertificatePolicy> Server::resolveListenerCertificatePolicy(const std::string& listenerKey) const
 {
+    {
+        const std::shared_lock lock(m_listenerCertificatePoliciesMutex);
+        const auto             settings = getSettings();
+        // The settings may have changed without setSSLKeys() being called - a test writes them
+        // through Settings::sslKeysControl() directly - so compare the revision the policies were
+        // built from before trusting them. A rebuild under the write lock is rare: the revision
+        // only moves on a key page save.
+        if (settings && settings->sslKeysRevision() == m_cachedCertificatePolicyKeys)
+        {
+            if (const auto entry = m_listenerCertificatePolicies.find(listenerKey);
+                entry != m_listenerCertificatePolicies.end())
+            {
+                return entry->second;
+            }
+            return m_defaultCertificatePolicy;
+        }
+    }
+    rebuildListenerCertificatePolicies();
     const std::shared_lock lock(m_listenerCertificatePoliciesMutex);
     if (const auto entry = m_listenerCertificatePolicies.find(listenerKey);
         entry != m_listenerCertificatePolicies.end())

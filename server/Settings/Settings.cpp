@@ -2945,6 +2945,7 @@ CSSLKeys Settings::sslKeysControl(const string& action, const CSSLKeys& sslKeys)
             throw Exception("Certificate identity and CRL policies require a CA file and positive verify depth");
         }
         m_connections.m_ssl_keys = sslKeys;
+        ++m_sslKeysRevision;
         saveConfigurationUnlocked();
     }
 
