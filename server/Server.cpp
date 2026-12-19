@@ -2203,6 +2203,12 @@ void Server::stopServer()
     {
         m_isStopped = true;
 
+        // First: a running bridge thread publishes its connection state through this server's
+        // subscription manager, and stopServer() used to leave bridges running. In the destructor
+        // the subscription manager (declared after m_bridges) is then destroyed while the bridge
+        // threads are still alive, and a bridge reporting its state crashed the process.
+        stopBridges();
+
         // The session timer is not released here: getTimer() already refuses once m_isStopped
         // is set, and destroying the timer while session threads are still releasing their own
         // event handles is a data race (TimerEvents::clear() against a shared_ptr<TimerEvent>
