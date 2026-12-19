@@ -21,6 +21,8 @@
 
 #ifndef _WIN32
 #include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <sys/un.h>
 #else
 #include <ws2tcpip.h>
