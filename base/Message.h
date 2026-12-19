@@ -77,6 +77,26 @@ public:
     virtual ~Message() = default;
 
     /**
+     * @brief Copy constructor.
+     */
+    Message(const Message&) = default;
+
+    /**
+     * @brief Move constructor.
+     */
+    Message(Message&&) noexcept = default;
+
+    /**
+     * @brief Copy assignment.
+     */
+    Message& operator=(const Message&) = default;
+
+    /**
+     * @brief Move assignment.
+     */
+    Message& operator=(Message&&) noexcept = default;
+
+    /**
      * @brief Get message type.
      */
     [[nodiscard]] Type type() const
