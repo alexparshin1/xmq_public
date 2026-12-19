@@ -351,12 +351,18 @@ void Cluster::joinCluster(const Host& clusterNodeHost, const bool encrypted)
         throw Exception("Cannot connect to the cluster TLS listener.");
     }
     serverNode->sendAttachNodeRequest();
-    if (!m_attachResponseReceived.wait_for(true, 1000ms))
+    // The peer answers only after the attach has reached the shared storage and the coordinator
+    // has admitted it, so the wait covers that round trip, not just the network. A second was
+    // tight enough to tear a healthy link down on a loaded host; five seconds still reports a
+    // node that never answers.
+    if (!m_attachResponseReceived.wait_for(true, 5s))
     {
         logMessage(LogPriority::Error, [this, clusterNodeHost]
                    {
                        stringstream str;
-                       str << "Node " << m_server->getNodeName() << " couldn't connect to node " << clusterNodeHost.hostname() << ":" << clusterNodeHost.port() << ".";
+                       str << "Node " << m_server->getNodeName() << ": no attach response from node "
+                           << clusterNodeHost.hostname() << ":" << clusterNodeHost.port()
+                           << " within 5 s; the cluster link was closed.";
                        return str.str();
                    });
     }
