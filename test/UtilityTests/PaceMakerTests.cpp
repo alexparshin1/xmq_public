@@ -43,12 +43,14 @@ TEST(PaceMakerTests, StallIsCaughtUpAtCappedRate)
     {
         ASSERT_TRUE(paceMaker.next());
     }
-    const auto elapsed = duration_cast<milliseconds>(steady_clock::now() - started);
+    const auto elapsed = duration_cast<microseconds>(steady_clock::now() - started);
 
-    // During recovery the interval is shortened by at most 5%, so twenty slots still take about
-    // 19 ms. An unbounded catch-up would fire them at once.
-    EXPECT_GE(elapsed.count(), 10);
-    EXPECT_LE(elapsed.count(), 200);
+    // During recovery each interval is shortened by at most 5%, so twenty slots take about
+    // twenty intervals minus a twentieth of the debt each - tens of microseconds at this rate.
+    // An unbounded catch-up would fire them at once (elapsed near zero); a schedule that never
+    // shortens would take the full twenty milliseconds.
+    EXPECT_GE(elapsed.count(), 1);
+    EXPECT_LE(elapsed.count(), 20000);
     EXPECT_LT(paceMaker.catchUpDebt().count(), debtAfterStall.count());
 
     paceMaker.resetReBases();

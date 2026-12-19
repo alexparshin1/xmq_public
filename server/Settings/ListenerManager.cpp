@@ -301,6 +301,17 @@ void validateListenerAddress(const CListener& listener, const std::string& keyPr
         throw invalid_argument("The configuration key '" + keyPrefix +
                                "' sets neither port nor path. A listener needs one of them.");
     }
+
+    // socket_domain selects the address family of the listener, and a listener with a path has no
+    // IP address family to select one for: refuse the combination before the platform decides
+    // whether the path itself could ever be honoured, so the refusal is the same on every host.
+    if (hasPath && !listener.m_socket_domain.isNull())
+    {
+        throw invalid_argument(listenerLabel(listener) + "configuration key '" + keyPrefix +
+                               ".socket_domain': a Unix-domain socket path listener has no address "
+                               "family; socket_domain selects one for a TCP listener only.");
+    }
+
     if (!hasPath)
     {
         const auto domain = listener.m_socket_domain.isNull()

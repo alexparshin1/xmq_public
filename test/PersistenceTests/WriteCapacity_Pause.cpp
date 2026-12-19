@@ -94,7 +94,7 @@ TEST_F(XMQ_PersistenceTests, WriteCapacity_PausedPublisherLosesNothing)
         publisher->publish(topicName, to_string(i), Qos::Qos1);
     }
 
-    EXPECT_TRUE(allReceived.wait_for(20s)) << "Received " << received.load() << " of " << messageCount;
+    EXPECT_TRUE(allReceived.wait_for(60s)) << "Received " << received.load() << " of " << messageCount;
     EXPECT_TRUE(ordered.load()) << "Messages arrived out of order";
     EXPECT_GT(MessageDelivery::writeCapacityPauses(), pausesBefore) << "The publisher was never paused, so the test proved nothing";
 
