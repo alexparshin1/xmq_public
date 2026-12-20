@@ -2,6 +2,7 @@ import React from "react";
 import DocumentationIndex from "./DocumentationIndex";
 import RequirementsDocumentation from "./RequirementsDocumentation";
 import InstallDocumentation from "./InstallDocumentation";
+import TuningDocumentation from "./TuningDocumentation";
 import SetupDocumentation from "./SetupDocumentation";
 import VerifySetupDocumentation from "./VerifySetupDocumentation";
 import ListenersDocumentation from "./ListenersDocumentation";
@@ -37,6 +38,7 @@ const screens = {
     index: DocumentationIndex,
     requirements: RequirementsDocumentation,
     install: InstallDocumentation,
+    tuning: TuningDocumentation,
     setup: SetupDocumentation,
     "verify-setup": VerifySetupDocumentation,
     listeners: ListenersDocumentation,

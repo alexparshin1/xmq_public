@@ -9,6 +9,7 @@ These four are the MQTT clients; the load-test tools (`xmq_scn`, `xmq_scn_cluste
 - [xmq_passwd](#xmq_passwd) - Accounts, from the command line
 - [xmq_signal](#xmq_signal) - Reload and statistics signals, by name
 - [xmq_query](#xmq_query) - Count clients, subscriptions or topics matching a criterion
+- [xmq_tune](#xmq_tune) - Check and apply Linux host tuning
 
 ## Quick Start
 
@@ -222,3 +223,49 @@ The number goes to standard output on one line, so `$(...)` is the count and not
 code 0 means it was printed; 1 means the query was refused or the interface could not be reached,
 with the reason on standard error. A stopped broker is reported as such rather than as a count of
 zero.
+
+## xmq_tune
+
+`xmq_tune` checks the host settings a Linux broker needs for high connection counts and can
+write and apply them. It is installed with the Linux package; Windows has no sysctl, limits.d or
+RPS, and FreeBSD configures its own equivalents, so the tool is not built for those systems.
+
+```
+xmq_tune check                       # read-only table of actual and needed values
+sudo xmq_tune apply                  # show the changes and ask before applying
+sudo xmq_tune apply --dry-run        # show planned changes without root
+sudo xmq_tune apply --yes            # apply without asking (required when not a terminal)
+sudo xmq_tune apply --interface enp0s3
+```
+
+`check` reports `net.core.somaxconn` (at least 32768), `net.ipv4.tcp_max_syn_backlog` (at least
+16384), `net.ipv4.tcp_tw_reuse` (exactly 1), `net.core.rps_sock_flow_entries` and RPS on
+physical single-queue interfaces when present, login-session and current hard `nofile` (at least
+2000000), and `LimitNOFILE` of the installed `xmq_server.service` (at least 2097152). It exits
+`0` when everything matches, `1` when a value is below the target, and `2` on an error or invalid
+command line.
+
+`apply` needs root and refuses to run as an ordinary user, naming the user it found. It writes
+only its own marked drop-in files and keeps values that are already above the target:
+
+| File | Settings |
+| --- | --- |
+| `/etc/sysctl.d/99-xmq-tune.conf` | Socket/backlog/port-reuse values and `rps_sock_flow_entries` |
+| `/etc/security/limits.d/99-xmq-tune.conf` | Soft and hard `nofile` for login sessions |
+| `/etc/udev/rules.d/99-xmq-tune.rps.rules` | RPS mask and flow count for the targeted interfaces |
+| `/etc/systemd/system/xmq_server.service.d/99-xmq-tune.conf` | `LimitNOFILE`, when the service unit is lower |
+
+A file at one of those paths that is not marked as managed by `xmq_tune` is refused rather than
+overwritten. Runtime sysctl values and RPS are applied immediately, so no reboot is needed; the
+new `nofile` takes effect in a new SSH login session, and a changed systemd drop-in needs
+`systemctl daemon-reload` and a restart of `xmq_server`. `--interface` limits RPS to one named
+interface; without it, every physical up interface with one receive queue is selected.
+
+| Option | Meaning |
+| --- | --- |
+| `-i`, `--interface` | Interface for receive packet steering. Omit to select every physical single-queue interface. |
+| `-n`, `--dry-run` | Print the changes apply would make without writing files or runtime values. |
+| `-y`, `--yes` | Apply without asking for confirmation. Required when standard input is not a terminal. |
+
+Exit codes for `apply`: `0` when the changes were applied or nothing needed changing, `1` when it
+was refused, cancelled or failed, and `2` for invalid usage.
