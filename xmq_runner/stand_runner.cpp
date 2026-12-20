@@ -1643,6 +1643,15 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
 {
     vector<ScreenLine> lines;
 
+    // The broker under test, by name and version, above the client's figures.
+    if (control != nullptr)
+    {
+        const auto& spec = control->spec();
+        const auto broker = spec.broker.empty() ? string("XMQ") : spec.broker;
+        const auto version = spec.version.empty() ? string("unknown") : spec.version;
+        lines.push_back({broker + " " + version, theme::desktop});
+    }
+
     ostringstream client;
     client << "client: CPU " << static_cast<int>(report.host.cpuPct) << "%, RSS " << report.host.rssMb << "Mb";
     // No estimate until something is running: an eta computed from an abandoned run's last window
