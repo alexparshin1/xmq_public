@@ -51,6 +51,17 @@ using Sink = function<void(const string&, const LiveInterval&)>;
 /// A scenario of the set is starting: the screen begins a table of its own here.
 using ScenarioBegin = function<void(const string&, long durationSec)>;
 
+/// The run writes into an explicit directory when one is given, then into the run file's `--out`
+/// when it names one, and only otherwise gets a directory stamped when the run starts.
+string runDirectory(const RunSpec& spec, const string& outOverride)
+{
+    if (!outOverride.empty())
+    {
+        return outOverride;
+    }
+    return spec.out.empty() ? runOutputDirectory(spec) : spec.out;
+}
+
 string shellQuote(const string& text)
 {
     string quoted = "'";
@@ -262,7 +273,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         out << "xmq_runner: no scenarios to run" << endl;
         return 2;
     }
-    const auto outDir = filesystem::path(outOverride.empty() ? runOutputDirectory(spec) : outOverride);
+    const auto outDir = filesystem::path(runDirectory(spec, outOverride));
     filesystem::create_directories(outDir);
     const auto record = outDir / "record.txt";
     out << "xmq_runner: " << names.size() << " scenario(s), output " << outDir << endl;
@@ -599,7 +610,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
     m_error.clear();
     m_scenarios.clear();
     m_scenario.clear();
-    m_record = (filesystem::path(outDir.empty() ? runOutputDirectory(spec) : outDir) / "record.txt").string();
+    m_record = (filesystem::path(runDirectory(spec, outDir)) / "record.txt").string();
     m_startedAt = steady_clock::now();
     m_running = true;
     m_thread = thread([this, spec, outDir, logFile]

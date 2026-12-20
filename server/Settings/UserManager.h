@@ -124,6 +124,17 @@ public:
 
     void                      addUser(const CUser& user);
     void                      modifyUser(const CUser& user);
+
+    /**
+     * @brief Adds or changes an account and replaces its group membership in one database commit.
+     *
+     * The membership is given whole, as the interface sends it; an empty list means no groups.
+     * Group names are all checked before the account row is written, and a failure while writing
+     * either part leaves both unchanged.
+     */
+    void addUserWithGroups(const CUser& user, const sptk::Strings& groupNames);
+    void modifyUserWithGroups(const CUser& user, const sptk::Strings& groupNames);
+
     void                      removeUser(const CUser& user);
     /**
      * @brief Creates a group.
@@ -184,7 +195,16 @@ private:
     int                                          m_iterations {0}; ///< Hashing cost for new passwords.
     std::shared_ptr<UserStore>                   m_store;          ///< Where the accounts live, when not the file.
 
-    void setUserUnlocked(const CUser& user);
+    /// Resolves a password to its stored verifier and fills the account record, without changing
+    /// the manager or the store.
+    [[nodiscard]] CUser prepareUserUnlocked(const CUser& user, int64_t userId) const;
+
+    /// Puts a prepared account into the in-memory maps; callers forget the verification cache and
+    /// fire the change event separately.
+    void rememberUserUnlocked(const CUser& user);
+
+    /// Resolves every non-empty group name to its id, refusing an unknown name before any write.
+    [[nodiscard]] std::vector<int64_t> resolveGroupsUnlocked(const sptk::Strings& groupNames) const;
 
     /// Writes one account to the database, when that is where the accounts live.
     void storeUserUnlocked(const CUser& user) const;

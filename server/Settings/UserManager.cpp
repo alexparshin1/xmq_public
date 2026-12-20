@@ -271,7 +271,7 @@ string UserManager::makeUserToken(const string_view username, const string_view 
     return token.str();
 }
 
-void UserManager::setUserUnlocked(const CUser& user)
+CUser UserManager::prepareUserUnlocked(const CUser& user, const int64_t userId) const
 {
     const String given = user.m_password;
 
@@ -280,7 +280,7 @@ void UserManager::setUserUnlocked(const CUser& user)
     {
         // The password came back masked, meaning "keep the one already stored". What is kept is
         // the verifier itself: there is no password here to hash again, and that is the point.
-        verifier = m_passwords[user.m_username].m_password;
+        verifier = m_passwords.at(user.m_username).m_password;
     }
     else if (PasswordHash::isHashed(given))
     {
@@ -299,25 +299,21 @@ void UserManager::setUserUnlocked(const CUser& user)
     // An empty password stays empty, and is a state of its own: an account whose password has
     // never been set, which authenticate() admits nobody against. See the comment there.
 
-    auto       modifiedUser = user;
-    const auto userId = user.m_id.isNull() ? nextSerialId() : user.m_id.asInteger();
+    CUser modifiedUser = user;
     modifiedUser.m_id.setInt64(userId);
     modifiedUser.m_is_enabled = user.m_is_enabled.isNull() ? true : user.m_is_enabled.asBool();
     modifiedUser.m_password = verifier;
     // Membership is not kept here. It lives in the database, where it can be asked about from
     // either end, and a copy in this record would be one that nothing keeps up to date.
     modifiedUser.m_groups.clear();
-    m_passwords[user.m_username] = {userId, verifier};
+    return modifiedUser;
+}
 
-    // Disabling the last one able to administer the broker leads where deleting it does, so it is
-    // refused in the same way. Any other account, including the one named admin, may be disabled
-    // while somebody else can still administer.
-    if (!modifiedUser.m_is_enabled.asBool())
-    {
-        refuseIfLastAdministratorUnlocked(String(modifiedUser.m_username.asString()));
-    }
-
-    m_users[modifiedUser.m_id.asInt64()] = std::move(modifiedUser);
+void UserManager::rememberUserUnlocked(const CUser& user)
+{
+    const auto userId = static_cast<uint64_t>(user.m_id.asInt64());
+    m_passwords[user.m_username.asString()] = {userId, user.m_password.asString()};
+    m_users[userId] = user;
 }
 
 [[maybe_unused]] CUser UserManager::getUser(const uint64_t id)
@@ -372,29 +368,75 @@ void UserManager::addUser(const CUser& user)
         throw Exception("User id already exists: " + to_string(user.m_id.asInt64()));
     }
 
-    setUserUnlocked(user);
-    const auto assignedId = m_passwords[user.m_username].m_id;
-    storeUserUnlocked(m_users.at(assignedId));
+    const auto userId = user.m_id.isNull() ? nextSerialId() : user.m_id.asInteger();
+    auto       prepared = prepareUserUnlocked(user, userId);
+    if (!prepared.m_is_enabled.asBool())
+    {
+        // Disabling the last one able to administer the broker leads where deleting it does, so it
+        // is refused in the same way. Any other account, including the one named admin, may be
+        // disabled while somebody else can still administer.
+        refuseIfLastAdministratorUnlocked(String(prepared.m_username.asString()));
+    }
+
     if (m_store)
     {
-        // SQL allocates its own ID, which can be ahead of the highest surviving row
-        // after deletions. The list and the next edit must use the ID it actually wrote.
-        const auto stored = m_store->findUser(user.m_username);
-        if (stored && stored->m_id != static_cast<int64_t>(assignedId))
+        std::vector<int64_t> groupIds;
+        if (const auto defaultGroup = m_store->findGroup(String(string(UserStore::defaultGroupName))))
         {
-            auto saved = std::move(m_users.at(assignedId));
-            m_users.erase(assignedId);
-            saved.m_id.setInt64(stored->m_id);
-            m_users[stored->m_id] = std::move(saved);
-            m_passwords[user.m_username].m_id = stored->m_id;
-            observeSerialId(stored->m_id);
+            groupIds.push_back(defaultGroup->m_id);
         }
 
-        if (const auto defaultGroup = m_store->findGroup(String(string(UserStore::defaultGroupName))); stored && defaultGroup)
-        {
-            m_store->addUserToGroup(stored->m_id, defaultGroup->m_id);
-        }
+        // The new account and its Default membership commit together; a database failure leaves
+        // memory as it was.
+        const UserStore::User record {.m_id = prepared.m_id.asInt64(),
+                                      .m_username = prepared.m_username.asString(),
+                                      .m_password = prepared.m_password.asString(),
+                                      .m_enabled = prepared.m_is_enabled.asBool(),
+                                      .m_updatedBy = "interface"};
+        const auto storedId = m_store->addUserWithGroups(record, groupIds);
+        prepared.m_id.setInt64(storedId);
+        observeSerialId(static_cast<uint64_t>(storedId));
     }
+
+    rememberUserUnlocked(prepared);
+    m_verificationCache.forget();
+    m_onChange();
+}
+
+void UserManager::addUserWithGroups(const CUser& user, const Strings& groupNames)
+{
+    unique_lock lock(m_mutex);
+
+    if (m_passwords.contains(user.m_username.asString()))
+    {
+        throw Exception("User already exists: " + user.m_username.asString());
+    }
+    if (!user.m_id.isNull() && m_users.contains(user.m_id.asInt64()))
+    {
+        throw Exception("User id already exists: " + to_string(user.m_id.asInt64()));
+    }
+
+    const auto userId = user.m_id.isNull() ? nextSerialId() : user.m_id.asInteger();
+    auto       prepared = prepareUserUnlocked(user, userId);
+    if (!prepared.m_is_enabled.asBool())
+    {
+        refuseIfLastAdministratorUnlocked(String(prepared.m_username.asString()));
+    }
+
+    // Unknown names are refused before the account exists, so a rejected request leaves neither
+    // an account nor a partial membership behind.
+    const auto groupIds = resolveGroupsUnlocked(groupNames);
+
+    const UserStore::User record {.m_id = prepared.m_id.asInt64(),
+                                  .m_username = prepared.m_username.asString(),
+                                  .m_password = prepared.m_password.asString(),
+                                  .m_enabled = prepared.m_is_enabled.asBool(),
+                                  .m_updatedBy = "interface"};
+    const auto storedId = m_store->addUserWithGroups(record, groupIds);
+    prepared.m_id.setInt64(storedId);
+    observeSerialId(static_cast<uint64_t>(storedId));
+
+    rememberUserUnlocked(prepared);
     m_verificationCache.forget();
     m_onChange();
 }
@@ -419,15 +461,65 @@ void UserManager::modifyUser(const CUser& user)
         throw Exception("User doesn't exists: " + user.m_username.asString());
     }
 
-    // The id found by name is put back into the record before it is stored. Without this, a
-    // modification that arrived without one was looked up by name to check that the account
-    // exists, and then saved under a freshly allocated id - leaving the account it was meant to
-    // change beside the new one, and the list showing the same username twice.
-    CUser modifiedUser(user);
-    modifiedUser.m_id.setInt64(userId);
+    auto prepared = prepareUserUnlocked(user, userId);
+    if (!prepared.m_is_enabled.asBool())
+    {
+        // Disabling the last one able to administer the broker is refused before either copy of
+        // the account changes.
+        refuseIfLastAdministratorUnlocked(prepared.m_username);
+    }
 
-    setUserUnlocked(modifiedUser);
-    storeUserUnlocked(m_users[static_cast<uint64_t>(userId)]);
+    if (m_store)
+    {
+        // The database first: if it cannot be written, the old account stays in memory too.
+        storeUserUnlocked(prepared);
+    }
+    rememberUserUnlocked(prepared);
+    m_verificationCache.forget();
+    m_onChange();
+}
+
+void UserManager::modifyUserWithGroups(const CUser& user, const Strings& groupNames)
+{
+    unique_lock lock(m_mutex);
+
+    auto userId = user.m_id.asInt64();
+    if (userId == 0)
+    {
+        if (const auto iterator = m_passwords.find(user.m_username.asString());
+            iterator != m_passwords.end())
+        {
+            userId = static_cast<int64_t>(iterator->second.m_id);
+        }
+    }
+    if (!m_users.contains(userId))
+    {
+        throw Exception("User doesn't exists: " + user.m_username.asString());
+    }
+
+    auto prepared = prepareUserUnlocked(user, userId);
+    if (!prepared.m_is_enabled.asBool())
+    {
+        refuseIfLastAdministratorUnlocked(prepared.m_username);
+    }
+
+    // Validate the membership before either the account or its membership is written. A list that
+    // omits Administrators must not take the last enabled administrator out of the group, and an
+    // unknown group name must not leave the account half changed.
+    if (ranges::find(groupNames, String(string(UserStore::administratorsGroupName))) == groupNames.end())
+    {
+        refuseIfLastAdministratorUnlocked(prepared.m_username);
+    }
+    const auto groupIds = resolveGroupsUnlocked(groupNames);
+
+    const UserStore::User record {.m_id = prepared.m_id.asInt64(),
+                                  .m_username = prepared.m_username.asString(),
+                                  .m_password = prepared.m_password.asString(),
+                                  .m_enabled = prepared.m_is_enabled.asBool(),
+                                  .m_updatedBy = "interface"};
+    m_store->updateUserWithGroups(record, groupIds);
+
+    rememberUserUnlocked(prepared);
     m_verificationCache.forget();
     m_onChange();
 }
@@ -630,6 +722,40 @@ const char* noStoreMessage = "Groups need the accounts to be kept in a database"
 
 } // namespace
 
+std::vector<int64_t> UserManager::resolveGroupsUnlocked(const Strings& groupNames) const
+{
+    if (!m_store)
+    {
+        throw Exception(noStoreMessage);
+    }
+
+    // Every name is looked up before anything is changed, so that a list with one bad name in it
+    // leaves the account and its membership as they were rather than half applied.
+    std::map<String, int64_t> wanted;
+    for (const auto& name: groupNames)
+    {
+        if (name.empty())
+        {
+            continue;
+        }
+        const auto group = m_store->findGroup(name);
+        if (!group)
+        {
+            throw Exception("Group doesn't exist: " + name);
+        }
+        wanted[name] = group->m_id;
+    }
+
+    std::vector<int64_t> groupIds;
+    groupIds.reserve(wanted.size());
+    for (const auto& [name, id]: wanted)
+    {
+        (void) name;
+        groupIds.push_back(id);
+    }
+    return groupIds;
+}
+
 void UserManager::addGroup(const String& name)
 {
     const unique_lock lock(m_mutex);
@@ -761,35 +887,10 @@ void UserManager::setGroupsOf(const std::string& username, const Strings& groupN
         throw Exception("User doesn't exist: " + username);
     }
 
-    // Every name is looked up before anything is changed, so that a list with one bad name in it
-    // leaves the membership as it was rather than half applied.
-    std::map<String, int64_t> wanted;
-    for (const auto& name: wantedNames)
-    {
-        if (name.empty())
-        {
-            continue;
-        }
-        const auto group = m_store->findGroup(name);
-        if (!group)
-        {
-            throw Exception("Group doesn't exist: " + name);
-        }
-        wanted[name] = group->m_id;
-    }
-
-    for (const auto& group: m_store->groupsOfUser(user->m_id))
-    {
-        if (!wanted.contains(group.m_name))
-        {
-            m_store->removeUserFromGroup(user->m_id, group.m_id);
-        }
-    }
-
-    for (const auto& [name, id]: wanted)
-    {
-        m_store->addUserToGroup(user->m_id, id);
-    }
+    const auto groupIds = resolveGroupsUnlocked(wantedNames);
+    // The old membership and the new one commit together, so a database failure cannot leave the
+    // account in a subset of the groups it had and the groups it was given.
+    m_store->setUserGroups(user->m_id, groupIds);
 }
 
 std::vector<String> UserManager::enabledAdministratorsUnlocked() const

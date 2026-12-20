@@ -457,6 +457,33 @@ keep alive 7 and Maximum Packet Size 1024 from the remote's session; `Configurat
 round-trips the address array and the four scalars through the file and refuses an address that is
 not `host:port`; the existing in/out/inout and TLS bridge tests stay green.
 
+**`round_robin` — decided 2026-12-19, closed as `round_robin true`.** The capability report's
+claim that Mosquitto "rotates between addresses on every attempt" was wrong: its `round_robin
+true` is exactly what XMQ's list does (in order, rotating only on a failed attempt, the working
+address sticks). The only unmatched piece is the `round_robin false` default's return to the main
+address — periodic attempts back to the first address while connected to a secondary. No XMQ
+deployment asks for it, and implementing it would add a state the bridge does not have; the
+decision is recorded in `reports/Mosquitto vs XMQ Capabilities.md` §3.
+
+**Split clean-session (`local_cleansession`/`remote_cleansession`) — not a parity item.** XMQ's
+`clean_session` sets the bridge's remote session only (`server/Bridge/Bridge.cpp:462`). The local
+half of Mosquitto's option would mean a new entity: local persistence for a down bridge, so
+messages published to an unreachable remote are queued and delivered on recovery. That is new
+behaviour, not a second flag, and it is tracked as a feature candidate under item 22 below.
+
+## 22. Bridge local persistence (feature candidate, not parity)
+
+**Status: proposed 2026-12-19, not scheduled.**
+
+Mosquitto's `local_cleansession false` keeps the bridge's local connection state so a bridge that
+loses its remote does not lose what was published to it meanwhile; XMQ's bridge has no local
+session at all. The useful XMQ shape is: a per-bridge queue for outgoing messages while the remote
+is down (bounded, dropped oldest or refused on the publish side — a decision to make), drained on
+reconnect, and reported in `$SYS`. It would close the "bridge down loses messages" gap that is
+real for both products. Sizing: one to two unknowns — where the queue lives (session queue vs a
+bridge-local one) and how its bound interacts with `queue_limits`. Needs its own brief before any
+work starts.
+
 ## 14. TLS protocol floor (and DH parameters)
 
 **Mosquitto:** `tls_version` as the minimum (`tlsv1.2` or `tlsv1.3`), `dhparamfile`.
@@ -875,6 +902,9 @@ for the three targets, every criterion, the refusals and the stopped broker.
 
 ## Out of scope for this pass
 
+- **Split bridge clean-session (`local_cleansession`/`remote_cleansession`)** — not parity: XMQ's
+  `clean_session` sets the remote session only, and the local half is a new entity (a per-bridge
+  queue for a down remote, item 22), not a second flag. Tracked there, not scheduled.
 - **Per-listener WebSocket knobs** (`websockets_origin`, `websockets_headers_size`,
   `http_dir`, `mount_point`) — the defaults are adequate for every deployment that has asked; a
   browser origin that must be pinned is a small item if one appears.

@@ -1,0 +1,28 @@
+Scenario: /home/alexeyp/workspace/xmq_public/LoadTest/Point-To-Point-50K-50K-50K-100K
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           1199977      237us        99998      220us      296us      334us      532us     469 Mb    527%
+12000ms       1200001      310us       100000      222us      304us      354us     1920us     469 Mb    526%
+24000ms       1199999      239us        99999      221us      298us      336us      616us     469 Mb    525%
+36000ms       1200000      237us       100000      221us      300us      340us      584us     469 Mb    525%
+48000ms       1199997      239us        99999      221us      298us      338us      608us     469 Mb    526%
+60000ms       1200004      290us       100000      222us      306us      358us     1736us     469 Mb    524%
+72000ms       1200000      244us       100000      221us      300us      342us      684us     469 Mb    523%
+84000ms       1199999      311us        99999      223us      310us      374us     1992us     469 Mb    523%
+96000ms       1199999      243us        99999      222us      304us      352us      752us     469 Mb    523%
+108000ms      1200001      242us       100000      221us      302us      346us      660us     469 Mb    503%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        11999977                                                                         469 Mb    523%
+Average                    259us        99999      221us      302us      346us      812us     469 Mb    523%
+
+Percentiles
+p50    221us
+p90    302us
+p95    346us
+p99    812us
+p99.9  7936us
+max    21760us
+  interval p50 221us over 10 samples (as xmq_scn reports it), range 237-311us
+  server CPU   mean 475%, peak 533%
+  server RSS   469 Mb peak
+  client NIC enp87s0: no dropped packets during the run

@@ -1,0 +1,131 @@
+Server:   XMQ
+Version:  1.2.3
+Host:     10.1.1.19
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-20
+Started:  2026-12-20 10:00:57 AEDT
+Total execution time: 2:39
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Fan-Out.json
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms               140      679us          140      760us      912us      936us      976us      47 Mb      2%
+1000ms            150      701us          150      486us     1360us     2160us     2432us      47 Mb      3%
+2000ms            150      597us          150      484us      896us      964us     1040us      47 Mb      3%
+3000ms            150      570us          150      466us      904us      980us     1048us      47 Mb      2%
+4000ms            150      563us          150      490us      844us     1040us     1080us      47 Mb      2%
+5000ms            150      526us          150      432us      916us     1168us     1232us      47 Mb      3%
+6000ms            150      671us          150      572us      972us     1048us     2336us      47 Mb      3%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total            1190                                                                          47 Mb      3%
+Average                    612us          148      490us      932us     1016us     2096us      47 Mb      3%
+
+Percentiles
+p50    490us
+p90    932us
+p95    1016us
+p99    2096us
+p99.9  2432us
+max    2448us
+  interval p50 490us over 7 samples (as xmq_scn reports it), range 432-760us
+  server CPU   mean 2%, peak 3%
+  server RSS   47 Mb peak
+
+Scenario: Fan-In.json
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms                19      531us           19      464us      916us      952us      952us      47 Mb      2%
+1000ms             20      530us           20      462us      800us      816us      944us      47 Mb      2%
+2000ms             20      538us           20      456us      836us      836us      844us      47 Mb      2%
+3000ms             20      494us           20      426us      772us      848us      852us      47 Mb      2%
+4000ms             20      499us           20      442us      712us      796us      880us      47 Mb      2%
+5000ms             20      567us           20      462us      796us      860us     1480us      47 Mb      2%
+6000ms             20      506us           20      438us      720us      736us      788us      47 Mb      2%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total             159                                                                          47 Mb      2%
+Average                    517us           19      446us      800us      860us      952us      47 Mb      2%
+
+Percentiles
+p50    446us
+p90    800us
+p95    860us
+p99    952us
+max    1480us
+  interval p50 446us over 7 samples (as xmq_scn reports it), range 426-464us
+  server CPU   mean 2%, peak 2%
+  server RSS   47 Mb peak
+
+Scenario: Point-To-Point.json
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms                23      471us           23      406us      780us      820us      868us      47 Mb      2%
+1000ms             24      440us           24      392us      624us      832us      852us      47 Mb      2%
+2000ms             24      470us           24      402us      712us      728us      772us      47 Mb      2%
+3000ms             24      424us           24      394us      540us      592us      612us      47 Mb      2%
+4000ms             24      529us           24      418us      868us      884us      992us      47 Mb      2%
+5000ms             24      470us           24      394us      720us      780us      984us      47 Mb      1%
+6000ms             24      486us           24      416us      748us      780us      820us      47 Mb      1%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total             191                                                                          47 Mb      2%
+Average                    468us           23      406us      752us      820us      984us      47 Mb      2%
+
+Percentiles
+p50    406us
+p90    752us
+p95    820us
+p99    984us
+max    992us
+  interval p50 406us over 7 samples (as xmq_scn reports it), range 392-418us
+  server CPU   mean 2%, peak 2%
+  server RSS   47 Mb peak
+
+Scenario: Point-To-Point-TLS.json
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms                11      737us           11      568us     1152us     1192us     1192us      48 Mb      2%
+1000ms             12      591us           12      486us      780us     1304us     1304us      48 Mb      1%
+2000ms             12      640us           12      458us     1192us     1264us     1264us      48 Mb      1%
+3000ms             12      602us           12      528us      868us     1088us     1088us      48 Mb      2%
+4000ms             12      582us           12      564us      736us      980us      980us      48 Mb      2%
+5000ms             12      636us           12      544us      880us     1136us     1136us      48 Mb      2%
+6000ms             12      629us           12      524us      972us      996us      996us      48 Mb      2%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total              95                                                                          48 Mb      2%
+Average                    624us           11      544us      996us     1152us     1304us      48 Mb      2%
+
+Percentiles
+p50    544us
+p90    996us
+p95    1152us
+p99    1304us
+max    1304us
+  interval p50 544us over 7 samples (as xmq_scn reports it), range 458-568us
+  server CPU   mean 2%, peak 2%
+  server RSS   48 Mb peak
+
+Scenario: Connections.json
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms                10      539us          100      520us      720us      724us      724us      48 Mb      2%
+100ms              10      619us          100      596us      844us      924us      924us      48 Mb      2%
+200ms              10      546us          100      470us      752us     1064us     1064us      48 Mb      2%
+300ms              10      472us          100      460us      600us      600us      600us      48 Mb      2%
+400ms              10      458us          100      442us      552us      568us      568us      48 Mb      2%
+600ms              12     5957us          120      494us    22144us    32128us    32128us      48 Mb      2%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total              82                                                                          48 Mb      2%
+Average                   1322us           91      494us      812us     1064us    32128us      48 Mb      2%
+
+Percentiles
+p50    494us
+p90    812us
+p95    1064us
+p99    32128us
+max    32128us
+  interval p50 494us over 6 samples (as xmq_scn reports it), range 442-596us
+  server CPU   mean 2%, peak 2%
+  server RSS   48 Mb peak
+

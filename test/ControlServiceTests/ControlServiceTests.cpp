@@ -1536,7 +1536,7 @@ namespace {
  * The accounts move across first: adopting an empty database would take them away, and the login
  * every one of these tests starts with would go with them.
  */
-void giveTheAccountsADatabase(const std::shared_ptr<Settings>& settings)
+filesystem::path giveTheAccountsADatabase(const std::shared_ptr<Settings>& settings)
 {
     // Unique per call: the previous test's store still holds its database open (see
     // ConfigurationFileTests::testDirectory), and on Windows removing an open file throws
@@ -1568,6 +1568,7 @@ void giveTheAccountsADatabase(const std::shared_ptr<Settings>& settings)
         store->addUserToGroup(administrator->m_id, defaultGroup);
         store->addUserToGroup(administrator->m_id, administratorsGroup);
     }
+    return file;
 }
 
 } // namespace
@@ -1754,6 +1755,130 @@ TEST_F(XMQ_ControlServiceTests, anUnknownGroupIsRefusedRatherThanCreated)
         << "an account was saved into a group nobody created";
     EXPECT_NE(String::npos, String(output.m_result.m_description.asString()).find("operatrs"))
         << "the answer does not say which group was not found";
+    EXPECT_FALSE(server()->getSettings()->userManager().hasUser("hopeful-user"))
+        << "a refused add left the account in memory";
+    EXPECT_FALSE(server()->getSettings()->userManager().store()->findUser("hopeful-user"))
+        << "a refused add left the account in the database";
+}
+
+// A rejected save must leave the account and its existing membership exactly as they were, not
+// only keep the bad request out of the group.
+TEST_F(XMQ_ControlServiceTests, aFailedModifyWithAnUnknownGroupLeavesTheAccountUnchanged)
+{
+    giveTheAccountsADatabase(server()->getSettings());
+
+    string token;
+    ASSERT_NO_THROW({ token = Login("admin", "admin"); });
+    HttpAuthentication authentication("bearer " + token);
+
+    CUserGroupControl         groupRequest;
+    CUserGroupControlResponse groupReply;
+    groupRequest.m_action = "add";
+    groupRequest.m_group.m_name = "operators";
+    m_controlService->UserGroupControl(groupRequest, groupReply, &authentication);
+    verifyResult(groupReply.m_result);
+
+    CUserControl         createRequest;
+    CUserControlResponse createReply;
+    createRequest.m_action = "add";
+    createRequest.m_user.m_username = "atomic-user";
+    createRequest.m_user.m_password = "Some-Password1";
+    createRequest.m_user.m_is_enabled = true;
+    WSString operators;
+    operators = "operators";
+    createRequest.m_user.m_groups.push_back(operators);
+    m_controlService->UserControl(createRequest, createReply, &authentication);
+    verifyResult(createReply.m_result);
+
+    auto& users = server()->getSettings()->userManager();
+    const auto before = users.findUser("atomic-user");
+
+    CUserControl         modifyRequest;
+    CUserControlResponse modifyReply;
+    modifyRequest.m_action = "modify";
+    modifyRequest.m_user = before;
+    modifyRequest.m_user.m_password = "Other-Password2";
+    modifyRequest.m_user.m_is_enabled = false;
+    WSString missing;
+    missing = "missing-group";
+    modifyRequest.m_user.m_groups.push_back(missing);
+    m_controlService->UserControl(modifyRequest, modifyReply, &authentication);
+
+    EXPECT_FALSE(modifyReply.m_result.m_success.asBool())
+        << "a modify naming an unknown group was accepted";
+    const auto after = users.findUser("atomic-user");
+    EXPECT_EQ(before.m_password.asString(), after.m_password.asString())
+        << "a rejected modify changed the password";
+    EXPECT_TRUE(after.m_is_enabled.asBool()) << "a rejected modify disabled the account";
+    EXPECT_EQ((Strings {"operators"}), users.groupsOf("atomic-user"))
+        << "a rejected modify changed the membership";
+}
+
+// The account save and its membership saves are one database transaction: an error from the
+// membership write rolls the account change back instead of leaving half the request applied.
+TEST_F(XMQ_ControlServiceTests, aMembershipFailureRollsBackTheAccountWrite)
+{
+    const auto databaseFile = giveTheAccountsADatabase(server()->getSettings());
+
+    string token;
+    ASSERT_NO_THROW({ token = Login("admin", "admin"); });
+    HttpAuthentication authentication("bearer " + token);
+
+    CUserGroupControl         groupRequest;
+    CUserGroupControlResponse groupReply;
+    groupRequest.m_action = "add";
+    groupRequest.m_group.m_name = "operators";
+    m_controlService->UserGroupControl(groupRequest, groupReply, &authentication);
+    verifyResult(groupReply.m_result);
+
+    CUserControl         createRequest;
+    CUserControlResponse createReply;
+    createRequest.m_action = "add";
+    createRequest.m_user.m_username = "kept-user";
+    createRequest.m_user.m_password = "Some-Password1";
+    createRequest.m_user.m_is_enabled = true;
+    WSString operators;
+    operators = "operators";
+    createRequest.m_user.m_groups.push_back(operators);
+    m_controlService->UserControl(createRequest, createReply, &authentication);
+    verifyResult(createReply.m_result);
+
+    auto& users = server()->getSettings()->userManager();
+    const auto before = users.findUser("kept-user");
+
+    DatabaseConnectionPool  pool(DirectoryNames::sqliteUri(databaseFile), 1);
+    AutoDatabaseConnection connection(pool);
+    Query trigger(connection.connection(),
+                  "CREATE TRIGGER fail_membership BEFORE INSERT ON xmq_user_to_user_group "
+                  "BEGIN SELECT RAISE(ABORT, 'injected membership failure'); END");
+    trigger.exec();
+
+    CUserControl         addRequest;
+    CUserControlResponse addReply;
+    addRequest.m_action = "add";
+    addRequest.m_user.m_username = "rolled-back-user";
+    addRequest.m_user.m_password = "Some-Password1";
+    addRequest.m_user.m_is_enabled = true;
+    addRequest.m_user.m_groups.push_back(operators);
+    m_controlService->UserControl(addRequest, addReply, &authentication);
+    EXPECT_FALSE(addReply.m_result.m_success.asBool());
+    EXPECT_FALSE(users.hasUser("rolled-back-user")) << "a rolled-back add remained in memory";
+    EXPECT_FALSE(users.store()->findUser("rolled-back-user"))
+        << "a rolled-back add left its account row in the database";
+
+    CUserControl         modifyRequest;
+    CUserControlResponse modifyReply;
+    modifyRequest.m_action = "modify";
+    modifyRequest.m_user = before;
+    modifyRequest.m_user.m_password = "Other-Password2";
+    modifyRequest.m_user.m_groups.push_back(operators);
+    m_controlService->UserControl(modifyRequest, modifyReply, &authentication);
+    EXPECT_FALSE(modifyReply.m_result.m_success.asBool());
+    const auto after = users.findUser("kept-user");
+    EXPECT_EQ(before.m_password.asString(), after.m_password.asString())
+        << "a rolled-back membership write left the changed password";
+    EXPECT_EQ((Strings {"operators"}), users.groupsOf("kept-user"))
+        << "a rolled-back membership write left the membership cleared";
 }
 
 

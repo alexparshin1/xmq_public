@@ -64,8 +64,6 @@ public:
     void SetupState(const CSetupState& input, CSetupStateResponse& output,
                     sptk::HttpAuthentication* authentication) override;
 
-    /// Applies the membership an account arrived with, when it arrived with one.
-    void applyGroups(const CUser& user) const;
     void BridgeControl(const CBridgeControl& input, CBridgeControlResponse& output, sptk::HttpAuthentication* authentication) override;
 
     /// Internal execution after administrator or authenticated peer validation; runs off MQTT threads.

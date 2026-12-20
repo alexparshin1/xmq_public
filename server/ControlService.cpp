@@ -458,24 +458,6 @@ void ControlService::SetupState(const CSetupState& /*input*/, CSetupStateRespons
     }
 }
 
-void ControlService::applyGroups(const CUser& user) const
-{
-    // Only when the account came with a membership. An older client, or a screen that does not
-    // know about groups, sends none - and that must leave the membership alone rather than read
-    // as "belongs to nothing", which would quietly empty it.
-    if (user.m_groups.empty())
-    {
-        return;
-    }
-
-    Strings names;
-    for (const auto& group: user.m_groups)
-    {
-        names.push_back(String(group.asString()));
-    }
-    getSettings()->userManager().setGroupsOf(user.m_username.asString(), names);
-}
-
 namespace {
 
 /// The declared type, as a name the interface can switch on. A secret is named so that the screen
@@ -851,12 +833,30 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
         authenticate(authentication, user);
 
         const auto settings = getSettings();
+        // Membership is sent whole by the screen; an older client that sends no group list means
+        // "leave the membership alone" on modify, and the automatic Default membership on add.
+        const auto groupNames = [](const CUser& account)
+        {
+            Strings names;
+            for (const auto& group: account.m_groups)
+            {
+                names.push_back(String(group.asString()));
+            }
+            return names;
+        };
+
         if (input.m_action.asString() == "add")
         {
             if (!input.m_user.isNull())
             {
-                settings->userManager().addUser(input.m_user);
-                applyGroups(input.m_user);
+                if (input.m_user.m_groups.empty())
+                {
+                    settings->userManager().addUser(input.m_user);
+                }
+                else
+                {
+                    settings->userManager().addUserWithGroups(input.m_user, groupNames(input.m_user));
+                }
             }
 
             if (!input.m_allow_anonymous.isNull())
@@ -868,8 +868,14 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
         {
             if (!input.m_user.isNull())
             {
-                settings->userManager().modifyUser(input.m_user);
-                applyGroups(input.m_user);
+                if (input.m_user.m_groups.empty())
+                {
+                    settings->userManager().modifyUser(input.m_user);
+                }
+                else
+                {
+                    settings->userManager().modifyUserWithGroups(input.m_user, groupNames(input.m_user));
+                }
             }
 
             if (!input.m_allow_anonymous.isNull())

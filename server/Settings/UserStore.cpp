@@ -385,7 +385,62 @@ UserStore::AclRule readAclRule(Query& query)
                                .m_updatedBy = query["updated_by"].asString()};
 }
 
+void insertMemberships(const AutoDatabaseConnection& connection, const int64_t userId,
+                       const std::vector<int64_t>& groupIds)
+{
+    std::set<int64_t> inserted;
+    for (const auto groupId: groupIds)
+    {
+        if (groupId <= 0 || !inserted.insert(groupId).second)
+        {
+            continue;
+        }
+        Query insert(connection.connection(),
+                     "INSERT INTO " + String(string(membershipTable)) +
+                     " (user_id, user_group_id) VALUES (:user_id, :user_group_id)");
+        insert.param("user_id") = userId;
+        insert.param("user_group_id") = groupId;
+        insert.exec();
+    }
+}
+
 } // namespace
+
+int64_t UserStore::addUserWithGroups(const User& user, const std::vector<int64_t>& groupIds)
+{
+    // The account row and every membership are one write: a failure part-way through must leave
+    // neither behind, rather than an account the interface reported as not created.
+    const auto  connection = make_shared<AutoDatabaseConnection>(*m_database);
+    Transaction transaction(connection);
+    transaction.begin();
+
+    Query insert(connection->connection(),
+                 "INSERT INTO " + String(string(userTable)) +
+                 " (username, password, is_enabled, revision, updated_at, updated_by)"
+                 " VALUES (:username, :password, :is_enabled, 1, :updated_at, :updated_by)");
+    insert.param("username") = user.m_username;
+    insert.param("password") = user.m_password;
+    insert.param("is_enabled") = user.m_enabled ? 1 : 0;
+    insert.param("updated_at") = user.m_updatedAt.empty() ? nowUtc() : user.m_updatedAt;
+    insert.param("updated_by") = user.m_updatedBy;
+    insert.exec();
+
+    Query added(connection->connection(),
+                "SELECT id FROM " + String(string(userTable)) + " WHERE username = :username");
+    added.param("username") = user.m_username;
+    added.open();
+    const auto id = added.eof() ? int64_t {0} : added["id"].asInt64();
+    added.close();
+    if (id <= 0)
+    {
+        throw Exception("The account '" + user.m_username + "' could not be read back after it was added");
+    }
+
+    insertMemberships(*connection, id, groupIds);
+    raiseVersion(*connection);
+    transaction.commit();
+    return id;
+}
 
 std::optional<UserStore::User> UserStore::findUser(const String& username)
 {
@@ -986,6 +1041,48 @@ void UserStore::updateUser(const User& user)
     raiseVersion(connection);
 }
 
+void UserStore::updateUserWithGroups(const User& user, const std::vector<int64_t>& groupIds)
+{
+    // A membership failure must not leave the account changed with its old groups, or the groups
+    // changed under an old account; the account update and the membership replacement commit
+    // together.
+    const auto  connection = make_shared<AutoDatabaseConnection>(*m_database);
+    Transaction transaction(connection);
+    transaction.begin();
+
+    Query existing(connection->connection(),
+                   "SELECT id FROM " + String(string(userTable)) + " WHERE username = :username");
+    existing.param("username") = user.m_username;
+    existing.open();
+    if (existing.eof())
+    {
+        throw Exception("User doesn't exist: " + user.m_username);
+    }
+    const auto userId = existing["id"].asInt64();
+    existing.close();
+
+    Query update(connection->connection(),
+                 "UPDATE " + String(string(userTable)) +
+                 " SET password = :password, is_enabled = :is_enabled,"
+                 "     revision = revision + 1, updated_at = :updated_at, updated_by = :updated_by"
+                 " WHERE id = :id");
+    update.param("id") = userId;
+    update.param("password") = user.m_password;
+    update.param("is_enabled") = user.m_enabled ? 1 : 0;
+    update.param("updated_at") = user.m_updatedAt.empty() ? nowUtc() : user.m_updatedAt;
+    update.param("updated_by") = user.m_updatedBy;
+    update.exec();
+
+    Query clear(connection->connection(),
+                "DELETE FROM " + String(string(membershipTable)) + " WHERE user_id = :user_id");
+    clear.param("user_id") = userId;
+    clear.exec();
+    insertMemberships(*connection, userId, groupIds);
+
+    raiseVersion(*connection);
+    transaction.commit();
+}
+
 void UserStore::removeUser(const int64_t userId)
 {
     // Memberships go with it, by the cascade the schema declares - which is enforced, not merely
@@ -1106,6 +1203,23 @@ void UserStore::removeUserFromGroup(const int64_t userId, const int64_t groupId)
     remove.param("group_id") = groupId;
     remove.exec();
     raiseVersion(connection);
+}
+
+void UserStore::setUserGroups(const int64_t userId, const std::vector<int64_t>& groupIds)
+{
+    // Clearing the old membership and writing the new one is one change: a failure half-way
+    // through must not leave the account in a subset of the groups it had and asked for.
+    const auto  connection = make_shared<AutoDatabaseConnection>(*m_database);
+    Transaction transaction(connection);
+    transaction.begin();
+
+    Query clear(connection->connection(),
+                "DELETE FROM " + String(string(membershipTable)) + " WHERE user_id = :user_id");
+    clear.param("user_id") = userId;
+    clear.exec();
+    insertMemberships(*connection, userId, groupIds);
+    raiseVersion(*connection);
+    transaction.commit();
 }
 
 std::vector<UserStore::Group> UserStore::groupsOfUser(const int64_t userId)

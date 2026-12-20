@@ -1,0 +1,46 @@
+Configuration file /home/alexeyp/.local/etc/xmq/xmq_server.conf was not found, so a starting one was created (copied from /home/alexeyp/.local/etc/xmq/xmq_server.conf.template).
+13/12/26 13:53:11.021 [Info] (primary) Configuration:        /home/alexeyp/.local/etc/xmq/xmq_server.conf.
+13/12/26 13:53:11.021 [Info] (primary) Log to:               stdout and /home/alexeyp/.local/var/log/xmq/xmq_server.log.
+13/12/26 13:53:11.021 [Info] (primary) Log level:            Info.
+13/12/26 13:53:11.021 [Info] (primary) CPU affinity:         not applied - disabled by default; use --use-cpu-affinity to enable.
+13/12/26 13:53:11.021 [Info] (primary) Persistence:          off.
+13/12/26 13:53:11.021 [Info] (primary) Connection reserve:   2000000 sessions, from the file descriptor limit.
+13/12/26 13:53:11.021 [Info] (primary) Threads:              4 send, 6 receive, 4 delivery (auto).
+13/12/26 13:53:11.021 [Info] (primary) Initialization completed.
+13/12/26 13:53:11.021 [Info] (xmq service) Starting.
+13/12/26 13:53:11.037 [Info] [Startup] Created a self-signed certificate for localhost, valid for 10 years, written to /home/alexeyp/.local/etc/xmq/certs/node.crt.
+13/12/26 13:53:11.037 [Info] [Startup] Web GUI certificate: /O=XMQ/OU=XMQ node/CN=localhost, expires Dec 10 02:53:11 2036 GMT, SHA-256 fingerprint 7C:DC:9D:76:49:2F:94:CD:0D:CD:73:05:F5:27:9A:54:B4:15:B1:50:09:A8:9B:C3:2D:05:E4:CC:21:5D:97:F1.
+13/12/26 13:53:11.040 [Info] [Startup] Listening Web GUI on 127.0.0.1:18883 (https).
+13/12/26 13:53:11.040 [WARNING] [Startup] No password is set for the 'admin' account. Until one is, the Web GUI answers on this machine only, at https://127.0.0.1:18883 - open it and set the password.
+13/12/26 13:53:11.050 [Info] [extensions] /home/alexeyp/.local/etc/xmq/xmq_extensions.d/50-user-database.conf was not found, so a starting one was created (copied from /home/alexeyp/.local/etc/xmq/xmq_extensions.d/50-user-database.conf.template).
+13/12/26 13:53:11.050 [Info] [extensions] /home/alexeyp/.local/etc/xmq/xmq_extensions.d/50-webhook.conf was not found, so a starting one was created (copied from /home/alexeyp/.local/etc/xmq/xmq_extensions.d/50-webhook.conf.template).
+13/12/26 13:53:11.058 [Info] [extensions] user-database: authenticating against 2 account(s) in sqlite3://localhost//home/alexeyp/.local/etc/xmq/xmq_users.db
+13/12/26 13:53:11.058 [Info] [extensions] user-database 1.0 loaded from /home/alexeyp/.local/lib/xmq-extensions/libxmq_user_database.so.
+13/12/26 13:53:11.058 [Info] [extensions] capabilities: observer=false, authenticator=true, authorizer=false, message tap=false, log tap=false.
+13/12/26 13:53:11.058 [Info] (primary) <server_events> XMQ server version 1.2.2.
+13/12/26 13:53:11.058 [Info] (primary) <server_events> Using storage at memory.
+13/12/26 13:53:11.058 [Info] (primary) <server_events> Listening MQTT on port 1883 (4 threads)..
+13/12/26 13:53:11.059 [Info] (primary) <server_events> Listening MQTT+SSL on port 8883 (4 threads)..
+13/12/26 13:53:11.059 [Info] (primary) <server_events> Server started.
+13/12/26 13:53:11.059 [WARNING] (xmq service) No service watchdog: WATCHDOG_USEC is not set for this process.
+NOTICE:  relation "xmq_listener" already exists, skipping
+13/12/26 13:55:59.462 [Info] [Service] Web GUI is now listening on 0.0.0.0:18883.
+13/12/26 13:55:59.557 [Info] [extensions] user-database: admitted 0, refused 0 connection(s)
+13/12/26 13:55:59.557 [Info] (primary) <server_events> Server stopped.
+13/12/26 13:55:59.602 [Info] [extensions] user-database: authenticating against 3 account(s) in postgresql://xmq@theater/xmq
+13/12/26 13:55:59.602 [Info] [extensions] user-database: polling database version every 5 seconds for changes by other nodes
+13/12/26 13:55:59.602 [Info] [extensions] user-database 1.0 loaded from /home/alexeyp/.local/lib/xmq-extensions/libxmq_user_database.so.
+13/12/26 13:55:59.602 [Info] [extensions] capabilities: observer=false, authenticator=true, authorizer=false, message tap=false, log tap=false.
+13/12/26 13:55:59.602 [Info] (thinker10) <server_events> XMQ server version 1.2.2.
+13/12/26 13:55:59.602 [Info] (thinker10) <server_events> Using Redis at theater:6379.
+13/12/26 13:55:59.606 [Info] (thinker10) <server_events> Using storage at theater:6379.
+13/12/26 13:55:59.606 [Info] (thinker10) <server_events> Restore server state started.
+13/12/26 13:55:59.607 [Info] (thinker10) <server_events> Restore server state completed.
+13/12/26 13:55:59.608 [Info] (thinker10) <server_events> The storage redis://theater:6379/0 is shared with a cluster, and this node is not a member. Serving standalone under the namespace 0f340817-18be-49f0-976a-73c74992f2e8.
+13/12/26 13:55:59.609 [Info] (thinker10) <server_events> Listening MQTT on port 1883 (4 threads)..
+13/12/26 13:55:59.609 [Info] (thinker10) <server_events> Listening MQTT+SSL on port 8883 (4 threads)..
+13/12/26 13:55:59.610 [Info] (thinker10) <server_events> Server started.
+13/12/26 13:56:04.615 [Info] [extensions] user-database: database version changed from 0 to 36; clearing cache
+13/12/26 14:40:46.794 [Info] (xmq service) Received SIGTERM (15), stopping the server.
+13/12/26 14:40:46.922 [Info] [extensions] user-database: admitted 0, refused 0 connection(s)
+13/12/26 14:40:46.928 [Info] (thinker10) <server_events> Server stopped.

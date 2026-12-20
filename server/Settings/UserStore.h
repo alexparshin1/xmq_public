@@ -105,6 +105,16 @@ public:
      */
     int64_t addUser(const User& user);
 
+    /**
+     * @brief Adds one account and its group memberships in a single transaction.
+     *
+     * A connection failure or constraint violation while writing a membership rolls the account
+     * row back with it. The group ids are written as given, with no automatic Default membership.
+     *
+     * @return The id the database assigned.
+     */
+    int64_t addUserWithGroups(const User& user, const std::vector<int64_t>& groupIds);
+
     /// One account by name, or nothing if there is no such account.
     [[nodiscard]] std::optional<User> findUser(const sptk::String& username);
 
@@ -118,6 +128,13 @@ public:
      *          for a person reading the table rather than "which" for the code.
      */
     void updateUser(const User& user);
+
+    /**
+     * @brief Changes an existing account and replaces its group memberships in one transaction.
+     *
+     * The empty group list is meaningful: it removes every membership.
+     */
+    void updateUserWithGroups(const User& user, const std::vector<int64_t>& groupIds);
 
     /// Removes an account, and with it every membership it had.
     void removeUser(int64_t userId);
@@ -213,6 +230,9 @@ public:
 
     /// Takes an account out of a group. Doing it twice is not an error.
     void removeUserFromGroup(int64_t userId, int64_t groupId);
+
+    /// Replaces all memberships of one account in a single transaction.
+    void setUserGroups(int64_t userId, const std::vector<int64_t>& groupIds);
 
     /// The groups one account belongs to, by name.
     [[nodiscard]] std::vector<Group> groupsOfUser(int64_t userId);

@@ -622,6 +622,45 @@ TEST_F(XMQ_UserStoreTests, anAccountBelongsToEveryGroupItIsPutIn)
     }
 }
 
+// The account and its memberships can be written in one call, updated together, and replaced
+// atomically on every database the store supports.
+TEST_F(XMQ_UserStoreTests, accountAndMembershipAreWrittenInOneTransaction)
+{
+    for (const auto& [name, uri]: m_databases)
+    {
+        SCOPED_TRACE(name);
+        auto store = storeOn(uri);
+
+        const auto operators = store.addGroup({.m_name = "operators"});
+        const auto auditors = store.addGroup({.m_name = "auditors"});
+        const auto userId = store.addUserWithGroups(
+            {.m_username = "atomic-user", .m_password = "first-verifier", .m_enabled = true},
+            {operators, auditors});
+        ASSERT_GT(userId, 0);
+
+        EXPECT_EQ(2U, store.groupsOfUser(userId).size());
+        auto user = *store.findUser("atomic-user");
+        user.m_password = "second-verifier";
+        user.m_enabled = false;
+        store.updateUserWithGroups(user, {auditors});
+
+        const auto updated = *store.findUser("atomic-user");
+        EXPECT_EQ("second-verifier", updated.m_password);
+        EXPECT_FALSE(updated.m_enabled);
+        const auto remaining = store.groupsOfUser(userId);
+        ASSERT_EQ(1U, remaining.size());
+        EXPECT_EQ("auditors", remaining.front().m_name);
+
+        store.setUserGroups(userId, {operators});
+        const auto replaced = store.groupsOfUser(userId);
+        ASSERT_EQ(1U, replaced.size());
+        EXPECT_EQ("operators", replaced.front().m_name);
+
+        store.setUserGroups(userId, {});
+        EXPECT_TRUE(store.groupsOfUser(userId).empty());
+    }
+}
+
 // The cascades the schema declares, exercised rather than trusted. A membership row that outlives
 // what it points at would be read as somebody being in a group that no longer exists, and
 // permissions are not a place for rows nobody can account for.
