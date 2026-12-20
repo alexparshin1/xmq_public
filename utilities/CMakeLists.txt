@@ -9,7 +9,8 @@ ADD_LIBRARY(xmq_utils
         Scenario.cpp Scenario.h
         ScenarioCommandLine.cpp ScenarioCommandLine.h
         ResponseRequest.cpp ResponseRequest.h
-        ResponseRequestCommandLine.cpp ResponseRequestCommandLine.h)
+        ResponseRequestCommandLine.cpp ResponseRequestCommandLine.h
+        TuneTool.cpp TuneTool.h)
 
 ADD_EXECUTABLE(xmq_pub
         Publisher.cpp Publisher.h
@@ -41,6 +42,13 @@ ADD_EXECUTABLE(xmq_signal SignalToolMain.cpp)
 # The count-only view of the broker's live state, over the Control API. It signs in and posts like
 # any other client of the interface; the query language lives in the server.
 ADD_EXECUTABLE(xmq_query QueryToolMain.cpp)
+
+# Host tuning for a fresh Linux installation. Windows has no sysctl/limits.d/RPS and FreeBSD
+# configures these through its own knobs, so the utility is Linux only.
+IF (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    ADD_EXECUTABLE(xmq_tune TuneToolMain.cpp)
+    TARGET_LINK_LIBRARIES(xmq_tune xmq_utils xmq_base)
+ENDIF ()
 
 # The cluster test orchestrator: the same load scenarios, run while the cluster is changed under them.
 ADD_EXECUTABLE(xmq_scn_cluster

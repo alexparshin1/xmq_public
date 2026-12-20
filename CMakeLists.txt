@@ -622,7 +622,10 @@ IF (UNIX AND NOT APPLE)
     IF (GCC_LIBSTDCXX_DIR)
         SET(XMQ_INSTALL_RPATH "${XMQ_INSTALL_RPATH}:${GCC_LIBSTDCXX_DIR}")
     ENDIF ()
-    SET_TARGET_PROPERTIES(xmq_server xmq_passwd xmq_signal xmq_query xmq_pub xmq_sub xmq_rr xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker xmq_unit_tests
+    IF (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        SET(XMQ_TUNE_TARGETS xmq_tune)
+    ENDIF ()
+    SET_TARGET_PROPERTIES(xmq_server xmq_passwd xmq_signal xmq_query xmq_pub xmq_sub xmq_rr xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker xmq_unit_tests ${XMQ_TUNE_TARGETS}
             PROPERTIES INSTALL_RPATH "${XMQ_INSTALL_RPATH}")
 ENDIF ()
 
@@ -633,7 +636,7 @@ ENDIF ()
 # utility is a tool in its own right. xmq_scn_cluster is the same kind of thing - a tool of its own,
 # with no dependency the others do not already carry - and it is the only way to run the tests the
 # cluster is measured by, so it is installed with them.
-INSTALL(TARGETS xmq_server xmq_passwd xmq_signal xmq_query xmq_pub xmq_sub xmq_rr xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker
+INSTALL(TARGETS xmq_server xmq_passwd xmq_signal xmq_query xmq_pub xmq_sub xmq_rr xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker ${XMQ_TUNE_TARGETS}
         RUNTIME DESTINATION bin
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib
