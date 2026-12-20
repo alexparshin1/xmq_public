@@ -1848,6 +1848,24 @@ TEST_F(XMQ_ControlServiceTests, aMembershipFailureRollsBackTheAccountWrite)
 
     DatabaseConnectionPool  pool(DirectoryNames::sqliteUri(databaseFile), 1);
     AutoDatabaseConnection connection(pool);
+    // The server keeps this test's store after the test, so a surviving trigger would make every
+    // later account write in the suite fail. Drop it even when an assertion aborts the body.
+    struct TriggerCleanup
+    {
+        AutoDatabaseConnection& connection;
+
+        ~TriggerCleanup()
+        {
+            try
+            {
+                Query drop(connection.connection(), "DROP TRIGGER IF EXISTS fail_membership");
+                drop.exec();
+            }
+            catch (const std::exception&)
+            {
+            }
+        }
+    } cleanup {connection};
     Query trigger(connection.connection(),
                   "CREATE TRIGGER fail_membership BEFORE INSERT ON xmq_user_to_user_group "
                   "BEGIN SELECT RAISE(ABORT, 'injected membership failure'); END");
