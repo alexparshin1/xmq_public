@@ -17,7 +17,6 @@
 #include "base/xmq.h"
 
 #include <sptk5/db/AutoDatabaseConnection.h>
-#include <sptk5/net/RedisConnect.h>
 
 #ifdef max
 #undef max

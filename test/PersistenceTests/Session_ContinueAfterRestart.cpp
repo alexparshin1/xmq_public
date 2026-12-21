@@ -146,14 +146,14 @@ TEST_F(XMQ_PersistenceTests, Session_ContinueAfterServerRestart)
     createOfflineSession(subscriberClientId, topicNames);
     publishOneMessagePerTopic(publisherClientId, topicNames);
 
-    expectSessionInRedis(server->getRedisStorage()->getRedis(), subscriberClientId, messageCount);
+    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, messageCount);
     expectRestoredSession(subscriberClientId, topicNames, messageCount);
 
     server = restartServer();
 
     // Before any client reconnects - so this measures what startup restored, not what a
     // CONNECT loaded.
-    expectSessionInRedis(server->getRedisStorage()->getRedis(), subscriberClientId, messageCount);
+    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, messageCount);
     expectRestoredSession(subscriberClientId, topicNames, messageCount);
 
     const auto restoredCount = server->getClientSessionManager()->clientCount();
@@ -181,7 +181,7 @@ TEST_F(XMQ_PersistenceTests, Session_CleanSessionNotRestoredAfterServerRestart)
 
     EXPECT_FALSE(server->getClientSessionManager()->find(subscriberClientId))
         << "A clean session must not survive a restart";
-    EXPECT_TRUE(server->getRedisStorage()->getRedis()->getValue("session_" + subscriberClientId).isNull())
+    EXPECT_TRUE(testRedisConnection(server->getRedisStorage())->getValue("session_" + subscriberClientId).isNull())
         << "A clean session must not be left behind in Redis";
 
     stopServers();
@@ -225,7 +225,7 @@ TEST_F(XMQ_PersistenceTests, Session_Qos2MessagesRestoredAfterServerRestart)
     createOfflineSession(subscriberClientId, topicNames);
     publishOneMessagePerTopic(publisherClientId, topicNames, Qos::Qos2);
 
-    expectSessionInRedis(server->getRedisStorage()->getRedis(), subscriberClientId, messageCount);
+    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, messageCount);
 
     server = restartServer();
 
@@ -276,7 +276,7 @@ TEST_F(XMQ_PersistenceTests, Session_TakeoverAfterRestartProcessesWhatFollowsThe
     // The PUBACK for that delivery has to reach the session. If it does not, the record stays in
     // Redis and the message is delivered again after the next restart.
     this_thread::sleep_for(500ms);
-    expectSessionInRedis(server->getRedisStorage()->getRedis(), subscriberClientId, 0);
+    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, 0);
 
     // And a SUBSCRIBE sent after the CONNECT has to be processed, not discarded.
     subscriber->subscribe(secondTopic);

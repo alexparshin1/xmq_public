@@ -25,6 +25,7 @@
 #include "common/ConnectMessage.h"
 #include "common/MessageRouter.h"
 #include "common/mqtt/PacketReaderMqtt.h"
+#include "storage/RedisStorage.h"
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -112,7 +113,7 @@ public:
                                                   const SConnectMessageParameters& connectMessageParameters,
                                                   const SMessageProperties&        connectMessageProperties,
                                                   sptk::Variant                    sessionRecord,
-                                                  sptk::RedisConnect::KeysAndValues messages,
+                                                  RedisStorage::RedisFields        messages,
                                                   std::vector<std::string>         qos2Keys);
 
     /**

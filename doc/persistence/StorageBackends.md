@@ -99,24 +99,16 @@ Redis implementation first. Until a SQL implementation exists, a SQL backend dec
 
 ## Where the current code resists
 
-`getRedis()` is the leak to remove first: **35 calls across 13 files**.
+The facade owns every Redis connection: `RedisStorage` (`storage/RedisStorage.h`) is the only
+class that opens a connection or issues a command on a lane, and keys, scripts and the cluster
+registry are reached through it rather than through raw connections held by callers.
 
-| File | Calls |
-|---|---|
-| `server/Cluster/Cluster.cpp` | 9 |
-| `server/MessageDelivery.cpp` | 6 |
-| `server/ClientSession/PersistentClientSession.cpp` | 5 |
-| `server/Server.cpp` | 4 |
-| `server/Subscription/RetainedMessages.cpp` | 2 |
-| `server/Cluster/ServerNodes.cpp` | 2 |
-| `storage/Storage.h`, `storage/RedisStorage.{h,cpp}`, `storage/RedisConnection.h`, `storage/PersistentObject.h` | 1 each |
-| `server/ControlService.cpp`, `server/ClientSession/ClientSessionManager.cpp` | 1 each |
+The boundary is checked before a release; both commands must print nothing:
 
-The first five files are the real work: the session, delivery, retained and cluster paths each
-reach into Redis for something the layer does not yet express. `MessageDelivery`'s write-behind
-queue (`storeRecordBehind`, `awaitWriteCapacity`, `flushPendingWrites`) becomes the batch feed;
-`ReliableMessageStore`, today a standalone Redis transaction writer, becomes the durable
-implementation detail behind `writeBatch` rather than a Redis object the broker holds.
+```bash
+git grep -n "getRedis()" -- 'server/*' 'common/*' 'client/*' 'storage/*'
+git grep -n "sptk::RedisConnect\|SRedisConnect" -- 'server/*.h' 'common/*.h' 'client/*.h'
+```
 
 ## The three backends
 

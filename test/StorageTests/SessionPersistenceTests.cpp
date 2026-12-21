@@ -27,7 +27,7 @@ void XMQ_StorageTests::sessionPersistenceTest(const bool cleanSession)
     const auto testStorage = make_shared<TestStorage>(server(), cleanSession);
     const auto storage = testStorage->storage();
 
-    // const auto redis = storage->server()->getRedisStorage()->getRedis();
+    // const auto redis = testRedisConnection(server()->getRedisStorage());
     //
     // // Create session record manually:
     // InsertQuery insertSessionRecord(redis, "INSERT INTO xmq_session (client_id) VALUES ('test_client_1')");
@@ -79,7 +79,7 @@ TEST_F(XMQ_StorageTests, loadPersistentSessionPerformance)
     constexpr auto maxIterations = 2000;
 
     // Create session records manually:
-    const auto redis = server()->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(server()->getRedisStorage());
     redis->flush();
 
     // Query deleteSessionRecords(redis, "DELETE FROM xmq_session");

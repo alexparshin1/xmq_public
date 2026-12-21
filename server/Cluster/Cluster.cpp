@@ -13,9 +13,8 @@
 */
 
 #include "Server.h"
+#include "ClusterRegistry.h"
 #include "NodeIdentity.h"
-#include "common/RedisCredentials.h"
-#include "common/StorageIdentity.h"
 #include "server/Settings/UriSecret.h"
 #include "server/Settings/ClusterStore.h"
 #include "server/OSService.h"
@@ -435,9 +434,8 @@ void Cluster::startup()
         return;
     }
 
-    // The membership check runs on a pool connection of the storage's: it is one synchronous read
-    // at startup, and the cluster registry moves to its own lane in stage 2.
-    const auto membership = Coordinator::membership(*redisStorage->connection(), m_nodeId);
+    ClusterRegistry registry(redisStorage);
+    const auto      membership = registry.membership(m_nodeId);
 
     if (enabled || (membership == 1 && m_settings->m_cluster.m_enabled.isNull()))
     {
@@ -477,7 +475,8 @@ bool Cluster::clusterExists() const
     {
         return false;
     }
-    return Coordinator::membership(*redisStorage->connection(), m_nodeId) >= 0;
+    ClusterRegistry registry(redisStorage);
+    return registry.membership(m_nodeId) >= 0;
 }
 
 void Cluster::rejoinInBackground()
@@ -731,7 +730,7 @@ Coordinator& Cluster::coordinatorForCluster()
                                                                                             : leaseSetting.asInteger();
         m_coordinator = make_unique<Coordinator>(
             m_nodeId, m_server->getNodeName(), m_settings->m_cluster.m_this_node.m_host_port.asString().c_str(),
-            redisStorage->url(), chrono::seconds(leaseSeconds),
+            redisStorage, chrono::seconds(leaseSeconds),
             [this](const bool online)
             {
                 m_server->onClusterStateChanged(online);
@@ -774,7 +773,7 @@ Coordinator& Cluster::coordinatorForCluster()
         m_coordinatorView = m_coordinator.get();
 
         m_retainedSync = make_unique<RetainedSync>(
-            redisStorage->url(), m_subscriptionManager->retainedMessages(),
+            redisStorage, m_subscriptionManager->retainedMessages(),
             [this](const string& topicName, const RetainedMessages::Record& record) { publishRetained(topicName, record); },
             [this](const string&, const RetainedMessages::Change change) { m_subscriptionManager->countRetainedChange(change); },
             [this](const LogPriority priority, const Logger::OutputString& output) { logMessage(priority, output); });
@@ -1102,10 +1101,14 @@ void Cluster::onAttachNodeRequest(const SPublishMessage& message)
     }
     auto attachNodeRequest = deserializeMessage<CCluster>(message);
 
-    RedisConnect identityRedis;
-    identityRedis.connect(redisConnectionUrl(m_settings->m_persistence.m_redis_uri.asString()));
-    if (attachNodeRequest.m_storage_id.asString() != storageIdentity(identityRedis) ||
-        attachNodeRequest.m_cluster_id.asString() != storageIdentity(identityRedis, true))
+    const auto redisStorage = m_server->getRedisStorage();
+    if (!redisStorage)
+    {
+        throw Exception("Cluster nodes must use the same Redis storage and cluster identity.");
+    }
+    const auto lane = redisStorage->dedicatedLane();
+    if (attachNodeRequest.m_storage_id.asString() != redisStorage->storageIdentity(lane) ||
+        attachNodeRequest.m_cluster_id.asString() != redisStorage->storageIdentity(lane, true))
     {
         throw Exception("Cluster nodes must use the same Redis storage and cluster identity.");
     }
@@ -1891,9 +1894,12 @@ void Cluster::acceptSharedJoin(const shared_ptr<PublishMessage>& message)
             {
                 throw Exception("This node must have an active Standalone configuration to start a cluster.");
             }
-            RedisConnect redis;
-            redis.connect(redisConnectionUrl(local->m_redisUri));
-            if (Coordinator::membership(redis, m_nodeId) != -1)
+            const auto redisStorage = m_server->getRedisStorage();
+            if (!redisStorage)
+            {
+                throw Exception("Redis isn't available");
+            }
+            if (redisStorage->membershipAt(URL(local->m_redisUri), m_nodeId) != -1)
             {
                 throw Exception("This storage already has cluster members. Restore an Offline member or force remove an unrecoverable member before starting a new cluster.");
             }
@@ -1931,17 +1937,18 @@ void Cluster::acceptSharedJoin(const shared_ptr<PublishMessage>& message)
             {
                 throw Exception("The requested cluster does not match an enabled node in this shared database.");
             }
-            RedisConnect redis;
-            redis.setReadTimeout(chrono::milliseconds(1000));
-            const auto url = redisConnectionUrl(redisUri);
-            const auto& [host, port] = url.hostAndPort();
-            redis.connect(host, port, url.username(), url.password(), url.path(), chrono::milliseconds(1000));
-            if (root->getString("storage_id") != storageIdentity(redis) ||
-                root->getString("cluster_id") != storageIdentity(redis, true))
+            const auto redisStorage = m_server->getRedisStorage();
+            if (!redisStorage)
             {
                 throw Exception("The requested Redis storage or cluster identity does not match.");
             }
-            const auto snapshot = Coordinator::readSnapshot(redis);
+            const auto lane = redisStorage->dedicatedLaneAt(URL(redisUri), chrono::milliseconds(1000), chrono::milliseconds(1000));
+            if (root->getString("storage_id") != redisStorage->storageIdentity(lane) ||
+                root->getString("cluster_id") != redisStorage->storageIdentity(lane, true))
+            {
+                throw Exception("The requested Redis storage or cluster identity does not match.");
+            }
+            const auto snapshot = redisStorage->readSnapshot(lane);
             if (ranges::none_of(snapshot.m_members, [&](const auto& member) { return member.m_nodeId == leader->m_nodeId && member.m_alive; }))
             {
                 throw Exception("The selected cluster has no live member matching the requesting node.");
@@ -2121,10 +2128,14 @@ Cluster::NodeActionResult Cluster::sendNodeAction(const String& hostPort, const 
         request.root()->set("redis_uri", m_settings->m_persistence.m_redis_uri.asString());
         if (nodeAction == "join")
         {
-            RedisConnect redis;
-            redis.connect(redisConnectionUrl(m_settings->m_persistence.m_redis_uri.asString()));
-            request.root()->set("storage_id", storageIdentity(redis));
-            request.root()->set("cluster_id", storageIdentity(redis, true));
+            const auto redisStorage = m_server->getRedisStorage();
+            if (!redisStorage)
+            {
+                throw Exception("Redis isn't available");
+            }
+            const auto lane = redisStorage->dedicatedLane();
+            request.root()->set("storage_id", redisStorage->storageIdentity(lane));
+            request.root()->set("cluster_id", redisStorage->storageIdentity(lane, true));
         }
         request.root()->set("database_uri", m_settings->userDatabaseUri());
         Buffer payload;

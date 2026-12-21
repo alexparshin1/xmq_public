@@ -68,7 +68,7 @@ SClientSession XMQ_PersistenceTests::createClientSession(const std::string& clie
 
 bool XMQ_PersistenceTests::isClientSessionInRedis(const SClientSession& clientSession)
 {
-    const auto redis = server()->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(server()->getRedisStorage());
     const auto sessionKey = "session_" + clientSession->getClientId();
     const auto sessionInfo = redis->getValue(sessionKey);
     return !sessionInfo.isNull();
@@ -76,7 +76,7 @@ bool XMQ_PersistenceTests::isClientSessionInRedis(const SClientSession& clientSe
 
 bool XMQ_PersistenceTests::areClientSessionMessagesInRedis(const SClientSession& clientSession, const size_t expectedMessageCount)
 {
-    const auto redis = server()->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(server()->getRedisStorage());
     const auto sessionMessagesKey = "session_" + clientSession->getClientId() + "_messages";
     if (const auto sessionMessages = redis->getHashValues(sessionMessagesKey);
         sessionMessages.size() != expectedMessageCount)

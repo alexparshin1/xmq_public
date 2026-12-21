@@ -31,7 +31,7 @@ enum class RedisScript
 {
     Join, Leave, Members, Snapshot, ClaimSession, ReleaseOwnership, ClaimOrphan,
     HandOver, Status, Acquire, Renew, Requeue, Distribute, TakeAdopted, AdmitAbsent,
-    RemoveOffline, RetainedCommit, StorageIdentity, ReliableCommit
+    RemoveOffline, RetainedCommit, StorageIdentity, ReliableCommit, MoveSessionSet
 };
 
 struct RedisScriptDefinition

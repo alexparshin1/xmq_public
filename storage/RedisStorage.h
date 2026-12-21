@@ -14,27 +14,31 @@
 
 #pragma once
 
+#include "ClusterRegistrySnapshot.h"
 #include "RedisLane.h"
 #include "RedisScripts.h"
 
 #include <sptk5/net/Host.h>
 #include <sptk5/net/URL.h>
 
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace xmq {
 
 class Server;
-class ClientSession;
-class MessageDelivery;
 
-// The alias, not the full class: including ClientSession.h here would close the include cycle
-// back through ISubscriptionClient.h into this header.
-using SClientSession = std::shared_ptr<ClientSession>;
+/// The AOF settings of a Redis endpoint, read and restored around a mode change.
+struct AofSettings
+{
+    std::string appendOnly;
+    std::string appendFsync;
+};
 
 /**
  * @brief Redis storage: the facade every Redis operation goes through.
@@ -47,6 +51,9 @@ using SClientSession = std::shared_ptr<ClientSession>;
 class RedisStorage
 {
 public:
+    using RedisFields = std::unordered_map<std::string, sptk::Variant>;
+    using AofSettings = ::xmq::AofSettings;
+
     /**
      * @brief Constructor.
      * @param redisUrl              Redis server URL, including the optional username and password.
@@ -78,16 +85,6 @@ public:
     {
         return m_server;
     }
-
-    [[nodiscard]] sptk::SRedisConnect getRedis() const;
-
-    /**
-     * @brief A pool connection, for a caller that keeps it across calls (the membership check,
-     *        the CONNECT prefetch). Not the lane: the lane's affinity contract is per session,
-     *        and the pool round-robins - a caller holding this across calls is the pre-facade
-     *        behaviour, kept only until the stage-1/2 migrations give it a lane.
-     */
-    [[nodiscard]] sptk::SRedisConnect connection();
 
     /**
      * @brief Redis server host and port, without the credentials.
@@ -158,6 +155,16 @@ public:
     [[nodiscard]] std::string storageIdentity(bool clusterIdentity = false) const;
 
     /**
+     * @brief The persistent identity, read or created on the caller's lane.
+     */
+    [[nodiscard]] std::string storageIdentity(const SRedisLane& lane, bool clusterIdentity = false) const;
+
+    /**
+     * @brief The persistent identity of the storage at a configured URL, on a lane of its own.
+     */
+    [[nodiscard]] std::string storageIdentityAt(const sptk::URL& url, bool clusterIdentity = false) const;
+
+    /**
      * @brief Drop one node's persisted state: its sessions, their queued messages, and its
      *        session set. Never FLUSHDB - see RedisKeys.
      */
@@ -170,18 +177,73 @@ public:
     bool storeNodeRecord(std::string_view nodeName, const sptk::Buffer& record) const;
 
     // ---------------------------------------------------------------------
-    // Sessions
+    // Primitive reads and set operations
     // ---------------------------------------------------------------------
 
-    using RedisFields = sptk::RedisConnect::KeysAndValues;
-    using RedisDone = sptk::RedisConnect::CompletionCallback;
+    /// GET one key on the lane; a null Variant when the key is absent.
+    [[nodiscard]] sptk::Variant getValue(const SRedisLane& lane, std::string_view key) const;
+
+    /// HGET one field of a hash on the lane; a null Variant when the field is absent.
+    [[nodiscard]] sptk::Variant getHashValue(const SRedisLane& lane, std::string_view key,
+                                             std::string_view field) const;
+
+    /// MGET several keys on the lane.
+    [[nodiscard]] RedisFields getValues(const SRedisLane& lane, const std::vector<std::string>& keys) const;
+
+    /// HGETALL one hash on the lane.
+    [[nodiscard]] RedisFields getHashValues(const SRedisLane& lane, std::string_view key) const;
+
+    /// ZCARD a sorted set on the lane.
+    [[nodiscard]] int64_t sortedSetCardinality(const SRedisLane& lane, std::string_view key) const;
+
+    /// Whether the member has a score in the sorted set (ZSCORE).
+    [[nodiscard]] bool sortedSetContains(const SRedisLane& lane, std::string_view key,
+                                         std::string_view member) const;
+
+    /// SCAN the keys matching a pattern on the lane, up to limit.
+    [[nodiscard]] std::vector<std::string> scanKeys(const SRedisLane& lane, std::string_view pattern,
+                                                    size_t limit) const;
+
+    /// DEL the keys on the lane.
+    size_t deleteKeys(const SRedisLane& lane, const std::vector<std::string>& keys) const;
+
+    // ---------------------------------------------------------------------
+    // Cluster registry
+    // ---------------------------------------------------------------------
+
+    /// Read the cluster membership snapshot (the Snapshot script) on the lane.
+    [[nodiscard]] ClusterRegistrySnapshot readSnapshot(const SRedisLane& lane) const;
+
+    /// Atomically refuse a live lease and retain recovery work on the lane.
+    bool removeOfflineMember(const SRedisLane& lane, std::string_view nodeId) const;
+
+    /// 1: a member; 0: not a member of a cluster that exists; -1: there is no cluster.
+    [[nodiscard]] int membership(const SRedisLane& lane, std::string_view nodeId) const;
+
+    /// Delete every cluster:* key on the lane.
+    void clearClusterState(const SRedisLane& lane) const;
+
+    /// URI-scoped registry operations: a dedicated lane at the configured URL, closed on return.
+    [[nodiscard]] ClusterRegistrySnapshot snapshotAt(const sptk::URL& url,
+                                                     std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) const;
+    [[nodiscard]] int membershipAt(const sptk::URL& url, std::string_view nodeId) const;
+    bool removeOfflineMemberAt(const sptk::URL& url, std::string_view nodeId,
+                               std::chrono::milliseconds timeout = std::chrono::milliseconds(1000)) const;
+
+    /// Move a node's session set to its new node name in one atomic step.
+    void moveNodeSessionSet(const sptk::URL& url, std::string_view ns,
+                            std::string_view from, std::string_view to) const;
+
+    // ---------------------------------------------------------------------
+    // Sessions
+    // ---------------------------------------------------------------------
 
     /**
      * @brief Queue the read of one session's record on the lane; the callback runs on the
      *        connection's reader thread with the record, or a null Variant when there is none.
      */
     void getSessionRecordAsync(const SRedisLane& lane, std::string_view clientId,
-                               const sptk::RedisConnect::ResultCallback<sptk::Variant>& done) const;
+                               const std::function<void(const sptk::Variant&)>& done) const;
 
     /**
      * @brief One session's record, waited for synchronously on the lane.
@@ -323,11 +385,20 @@ public:
     void loadScript(const SRedisLane& lane, RedisScript script) const;
 
     /**
-     * @brief EVAL the script on the lane with the given keys and arguments.
+     * @brief EVAL the script on the lane with the given keys and arguments; returns the first
+     *        reply element.
      */
     [[nodiscard]] sptk::Variant evalScript(const SRedisLane& lane, RedisScript script,
                                            const std::vector<std::string>& keys,
                                            const std::vector<std::string>& args) const;
+
+    /**
+     * @brief EVAL the script on the lane and return every reply element (a Lua table flattens
+     *        into this vector, as the Redis client delivers it).
+     */
+    [[nodiscard]] std::vector<sptk::Variant> evalScriptResults(const SRedisLane& lane, RedisScript script,
+                                                               const std::vector<std::string>& keys,
+                                                               const std::vector<std::string>& args) const;
 
     /**
      * @brief EVALSHA the script on the lane. Throws when the script cache on that connection is
@@ -338,10 +409,18 @@ public:
                                               const std::vector<std::string>& args) const;
 
     /**
-     * @brief WAITAOF on the lane: block until the local fsync (and replica acks) are confirmed.
+     * @brief EVALSHA the script on the lane and return every reply element.
      */
-    void waitAof(const SRedisLane& lane, int local, int replicas,
-                 std::chrono::milliseconds timeout) const;
+    [[nodiscard]] std::vector<sptk::Variant> evalScriptShaResults(const SRedisLane& lane, RedisScript script,
+                                                                  const std::vector<std::string>& keys,
+                                                                  const std::vector<std::string>& args) const;
+
+    /**
+     * @brief WAITAOF on the lane: block until the local fsync (and replica acks) are confirmed.
+     * @return True when Redis confirmed the requested local fsync count.
+     */
+    [[nodiscard]] bool waitAof(const SRedisLane& lane, int local, int replicas,
+                               std::chrono::milliseconds timeout) const;
 
     /**
      * @brief Close the lane's connection and drop any partially read reply. The next use of the
@@ -380,6 +459,18 @@ public:
     /// CONFIG REWRITE; throws when Redis refuses it.
     void configRewrite(const SRedisLane& lane) const;
 
+    /// Read appendonly and appendfsync from a writable primary at the configured URL.
+    [[nodiscard]] AofSettings readAofSettings(const sptk::URL& url) const;
+
+    /// Prove CONFIG SET and CONFIG REWRITE are permitted without changing behavior.
+    void validateAofWritable(const sptk::URL& url, const AofSettings& current) const;
+
+    /// Apply the AOF settings for the selected mode, verify and wait for fsync; returns previous.
+    [[nodiscard]] AofSettings configureAof(const sptk::URL& url, bool durable) const;
+
+    /// Put the previous AOF settings back and verify them.
+    void restoreAof(const sptk::URL& url, const AofSettings& previous) const;
+
     /**
      * @brief Probe an arbitrary endpoint: connect and disconnect, the handshake being the check.
      *        No PING - something else listening on the port must be caught, and only the
@@ -399,19 +490,22 @@ private:
     /// fewer connections carry more commands per write, and Redis spends its time on commands
     /// rather than on reading sockets. Two measured best at 50K persistent messages/s - one was
     /// slower, and more spread the same load thinner.
-    mutable std::vector<sptk::SRedisConnect> m_sharedConnections;
-    mutable std::atomic_size_t               m_nextSharedConnection {0};
+    mutable std::vector<SRedisLane> m_sharedLanes;
+    mutable std::atomic_size_t      m_nextSharedConnection {0};
 
     /// The clock's own connection - Storage used to hold it (m_redis) - kept off the pool: a
     /// synchronous TIME on a pool socket would share it with the async writes queued there.
-    mutable std::mutex          m_clockMutex;
-    mutable sptk::SRedisConnect m_clockConnection;
+    mutable std::mutex    m_clockMutex;
+    mutable SRedisLane    m_clockLane;
 
-    sptk::SRedisConnect makeConnection() const;
-    sptk::SRedisConnect makeConnectionAt(const sptk::URL& url,
-                                         std::chrono::milliseconds readTimeout,
-                                         std::chrono::milliseconds connectTimeout) const;
+    [[nodiscard]] SRedisLane makeConnectionAt(const sptk::URL& url,
+                                              std::chrono::milliseconds readTimeout,
+                                              std::chrono::milliseconds connectTimeout) const;
     void clear() const;
+
+    [[nodiscard]] AofSettings readAofSettings(const SRedisLane& lane) const;
+    void restoreAof(const SRedisLane& lane, const AofSettings& previous) const;
+    void waitForAof(const SRedisLane& lane) const;
 };
 
 using SRedisStorage = std::shared_ptr<RedisStorage>;

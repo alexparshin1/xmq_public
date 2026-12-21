@@ -255,6 +255,7 @@ MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSes
                                  const MessageId&                      deliveryId, const SubscriptionIdSet& subscriptionIds, const bool setRetainFlag)
     : MessageDispatch(message, qos, deliveryId, setRetainFlag, subscriptionIds)
       , PersistentObject(clientSession->lane())
+      , m_redisStorage(clientSession ? clientSession->serverUnlockedForDiagnostics().getRedisStorage() : nullptr)
       , m_clientSession(clientSession)
       , m_recordId(++m_recordIdSerial)
 {
@@ -268,6 +269,7 @@ MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSes
 
 MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSession, const Buffer& packedData)
     : PersistentObject(clientSession->lane())
+      , m_redisStorage(clientSession ? clientSession->serverUnlockedForDiagnostics().getRedisStorage() : nullptr)
       , m_clientSession(clientSession)
       , m_sessionMessagesKey(redis::sessionMessages({}, clientSession->getClientIdUnlocked()))
 {
@@ -312,8 +314,7 @@ MessageDelivery::~MessageDelivery()
 
 void MessageDelivery::storeRecordBehind()
 {
-    const auto redisStorage = m_clientSession->server().getRedisStorage();
-    if (!lane() || !redisStorage || !redisStorage->isConnected(lane()))
+    if (!lane() || !m_redisStorage || !m_redisStorage->isConnected(lane()))
     {
         return;
     }
@@ -331,7 +332,7 @@ void MessageDelivery::storeRecordBehind()
     ++m_queuedWrites;
     {
         const scoped_lock lock(m_pendingWritesMutex);
-        m_pendingWrites.emplace(m_recordId, PendingWrite{lane(), redisStorage, m_sessionMessagesKey, to_string(m_recordId), std::move(record),
+        m_pendingWrites.emplace(m_recordId, PendingWrite{lane(), m_redisStorage, m_sessionMessagesKey, to_string(m_recordId), std::move(record),
                                                          std::chrono::steady_clock::now()});
     }
     m_pendingWritesAdded.notify_one();
@@ -492,8 +493,7 @@ void MessageDelivery::unpack(const Buffer& record)
 
 void MessageDelivery::storeRecordAsync(const function<void()>& callback)
 {
-    const auto redisStorage = m_clientSession->server().getRedisStorage();
-    if (!lane() || !redisStorage || !redisStorage->isConnected(lane()))
+    if (!lane() || !m_redisStorage || !m_redisStorage->isConnected(lane()))
     {
         // Nothing to persist, but the callback still has to run: callers treat it as
         // "the record is safe, carry on", and the synchronous create() blocks on a
@@ -531,7 +531,7 @@ void MessageDelivery::storeRecordAsync(const function<void()>& callback)
         catch (...) { failed(std::current_exception()); }
         return;
     }
-    redisStorage->storeDeliveryAsync(lane(), m_sessionMessagesKey, to_string(m_recordId), record,
+    m_redisStorage->storeDeliveryAsync(lane(), m_sessionMessagesKey, to_string(m_recordId), record,
                                      [callback](bool)
                                      {
                                          --m_queuedOperations;
@@ -548,8 +548,7 @@ void MessageDelivery::removeRecordAsync(const std::function<void(const size_t&)>
 {
     // Called from the destructor, possibly while the calling thread holds the session's
     // write lock, so it must not acquire any ClientSession locks (see m_sessionMessagesKey).
-    const auto redisStorage = m_clientSession->server().getRedisStorage();
-    if (!lane() || !redisStorage || !redisStorage->isConnected(lane()))
+    if (!lane() || !m_redisStorage || !m_redisStorage->isConnected(lane()))
     {
         // No record to remove, but the callback must still run - see storeRecordAsync().
         if (callback)
@@ -587,7 +586,7 @@ void MessageDelivery::removeRecordAsync(const std::function<void(const size_t&)>
         }
         return;
     }
-    redisStorage->removeDeliveryAsync(lane(), m_sessionMessagesKey, to_string(m_recordId),
+    m_redisStorage->removeDeliveryAsync(lane(), m_sessionMessagesKey, to_string(m_recordId),
                                       [callback](size_t)
                                       {
                                           --m_queuedOperations;

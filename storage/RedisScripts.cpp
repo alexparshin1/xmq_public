@@ -230,6 +230,9 @@ end
 return revisions
 )";
 
+// MoveSessionSetBody: moved verbatim from ControlService; no Lua literal remains outside storage/.
+const char* const MoveSessionSetBody = R"(local s=redis.call('SMEMBERS',KEYS[1]); for _,v in ipairs(s) do redis.call('SADD',KEYS[2],v) end; redis.call('DEL',KEYS[1]); return #s)";
+
 // StorageIdentityBody: moved verbatim; no Lua literal remains outside storage/.
 const char* const StorageIdentityBody = R"(local id = redis.call('GET', KEYS[1]); if not id then id = ARGV[1]; redis.call('SET', KEYS[1], id); end; return id)";
 
@@ -342,6 +345,8 @@ RedisScriptDefinition redisScript(const RedisScript script)
             return {StorageIdentityBody, 1};
         case RedisScript::ReliableCommit:
             return {ReliableCommitBody, -1};
+        case RedisScript::MoveSessionSet:
+            return {MoveSessionSetBody, 2};
     }
     throw std::logic_error("Unknown RedisScript");
 }

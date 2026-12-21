@@ -19,6 +19,7 @@
 #include <sptk5/xdoc/JsonSchema.h>
 #endif
 #include "ReliableMessageStore.h"
+#include "Cluster/ClusterRegistry.h"
 #include "common/RedisCredentials.h"
 #include "Settings/UriSecret.h"
 #include "Settings/ConfigurationStore.h"
@@ -497,7 +498,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         {
             throw Exception("ack_after_store currently supports standalone without bridges only");
         }
-        m_reliableMessageStore = make_unique<ReliableMessageStore>(redisConfiguredUrl(settings->m_persistence.m_redis_uri.asString()));
+        m_reliableMessageStore = make_unique<ReliableMessageStore>(m_redisStorage);
         logMessage(LogSubject::ServerEvents, LogPriority::Info,
                    "Reliable message store enabled: publication ACK waits for local Redis AOF fsync.");
     }
@@ -667,10 +668,8 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     if (!settings->m_cluster.m_enabled.isNull() && !settings->m_cluster.m_enabled.asBool() &&
         m_storage && m_storage->isPersistent() && m_redisStorage)
     {
-        // The membership check runs on a pool connection of its own: it is a synchronous
-        // ZCARD/ZSCORE, and the restore below must not pair a reply with queued writes.
-        const auto redis = m_redisStorage->connection();
-        if (redis && cluster::Coordinator::membership(*redis, m_cluster.load()->nodeId()) >= 0)
+        cluster::ClusterRegistry registry(m_redisStorage);
+        if (registry.membership(m_cluster.load()->nodeId()) >= 0)
         {
             m_storage->setSessionNamespace(m_cluster.load()->nodeId() + ":");
         }

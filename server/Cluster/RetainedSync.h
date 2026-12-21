@@ -14,9 +14,9 @@
 #pragma once
 
 #include "../Subscription/RetainedMessages.h"
+#include "storage/RedisStorage.h"
 
 #include <sptk5/Logger.h>
-#include <sptk5/net/RedisConnect.h>
 
 #include <array>
 #include <atomic>
@@ -60,13 +60,13 @@ public:
 
     /**
      * @brief Constructor. Nothing happens until start().
-     * @param redisUrl          The shared storage.
+     * @param redisStorage      The shared storage.
      * @param messages          This node's retained messages.
      * @param broadcast         Sends a committed change to the other nodes.
      * @param changed           Told of every change clients can see, for the broker's counter.
      * @param log               Writes to the node's log.
      */
-    RetainedSync(sptk::URL redisUrl, RetainedMessages& messages, Broadcast broadcast, RetainedMessages::Changed changed,
+    RetainedSync(SRedisStorage redisStorage, RetainedMessages& messages, Broadcast broadcast, RetainedMessages::Changed changed,
                  Log log);
 
     ~RetainedSync();
@@ -141,8 +141,8 @@ private:
         std::optional<std::chrono::steady_clock::time_point> m_gapSince;
     };
 
-    const sptk::URL           m_redisUrl;
-    RetainedMessages&         m_messages;
+    const SRedisStorage                                 m_redisStorage;
+    RetainedMessages&                                   m_messages;
     Broadcast                 m_broadcast;
     RetainedMessages::Changed m_changed;
     Log                       m_log;
@@ -156,7 +156,7 @@ private:
     std::thread                                            m_thread;
 
     std::atomic_bool                                       m_broadcastLost {false};
-    sptk::RedisConnect                                     m_redis;      ///< The thread's own.
+    SRedisLane                                             m_lane;       ///< The thread's own.
     std::array<Shard, RetainedMessages::ShardCount>        m_shards;     ///< The thread's own.
     std::chrono::steady_clock::time_point                  m_lastCheck;  ///< The thread's own.
 

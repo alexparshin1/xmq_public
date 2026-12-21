@@ -16,6 +16,7 @@
 #include "server/OSService.h"
 #include "common/DirectoryNames.h"
 #include "server/Settings/ClusterStore.h"
+#include "storage/RedisStorage.h"
 #include "test/TestServers.h"
 
 #include <gtest/gtest.h>
@@ -297,8 +298,9 @@ TEST_F(XMQ_ClusterControlTests, aNodeOnAClusterDatabaseListsItself)
 TEST_F(XMQ_ClusterControlTests, standaloneInterfaceShowsOtherMembersWithoutJoining)
 {
     const auto uri = TestServers::redisUri();
+    const auto storage = make_shared<RedisStorage>(URL(uri), nullptr, 1, false);
     cluster::Coordinator live(cluster::NodeIdentity::generate(), "live-peer", "localhost:13801",
-                               URL(uri), chrono::seconds(5), {});
+                               storage, chrono::seconds(5), {});
     live.start();
     ASSERT_TRUE(live.admitAbsentNode("offline-peer"));
     ClusterStore store(make_shared<DatabaseConnectionPool>(m_databaseUri, 1));
@@ -350,8 +352,9 @@ TEST_F(XMQ_ClusterControlTests, standaloneInterfaceShowsOtherMembersWithoutJoini
 TEST_F(XMQ_ClusterControlTests, forceRemoveLastOfflineMemberAllowsStartingAnotherCluster)
 {
     const auto uri = TestServers::redisUri();
+    const auto storage = make_shared<RedisStorage>(URL(uri), nullptr, 1, false);
     cluster::Coordinator first(cluster::NodeIdentity::generate(), "first-peer", "localhost:13801",
-                               URL(uri), chrono::seconds(5), {});
+                               storage, chrono::seconds(5), {});
     first.start();
     ASSERT_TRUE(first.admitAbsentNode("failed-peer"));
     const auto members = first.members();
@@ -401,8 +404,9 @@ TEST_F(XMQ_ClusterControlTests, startSelectedLocalNodeRequiresEmptyMembership)
     row.m_redisUri = uri;
     store.updateNode(row);
     m_settings->m_persistence.m_redis_uri = uri;
+    const auto storage = make_shared<RedisStorage>(URL(uri), nullptr, 1, false);
     cluster::Coordinator old(cluster::NodeIdentity::generate(), "old-member", "localhost:13801",
-                             URL(uri), chrono::seconds(5), {});
+                               storage, chrono::seconds(5), {});
     old.start();
     ASSERT_TRUE(old.admitAbsentNode("offline-member"));
     old.leave();
@@ -421,11 +425,10 @@ TEST_F(XMQ_ClusterControlTests, startSelectedLocalNodeRequiresEmptyMembership)
     EXPECT_FALSE(dashboard.m_result.m_success.asBool());
     EXPECT_NE(String::npos, dashboard.m_result.m_description.asString().find("all Offline"));
     EXPECT_NE(String::npos, dashboard.m_result.m_description.asString().find("Force remove node"));
-    RedisConnect redis;
-    redis.connect(URL(uri));
-    const auto snapshot = cluster::Coordinator::readSnapshot(redis);
+    const auto registryStorage = make_shared<RedisStorage>(URL(uri), nullptr, 1, false);
+    const auto snapshot = registryStorage->snapshotAt(URL(uri), chrono::milliseconds(0));
     ASSERT_EQ(1U, snapshot.m_members.size());
-    ASSERT_TRUE(cluster::Coordinator::removeOfflineMember(redis, snapshot.m_members[0].m_nodeId));
+    ASSERT_TRUE(registryStorage->removeOfflineMemberAt(URL(uri), snapshot.m_members[0].m_nodeId, chrono::milliseconds(0)));
     const auto enabled = start();
     ASSERT_TRUE(enabled.m_result.m_success.asBool()) << enabled.m_result.m_description.asString();
     EXPECT_TRUE(m_settings->m_cluster.m_enabled.asBool());

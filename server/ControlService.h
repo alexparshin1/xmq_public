@@ -17,6 +17,7 @@
 #include "JWTManager.h"
 #include "server/Server.h"
 #include "service/CXmqServiceBase.h"
+#include "storage/RedisStorage.h"
 
 namespace xmq {
 
@@ -25,8 +26,11 @@ class ControlService final : public CXmqServiceBase
 public:
     /**
      * @brief Constructor.
+     * @param controller        Controller the service reaches the server through.
+     * @param redisStorage      The Redis facade; when empty one is taken from the running server
+     *                          or built for the configured URI on first use.
      */
-    explicit ControlService(IServerController* controller);
+    explicit ControlService(IServerController* controller, SRedisStorage redisStorage = {});
 
     /**
      * @brief Destructor.
@@ -155,7 +159,12 @@ private:
     void reloadPskKeys(Settings& settings);
 
     IServerController* m_controller;
+    mutable SRedisStorage m_redisStorage;
     JWTManager m_jwtManager;
+
+    /// The facade URI-scoped operations run through: the injected one, the running server's,
+    /// or a URI-facade built without opening a connection.
+    [[nodiscard]] SRedisStorage redisStorage() const;
 
     /**
      * @brief Host and process figures for the dashboard.

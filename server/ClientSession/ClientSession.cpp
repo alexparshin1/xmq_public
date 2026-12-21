@@ -234,7 +234,7 @@ std::shared_ptr<ClientSession> ClientSession::factory(Server*                   
                                                       const SConnectMessageParameters& connectMessageParameters,
                                                       const SMessageProperties&        connectMessageProperties,
                                                       Variant                          sessionRecord,
-                                                      RedisConnect::KeysAndValues      messages,
+                                                      RedisStorage::RedisFields        messages,
                                                       std::vector<std::string>         qos2Keys)
 {
     auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);

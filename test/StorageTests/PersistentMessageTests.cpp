@@ -43,7 +43,7 @@ TEST_F(XMQ_StorageTests, messagePackUnpack)
     const auto publish = dynamic_pointer_cast<PublishMessage>(messageDelivery->m_message);
 
     const auto sessionKeyId = "session_" + testStorage->session()->getClientId() + "_messages";
-    const auto redis = server()->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(server()->getRedisStorage());
     const auto messagesKeyValues = redis->getHashValues(sessionKeyId);
     ASSERT_EQ(1U, messagesKeyValues.size());
 
@@ -103,7 +103,7 @@ TEST_F(XMQ_StorageTests, messagePackUnpackPreservesDeliveryId)
     ASSERT_EQ(originalDeliveryId, messageDelivery->m_deliveryId);
 
     const auto sessionKeyId = "session_" + testStorage->session()->getClientId() + "_messages";
-    const auto messagesKeyValues = server()->getRedisStorage()->getRedis()->getHashValues(sessionKeyId);
+    const auto messagesKeyValues = testRedisConnection(server()->getRedisStorage())->getHashValues(sessionKeyId);
     ASSERT_FALSE(messagesKeyValues.empty());
 
     const auto restored = make_shared<MessageDelivery>(testStorage->session(), messagesKeyValues.begin()->second.asBuffer());
@@ -124,7 +124,7 @@ TEST_F(XMQ_StorageTests, messagePackUnpackPerformance)
     COUT(format("Create {} messages took {:0.1f} ms, {:0.1f}K/s", messageCount, sw.milliseconds(), messageCount / sw.milliseconds()));
 
     const auto sessionKeyId = "session_" + testStorage->session()->getClientId() + "_messages";
-    const auto redis = server()->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(server()->getRedisStorage());
     const auto messagesKeyValues = redis->getHashValues(sessionKeyId);
     ASSERT_EQ(messageCount, messagesKeyValues.size());
 

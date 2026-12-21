@@ -16,10 +16,22 @@
 #include "../../server/ClientSession/ClientSessionThreadManager.h"
 #include "common/DirectoryNames.h"
 #include "server/Server.h"
+#include "storage/RedisStorage.h"
 #include <memory>
 #include <sptk5/cutils>
 
 namespace xmq {
+
+/**
+ * @brief Test-only raw Redis connection for inspecting state the production API does not expose.
+ *
+ * Production code reaches Redis only through RedisStorage; tests that assert on the stored layout
+ * may open a raw connection here. The facade's URL is already decoded, so it is passed as-is.
+ */
+[[nodiscard]] sptk::SRedisConnect testRedisConnection(const SRedisStorage& redisStorage);
+
+/// Test-only raw connection to a configured (not yet decoded) URL.
+[[nodiscard]] sptk::SRedisConnect testRedisConnection(const sptk::URL& configuredUrl);
 
 class XMQ_EXPORT TestStorage
 {

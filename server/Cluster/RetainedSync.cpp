@@ -12,8 +12,7 @@
 */
 
 #include "RetainedSync.h"
-
-#include <sptk5/net/RedisCommand.h>
+#include "storage/RedisKeys.h"
 
 using namespace std;
 using namespace sptk;
@@ -37,26 +36,6 @@ constexpr auto ReadTimeout = 2s;
 /// changes goes in a few of them.
 constexpr size_t MaxCommitBatch = 256;
 
-/**
- * Commits a batch of changes. For each one, KEYS holds its shard's counter and hash, and ARGV its
- * topic, QoS, payload and whether it clears. The counter is incremented and the record written or
- * removed in the same atomic step; the revisions come back in order.
- */
-constexpr auto CommitScript = R"(
-local revisions = {}
-for i = 1, #KEYS / 2 do
-    local revision = redis.call('INCR', KEYS[2 * i - 1])
-    local base = (i - 1) * 4
-    if ARGV[base + 4] == '1' then
-        redis.call('HDEL', KEYS[2 * i], ARGV[base + 1])
-    else
-        redis.call('HSET', KEYS[2 * i], ARGV[base + 1], revision .. ':' .. ARGV[base + 2] .. ':' .. ARGV[base + 3])
-    end
-    revisions[i] = revision
-end
-return revisions
-)";
-
 int64_t counterValue(const Variant& value)
 {
     if (value.isNull())
@@ -69,14 +48,19 @@ int64_t counterValue(const Variant& value)
 
 } // namespace
 
-RetainedSync::RetainedSync(URL redisUrl, RetainedMessages& messages, Broadcast broadcast, RetainedMessages::Changed changed,
-                           Log log)
-    : m_redisUrl(std::move(redisUrl))
+RetainedSync::RetainedSync(SRedisStorage redisStorage, RetainedMessages& messages, Broadcast broadcast,
+                           RetainedMessages::Changed changed, Log log)
+    : m_redisStorage(std::move(redisStorage))
     , m_messages(messages)
     , m_broadcast(std::move(broadcast))
     , m_changed(std::move(changed))
     , m_log(std::move(log))
 {
+    if (!m_redisStorage)
+    {
+        throw Exception("The retained message sync needs the shared Redis storage.");
+    }
+    m_lane = m_redisStorage->dedicatedLane(ReadTimeout, ReadTimeout);
 }
 
 RetainedSync::~RetainedSync()
@@ -86,12 +70,12 @@ RetainedSync::~RetainedSync()
 
 string RetainedSync::shardKey(const size_t shard)
 {
-    return "cluster:retained:" + to_string(shard);
+    return redis::retained(to_string(shard));
 }
 
 string RetainedSync::counterKey(const size_t shard)
 {
-    return "cluster:retained_rev:" + to_string(shard);
+    return redis::retainedRevision(to_string(shard));
 }
 
 void RetainedSync::start()
@@ -109,7 +93,8 @@ void RetainedSync::start()
     catch (const Exception& e)
     {
         m_log(LogPriority::Warning, [&e] { return format("Can't read the retained messages yet: {}", e.what()); });
-        m_redis.disconnect();
+        m_redisStorage->discard(m_lane);
+        m_lane.reset();
         m_resynchronize = true;
     }
     m_lastCheck = chrono::steady_clock::now();
@@ -231,7 +216,11 @@ void RetainedSync::run()
         catch (const Exception& e)
         {
             m_log(LogPriority::Warning, [&e] { return format("Retained messages: the storage failed: {}", e.what()); });
-            m_redis.disconnect();
+            if (m_lane)
+            {
+                m_redisStorage->discard(m_lane);
+                m_lane.reset();
+            }
             {
                 // What was not done is done when the storage is back: the changes received are put
                 // back in front, and the shards read again, in case anything went by meanwhile.
@@ -247,14 +236,11 @@ void RetainedSync::run()
 
 void RetainedSync::connect()
 {
-    if (m_redis.isConnected())
+    if (m_lane && m_redisStorage->isConnected(m_lane))
     {
         return;
     }
-    m_redis.setReadTimeout(ReadTimeout);
-    const auto& [host, port] = m_redisUrl.hostAndPort();
-    m_redis.connect(host, port, m_redisUrl.username(), m_redisUrl.password(), m_redisUrl.path(),
-                    chrono::duration_cast<chrono::milliseconds>(ReadTimeout));
+    m_lane = m_redisStorage->dedicatedLane(ReadTimeout, ReadTimeout);
 }
 
 void RetainedSync::commit(const vector<Commit>& commits)
@@ -274,12 +260,7 @@ void RetainedSync::commit(const vector<Commit>& commits)
         arguments.emplace_back(commit.m_payload.empty() ? "1" : "0");
     }
 
-    RedisCommand command("EVAL", CommitScript);
-    command.emplace_back(to_string(keys.size()));
-    command.emplace_back(keys);
-    command.emplace_back(arguments);
-    vector<Variant> revisions;
-    m_redis.executeCommand(command, revisions);
+    const auto revisions = m_redisStorage->evalScriptResults(m_lane, RedisScript::RetainedCommit, keys, arguments);
     if (revisions.size() != commits.size())
     {
         throw Exception(format("The commit returned {} revision(s) for {} change(s)", revisions.size(), commits.size()));
@@ -308,7 +289,7 @@ void RetainedSync::apply(const string& topicName, const RetainedMessages::Record
         // Not held here: a late change to a topic cleared since would look the same. The storage
         // says which it is - and if the topic has changed again, it says what it holds now.
         connect();
-        const auto stored = m_redis.getHashValue(shardKey(shard), topicName);
+        const auto stored = m_redisStorage->getHashValue(m_lane, shardKey(shard), topicName);
         if (RetainedMessages::Record current; !stored.isNull() && RetainedMessages::parseShared(stored.asString().c_str(), current))
         {
             reportChange(topicName, m_messages.applyRemote(topicName, current, true, unknown));
@@ -326,7 +307,7 @@ void RetainedSync::checkShards()
     {
         keys.push_back(counterKey(shard));
     }
-    const auto counters = m_redis.getValues(keys);
+    const auto counters = m_redisStorage->getValues(m_lane, keys);
     const auto now = chrono::steady_clock::now();
 
     for (size_t shard = 0; shard < RetainedMessages::ShardCount; ++shard)
@@ -363,10 +344,10 @@ void RetainedSync::readShard(const size_t shard)
 
     // The counter first: whatever the records then show was numbered no later than it, and anything
     // held here above it was committed since and stays.
-    const auto numbered = counterValue(m_redis.getValue(counterKey(shard)));
+    const auto numbered = counterValue(m_redisStorage->getValue(m_lane, counterKey(shard)));
 
     unordered_map<string, RetainedMessages::Record> stored;
-    for (const auto& [topicName, value]: m_redis.getHashValues(shardKey(shard)))
+    for (const auto& [topicName, value]: m_redisStorage->getHashValues(m_lane, shardKey(shard)))
     {
         if (RetainedMessages::Record record; RetainedMessages::parseShared(value.asString().c_str(), record))
         {

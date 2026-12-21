@@ -14,8 +14,8 @@
 #pragma once
 
 #include "base/xmq.h"
-
-#include <sptk5/net/RedisConnect.h>
+#include "storage/ClusterRegistrySnapshot.h"
+#include "storage/RedisStorage.h"
 
 #include <atomic>
 #include <chrono>
@@ -65,37 +65,20 @@ public:
     using ErrorHandler = std::function<void(const std::string&)>;
 
     /// A member as the others see it: what to call it and where to link to it.
-    struct Member
-    {
-        std::string m_name;     ///< Node name.
-        std::string m_hostPort; ///< TLS endpoint, host:port.
-        bool        m_alive;    ///< Holds its lease: it is running.
-        std::string m_nodeId;   ///< Identity within this storage, independent of its display name.
-    };
+    using Member = ClusterRegistryMember;
 
-    struct Snapshot
-    {
-        std::vector<Member> m_members;
-        std::string m_coordinatorName;
-    };
-
-    /// Read-only view for administration, including from a Standalone or stopped broker.
-    /// Does not acquire a lease, join, or renew membership.
-    [[nodiscard]] static Snapshot readSnapshot(sptk::RedisConnect& redis);
-    /// Atomically refuse a live lease, revoke automatic rejoin, and retain recovery work.
-    /// Returns false if the target still has a lease. Redis must be reachable.
-    static bool removeOfflineMember(sptk::RedisConnect& redis, const std::string& nodeId);
+    using Snapshot = ClusterRegistrySnapshot;
 
     /**
      * @brief Constructor. Nothing happens until start().
      * @param nodeId            This node's GUID.
      * @param nodeName          This node's name.
      * @param hostPort          The TLS endpoint the other nodes link to.
-     * @param redisUrl          The shared storage, the URL the node's own storage connected to.
+     * @param redisStorage      The shared storage, whose dedicated lane this coordinator owns.
      * @param lease             How long a lease lasts without renewal.
      * @param stateChanged      Told when the node goes online or offline.
      */
-    Coordinator(std::string nodeId, std::string nodeName, std::string hostPort, sptk::URL redisUrl,
+    Coordinator(std::string nodeId, std::string nodeName, std::string hostPort, SRedisStorage redisStorage,
                 std::chrono::milliseconds lease, StateChanged stateChanged, ErrorHandler errorHandler = {});
 
     ~Coordinator();
@@ -268,22 +251,6 @@ public:
      */
     [[nodiscard]] std::string nodeName(const std::string& nodeId);
 
-    /**
-     * @brief What the shared storage says about a node with this GUID.
-     * @param redis             A connection to the storage.
-     * @param nodeId            The node's GUID.
-     * @return 1: a member; 0: not a member of a cluster that exists; -1: there is no cluster.
-     */
-    static int membership(sptk::RedisConnect& redis, const std::string& nodeId);
-
-    /**
-     * @brief Delete every cluster key: membership, names, terms, the coordinator and the leases.
-     *
-     * For tests, which start a new cluster on a storage the previous one used.
-     * @param redis             A connection to the storage.
-     */
-    static void clearClusterState(sptk::RedisConnect& redis);
-
 private:
     using Clock = std::chrono::steady_clock;
 
@@ -291,7 +258,7 @@ private:
     const std::string               m_nodeName;
     const std::string               m_hostPort;
     const std::string               m_runId; ///< This process's run of the node.
-    const sptk::URL                 m_redisUrl;
+    const SRedisStorage             m_redisStorage;
     const std::chrono::milliseconds m_lease;
     const std::chrono::milliseconds m_tick;
     StateChanged                    m_stateChanged;
@@ -306,8 +273,8 @@ private:
     bool                    m_stopWatch {false};
     std::thread             m_watch;          ///< Reports going offline and online, see watch().
     ErrorHandler           m_errorHandler;
-    sptk::RedisConnect      m_redis;          ///< The coordinator's own: the storage's is busy with async work.
-    std::string             m_coordinatorName;
+    SRedisLane             m_lane;             ///< The coordinator's own: the storage's is busy with async work.
+    std::string            m_coordinatorName;
     Clock::time_point       m_coordinatorAbsentSince {}; ///< Zero while there is a coordinator.
 
     std::atomic<int64_t> m_leaseUntil {0};        ///< Clock ticks; the lease is valid before it.
@@ -321,10 +288,12 @@ private:
     void run();
     void watch();
     void step();
-    void connectRedis();
-    std::vector<sptk::Variant> executeRedis(const sptk::RedisCommand& command);
-    std::vector<sptk::Variant> eval(const std::string& script, const std::vector<std::string>& keys,
-                                    const std::vector<std::string>& arguments);
+    void ensureLane();
+    void discardLane();
+    [[nodiscard]] sptk::Variant getValue(const std::string& key);
+    [[nodiscard]] sptk::Variant getHashValue(const std::string& key, const std::string& field);
+    [[nodiscard]] std::vector<sptk::Variant> eval(RedisScript script, const std::vector<std::string>& keys,
+                                                  const std::vector<std::string>& arguments);
     void reportState();
 };
 

@@ -16,10 +16,7 @@
 #include "common/RedisCredentials.h"
 #include "RedisKeys.h"
 
-#include "MessageDeliveryPacker.h"
-#include "server/ClientSession/ClientSession.h"
 #include "server/Cluster/NodeIdentity.h"
-#include "server/MessageDelivery.h"
 #include "server/Server.h"
 
 #include <sptk5/net/RedisCommand.h>
@@ -37,7 +34,7 @@ RedisStorage::RedisStorage(URL redisUrl, Server* server, const size_t connection
     : m_redisUrl(redisConnectionUrl(redisUrl))
     , m_server(server)
     , m_cleanStart(cleanStart)
-    , m_sharedConnections(max<size_t>(connectionPoolSize, 1))
+    , m_sharedLanes(max<size_t>(connectionPoolSize, 1))
 {
 }
 
@@ -58,15 +55,16 @@ void RedisStorage::connect() const
 
 bool RedisStorage::waitForWrites(const chrono::milliseconds timeout) const
 {
-    vector<SRedisConnect> connections;
+    vector<SRedisLane> lanes;
     {
         const scoped_lock lock(m_mutex);
-        connections = m_sharedConnections;
+        lanes = m_sharedLanes;
     }
     bool finished = true;
-    for (const auto& connection: connections)
+    for (const auto& lane: lanes)
     {
-        if (connection && connection->isConnected() && !connection->waitForAsyncCompletion(timeout))
+        if (lane && lane->m_connection && lane->m_connection->isConnected() &&
+            !lane->m_connection->waitForAsyncCompletion(timeout))
         {
             finished = false;
         }
@@ -78,21 +76,21 @@ void RedisStorage::disconnect() const
 {
     {
         const scoped_lock lock(m_mutex);
-        for (const auto& redisConnection: m_sharedConnections)
+        for (const auto& lane: m_sharedLanes)
         {
-            if (redisConnection)
+            if (lane && lane->m_connection)
             {
-                redisConnection->disconnect();
+                lane->m_connection->disconnect();
             }
         }
     }
     {
         const scoped_lock lock(m_clockMutex);
-        if (m_clockConnection)
+        if (m_clockLane && m_clockLane->m_connection)
         {
-            m_clockConnection->disconnect();
-            m_clockConnection.reset();
+            m_clockLane->m_connection->disconnect();
         }
+        m_clockLane.reset();
     }
 }
 
@@ -103,30 +101,13 @@ void RedisStorage::clear() const
     clearNodeState(m_server->getNodeName());
 }
 
-SRedisConnect RedisStorage::getRedis() const
-{
-    const auto index = m_nextSharedConnection++ % m_sharedConnections.size();
-    const scoped_lock lock(m_mutex);
-    auto& connection = m_sharedConnections[index];
-    if (!connection)
-    {
-        connection = makeConnection();
-    }
-    return connection;
-}
-
-SRedisConnect RedisStorage::connection()
-{
-    return getRedis();
-}
-
 bool RedisStorage::isConnected() const
 {
     const scoped_lock lock(m_mutex);
-    return ranges::any_of(m_sharedConnections,
-                          [](const auto& connection)
+    return ranges::any_of(m_sharedLanes,
+                          [](const auto& lane)
                           {
-                              return connection && connection->isConnected();
+                              return lane && lane->m_connection && lane->m_connection->isConnected();
                           });
 }
 
@@ -135,14 +116,9 @@ bool RedisStorage::isConnected(const SRedisLane& lane) const
     return lane && lane->m_connection && lane->m_connection->isConnected();
 }
 
-SRedisConnect RedisStorage::makeConnection() const
-{
-    return makeConnectionAt(m_redisUrl, {}, {});
-}
-
-SRedisConnect RedisStorage::makeConnectionAt(const URL&              url,
-                                             const chrono::milliseconds readTimeout,
-                                             const chrono::milliseconds connectTimeout) const
+SRedisLane RedisStorage::makeConnectionAt(const URL&              url,
+                                          const chrono::milliseconds readTimeout,
+                                          const chrono::milliseconds connectTimeout) const
 {
     auto redisConnect = make_shared<RedisConnect>();
 
@@ -163,9 +139,25 @@ SRedisConnect RedisStorage::makeConnectionAt(const URL&              url,
     {
         redisConnect->setReadTimeout(readTimeout);
     }
-    redisConnect->connect(url);
-    (void) connectTimeout; // The URL's own connect_timeout names it when given; see RedisConnect.
-    return redisConnect;
+    else if (url.params().has("read_timeout"))
+    {
+        redisConnect->setReadTimeout(chrono::seconds(url.params().get("read_timeout").toInt()));
+    }
+    auto effectiveConnectTimeout = chrono::milliseconds(0);
+    if (url.params().has("connect_timeout"))
+    {
+        effectiveConnectTimeout = chrono::seconds(url.params().get("connect_timeout").toInt());
+    }
+    // A timeout the caller names is kept when it is shorter than the URL's own: a step or a
+    // probe must not outlast its window because the configured endpoint names a longer one.
+    if (connectTimeout.count() > 0 &&
+        (effectiveConnectTimeout.count() == 0 || connectTimeout < effectiveConnectTimeout))
+    {
+        effectiveConnectTimeout = connectTimeout;
+    }
+    const auto& [host, port] = url.hostAndPort();
+    redisConnect->connect(host, port, url.username(), url.password(), url.path(), effectiveConnectTimeout);
+    return SRedisLane(new RedisLane(redisConnect, true));
 }
 
 // ---------------------------------------------------------------------------
@@ -174,43 +166,51 @@ SRedisConnect RedisStorage::makeConnectionAt(const URL&              url,
 
 SRedisLane RedisStorage::sharedLane() const
 {
-    return SRedisLane(new RedisLane(getRedis(), false));
+    const auto index = m_nextSharedConnection++ % m_sharedLanes.size();
+    const scoped_lock lock(m_mutex);
+    auto& lane = m_sharedLanes[index];
+    if (!lane)
+    {
+        lane = makeConnectionAt(m_redisUrl, {}, {});
+    }
+    return lane;
 }
 
 SRedisLane RedisStorage::dedicatedLane(const chrono::milliseconds readTimeout,
                                        const chrono::milliseconds connectTimeout) const
 {
-    return SRedisLane(new RedisLane(makeConnectionAt(m_redisUrl, readTimeout, connectTimeout), true));
+    return makeConnectionAt(m_redisUrl, readTimeout, connectTimeout);
 }
 
 SRedisLane RedisStorage::dedicatedLaneAt(const URL&                   url,
                                          const chrono::milliseconds   readTimeout,
                                          const chrono::milliseconds   connectTimeout) const
 {
-    return SRedisLane(new RedisLane(makeConnectionAt(redisConnectionUrl(url), readTimeout, connectTimeout), true));
+    return makeConnectionAt(redisConnectionUrl(url), readTimeout, connectTimeout);
 }
 
 DateTime RedisStorage::now() const
 {
     try
     {
-        SRedisConnect connection;
+        SRedisLane lane;
         {
             const scoped_lock lock(m_clockMutex);
-            if (!m_clockConnection)
+            if (!m_clockLane)
             {
-                m_clockConnection = makeConnectionAt(m_redisUrl, {}, {});
+                m_clockLane = makeConnectionAt(m_redisUrl, {}, {});
             }
-            connection = m_clockConnection;
+            lane = m_clockLane;
         }
-        if (!connection->isConnected())
+        auto& connection = *lane->m_connection;
+        if (!connection.isConnected())
         {
             return DateTime();
         }
 
         const RedisCommand command("TIME");
         vector<Variant>    results;
-        connection->executeCommand(command, results);
+        connection.executeCommand(command, results);
 
         // TIME answers with two values: whole seconds since the epoch, and microseconds elapsed
         // within that second.
@@ -236,14 +236,25 @@ string RedisStorage::storageIdentity(const bool clusterIdentity) const
     // One dedicated connection per call: initialization is rare, and a Lua script on the pool
     // would sit between async session writes on a socket that must not carry a synchronous one.
     const auto lane = dedicatedLane();
+    return storageIdentity(lane, clusterIdentity);
+}
+
+std::string RedisStorage::storageIdentity(const SRedisLane& lane, const bool clusterIdentity) const
+{
     const auto key = clusterIdentity ? redis::clusterId() : redis::storageId();
     const auto value = evalScript(lane, RedisScript::StorageIdentity, {key}, {cluster::NodeIdentity::generate()});
-    const auto  id = value.isNull() ? string() : string(value.asString().c_str());
+    const auto id = value.isNull() ? string() : string(value.asString().c_str());
     if (!cluster::NodeIdentity::isGuid(id))
     {
         throw Exception("Redis returned an invalid storage identity.");
     }
     return id;
+}
+
+std::string RedisStorage::storageIdentityAt(const URL& url, const bool clusterIdentity) const
+{
+    const auto lane = dedicatedLaneAt(url);
+    return storageIdentity(lane, clusterIdentity);
 }
 
 void RedisStorage::clearNodeState(const string& nodeName, const string& sessionNamespace) const
@@ -302,6 +313,141 @@ bool RedisStorage::storeNodeRecord(const string_view nodeName, const Buffer& rec
     {
         return false;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Primitive reads and set operations
+// ---------------------------------------------------------------------------
+
+Variant RedisStorage::getValue(const SRedisLane& lane, const string_view key) const
+{
+    return lane->m_connection->getValue(string(key));
+}
+
+Variant RedisStorage::getHashValue(const SRedisLane& lane, const string_view key, const string_view field) const
+{
+    return lane->m_connection->getHashValue(string(key), string(field));
+}
+
+RedisStorage::RedisFields RedisStorage::getValues(const SRedisLane& lane, const vector<string>& keys) const
+{
+    return lane->m_connection->getValues(keys);
+}
+
+RedisStorage::RedisFields RedisStorage::getHashValues(const SRedisLane& lane, const string_view key) const
+{
+    return lane->m_connection->getHashValues(string(key));
+}
+
+int64_t RedisStorage::sortedSetCardinality(const SRedisLane& lane, const string_view key) const
+{
+    vector<Variant> results;
+    lane->m_connection->executeCommand(RedisCommand("ZCARD", key), results);
+    return results.empty() ? 0 : results.front().asInt64();
+}
+
+bool RedisStorage::sortedSetContains(const SRedisLane& lane, const string_view key,
+                                     const string_view member) const
+{
+    RedisCommand command("ZSCORE", key);
+    command.emplace_back(member);
+    vector<Variant> results;
+    lane->m_connection->executeCommand(command, results);
+    return !results.empty() && !results.front().isNull();
+}
+
+std::vector<std::string> RedisStorage::scanKeys(const SRedisLane& lane, const string_view pattern,
+                                                const size_t limit) const
+{
+    return lane->m_connection->scan(string(pattern), limit);
+}
+
+size_t RedisStorage::deleteKeys(const SRedisLane& lane, const vector<string>& keys) const
+{
+    return lane->m_connection->deleteKeys(keys);
+}
+
+// ---------------------------------------------------------------------------
+// Cluster registry
+// ---------------------------------------------------------------------------
+
+ClusterRegistrySnapshot RedisStorage::readSnapshot(const SRedisLane& lane) const
+{
+    const auto results = evalScriptResults(lane, RedisScript::Snapshot,
+                                           {redis::clusterMembers()},
+                                           {redis::clusterNode({}), redis::clusterAlive({})});
+    if (results.empty() || (results.size() - 1) % 4 != 0)
+    {
+        throw Exception("Unexpected cluster snapshot from Redis.");
+    }
+    ClusterRegistrySnapshot snapshot;
+    snapshot.m_coordinatorName = results[0].asString().c_str();
+    for (size_t i = 1; i + 3 < results.size(); i += 4)
+    {
+        snapshot.m_members.push_back({results[i].asString().c_str(), results[i + 1].asString().c_str(),
+                                      results[i + 2].asInt64() == 1, results[i + 3].asString().c_str()});
+    }
+    return snapshot;
+}
+
+bool RedisStorage::removeOfflineMember(const SRedisLane& lane, const string_view nodeId) const
+{
+    const auto results = evalScriptResults(lane, RedisScript::RemoveOffline,
+                                           {redis::clusterMembers(), redis::clusterNames(), redis::clusterCoordinator()},
+                                           {string(nodeId), redis::clusterAlive({}), redis::clusterNode({})});
+    if (results.size() != 1)
+    {
+        throw Exception("Unexpected force removal response from Redis.");
+    }
+    return results[0].asInt64() == 1;
+}
+
+int RedisStorage::membership(const SRedisLane& lane, const string_view nodeId) const
+{
+    if (sortedSetCardinality(lane, redis::clusterMembers()) == 0)
+    {
+        return -1;
+    }
+    return sortedSetContains(lane, redis::clusterMembers(), nodeId) ? 1 : 0;
+}
+
+void RedisStorage::clearClusterState(const SRedisLane& lane) const
+{
+    if (const auto keys = scanKeys(lane, "cluster:*", 1000); !keys.empty())
+    {
+        (void) deleteKeys(lane, keys);
+    }
+}
+
+ClusterRegistrySnapshot RedisStorage::snapshotAt(const URL& url, const chrono::milliseconds timeout) const
+{
+    const auto lane = dedicatedLaneAt(url, timeout, timeout);
+    return readSnapshot(lane);
+}
+
+int RedisStorage::membershipAt(const URL& url, const string_view nodeId) const
+{
+    const auto lane = dedicatedLaneAt(url);
+    return membership(lane, nodeId);
+}
+
+bool RedisStorage::removeOfflineMemberAt(const URL& url, const string_view nodeId,
+                                         const chrono::milliseconds timeout) const
+{
+    const auto lane = dedicatedLaneAt(url, timeout, timeout);
+    return removeOfflineMember(lane, nodeId);
+}
+
+void RedisStorage::moveNodeSessionSet(const URL& url, const string_view ns,
+                                      const string_view from, const string_view to) const
+{
+    if (from == to || get<0>(url.hostAndPort()).empty())
+    {
+        return;
+    }
+    const auto lane = dedicatedLaneAt(url);
+    (void) evalScript(lane, RedisScript::MoveSessionSet,
+                      {redis::nodeSessions(ns, from), redis::nodeSessions(ns, to)}, {});
 }
 
 // ---------------------------------------------------------------------------
@@ -634,13 +780,22 @@ Variant RedisStorage::evalScript(const SRedisLane&              lane,
                                  const vector<string>&          keys,
                                  const vector<string>&          args) const
 {
+    const auto results = evalScriptResults(lane, script, keys, args);
+    return results.empty() ? Variant() : results.front();
+}
+
+vector<Variant> RedisStorage::evalScriptResults(const SRedisLane&              lane,
+                                                const RedisScript              script,
+                                                const vector<string>&          keys,
+                                                const vector<string>&          args) const
+{
     RedisCommand command("EVAL", redisScript(script).body);
     command.emplace_back(to_string(keys.size()));
     command.emplace_back(keys);
     command.emplace_back(args);
     vector<Variant> results;
     lane->m_connection->executeCommand(command, results);
-    return results.empty() ? Variant() : results.front();
+    return results;
 }
 
 /// SHA1 of a script body, hex-encoded the way Redis names scripts. EVALSHA takes the name the
@@ -664,16 +819,25 @@ Variant RedisStorage::evalScriptSha(const SRedisLane&           lane,
                                     const vector<string>&       keys,
                                     const vector<string>&       args) const
 {
+    const auto results = evalScriptShaResults(lane, script, keys, args);
+    return results.empty() ? Variant() : results.front();
+}
+
+vector<Variant> RedisStorage::evalScriptShaResults(const SRedisLane&           lane,
+                                                   const RedisScript           script,
+                                                   const vector<string>&       keys,
+                                                   const vector<string>&       args) const
+{
     RedisCommand command("EVALSHA", scriptSha(string(redisScript(script).body)));
     command.emplace_back(to_string(keys.size()));
     command.emplace_back(keys);
     command.emplace_back(args);
     vector<Variant> results;
     lane->m_connection->executeCommand(command, results);
-    return results.empty() ? Variant() : results.front();
+    return results;
 }
 
-void RedisStorage::waitAof(const SRedisLane& lane, const int local, const int replicas,
+bool RedisStorage::waitAof(const SRedisLane& lane, const int local, const int replicas,
                            const chrono::milliseconds timeout) const
 {
     RedisCommand command("WAITAOF", to_string(local));
@@ -681,6 +845,7 @@ void RedisStorage::waitAof(const SRedisLane& lane, const int local, const int re
     command.emplace_back(to_string(timeout.count()));
     vector<Variant> results;
     lane->m_connection->executeCommand(command, results);
+    return results.size() == 2 && results[0].asInt64() == 1;
 }
 
 void RedisStorage::discard(const SRedisLane& lane) const
@@ -699,16 +864,18 @@ RedisStorage::Statistics RedisStorage::statistics() const
 {
     Statistics stats;
 
-    // The connection state of the pool itself, then each figure on its own dedicated lane: a
-    // synchronous INFO or DBSIZE on a pool connection shares its socket with queued async
-    // session writes and can read another command's reply.
+    // A dedicated lane, not the pool: a synchronous DBSIZE, INFO or CONFIG GET on a pool socket
+    // shares it with queued async session writes and could read another command's reply. Each
+    // figure still has its own try, so a Redis refusing one command costs only that number.
+    SRedisLane lane;
+    try
     {
-        const scoped_lock lock(m_mutex);
-        stats.connected = ranges::any_of(m_sharedConnections,
-                                         [](const auto& connection)
-                                         {
-                                             return connection && connection->isConnected();
-                                         });
+        lane = dedicatedLane();
+        stats.connected = isConnected(lane);
+    }
+    catch (const Exception&)
+    {
+        return stats;
     }
     if (!stats.connected)
     {
@@ -717,7 +884,6 @@ RedisStorage::Statistics RedisStorage::statistics() const
 
     try
     {
-        const auto lane = dedicatedLane();
         vector<Variant> keyCount;
         lane->m_connection->executeCommand(RedisCommand("DBSIZE"), keyCount);
         if (!keyCount.empty())
@@ -732,9 +898,9 @@ RedisStorage::Statistics RedisStorage::statistics() const
 
     try
     {
-        const auto lane = dedicatedLane();
+        const auto infoLane = dedicatedLane();
         vector<Variant> results;
-        lane->m_connection->executeCommand(RedisCommand("INFO", "memory"), results);
+        infoLane->m_connection->executeCommand(RedisCommand("INFO", "memory"), results);
         if (!results.empty())
         {
             const auto info = results.front().asString();
@@ -759,8 +925,8 @@ RedisStorage::Statistics RedisStorage::statistics() const
 
     try
     {
-        const auto lane = dedicatedLane();
-        stats.dataDirectory = configGet(lane, "dir");
+        const auto dirLane = dedicatedLane();
+        stats.dataDirectory = configGet(dirLane, "dir");
     }
     catch (const Exception&)
     {
@@ -818,4 +984,122 @@ void RedisStorage::probeReachable(const string& host, const uint16_t port, const
     probe.setReadTimeout(chrono::milliseconds(1500));
     (void) probe.connect(host, port, user, password, to_string(database), chrono::milliseconds(1500));
     probe.disconnect();
+}
+
+// ---------------------------------------------------------------------------
+// AOF administration
+// ---------------------------------------------------------------------------
+
+RedisStorage::AofSettings RedisStorage::readAofSettings(const SRedisLane& lane) const
+{
+    vector<Variant> info;
+    lane->m_connection->executeCommand(RedisCommand("INFO", "replication"), info);
+    if (info.size() != 1 || string(info[0].asString().c_str()).find("role:master") == string::npos)
+    {
+        throw Exception("Redis endpoint is not a writable primary.");
+    }
+    return {configGet(lane, "appendonly"), configGet(lane, "appendfsync")};
+}
+
+RedisStorage::AofSettings RedisStorage::readAofSettings(const URL& url) const
+{
+    if (get<0>(url.hostAndPort()).empty())
+    {
+        throw Exception("Redis address is required while persistence is enabled.");
+    }
+    const auto lane = dedicatedLaneAt(url);
+    return readAofSettings(lane);
+}
+
+void RedisStorage::validateAofWritable(const URL& url, const AofSettings& current) const
+{
+    const auto lane = dedicatedLaneAt(url);
+    // Re-applying the live value changes no behavior. It proves CONFIG SET access before MQTT is stopped.
+    configSet(lane, "appendfsync", current.appendFsync);
+    configRewrite(lane);
+}
+
+void RedisStorage::restoreAof(const SRedisLane& lane, const AofSettings& previous) const
+{
+    configSet(lane, "appendfsync", previous.appendFsync);
+    configSet(lane, "appendonly", previous.appendOnly);
+    configRewrite(lane);
+    const AofSettings actual {configGet(lane, "appendonly"), configGet(lane, "appendfsync")};
+    if (actual.appendOnly != previous.appendOnly || actual.appendFsync != previous.appendFsync)
+    {
+        throw Exception("Redis did not restore its previous AOF settings.");
+    }
+}
+
+void RedisStorage::restoreAof(const URL& url, const AofSettings& previous) const
+{
+    const auto lane = dedicatedLaneAt(url);
+    restoreAof(lane, previous);
+}
+
+void RedisStorage::waitForAof(const SRedisLane& lane) const
+{
+    const auto deadline = chrono::steady_clock::now() + chrono::minutes(10);
+    while (chrono::steady_clock::now() < deadline)
+    {
+        try
+        {
+            if (waitAof(lane, 1, 0, chrono::milliseconds(5000)))
+            {
+                return;
+            }
+        }
+        catch (const RedisConnectException& error)
+        {
+            // Enabling AOF builds the initial file in the background. Redis can briefly reject
+            // commands while it loads/replaces that file; continue waiting for a real fsync reply.
+            if (error.message().compare(0, 8, "LOADING ") != 0)
+            {
+                throw;
+            }
+        }
+        this_thread::sleep_for(chrono::milliseconds(100));
+    }
+    throw Exception("Redis did not confirm local AOF fsync with WAITAOF within 10 minutes.");
+}
+
+RedisStorage::AofSettings RedisStorage::configureAof(const URL& url, const bool durable) const
+{
+    if (get<0>(url.hostAndPort()).empty())
+    {
+        throw Exception("Redis address is required while persistence is enabled.");
+    }
+    const auto lane = dedicatedLaneAt(url);
+    const auto previous = readAofSettings(lane);
+    const string appendOnly = durable ? "yes" : "no";
+    const string appendFsync = durable ? "always" : "everysec";
+    try
+    {
+        // Set fsync policy before enabling AOF, so the initial AOF build uses the target policy.
+        configSet(lane, "appendfsync", appendFsync);
+        configSet(lane, "appendonly", appendOnly);
+        configRewrite(lane);
+        const AofSettings actual {configGet(lane, "appendonly"), configGet(lane, "appendfsync")};
+        if (actual.appendOnly != appendOnly || actual.appendFsync != appendFsync)
+        {
+            throw Exception("Redis AOF settings do not match the selected XMQ persistence mode.");
+        }
+        if (durable)
+        {
+            waitForAof(lane);
+        }
+    }
+    catch (const std::exception& error)
+    {
+        try
+        {
+            restoreAof(lane, previous);
+        }
+        catch (const std::exception& rollback)
+        {
+            throw Exception(string(error.what()) + "; Redis AOF rollback failed: " + rollback.what());
+        }
+        throw;
+    }
+    return previous;
 }

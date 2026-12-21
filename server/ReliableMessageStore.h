@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 
-#include <sptk5/net/RedisConnect.h>
+#include "storage/RedisStorage.h"
 #include <functional>
 #include <atomic>
 #include <mutex>
@@ -24,9 +24,9 @@ class ReliableMessageStore
     struct CommitAction { std::function<void()> run; bool durableOnly; };
     struct Pending;
 public:
-    explicit ReliableMessageStore(const sptk::URL& url);
+    explicit ReliableMessageStore(const SRedisStorage& redisStorage);
     ~ReliableMessageStore();
-    static void sync(sptk::RedisConnect& redis);
+    static void sync(const RedisStorage& redisStorage, const SRedisLane& lane);
     void invalidate() { m_indeterminate = true; }
     void drain();
     void shutdown();
@@ -41,7 +41,7 @@ public:
     {
         uint64_t transactions, batches, largestBatch;
         uint64_t profiledBatches, profiledRequests;
-        // Serialization, EVAL, WAITAOF, installation, completion, recycling (nanoseconds).
+        // Serialization, script call, WAITAOF, installation, completion, recycling (nanoseconds).
         std::array<uint64_t, 6> phaseNs;
     };
     Statistics statistics() const;
@@ -118,8 +118,8 @@ private:
     void run();
     void complete();
     void loadCommitScript();
-    sptk::RedisConnect m_redis;
-    std::string m_commitSha;
+    SRedisStorage m_redisStorage;
+    SRedisLane m_lane;
     // Protects staging/visibility order, never held while awaiting disk I/O.
     std::mutex m_mutex;
     std::atomic_bool m_indeterminate {false};

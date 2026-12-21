@@ -20,10 +20,10 @@
 #include "storage/RedisKeys.h"
 #include "storage/RedisScripts.h"
 #include "storage/RedisStorage.h"
+#include "test/StorageTests/TestStorage.h"
 
 #include <gtest/gtest.h>
 #include <sptk5/net/RedisCommand.h>
-#include <sptk5/net/RedisConnect.h>
 
 #include <chrono>
 #include <set>
@@ -39,11 +39,9 @@ namespace {
 
 size_t countRedisClients()
 {
-    RedisConnect           redis;
-    redis.connect(URL(TestServers::redisUri()));
+    const auto      redis = testRedisConnection(URL(TestServers::redisUri()));
     vector<Variant> results;
-    redis.executeCommand(RedisCommand("CLIENT", "LIST"), results);
-    redis.disconnect();
+    redis->executeCommand(RedisCommand("CLIENT", "LIST"), results);
     if (results.empty())
     {
         return 0;
@@ -68,7 +66,7 @@ vector<RedisScript> allScripts()
         RedisScript::HandOver, RedisScript::Status, RedisScript::Acquire, RedisScript::Renew,
         RedisScript::Requeue, RedisScript::Distribute, RedisScript::TakeAdopted,
         RedisScript::AdmitAbsent, RedisScript::RemoveOffline, RedisScript::RetainedCommit,
-        RedisScript::StorageIdentity, RedisScript::ReliableCommit};
+        RedisScript::StorageIdentity, RedisScript::ReliableCommit, RedisScript::MoveSessionSet};
 }
 
 } // namespace
@@ -140,7 +138,7 @@ TEST_F(XMQ_RedisFacadeTests, dedicatedLaneOpensAndClosesAConnection)
 TEST_F(XMQ_RedisFacadeTests, everyScriptHasBodyAndMatchingKeyCount)
 {
     const auto scripts = allScripts();
-    EXPECT_EQ(19U, scripts.size());
+    EXPECT_EQ(20U, scripts.size());
     set<string> bodies;
     for (const auto script: scripts)
     {

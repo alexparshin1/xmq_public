@@ -272,6 +272,9 @@ private:
     static std::atomic_size_t      m_writeCapacityWaiters;  ///< Deliveries currently blocked on Redis catching up.
     static std::atomic_size_t      m_writeCapacityResumeAt; ///< Backlog at which blocked deliveries are released.
 
+    /// The facade captured at construction: destruction runs under the session lock, where
+    /// server() cannot be called without re-entering that lock.
+    SRedisStorage                m_redisStorage;
     std::string                  m_sessionMessagesKey; ///< Redis hash key of the session's messages, captured at construction.
     std::vector<std::weak_ptr<Subscription>> m_sharedSubscriptions; ///< See setSharedSubscriptions(); not persisted.
     bool                         m_persisted {false};  ///< True if the record exists in Redis under m_recordId; only then is it removed on destruction.

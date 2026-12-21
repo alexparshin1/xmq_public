@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "ReliableMessageStore.h"
-#include "common/RedisCredentials.h"
 
 using namespace std;
 using namespace sptk;
@@ -8,82 +7,20 @@ using namespace xmq;
 
 namespace {
 constexpr auto Timeout = chrono::seconds(5);
-
-// Scripts do not roll back on error. Validate every key type before making any changes.
-// The command set is deliberately closed: no unvalidated command can be submitted here.
-constexpr auto Commit = R"(
-local expectedTypes = {}
-local deleteFields = {}
-for i = 1, #KEYS do
-    local base = (i - 1) * 3
-    local kind = ARGV[base + 1]
-    local expected = kind == 'SET' and 'string' or (kind == 'SADD' and 'set' or 'hash')
-    if kind ~= 'SET' and kind ~= 'HSET' and kind ~= 'HDEL' and kind ~= 'HDELS' and kind ~= 'SADD' then
-        return redis.error_reply('unsupported publication operation')
-    end
-    if expectedTypes[KEYS[i]] and expectedTypes[KEYS[i]] ~= expected then
-        return redis.error_reply('conflicting publication key types')
-    end
-    local firstKeyUse = not expectedTypes[KEYS[i]]
-    expectedTypes[KEYS[i]] = expected
-    local allowed
-    if kind == 'SET' then
-        allowed = redis.acl_check_cmd(kind, KEYS[i], ARGV[base + 3])
-    elseif kind == 'HDELS' then
-        local fields = {}
-        for field in string.gmatch(ARGV[base + 2], '[^,]+') do
-            if not string.match(field, '^%d+$') then
-                return redis.error_reply('invalid delivery cleanup field')
-            end
-            fields[#fields + 1] = field
-        end
-        if #fields == 0 or #fields > 64 or table.concat(fields, ',') ~= ARGV[base + 2] then
-            return redis.error_reply('invalid delivery cleanup batch')
-        end
-        deleteFields[i] = fields
-        allowed = redis.acl_check_cmd('HDEL', KEYS[i], unpack(fields))
-    elseif kind == 'SADD' or kind == 'HDEL' then
-        allowed = redis.acl_check_cmd(kind, KEYS[i], ARGV[base + 2])
-    else
-        allowed = redis.acl_check_cmd(kind, KEYS[i], ARGV[base + 2], ARGV[base + 3])
-    end
-    if not allowed then
-        return redis.error_reply('publication operation denied by Redis ACL')
-    end
-    if firstKeyUse then
-        local actual = redis.call('TYPE', KEYS[i]).ok
-        if actual ~= 'none' and actual ~= expected then
-            return redis.error_reply('wrong publication key type')
-        end
-    end
-end
-for i = 1, #KEYS do
-    local base = (i - 1) * 3
-    local kind = ARGV[base + 1]
-    if kind == 'SET' then
-        redis.call('SET', KEYS[i], ARGV[base + 3])
-    elseif kind == 'SADD' then
-        redis.call('SADD', KEYS[i], ARGV[base + 2])
-    elseif kind == 'HSET' then
-        redis.call('HSET', KEYS[i], ARGV[base + 2], ARGV[base + 3])
-    elseif kind == 'HDELS' then
-        redis.call('HDEL', KEYS[i], unpack(deleteFields[i]))
-    else
-        redis.call('HDEL', KEYS[i], ARGV[base + 2])
-    end
-end
-return 1
-)";
 }
 
 thread_local ReliableMessageStore::Transaction* ReliableMessageStore::Transaction::s_current = nullptr;
 
-ReliableMessageStore::ReliableMessageStore(const URL& url)
+ReliableMessageStore::ReliableMessageStore(const SRedisStorage& redisStorage)
+    : m_redisStorage(redisStorage)
 {
-    m_redis.setReadTimeout(Timeout + chrono::seconds(1));
-    m_redis.connect(redisConnectionUrl(url));
+    if (!m_redisStorage)
+    {
+        throw Exception("Reliable message store needs the Redis storage.");
+    }
+    m_lane = m_redisStorage->dedicatedLane(Timeout + chrono::seconds(1));
     // WAITAOF fails when AOF is disabled or the command is unavailable. Fail before listening.
-    sync(m_redis);
+    sync(*m_redisStorage, m_lane);
     loadCommitScript(); // Fail before starting workers if SCRIPT LOAD is not permitted.
     m_worker = thread([this] { run(); });
     try { m_completer = thread([this] { complete(); }); }
@@ -98,27 +35,12 @@ ReliableMessageStore::ReliableMessageStore(const URL& url)
 
 void ReliableMessageStore::loadCommitScript()
 {
-    vector<Variant> result;
-    RedisCommand command("SCRIPT", "LOAD");
-    command.emplace_back(Commit);
-    m_redis.executeCommand(command, result);
-    if (result.size() != 1)
-        throw Exception("Reliable message store: invalid SCRIPT LOAD response");
-    const string sha = result[0].asString();
-    if (sha.size() != 40 || sha.find_first_not_of("0123456789abcdef") != string::npos ||
-        (!m_commitSha.empty() && sha != m_commitSha))
-        throw Exception("Reliable message store: invalid commit script SHA");
-    m_commitSha = sha;
+    m_redisStorage->loadScript(m_lane, RedisScript::ReliableCommit);
 }
 
-void ReliableMessageStore::sync(RedisConnect& redis)
+void ReliableMessageStore::sync(const RedisStorage& redisStorage, const SRedisLane& lane)
 {
-    vector<Variant> result;
-    RedisCommand command("WAITAOF", "1");
-    command.emplace_back("0");
-    command.emplace_back("5000");
-    redis.executeCommand(command, result);
-    if (result.size() != 2 || result[0].asInt64() != 1)
+    if (!redisStorage.waitAof(lane, 1, 0, chrono::milliseconds(5000)))
     {
         throw Exception("Reliable message store: local AOF fsync was not confirmed");
     }
@@ -479,21 +401,24 @@ void ReliableMessageStore::run()
                 for (const auto& op: request->operations)
                     profile = profile || op.kind == "HSET" || op.kind == "HDEL" || op.kind == "HDELS";
             }
-            RedisCommand command("EVALSHA", m_commitSha);
-            command.emplace_back(to_string(operations));
+            vector<string> keys;
+            vector<string> arguments;
+            keys.reserve(operations);
+            arguments.reserve(operations * 3);
             for (const auto& request: batch)
-                for (const auto& op: request->operations) command.emplace_back(op.key);
-            for (const auto& request: batch)
+            {
                 for (const auto& op: request->operations)
                 {
-                    command.emplace_back(op.kind);
-                    command.emplace_back(op.field);
-                    command.emplace_back(op.value);
+                    keys.emplace_back(op.key);
+                    arguments.emplace_back(op.kind);
+                    arguments.emplace_back(op.field);
+                    arguments.emplace_back(op.value);
                 }
-            vector<Variant> result;
+            }
             const auto serialized = chrono::steady_clock::now();
             phases[0] = ns(serialized - started);
-            try { m_redis.executeCommand(command, result); }
+            vector<Variant> result;
+            try { result = m_redisStorage->evalScriptShaResults(m_lane, RedisScript::ReliableCommit, keys, arguments); }
             catch (const RedisConnectException& e)
             {
                 // NOSCRIPT guarantees that this invocation made no writes. Never retry
@@ -502,14 +427,14 @@ void ReliableMessageStore::run()
                 if (message.compare(0, 9, "NOSCRIPT ") != 0) throw;
                 loadCommitScript();
                 result.clear();
-                m_redis.executeCommand(command, result); // One retry; a second miss fails closed.
+                result = m_redisStorage->evalScriptShaResults(m_lane, RedisScript::ReliableCommit, keys, arguments); // One retry; a second miss fails closed.
             }
             const auto evaluated = chrono::steady_clock::now();
             phases[1] = ns(evaluated - serialized);
             if (result.size() != 1 || result[0].asInt64() != 1)
                 throw Exception("Reliable publication batch failed");
             applied = true;
-            sync(m_redis); // Same connection, one durable barrier for every record in the batch.
+            sync(*m_redisStorage, m_lane); // Same connection, one durable barrier for every record in the batch.
             phases[2] = ns(chrono::steady_clock::now() - evaluated);
             durable = true;
         }
