@@ -73,6 +73,7 @@ extension/*/xmq_*_tests
 .externalToolBuilders/
 *.log
 LoadTest/results/raw/
+LoadTest/results/**/raw/
 
 # Run files written by `stand_runner --edit`: they name this stand's hosts, versions and paths, and
 # each one is a command to start a forty-minute set - kept on the disk that runs them, not in git.

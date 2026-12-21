@@ -455,6 +455,7 @@ private:
     std::atomic<bool>                    m_stopping {false};       ///< Set by stop(): rejoining gives up.
     std::atomic<bool>                    m_detaching {false};      ///< Set by detachCluster(): keepLinks() must not open links.
     std::mutex                           m_linkMutex;              ///< Guards opening links against a detach in progress.
+    std::mutex                           m_connectMutex;           ///< Serialises link opening, so two paths do not both connect the same peer.
     std::atomic_size_t                   m_activeLinkCallbacks {0}; ///< Link messages being dispatched into this cluster.
 
     /// A session another node asked for, to be let go of: client id and the asking node's GUID.

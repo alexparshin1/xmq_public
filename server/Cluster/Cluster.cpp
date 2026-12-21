@@ -879,6 +879,11 @@ SNode Cluster::connectNode(const CServerNode& nodeSettings)
         return nullptr;
     }
 
+    // keepLinks() and an attach request can find the same peer unlinked at the same moment. Without
+    // this lock both create a ServerNode and open the same client ids to that peer, and the second
+    // connection takes the first one over before the attach response reaches the joining node.
+    const scoped_lock connectLock(m_connectMutex);
+
     auto node = findClusterNode(nodeName);
     if (!node)
     {
