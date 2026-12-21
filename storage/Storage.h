@@ -117,13 +117,6 @@ public:
     void logError(const std::string& message) const;
 
     /**
-     * @deprecated The Redis connection belongs to RedisStorage; use server()->getRedisStorage().
-     *             Stage 1 removes this accessor together with its last callers.
-     */
-    [[deprecated("use RedisStorage")]]
-    sptk::SRedisConnect getRedis() const;
-
-    /**
      * @brief The prefix every session key is written under while the node is not a cluster
      *        member and shares the same Redis with a cluster that is.
      *

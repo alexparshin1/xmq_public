@@ -166,7 +166,13 @@ public:
 
     /// Send every queued record now. Called on shutdown, before storage disconnects.
     static void flushPendingWrites();
-    void removeRecordAsync(const std::function<void(const size_t&)>& callback) override;
+
+    /**
+     * @brief Remove this delivery's record from its session's message hash.
+     * @param callback    Runs with the number of fields removed: 1 when the record was there,
+     *                    0 when there was nothing to remove or Redis could not be reached.
+     */
+    void removeRecordAsync(const std::function<void(const size_t&)>& callback);
 
     RecordId getRecordId() const
     {
@@ -243,7 +249,8 @@ private:
 
     struct PendingWrite
     {
-        sptk::SRedisConnect redis;  ///< The delivery's own connection, so its HDEL can never overtake this HSET.
+        SRedisLane          lane;    ///< The delivery's own lane, so its HDEL can never overtake this HSET.
+        SRedisStorage       storage; ///< The facade the flush issues storeDeliveryAsync() through.
         std::string         key;
         std::string         field;
         sptk::Buffer        record;

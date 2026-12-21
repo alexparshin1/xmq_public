@@ -17,6 +17,8 @@
 #include "Server.h"
 #include "ReliableMessageStore.h"
 #include "common/mqtt/PublishMessage.h"
+#include "storage/RedisKeys.h"
+#include "storage/RedisStorage.h"
 
 #include <chrono>
 #include <format>
@@ -252,22 +254,22 @@ std::shared_ptr<MessageDelivery> MessageDelivery::create(const std::shared_ptr<C
 MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSession, const SMessage&       message, const Qos          qos,
                                  const MessageId&                      deliveryId, const SubscriptionIdSet& subscriptionIds, const bool setRetainFlag)
     : MessageDispatch(message, qos, deliveryId, setRetainFlag, subscriptionIds)
-      , PersistentObject(clientSession->getRedis())
+      , PersistentObject(clientSession->lane())
       , m_clientSession(clientSession)
       , m_recordId(++m_recordIdSerial)
 {
     // The key is only used by Redis persistence. In the in-memory broker it would allocate a
     // string for every delivered message, even though no record is ever written.
-    if (getRedis())
+    if (lane())
     {
-        m_sessionMessagesKey = std::format("session_{}_messages", clientSession->getClientIdUnlocked());
+        m_sessionMessagesKey = redis::sessionMessages({}, clientSession->getClientIdUnlocked());
     }
 }
 
 MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSession, const Buffer& packedData)
-    : PersistentObject(clientSession->getRedis())
+    : PersistentObject(clientSession->lane())
       , m_clientSession(clientSession)
-      , m_sessionMessagesKey(std::format("session_{}_messages", clientSession->getClientIdUnlocked()))
+      , m_sessionMessagesKey(redis::sessionMessages({}, clientSession->getClientIdUnlocked()))
 {
     MessageDelivery::unpack(packedData);
     // The packed data came from Redis, and unpack() restored its record id.
@@ -310,8 +312,8 @@ MessageDelivery::~MessageDelivery()
 
 void MessageDelivery::storeRecordBehind()
 {
-    const auto redis = getRedis();
-    if (!redis || !redis->isConnected())
+    const auto redisStorage = m_clientSession->server().getRedisStorage();
+    if (!lane() || !redisStorage || !redisStorage->isConnected(lane()))
     {
         return;
     }
@@ -329,7 +331,7 @@ void MessageDelivery::storeRecordBehind()
     ++m_queuedWrites;
     {
         const scoped_lock lock(m_pendingWritesMutex);
-        m_pendingWrites.emplace(m_recordId, PendingWrite{redis, m_sessionMessagesKey, to_string(m_recordId), std::move(record),
+        m_pendingWrites.emplace(m_recordId, PendingWrite{lane(), redisStorage, m_sessionMessagesKey, to_string(m_recordId), std::move(record),
                                                          std::chrono::steady_clock::now()});
     }
     m_pendingWritesAdded.notify_one();
@@ -370,13 +372,16 @@ void MessageDelivery::flushPendingWritesLocked(const std::chrono::steady_clock::
             ++it;
             continue;
         }
-        write.redis->setHashValueAsync(write.key, write.field, Variant(std::move(write.record)),
-                                       []
-                                       {
-                                           --m_queuedOperations;
-                                           --m_queuedWrites;
-                                           releaseWriteCapacity();
-                                       });
+        // The HSET goes on the delivery's own lane, the same one its later HDEL would use: a
+        // connection performs its queued operations in order, so the delete can never overtake
+        // the write it removes. The counters fall when Redis answers, as before.
+        write.storage->storeDeliveryAsync(write.lane, write.key, write.field, write.record,
+                                          [](bool)
+                                          {
+                                              --m_queuedOperations;
+                                              --m_queuedWrites;
+                                              releaseWriteCapacity();
+                                          });
         it = m_pendingWrites.erase(it);
     }
 }
@@ -487,8 +492,8 @@ void MessageDelivery::unpack(const Buffer& record)
 
 void MessageDelivery::storeRecordAsync(const function<void()>& callback)
 {
-    const auto redis = getRedis();
-    if (!redis || !redis->isConnected())
+    const auto redisStorage = m_clientSession->server().getRedisStorage();
+    if (!lane() || !redisStorage || !redisStorage->isConnected(lane()))
     {
         // Nothing to persist, but the callback still has to run: callers treat it as
         // "the record is safe, carry on", and the synchronous create() blocks on a
@@ -526,25 +531,25 @@ void MessageDelivery::storeRecordAsync(const function<void()>& callback)
         catch (...) { failed(std::current_exception()); }
         return;
     }
-    redis->setHashValueAsync(m_sessionMessagesKey, to_string(m_recordId), record,
-                             [callback]
-                             {
-                                 --m_queuedOperations;
-                                 --m_queuedWrites;
-                                 releaseWriteCapacity();
-                                 if (callback)
-                                 {
-                                     callback();
-                                 }
-                             });
+    redisStorage->storeDeliveryAsync(lane(), m_sessionMessagesKey, to_string(m_recordId), record,
+                                     [callback](bool)
+                                     {
+                                         --m_queuedOperations;
+                                         --m_queuedWrites;
+                                         releaseWriteCapacity();
+                                         if (callback)
+                                         {
+                                             callback();
+                                         }
+                                     });
 }
 
 void MessageDelivery::removeRecordAsync(const std::function<void(const size_t&)>& callback)
 {
     // Called from the destructor, possibly while the calling thread holds the session's
     // write lock, so it must not acquire any ClientSession locks (see m_sessionMessagesKey).
-    const auto redis = getRedis();
-    if (!redis || !redis->isConnected())
+    const auto redisStorage = m_clientSession->server().getRedisStorage();
+    if (!lane() || !redisStorage || !redisStorage->isConnected(lane()))
     {
         // No record to remove, but the callback must still run - see storeRecordAsync().
         if (callback)
@@ -582,13 +587,13 @@ void MessageDelivery::removeRecordAsync(const std::function<void(const size_t&)>
         }
         return;
     }
-    redis->deleteHashKeysAsync(m_sessionMessagesKey, {to_string(m_recordId)},
-                               [callback]
-                               {
-                                   --m_queuedOperations;
-                                   if (callback)
-                                   {
-                                       callback(1);
-                                   }
-                               });
+    redisStorage->removeDeliveryAsync(lane(), m_sessionMessagesKey, to_string(m_recordId),
+                                      [callback](size_t)
+                                      {
+                                          --m_queuedOperations;
+                                          if (callback)
+                                          {
+                                              callback(1);
+                                          }
+                                      });
 }

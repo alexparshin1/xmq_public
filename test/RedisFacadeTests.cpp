@@ -1,0 +1,203 @@
+/*
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                       XMQ Message QUEUE                                      ║
+╟──────────────────────────────────────────────────────────────────────────────╢
+║  copyright            © 1999-2026 by Alexey Parshin                          ║
+║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
+╟──────────────────────────────────────────────────────────────────────────────╢
+║  This Source Code Form is subject to the terms of the Mozilla Public         ║
+║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
+║  file, You can obtain one at https://mozilla.org/MPL/2.0/.                   ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+*/
+
+// The facade's own contracts: lanes, the script catalog and the key builders. These are the
+// pieces every later storage backend review leans on, so they are asserted directly rather than
+// only through a broker test.
+
+#include "TestServers.h"
+#include "storage/RedisKeys.h"
+#include "storage/RedisScripts.h"
+#include "storage/RedisStorage.h"
+
+#include <gtest/gtest.h>
+#include <sptk5/net/RedisCommand.h>
+#include <sptk5/net/RedisConnect.h>
+
+#include <chrono>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace std;
+using namespace sptk;
+using namespace xmq;
+
+namespace {
+
+size_t countRedisClients()
+{
+    RedisConnect           redis;
+    redis.connect(URL(TestServers::redisUri()));
+    vector<Variant> results;
+    redis.executeCommand(RedisCommand("CLIENT", "LIST"), results);
+    redis.disconnect();
+    if (results.empty())
+    {
+        return 0;
+    }
+    const auto list = results.front().asString();
+    size_t     clients = list.empty() ? 0 : 1;
+    for (const char c: list)
+    {
+        if (c == '\n')
+        {
+            ++clients;
+        }
+    }
+    return clients;
+}
+
+vector<RedisScript> allScripts()
+{
+    return {
+        RedisScript::Join, RedisScript::Leave, RedisScript::Members, RedisScript::Snapshot,
+        RedisScript::ClaimSession, RedisScript::ReleaseOwnership, RedisScript::ClaimOrphan,
+        RedisScript::HandOver, RedisScript::Status, RedisScript::Acquire, RedisScript::Renew,
+        RedisScript::Requeue, RedisScript::Distribute, RedisScript::TakeAdopted,
+        RedisScript::AdmitAbsent, RedisScript::RemoveOffline, RedisScript::RetainedCommit,
+        RedisScript::StorageIdentity, RedisScript::ReliableCommit};
+}
+
+} // namespace
+
+class XMQ_RedisFacadeTests : public ::testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        TestServers::flushRedis();
+    }
+
+    static RedisStorage makeStorage(const size_t poolSize = 2)
+    {
+        return RedisStorage(URL(TestServers::redisUri()), nullptr, poolSize, false);
+    }
+};
+
+TEST_F(XMQ_RedisFacadeTests, sharedLaneRoundRobinsAcrossPoolConnections)
+{
+    const auto storage = makeStorage(2);
+    const auto first = storage.sharedLane();
+    const auto second = storage.sharedLane();
+    ASSERT_TRUE(first);
+    ASSERT_TRUE(second);
+    EXPECT_NE(first, second) << "A two-connection pool must round-robin two sharedLane() calls";
+
+    // Both lanes issue commands, on their own connection.
+    const Buffer record("facade-session-record");
+    storage.storeSessionRecord(first, "facade-client-1", record, false);
+    storage.storeSessionRecord(second, "facade-client-2", record, false);
+    const auto readBack = storage.waitSessionRecord(first, "facade-client-1", chrono::milliseconds(2000));
+    ASSERT_TRUE(readBack.has_value());
+    EXPECT_EQ(string(record.c_str(), record.bytes()), *readBack);
+    const auto readBack2 = storage.waitSessionRecord(second, "facade-client-2", chrono::milliseconds(2000));
+    ASSERT_TRUE(readBack2.has_value());
+}
+
+TEST_F(XMQ_RedisFacadeTests, dedicatedLaneOpensAndClosesAConnection)
+{
+    const auto storage = makeStorage(1);
+    const auto before = countRedisClients();
+    {
+        const auto lane = storage.dedicatedLane();
+        ASSERT_TRUE(storage.isConnected(lane));
+        const auto opened = countRedisClients();
+        EXPECT_EQ(before + 1, opened) << "dedicatedLane() must open a connection of its own";
+
+        // The lane is usable, not merely connected.
+        const Buffer record("dedicated-record");
+        storage.storeSessionRecord(lane, "dedicated-client", record, false);
+        const auto readBack = storage.waitSessionRecord(lane, "dedicated-client", chrono::milliseconds(2000));
+        ASSERT_TRUE(readBack.has_value());
+    }
+    // The lane owned its connection: dropping it closes that connection.
+    auto closed = false;
+    for (auto attempt = 0; attempt < 50; ++attempt)
+    {
+        if (countRedisClients() == before)
+        {
+            closed = true;
+            break;
+        }
+        this_thread::sleep_for(chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(closed) << "Destroying a dedicated lane must close its connection";
+}
+
+TEST_F(XMQ_RedisFacadeTests, everyScriptHasBodyAndMatchingKeyCount)
+{
+    const auto scripts = allScripts();
+    EXPECT_EQ(19U, scripts.size());
+    set<string> bodies;
+    for (const auto script: scripts)
+    {
+        const auto definition = redisScript(script);
+        ASSERT_FALSE(definition.body.empty()) << "Script " << static_cast<int>(script) << " has no body";
+        EXPECT_TRUE(bodies.insert(string(definition.body)).second)
+            << "Script " << static_cast<int>(script) << " duplicates another script's body";
+        EXPECT_NE(0, definition.keyCount) << "Script " << static_cast<int>(script) << " has no key count";
+
+        if (definition.keyCount < 0)
+        {
+            continue;
+        }
+        int maxKeyIndex = 0;
+        const string body(definition.body);
+        for (size_t pos = body.find("KEYS["); pos != string::npos; pos = body.find("KEYS[", pos + 1))
+        {
+            size_t end = pos + 5;
+            int    index = 0;
+            while (end < body.size() && body[end] >= '0' && body[end] <= '9')
+            {
+                index = index * 10 + (body[end] - '0');
+                ++end;
+            }
+            if (index > 0)
+            {
+                maxKeyIndex = max(maxKeyIndex, index);
+            }
+        }
+        EXPECT_EQ(definition.keyCount, maxKeyIndex)
+            << "Script " << static_cast<int>(script) << " declares " << definition.keyCount
+            << " keys but references KEYS[" << maxKeyIndex << "]";
+    }
+}
+
+TEST_F(XMQ_RedisFacadeTests, keyBuildersMatchTheStoredNames)
+{
+    EXPECT_EQ("ns:session_c1", redis::session("ns:", "c1"));
+    EXPECT_EQ("ns:session_c1_messages", redis::sessionMessages("ns:", "c1"));
+    EXPECT_EQ("ns:session_c1_qos2", redis::sessionQos2("ns:", "c1"));
+    EXPECT_EQ("ns:session_c1_owner", redis::sessionOwner("ns:", "c1"));
+    EXPECT_EQ("ns:node_n1_sessions", redis::nodeSessions("ns:", "n1"));
+    EXPECT_EQ("ns:node_n1_retained", redis::nodeRetained("ns:", "n1"));
+    EXPECT_EQ("node_n1", redis::nodeRecord("n1"));
+
+    EXPECT_EQ("cluster:members", redis::clusterMembers());
+    EXPECT_EQ("cluster:admission", redis::clusterAdmission());
+    EXPECT_EQ("cluster:names", redis::clusterNames());
+    EXPECT_EQ("cluster:node:n1", redis::clusterNode("n1"));
+    EXPECT_EQ("cluster:alive:n1", redis::clusterAlive("n1"));
+    EXPECT_EQ("cluster:coordinator", redis::clusterCoordinator());
+    EXPECT_EQ("cluster:adopt:n1", redis::clusterAdopt("n1"));
+    EXPECT_EQ("cluster:recovery", redis::clusterRecovery());
+    EXPECT_EQ("cluster:revoked", redis::clusterRevoked());
+    EXPECT_EQ("cluster:term", redis::clusterTerm());
+    EXPECT_EQ("cluster:retained_rev:7", redis::retainedRevision("7"));
+    EXPECT_EQ("cluster:retained:7", redis::retained("7"));
+    EXPECT_EQ("storage:id", redis::storageId());
+    EXPECT_EQ("cluster:id", redis::clusterId());
+}

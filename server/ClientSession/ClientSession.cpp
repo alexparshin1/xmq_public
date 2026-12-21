@@ -2494,9 +2494,12 @@ bool ClientSession::beginQos2Receive(const MessageId& messageId)
             self->m_unreleasedQos2Ids.erase(messageId);
         });
     }
-    else if (const auto redis = getRedisConnection())
+    else if (hasPersistentSessionStorage())
     {
-        redis->setHashValueAsync(qos2ReceiveKey(), to_string(messageId), 1);
+        if (const auto redisStorage = server().getRedisStorage())
+        {
+            redisStorage->markQos2ReceivedAsync(lane(), getClientId(), to_string(messageId));
+        }
     }
 
     return true;
@@ -2514,9 +2517,12 @@ void ClientSession::endQos2Receive(const MessageId& messageId)
         }
     }
 
-    if (const auto redis = getRedisConnection())
+    if (hasPersistentSessionStorage())
     {
-        redis->deleteHashKeysAsync(qos2ReceiveKey(), {to_string(messageId)});
+        if (const auto redisStorage = server().getRedisStorage())
+        {
+            redisStorage->clearQos2ReceivedAsync(lane(), getClientId(), to_string(messageId));
+        }
     }
 }
 

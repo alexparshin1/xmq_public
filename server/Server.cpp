@@ -3100,17 +3100,17 @@ void Server::lookUpSessionThen(const SClientSession&             newClientSessio
     // Redis's flushes. If Redis never answers, the connection is closed by its own timer, as a
     // CONNECT that gets no answer from an extension is.
     const auto& clientId = connectMessage->getParameters()->getClientId();
-    redisStorage->connection()->getValueAsync("session_" + clientId,
-                                            [this, newClientSession, connectMessage, decision](const Variant& record)
+    redisStorage->getSessionRecordAsync(newClientSession->lane(), clientId,
+                                        [this, newClientSession, connectMessage, decision](const Variant& record)
+                                        {
+                                            // On the Redis connection's reader thread, which
+                                            // every reply waits behind: hand the work over.
+                                            runConnectCompletion([this, newClientSession, connectMessage, decision, record]
                                             {
-                                                // On the Redis connection's reader thread, which
-                                                // every reply waits behind: hand the work over.
-                                                runConnectCompletion([this, newClientSession, connectMessage, decision, record]
-                                                {
-                                                    newClientSession->setPrefetchedSession(record);
-                                                    completePendingConnect(newClientSession, connectMessage, decision);
-                                                });
+                                                newClientSession->setPrefetchedSession(record);
+                                                completePendingConnect(newClientSession, connectMessage, decision);
                                             });
+                                        });
 }
 
 void Server::completePendingConnect(const SClientSession&             newClientSession, const SConnectMessage& connectMessage,

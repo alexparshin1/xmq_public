@@ -76,22 +76,30 @@ bool RedisStorage::waitForWrites(const chrono::milliseconds timeout) const
 
 void RedisStorage::disconnect() const
 {
-    const scoped_lock lock(m_mutex);
-    for (const auto& redisConnection: m_sharedConnections)
     {
-        if (redisConnection)
+        const scoped_lock lock(m_mutex);
+        for (const auto& redisConnection: m_sharedConnections)
         {
-            redisConnection->disconnect();
+            if (redisConnection)
+            {
+                redisConnection->disconnect();
+            }
+        }
+    }
+    {
+        const scoped_lock lock(m_clockMutex);
+        if (m_clockConnection)
+        {
+            m_clockConnection->disconnect();
+            m_clockConnection.reset();
         }
     }
 }
 
 void RedisStorage::clear() const
 {
-    const auto redisConnection = make_shared<RedisConnect>();
-    redisConnection->connect(m_redisUrl);
-
-    // Clean start drops THIS node's persisted state only - never FLUSHDB.
+    // Clean start drops THIS node's persisted state only - never FLUSHDB. See
+    // RedisStorage::clearNodeState().
     clearNodeState(m_server->getNodeName());
 }
 
@@ -110,6 +118,21 @@ SRedisConnect RedisStorage::getRedis() const
 SRedisConnect RedisStorage::connection()
 {
     return getRedis();
+}
+
+bool RedisStorage::isConnected() const
+{
+    const scoped_lock lock(m_mutex);
+    return ranges::any_of(m_sharedConnections,
+                          [](const auto& connection)
+                          {
+                              return connection && connection->isConnected();
+                          });
+}
+
+bool RedisStorage::isConnected(const SRedisLane& lane) const
+{
+    return lane && lane->m_connection && lane->m_connection->isConnected();
 }
 
 SRedisConnect RedisStorage::makeConnection() const
@@ -145,11 +168,6 @@ SRedisConnect RedisStorage::makeConnectionAt(const URL&              url,
     return redisConnect;
 }
 
-std::string RedisStorage::sessionMessagesHash(const SClientSession& session)
-{
-    return format("session_{}_messages", session->getClientId());
-}
-
 // ---------------------------------------------------------------------------
 // Lifecycle and identity
 // ---------------------------------------------------------------------------
@@ -176,10 +194,23 @@ DateTime RedisStorage::now() const
 {
     try
     {
+        SRedisConnect connection;
+        {
+            const scoped_lock lock(m_clockMutex);
+            if (!m_clockConnection)
+            {
+                m_clockConnection = makeConnectionAt(m_redisUrl, {}, {});
+            }
+            connection = m_clockConnection;
+        }
+        if (!connection->isConnected())
+        {
+            return DateTime();
+        }
+
         const RedisCommand command("TIME");
         vector<Variant>    results;
-        const auto         lane = sharedLane();
-        lane->m_connection->executeCommand(command, results);
+        connection->executeCommand(command, results);
 
         // TIME answers with two values: whole seconds since the epoch, and microseconds elapsed
         // within that second.
@@ -217,7 +248,10 @@ string RedisStorage::storageIdentity(const bool clusterIdentity) const
 
 void RedisStorage::clearNodeState(const string& nodeName, const string& sessionNamespace) const
 {
-    const string nodeSessionsKey = redis::nodeSessions(sessionNamespace, nodeName);
+    // The node keys stay un-namespaced, exactly as before the facade: only session_... keys take
+    // the namespace, and concrete records sit under it. Kept from the legacy clearNodeState().
+    const string nodeSessionsKey = redis::nodeSessions({}, nodeName);
+    const string sessionNs = sessionNamespace.empty() ? string() : (sessionNamespace + ":");
 
     // One dedicated connection: the batched deletes below are synchronous, and the pool's
     // connections carry queued async writes.
@@ -232,8 +266,8 @@ void RedisStorage::clearNodeState(const string& nodeName, const string& sessionN
 
     for (const auto& clientId: redis.getSetMembers(nodeSessionsKey))
     {
-        keys.push_back(redis::session(sessionNamespace, clientId));
-        keys.push_back(redis::sessionMessages(sessionNamespace, clientId));
+        keys.push_back(redis::session(sessionNs, clientId));
+        keys.push_back(redis::sessionMessages(sessionNs, clientId));
         if (keys.size() >= batchSize * 2)
         {
             (void) redis.deleteKeys(keys);
@@ -244,9 +278,339 @@ void RedisStorage::clearNodeState(const string& nodeName, const string& sessionN
     keys.push_back(nodeSessionsKey);
 
     // Retained messages belong to this node's persisted state as much as its sessions do.
-    keys.push_back(redis::nodeRetained(sessionNamespace, nodeName));
+    keys.push_back(redis::nodeRetained({}, nodeName));
 
     (void) redis.deleteKeys(keys);
+}
+
+bool RedisStorage::storeNodeRecord(const string_view nodeName, const Buffer& record) const
+{
+    // Synchronous write on a lane of its own: a pool connection carries queued async writes, and
+    // a synchronous command there shares its socket with them. The cluster registry gives this
+    // record a lane of its own in stage 2; until then the write opens one for itself.
+    try
+    {
+        const auto lane = dedicatedLane();
+        if (!isConnected(lane))
+        {
+            return false;
+        }
+        lane->m_connection->setValue(redis::nodeRecord(nodeName), record);
+        return true;
+    }
+    catch (const Exception&)
+    {
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+void RedisStorage::getSessionRecordAsync(const SRedisLane&                                   lane,
+                                         const string_view                                  clientId,
+                                         const sptk::RedisConnect::ResultCallback<Variant>& done) const
+{
+    lane->m_connection->getValueAsync(redis::session({}, clientId), done);
+}
+
+optional<string> RedisStorage::waitSessionRecord(const SRedisLane& lane, const string_view clientId,
+                                                 const chrono::milliseconds timeout) const
+{
+    auto& redis = *lane->m_connection;
+
+    // The record is read through the lane's pipeline, not with a synchronous GET: a synchronous
+    // command there shares the socket with whatever else that connection carries, and pairing a
+    // reply with another command's data is what the lane's affinity exists to prevent. One wait,
+    // with the caller's own bound, stands in for the round trip.
+    const auto key = redis::session({}, clientId);
+    auto       record = make_shared<Variant>();
+    auto       answered = make_shared<promise<void>>();
+    const auto future = answered->get_future();
+    redis.getValueAsync(key,
+                        [record, answered](const Variant& value)
+                        {
+                            *record = value;
+                            answered->set_value();
+                        });
+    // A failed command reaches the connection's error handler and never this callback, so a
+    // timeout is the only signal a dead lookup gives; the lane is dropped rather than reused
+    // against a possibly half-read reply. A non-positive timeout waits without a bound, as
+    // std::future does.
+    const auto answeredInTime = timeout.count() > 0 ? future.wait_for(timeout) == future_status::ready : (future.wait(), true);
+    if (!answeredInTime)
+    {
+        discard(lane);
+        throw Exception("Redis did not answer the session lookup for " + string(clientId));
+    }
+    if (record->isNull())
+    {
+        return nullopt;
+    }
+    const auto buffer = record->asBuffer();
+    return string(buffer.c_str(), buffer.bytes());
+}
+
+RedisStorage::RedisFields RedisStorage::loadSessionMessages(const SRedisLane& lane, const string_view clientId) const
+{
+    return lane->m_connection->getHashValues(redis::sessionMessages({}, clientId));
+}
+
+std::vector<std::string> RedisStorage::loadSessionQos2Keys(const SRedisLane& lane, const string_view clientId) const
+{
+    return lane->m_connection->getHashKeys(redis::sessionQos2({}, clientId));
+}
+
+void RedisStorage::storeSessionRecord(const SRedisLane& lane, const string_view clientId,
+                                      const Buffer& record, const bool linkNode) const
+{
+    auto& redis = *lane->m_connection;
+    redis.setValue(redis::session({}, clientId), record);
+    if (linkNode)
+    {
+        // The node link names this session as queued on its node; a record without it would
+        // survive a restore as an orphan.
+        (void) redis.addSetMembers(redis::nodeSessions({}, m_server->getNodeName()), {string(clientId)});
+    }
+}
+
+void RedisStorage::storeSessionRecordAsync(const SRedisLane&              lane,
+                                           const string_view             clientId,
+                                           const Buffer&                 record,
+                                           const bool                    linkNode,
+                                           const function<void()>&       done) const
+{
+    // SET then SADD, queued on the same lane back-to-back: the connection performs what it
+    // holds in order, so the link can never land before the record it names, and both go out
+    // in one pipeline as they did before the facade. The client id is copied: the callback
+    // runs after the caller's view has gone out of scope.
+    const string key = redis::session({}, clientId);
+    if (linkNode)
+    {
+        const string nodeKey = redis::nodeSessions({}, m_server->getNodeName());
+        const string client(clientId);
+        lane->m_connection->setValueAsync(key, record);
+        lane->m_connection->addSetMembersAsync(nodeKey, {client},
+                                              [done](size_t)
+                                              {
+                                                  if (done) done();
+                                              });
+    }
+    else
+    {
+        lane->m_connection->setValueAsync(key, record, done);
+    }
+}
+
+void RedisStorage::moveSessionToNodeAsync(const SRedisLane& lane, const string_view clientId,
+                                          const string_view fromNode, const string_view toNode,
+                                          const Buffer& record) const
+{
+    auto& redis = *lane->m_connection;
+    if (!fromNode.empty())
+    {
+        redis.deleteSetMembersAsync(redis::nodeSessions({}, fromNode), {string(clientId)}, [](size_t) {});
+    }
+    redis.addSetMembersAsync(redis::nodeSessions({}, toNode), {string(clientId)}, [](size_t) {});
+    redis.setValueAsync(redis::session({}, clientId), record);
+}
+
+void RedisStorage::removeSession(const SRedisLane& lane, const string_view clientId,
+                                 const string_view nodeName, const bool removeMessages) const
+{
+    auto& redis = *lane->m_connection;
+
+    // The record, the inbound QoS 2 ids that are meaningless without it, and the cluster
+    // ownership marker the claim script wrote: with the session gone there is nothing left to
+    // own, and leaving the marker made Redis grow one key per connect.
+    vector<string> keys {redis::session({}, clientId), redis::sessionQos2({}, clientId),
+                         redis::sessionOwner({}, clientId)};
+    if (removeMessages)
+    {
+        keys.push_back(redis::sessionMessages({}, clientId));
+    }
+    (void) redis.deleteKeys(keys);
+
+    if (!nodeName.empty())
+    {
+        (void) redis.deleteSetMembers(redis::nodeSessions({}, nodeName), {string(clientId)});
+    }
+}
+
+namespace {
+
+/// The first string field of a packed session record: the node name it was written under.
+/// The record's layout is PersistentClientSession's ('s' + uint32 length + bytes); reading one
+/// string here is the whole of what the facade needs of it to unlink a record from its node.
+string leadingField(const string& record)
+{
+    string nodeName;
+    if (record.size() < 5 || record.front() != 's')
+    {
+        return nodeName;
+    }
+    uint32_t size = 0;
+    memcpy(&size, record.data() + 1, sizeof(size));
+    if (size <= record.size() - 5)
+    {
+        nodeName.assign(record.data() + 5, size);
+    }
+    return nodeName;
+}
+
+} // namespace
+
+void RedisStorage::removeSessionByIdAsync(const SRedisLane& lane, const string_view clientId,
+                                          const bool removeMessages) const
+{
+    // The client id alone may name a record another node wrote, so the node it was linked to
+    // comes out of the record itself - and when there is no record, there is nothing to remove.
+    // The client id is copied for the callback, which runs after the caller's view is gone.
+    const string client(clientId);
+    getSessionRecordAsync(lane, client,
+                          [this, lane, client, removeMessages](const Variant& sessionData)
+                          {
+                              if (sessionData.isNull())
+                              {
+                                  return;
+                              }
+                              const auto buffer = sessionData.asBuffer();
+                              const string record(buffer.c_str(), buffer.bytes());
+                              removeSession(lane, client, leadingField(record), removeMessages);
+                          });
+}
+
+vector<RedisStorage::SessionBatch> RedisStorage::loadNodeSessions(const SRedisLane& lane,
+                                                                  const string_view nodeId,
+                                                                  const size_t batchSize) const
+{
+    auto&      redis = *lane->m_connection;
+    const auto clientIds = redis.getSetMembers(redis::nodeSessions({}, nodeId));
+
+    vector<SessionBatch> batches;
+    batches.reserve(clientIds.size());
+
+    for (size_t start = 0; start < clientIds.size(); start += batchSize)
+    {
+        const auto count = min(batchSize, clientIds.size() - start);
+
+        vector<string> sessionKeys;
+        sessionKeys.reserve(count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            sessionKeys.emplace_back(redis::session({}, clientIds[start + i]));
+        }
+
+        const auto records = redis.getValues(sessionKeys);
+
+        vector<RedisFields>    messages(count);
+        vector<vector<string>> qos2Keys(count);
+        vector<char>           fetched(count, 0);
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            // Queued, not waited for: the connection pipelines what it can, and one wait at the
+            // end covers the batch. A read that fails leaves its bit clear, so that session is
+            // restored by the ordinary path rather than silently without its messages.
+            const auto& clientId = clientIds[start + i];
+            redis.getHashValuesAsync(redis::sessionMessages({}, clientId),
+                                     [&messages, &fetched, i](const RedisFields& values)
+                                     {
+                                         messages[i] = values;
+                                         fetched[i] |= 1;
+                                     });
+            redis.getHashKeysAsync(redis::sessionQos2({}, clientId),
+                                   [&qos2Keys, &fetched, i](const vector<string>& keys)
+                                   {
+                                       qos2Keys[i] = keys;
+                                       fetched[i] |= 2;
+                                   });
+        }
+        // One wait per batch, on the caller's lane - the restore is the one place that waits on
+        // the pipeline it just filled, and it does so through the lane it holds.
+        redis.waitForAsyncCompletion();
+
+        for (size_t i = 0; i < count; ++i)
+        {
+            SessionBatch batch;
+            batch.clientId = clientIds[start + i];
+            if (fetched[i] == 3)
+            {
+                if (const auto record = records.find(sessionKeys[i]);
+                    record != records.end() && !record->second.isNull())
+                {
+                    const auto buffer = record->second.asBuffer();
+                    batch.record = string(buffer.c_str(), buffer.bytes());
+                }
+                batch.messages = std::move(messages[i]);
+                batch.qos2 = std::move(qos2Keys[i]);
+            }
+            batches.emplace_back(std::move(batch));
+        }
+    }
+    return batches;
+}
+
+// ---------------------------------------------------------------------------
+// Delivery records
+// ---------------------------------------------------------------------------
+
+void RedisStorage::storeDeliveryAsync(const SRedisLane& lane, const string_view key, const string_view field,
+                                      const Buffer& record, const function<void(bool)>& done) const
+{
+    // CompletionCallback, not a result: the write's own reply carries no value the caller needs.
+    lane->m_connection->setHashValueAsync(string(key), string(field), Variant(record),
+                                          [done]
+                                          {
+                                              if (done) done(true);
+                                          });
+}
+
+void RedisStorage::removeDeliveryAsync(const SRedisLane& lane, const string_view key, const string_view field,
+                                       const function<void(size_t)>& done) const
+{
+    // deleteHashKeysAsync() reports completion, not a count, so the facade supplies the one the
+    // caller wants to see: a field that was there is gone, a field that was not changes nothing.
+    // A failed delete reaches the connection's async error handler instead - see makeConnectionAt().
+    lane->m_connection->deleteHashKeysAsync(string(key), {string(field)},
+                                            [done]
+                                            {
+                                                if (done) done(1);
+                                            });
+}
+
+void RedisStorage::markQos2ReceivedAsync(const SRedisLane& lane, const string_view clientId,
+                                         const string& messageId) const
+{
+    lane->m_connection->setHashValueAsync(redis::sessionQos2({}, clientId), messageId, 1);
+}
+
+void RedisStorage::clearQos2ReceivedAsync(const SRedisLane& lane, const string_view clientId,
+                                          const string& messageId) const
+{
+    lane->m_connection->deleteHashKeysAsync(redis::sessionQos2({}, clientId), {messageId});
+}
+
+// ---------------------------------------------------------------------------
+// Retained messages
+// ---------------------------------------------------------------------------
+
+RedisStorage::RedisFields RedisStorage::loadRetained(const SRedisLane& lane, const string_view nodeId) const
+{
+    return lane->m_connection->getHashValues(redis::nodeRetained({}, nodeId));
+}
+
+void RedisStorage::storeRetainedAsync(const SRedisLane& lane, const string_view nodeId,
+                                      const string_view topic, const Buffer& record) const
+{
+    lane->m_connection->setHashValueAsync(redis::nodeRetained({}, nodeId), string(topic), Variant(record));
+}
+
+void RedisStorage::clearRetainedAsync(const SRedisLane& lane, const string_view nodeId,
+                                      const string_view topic) const
+{
+    lane->m_connection->deleteHashKeysAsync(redis::nodeRetained({}, nodeId), {string(topic)});
 }
 
 // ---------------------------------------------------------------------------

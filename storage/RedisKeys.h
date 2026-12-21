@@ -67,14 +67,20 @@ inline std::string nodeRecord(std::string_view nodeName)
     return std::string("node_") + std::string(nodeName);
 }
 
-// The cluster registry: fixed names, no namespace.
+/// The cluster registry: fixed names, no namespace.
 
 inline std::string clusterMembers() { return "cluster:members"; }
+inline std::string clusterAdmission() { return "cluster:admission"; }
 inline std::string clusterNames() { return "cluster:names"; }
 inline std::string clusterNode(std::string_view nodeId) { return "cluster:node:" + std::string(nodeId); }
 inline std::string clusterAlive(std::string_view nodeId) { return "cluster:alive:" + std::string(nodeId); }
 inline std::string clusterCoordinator() { return "cluster:coordinator"; }
 inline std::string clusterAdopt(std::string_view nodeId) { return "cluster:adopt:" + std::string(nodeId); }
+inline std::string clusterRecovery() { return "cluster:recovery"; }
+inline std::string clusterRevoked() { return "cluster:revoked"; }
+inline std::string clusterTerm() { return "cluster:term"; }
+inline std::string retainedRevision(std::string_view shard) { return "cluster:retained_rev:" + std::string(shard); }
+inline std::string retained(std::string_view shard) { return "cluster:retained:" + std::string(shard); }
 
 // Identity keys, read and written by the StorageIdentity script.
 

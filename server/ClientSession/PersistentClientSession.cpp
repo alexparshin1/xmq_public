@@ -16,9 +16,9 @@
 #include "ClientSession.h"
 #include "Server.h"
 #include "storage/MessageDeliveryPacker.h"
+#include "storage/RedisKeys.h"
 #include "storage/RedisStorage.h"
 
-#include <future>
 #include <ranges>
 
 using namespace std;
@@ -28,10 +28,10 @@ using namespace xmq;
 namespace {
 
 // The Redis storage doesn't exist when persistence is disabled.
-SRedisConnect redisConnection(const Server* server)
+SRedisLane sessionLane(const Server* server)
 {
     const auto redisStorage = server->getRedisStorage();
-    return redisStorage ? redisStorage->getRedis() : nullptr;
+    return redisStorage ? redisStorage->sharedLane() : nullptr;
 }
 
 } // namespace
@@ -45,7 +45,7 @@ PersistentClientSession::PersistentClientSession(Server*                        
                                                  const SConnectMessageParameters& connectMessageParameters,
                                                  const SMessageProperties&        connectMessageProperties)
     : ClientSessionData(server, connectMessageParameters, connectMessageProperties)
-    , PersistentObject(redisConnection(server))
+    , PersistentObject(sessionLane(server))
 {
 }
 
@@ -68,11 +68,11 @@ void PersistentClientSession::redisStoreSession(SessionStoreType sessionStoreTyp
             }
             Buffer data;
             pack(data);
-            transaction->set("session_" + getClientId(), data);
+            transaction->set(redis::session({}, getClientId()), data);
             transaction->onRollback([store] { store->invalidate(); });
             if (sessionStoreType == SessionStoreType::SessionDataAndNodeLink)
             {
-                transaction->addMember("node_" + server().getNodeName() + "_sessions", getClientId());
+                transaction->addMember(redis::nodeSessions({}, server().getNodeName()), getClientId());
             }
             if (own) own->commit();
         }
@@ -83,27 +83,24 @@ void PersistentClientSession::redisStoreSession(SessionStoreType sessionStoreTyp
         }
         return;
     }
-    if (!m_redisConnection) return;
+    // A session that has not run initSession() has no persistent session lane yet: a clean
+    // session keeps no session record, and Redis access for it only starts if the session is
+    // (re)initialised as persistent - exactly when the old m_redisConnection was assigned.
+    if (!lane() || !m_sessionInitialized) return;
+    const auto redisStorage = server().getRedisStorage();
     const auto clientId = string(getClientId());
-    const auto sessionKey = "session_" + clientId;
     Buffer sessionData;
     pack(sessionData);
-    m_redisConnection->setValueAsync(sessionKey, sessionData,
-                                     [this, clientId, sessionStoreType]
-                                     {
-                                         if (sessionStoreType == SessionStoreType::SessionDataAndNodeLink)
-                                         {
-                                             const auto& nodeName = getNodeName();
-                                             const auto  nodeSessionsKey = "node_" + nodeName + "_sessions";
-                                             m_redisConnection->addSetMembers(nodeSessionsKey, {clientId});
-                                         }
-                                     });
+    // The record and its node link are queued on this session's lane in that order, so the link
+    // can never land before the record it names.
+    redisStorage->storeSessionRecordAsync(lane(), clientId, sessionData,
+                                           sessionStoreType == SessionStoreType::SessionDataAndNodeLink);
 }
 
 void PersistentClientSession::redisRemoveSession(const Buffer& sessionData, const bool removeSessionMessages)
 {
-    const auto redis = getRedis();
-    if (!redis)
+    const auto redisStorage = server().getRedisStorage();
+    if (!redisStorage)
     {
         return;
     }
@@ -114,23 +111,11 @@ void PersistentClientSession::redisRemoveSession(const Buffer& sessionData, cons
     vector<Destination> destinations;
     unpack(sessionData, nodeName, clientId, protocolVersion, destinations);
 
-    // Delete session key, the inbound QoS 2 ids that are meaningless without it, and the
-    // cluster ownership marker the claim script wrote: with the session gone, there is
-    // nothing left to own, and leaving the marker made Redis grow one key per connect.
-    (void) redis->deleteKeys({"session_" + clientId, "session_" + clientId + "_qos2", "session_" + clientId + "_owner"});
-
-    if (removeSessionMessages)
-    {
-        // Delete session messages:
-        const auto sessionMessagesKey = "session_" + clientId + "_messages";
-        (void) redis->deleteKeys({sessionMessagesKey});
-    }
-
-    if (!nodeName.empty())
-    {
-        const auto nodeSessionsKey = "node_" + nodeName + "_sessions";
-        (void) redis->deleteSetMembers(nodeSessionsKey, {clientId});
-    }
+    // The record, the inbound QoS 2 ids that are meaningless without it, and the cluster
+    // ownership marker: with the session gone, there is nothing left to own, and leaving the
+    // marker made Redis grow one key per connect. The node link goes with the node it was
+    // written under.
+    redisStorage->removeSession(lane(), clientId, nodeName, removeSessionMessages);
 }
 
 void PersistentClientSession::redisRemoveSession(const string& clientId, bool removeSessionMessages)
@@ -140,28 +125,29 @@ void PersistentClientSession::redisRemoveSession(const string& clientId, bool re
         return;
     }
 
-    // A clean session never runs initSession(), so m_redisConnection is not set for it: this is
-    // also the path that removes a record left behind by another node, and the storage's own
-    // connection is what reaches it. The session's own connection, when it has one, is preferred.
-    const auto redis = m_redisConnection ? m_redisConnection : getRedis();
-    if (!redis)
+    const auto redisStorage = server().getRedisStorage();
+    if (!redisStorage)
     {
         return;
     }
-    const auto sessionKey = "session_" + clientId;
+    // A clean session never runs initSession(), so its lane is not set for it: this is also the
+    // path that removes a record left behind by another node, and the storage's own lane is what
+    // reaches it. The session's own lane, when it has one, is preferred.
+    const auto removeLane = lane() ? lane() : redisStorage->sharedLane();
+
     // The session is kept alive for the callback: a clean session's record is removed while the
     // session may already be on its way out.
     const auto session = static_pointer_cast<PersistentClientSession>(shared_from_this());
-    redis->getValueAsync({sessionKey},
-                         [session, removeSessionMessages](const Variant& sessionData)
-                         {
-                             if (sessionData.isNull())
-                             {
-                                 return;
-                             }
+    redisStorage->getSessionRecordAsync(removeLane, clientId,
+                                        [session, removeSessionMessages](const Variant& sessionData)
+                                        {
+                                            if (sessionData.isNull())
+                                            {
+                                                return;
+                                            }
 
-                             session->redisRemoveSession(sessionData.asBuffer(), removeSessionMessages);
-                         });
+                                            session->redisRemoveSession(sessionData.asBuffer(), removeSessionMessages);
+                                        });
 }
 
 PersistentClientSession::SessionInitType
@@ -175,49 +161,40 @@ PersistentClientSession::initSession(const string&                              
         throw Exception("Invalid (null) onMessage callback");
     }
 
-    if (const auto redisStorage = server().getRedisStorage())
-    {
-        m_redisConnection = getRedis();
-    }
-    else
+    const auto redisStorage = server().getRedisStorage();
+    if (!redisStorage)
     {
         return SessionInitType::New;
     }
+    // The session's lane was taken at construction and is never changed: every write for this
+    // session stays on that one connection, in order (see PersistentObject). This flag stands
+    // in for the old m_redisConnection assignment and gates session writes/removal.
+    m_sessionInitialized = true;
 
     // Find the session. A CONNECT has normally looked it up already, without any thread waiting
     // on Redis for it (Server::lookUpSessionThen()), and left the answer here. Otherwise it is
     // asked for now - through the pipeline, though this thread waits: a synchronous getValue() takes
     // the connection's request socket for a round trip of its own, one caller at a time, and with
     // appendfsync always every reply waits for Redis to flush its log.
-    const auto sessionKey = "session_" + clientId;
-    Variant    sessionInfo;
+    string sessionRecord;
     if (m_prefetchedSession)
     {
-        sessionInfo = std::move(*m_prefetchedSession);
+        if (!m_prefetchedSession->isNull())
+        {
+            const auto buffer = m_prefetchedSession->asBuffer();
+            sessionRecord.assign(buffer.c_str(), buffer.bytes());
+        }
         m_prefetchedSession.reset();
     }
-    else
+    else if (const auto record = redisStorage->waitSessionRecord(lane(), clientId, std::chrono::seconds(10)))
     {
-        const auto lookup = std::make_shared<std::promise<Variant>>();
-        auto       lookupResult = lookup->get_future();
-        m_redisConnection->getValueAsync(sessionKey, [lookup](const Variant& value)
-                                         {
-                                             lookup->set_value(value);
-                                         });
-        // A failed command reaches the connection's error handler and never this callback.
-        if (constexpr auto lookupTimeout = std::chrono::seconds(10);
-            lookupResult.wait_for(lookupTimeout) != std::future_status::ready)
-        {
-            throw Exception("Redis did not answer the session lookup for " + clientId);
-        }
-        sessionInfo = lookupResult.get();
+        sessionRecord = *record;
     }
-    const auto sessionInitType = sessionInfo.isNull() ? SessionInitType::New : SessionInitType::Restored;
+    const auto sessionInitType = sessionRecord.empty() ? SessionInitType::New : SessionInitType::Restored;
 
-    const auto nodeSessionsKey = "node_" + serverNodeName + "_sessions";
     if (sessionInitType == SessionInitType::New)
     {
-        if (m_redisConnection && !cleanSession)
+        if (!cleanSession)
         {
             // New session: create session data and include it in the node's session set - queued,
             // not waited for.
@@ -231,23 +208,20 @@ PersistentClientSession::initSession(const string&                              
             // "Server not available" to each.
             //
             // Ordering is safe. Every later write for this session goes through this same
-            // connection - redisStoreSession() uses setValueAsync() on it - and a connection
-            // performs its queued operations in order on one worker thread, so a subscription
-            // stored a millisecond later still lands after the session record it belongs to.
+            // lane - redisStoreSession() queues on it - and a connection performs its queued
+            // operations in order on one worker thread, so a subscription stored a millisecond
+            // later still lands after the session record it belongs to.
             Buffer sessionData;
             pack(sessionData);
-            if (server().reliableMessageStore())
+            if (auto* store = server().reliableMessageStore())
             {
-                ReliableMessageStore::Transaction transaction(*server().reliableMessageStore());
-                transaction.set(sessionKey, sessionData);
-                transaction.addMember(nodeSessionsKey, clientId);
+                ReliableMessageStore::Transaction transaction(*store);
+                transaction.set(redis::session({}, clientId), sessionData);
+                transaction.addMember(redis::nodeSessions({}, serverNodeName), clientId);
                 transaction.commit();
                 return sessionInitType;
             }
-            m_redisConnection->setValueAsync(sessionKey, sessionData);
-            m_redisConnection->addSetMembersAsync(nodeSessionsKey, {clientId}, [](size_t)
-                                                  {
-                                                  });
+            redisStorage->storeSessionRecordAsync(lane(), clientId, sessionData, true);
         }
         return sessionInitType;
     }
@@ -258,8 +232,7 @@ PersistentClientSession::initSession(const string&                              
     string          clientIdStr;
     ProtocolVersion protocolVersion;
     Destinations    destinations;
-    unpack(sessionInfo.asBuffer(), oldNodeName, clientIdStr, protocolVersion, destinations);
-    const auto oldNodeSessionsKey = "node_" + oldNodeName + "_sessions";
+    unpack(Buffer(sessionRecord.c_str(), sessionRecord.size()), oldNodeName, clientIdStr, protocolVersion, destinations);
 
     if (cleanSession)
     {
@@ -288,18 +261,15 @@ PersistentClientSession::initSession(const string&                              
             if (!restoredFromNodeSet)
             {
                 ReliableMessageStore::Transaction transaction(*store);
-                transaction.addMember(nodeSessionsKey, clientId);
+                transaction.addMember(redis::nodeSessions({}, serverNodeName), clientId);
                 transaction.commit();
             }
         }
         else if (oldNodeName != serverNodeName)
         {
-            if (!oldNodeName.empty())
-                m_redisConnection->deleteSetMembersAsync(oldNodeSessionsKey, {clientId}, [](size_t) {});
-            m_redisConnection->addSetMembersAsync(nodeSessionsKey, {clientId}, [](size_t) {});
             Buffer sessionData;
             pack(sessionData);
-            m_redisConnection->setValueAsync(sessionKey, sessionData);
+            redisStorage->moveSessionToNodeAsync(lane(), clientId, oldNodeName, serverNodeName, sessionData);
         }
     }
     catch (const RedisConnectException& e)
@@ -324,15 +294,14 @@ PersistentClientSession::initSession(const string&                              
         Buffer sessionData;
         pack(sessionData);
         ReliableMessageStore::Transaction transaction(*store);
-        transaction.set(sessionKey, sessionData);
+        transaction.set(redis::session({}, clientId), sessionData);
         transaction.commit();
     }
 
     // Load session message records - all of this session's messages. The startup restore has
     // already fetched them, together with the QoS 2 ids below, in a pipeline shared by thousands
     // of sessions; a connecting client has not, and pays the two round trips.
-    const auto sessionMessagesHash = format("session_{}_messages", clientId);
-    sptk::RedisConnect::KeysAndValues sessionMessageMap;
+    RedisStorage::RedisFields sessionMessageMap;
     if (m_prefetchedMessages)
     {
         sessionMessageMap = std::move(*m_prefetchedMessages);
@@ -340,7 +309,7 @@ PersistentClientSession::initSession(const string&                              
     }
     else
     {
-        sessionMessageMap = m_redisConnection->getHashValues(sessionMessagesHash);
+        sessionMessageMap = redisStorage->loadSessionMessages(lane(), clientId);
     }
 
     vector<RecordId> recordIds(sessionMessageMap.size());
@@ -368,7 +337,7 @@ PersistentClientSession::initSession(const string&                              
     }
     else
     {
-        unreleasedKeys = m_redisConnection->getHashKeys(format("session_{}_qos2", clientId));
+        unreleasedKeys = redisStorage->loadSessionQos2Keys(lane(), clientId);
     }
     vector<MessageId> unreleasedQos2Ids;
     unreleasedQos2Ids.reserve(unreleasedKeys.size());
@@ -456,11 +425,13 @@ void PersistentClientSession::storeRecordAsync(const function<void()>&)
     {
         return;
     }
-    Buffer buffer;
-    pack(buffer);
-    if (const auto redis = getRedis())
+    if (const auto redisStorage = server().getRedisStorage())
     {
-        redis->setValue("session_" + getClientId(), buffer);
+        Buffer buffer;
+        pack(buffer);
+        // The bare SET keeps the record without touching the node's session set: the link is
+        // made when the session is first stored, and survives a rewrite of the record.
+        redisStorage->storeSessionRecord(lane(), getClientId(), buffer, false);
     }
 }
 
@@ -495,7 +466,7 @@ void PersistentClientSession::persist()
 
 void PersistentClientSession::unpersist()
 {
-    if (m_redisConnection)
+    if (m_sessionInitialized)
     {
         redisRemoveSession(getClientId(), true);
     }

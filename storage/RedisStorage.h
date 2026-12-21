@@ -22,6 +22,9 @@
 
 #include <functional>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace xmq {
 
@@ -86,8 +89,6 @@ public:
      */
     [[nodiscard]] sptk::SRedisConnect connection();
 
-    [[nodiscard]] static std::string sessionMessagesHash(const SClientSession& session);
-
     /**
      * @brief Redis server host and port, without the credentials.
      */
@@ -96,6 +97,17 @@ public:
         const auto& [hostname, port] = m_redisUrl.hostAndPort();
         return {hostname, port};
     }
+
+    /**
+     * @brief Whether any pool connection is live.
+     */
+    [[nodiscard]] bool isConnected() const;
+
+    /**
+     * @brief Whether this lane's connection is live - the "Redis is there" check a writer makes
+     *        before it queues an operation on its own lane.
+     */
+    [[nodiscard]] bool isConnected(const SRedisLane& lane) const;
 
     // ---------------------------------------------------------------------
     // Lifecycle and identity
@@ -150,6 +162,156 @@ public:
      *        session set. Never FLUSHDB - see RedisKeys.
      */
     void clearNodeState(const std::string& nodeName, const std::string& sessionNamespace = {}) const;
+
+    /**
+     * @brief Write one node's settings record, synchronously on a lane of its own.
+     * @return False when Redis is not there - the caller reports that as an error.
+     */
+    bool storeNodeRecord(std::string_view nodeName, const sptk::Buffer& record) const;
+
+    // ---------------------------------------------------------------------
+    // Sessions
+    // ---------------------------------------------------------------------
+
+    using RedisFields = sptk::RedisConnect::KeysAndValues;
+    using RedisDone = sptk::RedisConnect::CompletionCallback;
+
+    /**
+     * @brief Queue the read of one session's record on the lane; the callback runs on the
+     *        connection's reader thread with the record, or a null Variant when there is none.
+     */
+    void getSessionRecordAsync(const SRedisLane& lane, std::string_view clientId,
+                               const sptk::RedisConnect::ResultCallback<sptk::Variant>& done) const;
+
+    /**
+     * @brief One session's record, waited for synchronously on the lane.
+     * @return The record, or nullopt when Redis answered that there is none.
+     * @throws xmq::Exception  When Redis did not answer within timeout; the lane is discarded.
+     */
+    [[nodiscard]] std::optional<std::string> waitSessionRecord(const SRedisLane& lane,
+                                                               std::string_view clientId,
+                                                               std::chrono::milliseconds timeout) const;
+
+    /**
+     * @brief One session's queued messages, synchronously on the lane - the hash a connecting
+     *        client's restore reads when the startup batch did not fetch it for it.
+     */
+    [[nodiscard]] RedisFields loadSessionMessages(const SRedisLane& lane, std::string_view clientId) const;
+
+    /**
+     * @brief One session's unreleased QoS 2 packet ids, synchronously on the lane.
+     */
+    [[nodiscard]] std::vector<std::string> loadSessionQos2Keys(const SRedisLane& lane, std::string_view clientId) const;
+
+    /**
+     * @brief Write one session's record synchronously, and link it to its node when asked.
+     * @param linkNode          Also add the client id to the node's session set.
+     */
+    void storeSessionRecord(const SRedisLane& lane, std::string_view clientId,
+                            const sptk::Buffer& record, bool linkNode) const;
+
+    /**
+     * @brief Queue the write of one session's record, and its link to the node's session set.
+     *        Both go on the same lane, so the link never lands before the record.
+     * @param done              Runs when both writes have been answered.
+     */
+    void storeSessionRecordAsync(const SRedisLane& lane, std::string_view clientId,
+                                 const sptk::Buffer& record, bool linkNode,
+                                 const std::function<void()>& done = {}) const;
+
+    /**
+     * @brief Move a session between nodes: unlink it from the node it left, link it to the node
+     *        it joins, and rewrite its record. All on one lane, in that order.
+     */
+    void moveSessionToNodeAsync(const SRedisLane& lane, std::string_view clientId,
+                                std::string_view fromNode, std::string_view toNode,
+                                const sptk::Buffer& record) const;
+
+    /**
+     * @brief Remove one session's record, its QoS 2 ids and ownership marker, its queued
+     *        messages when asked, and its link from the node's session set - synchronously,
+     *        on the lane.
+     */
+    void removeSession(const SRedisLane& lane, std::string_view clientId,
+                       std::string_view nodeName, bool removeMessages) const;
+
+    /**
+     * @brief Queue the removal of one session's record read back from the storage: the client
+     *        id alone may name a record another node wrote, so the node name comes out of it.
+     */
+    void removeSessionByIdAsync(const SRedisLane& lane, std::string_view clientId,
+                                bool removeMessages) const;
+
+    /// One session as the startup restore reads it: its record, its queued messages and its
+    /// unreleased QoS 2 ids, already fetched as a batch.
+    struct SessionBatch
+    {
+        std::string                 clientId;
+        std::optional<std::string>  record;    ///< Empty when the record is absent or its read failed.
+        RedisFields                 messages;
+        std::vector<std::string>    qos2;
+    };
+
+    /**
+     * @brief Read a node's sessions back in batches: one MGET for the records, the hash reads
+     *        queued so the connection pipelines them, one wait per batch - the shape the
+     *        restore has always used, at 60,000 sessions worth of round trips saved.
+     * @param batchSize       How many sessions one batch fetches for.
+     */
+    [[nodiscard]] std::vector<SessionBatch> loadNodeSessions(const SRedisLane& lane,
+                                                             std::string_view nodeId,
+                                                             size_t batchSize = 2048) const;
+
+    // ---------------------------------------------------------------------
+    // Delivery records
+    // ---------------------------------------------------------------------
+
+    /**
+     * @brief Queue one delivery record's write into its session's message hash.
+     * @param done            Runs when Redis has answered; false when the write failed.
+     */
+    void storeDeliveryAsync(const SRedisLane& lane, std::string_view key, std::string_view field,
+                            const sptk::Buffer& record, const std::function<void(bool)>& done) const;
+
+    /**
+     * @brief Queue one delivery record's removal from its session's message hash.
+     * @param done            Runs with the number of fields removed.
+     */
+    void removeDeliveryAsync(const SRedisLane& lane, std::string_view key, std::string_view field,
+                             const std::function<void(size_t)>& done) const;
+
+    /**
+     * @brief Queue the mark of one inbound QoS 2 packet id as received.
+     */
+    void markQos2ReceivedAsync(const SRedisLane& lane, std::string_view clientId,
+                               const std::string& messageId) const;
+
+    /**
+     * @brief Queue the removal of one inbound QoS 2 packet id.
+     */
+    void clearQos2ReceivedAsync(const SRedisLane& lane, std::string_view clientId,
+                                const std::string& messageId) const;
+
+    // ---------------------------------------------------------------------
+    // Retained messages
+    // ---------------------------------------------------------------------
+
+    /**
+     * @brief Read a node's retained messages back, synchronously on the lane.
+     */
+    [[nodiscard]] RedisFields loadRetained(const SRedisLane& lane, std::string_view nodeId) const;
+
+    /**
+     * @brief Queue one topic's retained message write.
+     */
+    void storeRetainedAsync(const SRedisLane& lane, std::string_view nodeId,
+                            std::string_view topic, const sptk::Buffer& record) const;
+
+    /**
+     * @brief Queue one topic's retained message removal.
+     */
+    void clearRetainedAsync(const SRedisLane& lane, std::string_view nodeId,
+                            std::string_view topic) const;
 
     // ---------------------------------------------------------------------
     // Scripts
@@ -239,6 +401,11 @@ private:
     /// slower, and more spread the same load thinner.
     mutable std::vector<sptk::SRedisConnect> m_sharedConnections;
     mutable std::atomic_size_t               m_nextSharedConnection {0};
+
+    /// The clock's own connection - Storage used to hold it (m_redis) - kept off the pool: a
+    /// synchronous TIME on a pool socket would share it with the async writes queued there.
+    mutable std::mutex          m_clockMutex;
+    mutable sptk::SRedisConnect m_clockConnection;
 
     sptk::SRedisConnect makeConnection() const;
     sptk::SRedisConnect makeConnectionAt(const sptk::URL& url,

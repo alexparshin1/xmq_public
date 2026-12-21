@@ -140,6 +140,7 @@ SubscriptionManager::SubscriptionManager(Server* server, STopicManager topicMana
     , m_logger(logEngine, "SubscriptionManager ")
     , m_topics(server)
     , m_wildcards(server)
+    , m_retainedMessages(server)
     , m_server(server)
 {
 }

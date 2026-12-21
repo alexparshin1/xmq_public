@@ -16,6 +16,7 @@
 
 #include "base/Qos.h"
 #include "base/Topic.h"
+#include "storage/RedisStorage.h"
 #include "storage/Storage.h"
 
 #include <sptk5/Buffer.h>
@@ -45,6 +46,16 @@ namespace xmq {
 class RetainedMessages final
 {
 public:
+    RetainedMessages() = default;
+
+    /**
+     * @brief Constructor for the broker's own retained messages.
+     * @param server            Owner; its Redis storage is where store()/clear() write.
+     */
+    explicit RetainedMessages(Server* server);
+
+    RetainedMessages(const RetainedMessages&) = delete;
+    RetainedMessages& operator=(const RetainedMessages&) = delete;
     /**
      * @brief A topic's retained message, or - with an empty payload - its clearing.
      *
@@ -262,8 +273,13 @@ private:
     /// Show a committed state; returns what clients see change. Erases nothing.
     static Change show(Entry& entry, const Record& committed);
 
+    [[nodiscard]] SRedisLane storageLane(RedisStorage& storage) const;
+
     mutable std::shared_mutex              m_mutex;
     std::unordered_map<std::string, Entry> m_messages; ///< Present messages, and clearings in flight.
+    SRedisStorage                          m_redisStorage; ///< Where this node's retained records live, when known.
+    mutable std::mutex                     m_laneMutex;
+    mutable SRedisLane                     m_storageLane; ///< This object's one write lane, acquired on first use.
 };
 
 } // namespace xmq

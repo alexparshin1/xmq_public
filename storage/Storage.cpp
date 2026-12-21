@@ -89,14 +89,6 @@ void Storage::logError(const std::string& message) const
                          });
 }
 
-sptk::SRedisConnect Storage::getRedis() const
-{
-    // The deprecated accessor: the connection lives in RedisStorage now. Null-safe, because the
-    // in-memory broker has no RedisStorage at all.
-    const auto redisStorage = m_server->getRedisStorage();
-    return redisStorage ? redisStorage->getRedis() : nullptr;
-}
-
 Storage::~Storage()
 {
     disconnect();

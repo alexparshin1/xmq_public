@@ -14,6 +14,10 @@
 
 #include "RetainedMessages.h"
 
+#include "server/Server.h"
+#include "storage/RedisKeys.h"
+#include "storage/RedisStorage.h"
+
 #include <sptk5/DateTime.h>
 #include <sptk5/Printer.h>
 
@@ -455,7 +459,7 @@ bool RetainedMessages::decode(string_view message, const Handler& handler)
 
 string RetainedMessages::storageKey(const string& nodeId)
 {
-    return "node_" + nodeId + "_retained";
+    return redis::nodeRetained({}, nodeId);
 }
 
 Buffer RetainedMessages::pack(const Record& record)
@@ -534,6 +538,28 @@ bool RetainedMessages::unpack(const Buffer& packed, Record& record)
     return true;
 }
 
+RetainedMessages::RetainedMessages(Server* server)
+    : m_redisStorage(server ? server->getRedisStorage() : nullptr)
+{
+}
+
+SRedisLane RetainedMessages::storageLane(RedisStorage& storage) const
+{
+    const scoped_lock lock(m_laneMutex);
+    if (!m_storageLane)
+    {
+        try
+        {
+            m_storageLane = storage.sharedLane();
+        }
+        catch (const Exception&)
+        {
+            return nullptr;
+        }
+    }
+    return m_storageLane;
+}
+
 void RetainedMessages::load(const SStorage& storage, const string& nodeId)
 {
     if (!storage || !storage->isPersistent())
@@ -541,13 +567,24 @@ void RetainedMessages::load(const SStorage& storage, const string& nodeId)
         return;
     }
 
-    const auto redis = storage->getRedis();
-    if (!redis || !redis->isConnected())
+    const SRedisStorage redisStorage = m_redisStorage ? m_redisStorage : (storage->server() ? storage->server()->getRedisStorage() : nullptr);
+    if (!redisStorage)
     {
         return;
     }
 
-    const auto stored = redis->getHashValues(storageKey(nodeId));
+    // One dedicated lane for the whole read: the hash is walked once at startup, and a pool
+    // connection would carry the broker's other queued writes into the same round trip.
+    SRedisLane lane;
+    try
+    {
+        lane = redisStorage->dedicatedLane();
+    }
+    catch (const Exception&)
+    {
+        return;
+    }
+    const auto stored = redisStorage->loadRetained(lane, nodeId);
 
     const unique_lock lock(m_mutex);
     for (const auto& [topicName, packed]: stored)
@@ -569,13 +606,16 @@ void RetainedMessages::store(const SStorage& storage, const string& nodeId, cons
         return;
     }
 
-    const auto redis = storage->getRedis();
-    if (!redis || !redis->isConnected())
+    const SRedisStorage redisStorage = m_redisStorage ? m_redisStorage : (storage->server() ? storage->server()->getRedisStorage() : nullptr);
+    if (!redisStorage)
     {
         return;
     }
-
-    const auto key = storageKey(nodeId);
+    const auto lane = storageLane(*redisStorage);
+    if (!lane || !redisStorage->isConnected(lane))
+    {
+        return;
+    }
 
     Buffer packed;
     {
@@ -583,11 +623,11 @@ void RetainedMessages::store(const SStorage& storage, const string& nodeId, cons
         const auto        message = m_messages.find(topicName);
         if (message == m_messages.end() || !message->second.m_present)
         {
-            redis->deleteHashKeysAsync(key, {topicName});
+            redisStorage->clearRetainedAsync(lane, nodeId, topicName);
             return;
         }
         packed = pack(message->second.m_record);
     }
 
-    redis->setHashValueAsync(key, topicName, packed);
+    redisStorage->storeRetainedAsync(lane, nodeId, topicName, packed);
 }

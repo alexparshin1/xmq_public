@@ -454,10 +454,11 @@ class XMQ_EXPORT PersistentObject
 public:
     /**
      * @brief Constructor
-     * @param redis             Redis.
+     * @param lane              The object's Redis lane: one connection, kept for the object's
+     *                          life, so its writes stay in order. Null when persistence is off.
      */
-    explicit PersistentObject(sptk::SRedisConnect redis)
-        : m_redis(std::move(redis))
+    explicit PersistentObject(SRedisLane lane)
+        : m_lane(std::move(lane))
     {
     }
 
@@ -492,34 +493,16 @@ public:
     virtual void storeRecordAsync(const std::function<void()>& callback) = 0;
 
     /**
-     * @brief Remove this object from the storage
+     * @brief The object's Redis lane, or null when persistence is off. Writes that must stay in
+     *        order go through the facade on this one lane.
      */
-    virtual void removeRecordAsync(const std::function<void(const size_t&)>& callback)
+    [[nodiscard]] const SRedisLane& lane() const
     {
-        if (m_redis)
-        {
-            m_redis->deleteKeysAsync({m_key}, callback);
-        }
-    }
-
-    [[nodiscard]] virtual sptk::SRedisConnect getRedis() const
-    {
-        return m_redis;
-    }
-
-    virtual void clearStorage()
-    {
-        m_redis = nullptr;
-    }
-
-    virtual std::string getKey() const
-    {
-        return m_key;
+        return m_lane;
     }
 
 private:
-    sptk::SRedisConnect m_redis;
-    std::string         m_key;
+    SRedisLane m_lane;
 };
 
 } // namespace xmq

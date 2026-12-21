@@ -427,16 +427,17 @@ void Cluster::detachCluster()
 void Cluster::startup()
 {
     const auto storage = m_server->getStorage();
+    const auto redisStorage = m_server->getRedisStorage();
     const auto enabled = !m_settings->m_cluster.m_enabled.isNull() && m_settings->m_cluster.m_enabled.asBool();
-    if (!storage || !storage->isPersistent() || !storage->getRedis())
+    if (!storage || !storage->isPersistent() || !redisStorage)
     {
         if (enabled) throw Exception("Cluster mode requires its shared Redis storage to be available.");
         return;
     }
 
-    RedisConnect redis;
-    redis.connect(storage->getRedis()->getRedisUrl());
-    const auto membership = Coordinator::membership(redis, m_nodeId);
+    // The membership check runs on a pool connection of the storage's: it is one synchronous read
+    // at startup, and the cluster registry moves to its own lane in stage 2.
+    const auto membership = Coordinator::membership(*redisStorage->connection(), m_nodeId);
 
     if (enabled || (membership == 1 && m_settings->m_cluster.m_enabled.isNull()))
     {
@@ -455,14 +456,14 @@ void Cluster::startup()
         m_server->logMessage(LogSubject::ServerEvents, LogPriority::Info,
                              format("The storage {} is shared with a cluster, and this node is not a member. "
                                     "Serving standalone under the namespace {}.",
-                                    UriSecret::hidden(storage->getRedis()->getRedisUrl().toString()).c_str(), nodeId));
+                                    UriSecret::hidden(redisStorage->url().toString()).c_str(), nodeId));
 
         // A clean start already ran, against the non-namespaced keys. With the namespace now
         // set, the node's sessions - including any stored from a separate standalone run -
         // live under it, so the clean start must reach them too.
         if (!m_settings->m_persistence.m_clean_start.isNull() && m_settings->m_persistence.m_clean_start.asBool())
         {
-            m_server->getRedisStorage()->clearNodeState(m_server->getNodeName(), storage->sessionNamespace());
+            redisStorage->clearNodeState(m_server->getNodeName(), storage->sessionNamespace());
         }
         return;
     }
@@ -471,13 +472,12 @@ void Cluster::startup()
 bool Cluster::clusterExists() const
 {
     const auto storage = m_server->getStorage();
-    if (!storage || !storage->isPersistent() || !storage->getRedis())
+    const auto redisStorage = m_server->getRedisStorage();
+    if (!storage || !storage->isPersistent() || !redisStorage)
     {
         return false;
     }
-    RedisConnect redis;
-    redis.connect(storage->getRedis()->getRedisUrl());
-    return Coordinator::membership(redis, m_nodeId) >= 0;
+    return Coordinator::membership(*redisStorage->connection(), m_nodeId) >= 0;
 }
 
 void Cluster::rejoinInBackground()
@@ -720,7 +720,8 @@ Coordinator& Cluster::coordinatorForCluster()
     if (!m_coordinator)
     {
         const auto storage = m_server->getStorage();
-        if (!storage || !storage->isPersistent() || !storage->getRedis())
+        const auto redisStorage = m_server->getRedisStorage();
+        if (!storage || !storage->isPersistent() || !redisStorage)
         {
             throw Exception("A cluster needs the shared Redis storage: persistence.redis_uri is not set.");
         }
@@ -730,7 +731,7 @@ Coordinator& Cluster::coordinatorForCluster()
                                                                                             : leaseSetting.asInteger();
         m_coordinator = make_unique<Coordinator>(
             m_nodeId, m_server->getNodeName(), m_settings->m_cluster.m_this_node.m_host_port.asString().c_str(),
-            storage->getRedis()->getRedisUrl(), chrono::seconds(leaseSeconds),
+            redisStorage->url(), chrono::seconds(leaseSeconds),
             [this](const bool online)
             {
                 m_server->onClusterStateChanged(online);
@@ -773,7 +774,7 @@ Coordinator& Cluster::coordinatorForCluster()
         m_coordinatorView = m_coordinator.get();
 
         m_retainedSync = make_unique<RetainedSync>(
-            storage->getRedis()->getRedisUrl(), m_subscriptionManager->retainedMessages(),
+            redisStorage->url(), m_subscriptionManager->retainedMessages(),
             [this](const string& topicName, const RetainedMessages::Record& record) { publishRetained(topicName, record); },
             [this](const string&, const RetainedMessages::Change change) { m_subscriptionManager->countRetainedChange(change); },
             [this](const LogPriority priority, const Logger::OutputString& output) { logMessage(priority, output); });
