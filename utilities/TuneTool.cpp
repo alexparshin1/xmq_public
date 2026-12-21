@@ -369,7 +369,7 @@ bool isPhysicalUpInterface(const fs::path& interfaceDirectory)
     return state.has_value() && *state == "up";
 }
 
-InterfaceState loadInterface(const string& name, const fs::path& queueName, const fs::path& sysfsNet)
+InterfaceState loadInterface(const string& name, const string& queueName, const fs::path& sysfsNet)
 {
     InterfaceState state;
     state.name = name;

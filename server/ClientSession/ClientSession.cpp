@@ -1677,6 +1677,17 @@ SendReceiveResult ClientSession::receiveMessages()
             result.bytes += packet.fullSize();
             const auto packetSize = packet.fullSize();
             m_readBufferSizer.packet(packetSize);
+
+            // A takeover on another thread can move this session to a new connection while this
+            // pass still holds the old one. Nothing read from the superseded connection may be
+            // acted on or answered on the replacement - an old UNSUBACK sent ahead of the new
+            // CONNACK makes the client reject a healthy reconnect.
+            if (connection && getConnection() != connection)
+            {
+                m_readBuffer.bytes(0);
+                result.noMoreMessages = true;
+                return result;
+            }
             // The common successful PUBACK consists of just the packet identifier. Once the
             // session is established it can reach the in-flight queue without an AckMessage.
             if (packet.header()[0] == static_cast<uint8_t>(mqtt::FrameTypeTests::PubAck) &&
@@ -2700,6 +2711,15 @@ void ClientSession::disconnect(ReasonCode reasonCode, const std::string& reasonS
 
 void ClientSession::autoAck(const Message* message)
 {
+    // Same lock as ClientConnection::setConnection(): either the acknowledgement is queued on the
+    // buffer of the connection it was read from, or a takeover has already replaced that
+    // connection and the answer is dropped with the old stream.
+    const unique_lock lock(m_mutex);
+    const auto        readConnection = m_readConnection ? m_readConnection : getConnection();
+    if (readConnection && getConnection() != readConnection)
+    {
+        return;
+    }
     socketWriteBuffer()->appendAckToBuffer(message, ReasonCode::Success);
 }
 
