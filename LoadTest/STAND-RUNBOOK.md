@@ -59,6 +59,19 @@ The unit is kept active (`systemctl is-active xmq_server`). A managed run restar
 `LoadTest/broker_persistent_mode.py` changes the node's stored setting permanently through the
 broker's control API and restarts the same unit; the setting lasts until the next switch.
 
+XMQ's storage URI can be selected in the same switch:
+
+```bash
+python3 broker_persistent_mode.py XMQ --backend-uri redis://user:password@redis_server:6379/2
+python3 broker_persistent_mode.py XMQ --backend-uri none
+```
+
+`none` is another spelling of `off`. `redis://` is written to `persistence.redis_uri`; a build
+that answers with `persistence.uri` gets the generic key instead. `postgresql://`, `mysql://` and
+`sqlite3://` are accepted for the 1.2.4 backends and are refused with a named reason by a broker
+that has no `persistence.uri` yet. The mode argument stays available: `--backend-uri` alone
+enables persistence, `durable` remains Redis-only.
+
 ## The one command
 
 From `~/workspace/xmq_public/LoadTest` on thinker10:
