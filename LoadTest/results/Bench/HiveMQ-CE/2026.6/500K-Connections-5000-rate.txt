@@ -3,34 +3,36 @@ Version:  2026.6
 Host:     thinker11
 Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
 Date:     2026-12-21
-Started:  2026-12-21 14:05:40 AEDT
-Total execution time: 40:23
+Started:  2026-12-21 20:57:14 AEDT
+Total execution time: 41:09
 Campaign status: passed
+
+Broker restarted before each scenario.
 
 Scenario: 500K-Connections-5000-rate
 Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-0ms             49998      428us         4999      432us      524us      548us      680us    3333 Mb    150%
-10000ms         45823     3683us         4582      430us      520us      548us      672us    3486 Mb     74%
-20000ms         52631      435us         5263      428us      520us      556us      652us    3486 Mb     69%
-30000ms         47460     3739us         4746      426us      516us      560us      680us    3651 Mb     77%
-40000ms         47431     3588us         4743      426us      520us      560us      732us    3664 Mb    109%
-50000ms         47478     3546us         4747      428us      524us      580us     5088us    3688 Mb     75%
-60000ms         47356     3459us         4735      428us      520us      580us     1192us    3689 Mb     73%
-70000ms         48387    48051us         4838      434us      628us   487424us   843776us    3689 Mb     65%
-80000ms         46520     3535us         4652      428us      520us      568us      776us    3738 Mb     78%
-90000ms         52058     2934us         5205      428us      520us      564us      688us    3738 Mb     66%
+0ms             47643     5230us         4764      470us      892us    10048us    39936us     689 Mb    251%
+10000ms         47476    42249us         4747      434us    27904us   401408us   741376us    1152 Mb     85%
+20000ms         42122     7006us         4212      432us      532us      628us    47360us    1401 Mb     63%
+30000ms         42423     3895us         4242      426us      520us      568us     1592us    1530 Mb     66%
+40000ms         47268     6175us         4726      426us      520us      580us     2912us    1892 Mb     68%
+50000ms         47350     3422us         4735      424us      516us      564us     2160us    2080 Mb     65%
+60000ms         47401     3422us         4740      426us      516us      560us      740us    2316 Mb     66%
+70000ms         47390     3420us         4739      426us      520us      560us      692us    2514 Mb     67%
+80000ms         42531     4258us         4253      430us      524us      584us     5600us    3008 Mb    131%
+90000ms         46936     6258us         4693      428us      520us      564us      868us    3008 Mb     58%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Total          485142                                                                        3738 Mb    150%
-Average                   7287us         4851      428us      524us      576us   214016us    3738 Mb    150%
+Total          458540                                                                        3008 Mb    251%
+Average                   8654us         4585      430us      544us      632us   288768us    3008 Mb    251%
 
 Percentiles
-p50    428us
-p90    524us
-p95    576us
-p99    214016us
-p99.9  1019904us
-max    1040384us
-  interval p50 428us over 10 samples (as xmq_scn reports it), range 426-434us
-  server CPU   mean 84%, peak 150%
-  server RSS   3738 Mb peak
+p50    430us
+p90    544us
+p95    632us
+p99    288768us
+p99.9  1032192us
+max    1105920us
+  interval p50 430us over 10 samples (as xmq_scn reports it), range 424-470us
+  server CPU   mean 92%, peak 251%
+  server RSS   3008 Mb peak
