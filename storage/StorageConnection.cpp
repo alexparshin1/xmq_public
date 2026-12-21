@@ -18,12 +18,12 @@
 using namespace std;
 using namespace xmq;
 
-shared_ptr<StorageConnection> StorageConnection::create(const sptk::SRedisConnect& redis, const bool reset)
+shared_ptr<StorageConnection> StorageConnection::create(const bool persistent, const bool reset)
 {
-    if (redis)
+    if (persistent)
     {
         auto storageConnection = make_shared<RedisConnection>();
-        storageConnection->initialize(redis, reset);
+        storageConnection->initialize(reset);
         return storageConnection;
     }
 

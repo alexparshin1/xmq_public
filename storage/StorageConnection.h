@@ -4,6 +4,7 @@
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  copyright            © 1999-2026 by Alexey Parshin                          ║
 ║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  This Source Code Form is subject to the terms of the Mozilla Public         ║
 ║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
@@ -49,10 +50,9 @@ public:
 
     /**
      * @brief Connect to storage.
-     * @param database     Database URI.
-     * @param redis
+     * @param persistent   True when the node is backed by Redis.
      */
-    virtual void connect(const SDatabase& database, const sptk::SRedisConnect& redis) = 0;
+    virtual void connect(bool persistent) = 0;
 
     /**
      * @brief Disconnect storage (close the database).
@@ -61,10 +61,9 @@ public:
 
     /**
      * @brief Initialize storage.
-     * @param redis             Redis connection.
      * @param reset             If true, then drop and re-create the existing database.
      */
-    virtual void initialize(const sptk::SRedisConnect& redis, bool reset) = 0;
+    virtual void initialize(bool reset) = 0;
 
     /**
      * @brief Check if storage is persistent.
@@ -76,11 +75,11 @@ public:
 
     /**
      * @brief Storage factory.
-     * @param redis             Redis connection.
-     * @param reset             If true, then drop and re-create the existing database.
+     * @param persistent   True when the node is backed by Redis.
+     * @param reset        If true, then drop and re-create the existing database.
      * @return storage.
      */
-    [[nodiscard]] static std::shared_ptr<StorageConnection> create(const sptk::SRedisConnect& redis, bool reset);
+    [[nodiscard]] static std::shared_ptr<StorageConnection> create(bool persistent, bool reset);
 
     std::atomic_bool m_closing {false};
 };

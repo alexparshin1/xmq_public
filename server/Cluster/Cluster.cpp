@@ -14,7 +14,6 @@
 
 #include "Server.h"
 #include "NodeIdentity.h"
-#include "storage/RedisConnection.h"
 #include "common/RedisCredentials.h"
 #include "common/StorageIdentity.h"
 #include "server/Settings/UriSecret.h"
@@ -463,8 +462,7 @@ void Cluster::startup()
         // live under it, so the clean start must reach them too.
         if (!m_settings->m_persistence.m_clean_start.isNull() && m_settings->m_persistence.m_clean_start.asBool())
         {
-            RedisConnection::clearNodeState(storage->getRedis(), m_server->getNodeName(),
-                                            storage->sessionNamespace());
+            m_server->getRedisStorage()->clearNodeState(m_server->getNodeName(), storage->sessionNamespace());
         }
         return;
     }

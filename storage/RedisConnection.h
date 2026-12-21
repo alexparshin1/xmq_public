@@ -4,6 +4,7 @@
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  copyright            © 1999-2026 by Alexey Parshin                          ║
 ║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  This Source Code Form is subject to the terms of the Mozilla Public         ║
 ║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
@@ -17,6 +18,14 @@
 
 namespace xmq {
 
+/**
+ * @brief A Redis-backed StorageConnection.
+ *
+ * It owns no connection any more: the Redis connections belong to RedisStorage, and the commands
+ * that used to run here (the clean start's node-state clear, the TIME reading) are its methods
+ * now. What is left is the interface Storage expects of a connection, so the class keeps its
+ * place until the last StorageConnection user is gone.
+ */
 class RedisConnection
     : public StorageConnection
 {
@@ -39,44 +48,15 @@ public:
      */
     ~RedisConnection() override = default;
 
-    void                               connect(const SDatabase& database, const sptk::SRedisConnect& redis) override;
-    void                               disconnect() override;
-    void                               initialize(const sptk::SRedisConnect& redis, bool reset) override;
+    void connect(bool persistent) override;
 
-    /**
-     * @brief Drop one node's persisted state: its sessions, their queued messages, and its
-     * session set.
-     *
-     * This is what "clean start" means. It deliberately does NOT use FLUSHDB: that empties
-     * the whole database, so on a Redis shared with other XMQ nodes - or with anything
-     * else - one node starting clean silently destroyed everyone else's sessions.
-     *
-     * @param redis             Redis connection.
-     * @param nodeName          Name of the node whose state is dropped.
-     */
-    static void clearNodeState(const sptk::SRedisConnect& redis, const std::string& nodeName,
-                                 const std::string& sessionNamespace = {});
+    void disconnect() override;
 
-    /**
-     * @brief Read the current time from the Redis server.
-     *
-     * Liveness decisions that several nodes have to agree on cannot be made against host clocks,
-     * which drift apart independently. Reading the time from the shared backend gives every node
-     * the same reference, whatever its own clock says.
-     *
-     * @param redis             Redis connection.
-     * @return The server's current time, or an epoch DateTime if it could not be read.
-     */
-    [[nodiscard]] static sptk::DateTime readServerTime(const sptk::SRedisConnect& redis);
-    [[nodiscard]] bool                 persistent() override;
-    [[nodiscard]] sptk::DateTime       getCurrentTime() const override;
-    [[nodiscard]] sptk::SRedisConnect& getRedis()
-    {
-        return m_redis;
-    }
+    void initialize(bool reset) override;
 
-private:
-    sptk::SRedisConnect m_redis;
+    [[nodiscard]] bool persistent() override;
+
+    [[nodiscard]] sptk::DateTime getCurrentTime() const override;
 };
 
 } // namespace xmq

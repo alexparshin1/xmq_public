@@ -17,7 +17,6 @@
 // agree, which is a property of the environment and not of this code.
 
 #include "StorageTests.h"
-#include "storage/RedisConnection.h"
 #include "storage/Storage.h"
 
 #include <gtest/gtest.h>
@@ -32,7 +31,9 @@ TEST_F(XMQ_StorageTests, storageClockTracksBackend)
     const auto storage = testStorage->storage();
     ASSERT_TRUE(storage);
 
-    const auto backendTime = RedisConnection::readServerTime(storage->getRedis());
+    const auto redisStorage = server()->getRedisStorage();
+    ASSERT_TRUE(redisStorage);
+    const auto backendTime = redisStorage->now();
     ASSERT_FALSE(backendTime.zero()) << "Could not read the time from Redis";
 
     const auto storageTime = storage->getCurrentTime();

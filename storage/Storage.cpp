@@ -13,8 +13,6 @@
 */
 
 #include "Storage.h"
-#include "common/RedisCredentials.h"
-#include "RedisConnection.h"
 #include "server/Server.h"
 
 #include <sptk5/cutils>
@@ -34,7 +32,7 @@ DateTime Storage::getCurrentTime() const
     return DateTime::Now() + storageClockOffset();
 }
 
-std::chrono::milliseconds Storage::storageClockOffset() const
+chrono::milliseconds Storage::storageClockOffset() const
 {
     const scoped_lock lock(m_clockMutex);
 
@@ -44,8 +42,17 @@ std::chrono::milliseconds Storage::storageClockOffset() const
         return m_clockOffset;
     }
 
+    // The clock belongs to RedisStorage now, and it may not exist yet: Storage is constructed
+    // before it (Server's member order), and a node without Redis has none at all. Host time
+    // stands in until one appears.
+    const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
+    if (!redisStorage)
+    {
+        return m_clockOffset;
+    }
+
     const auto before = DateTime::Now();
-    const auto storageTime = RedisConnection::readServerTime(m_redis);
+    const auto storageTime = redisStorage->now();
     const auto after = DateTime::Now();
 
     if (storageTime.zero())
@@ -82,6 +89,14 @@ void Storage::logError(const std::string& message) const
                          });
 }
 
+sptk::SRedisConnect Storage::getRedis() const
+{
+    // The deprecated accessor: the connection lives in RedisStorage now. Null-safe, because the
+    // in-memory broker has no RedisStorage at all.
+    const auto redisStorage = m_server->getRedisStorage();
+    return redisStorage ? redisStorage->getRedis() : nullptr;
+}
+
 Storage::~Storage()
 {
     disconnect();
@@ -95,44 +110,37 @@ void Storage::connect(const string& redisConnectString)
 
 void Storage::disconnect()
 {
-    if (m_redis)
-    {
-        m_redis->disconnect();
-        m_redis = nullptr;
-        m_persistent = false;
-    }
+    // The Redis connection is RedisStorage's to own; disconnecting here only stops the clock.
+    m_persistent = false;
 }
 
 void Storage::initialize(const string& redisConnectString, const bool reset)
 {
     disconnect();
 
+    // The persistence flag stays Storage's own meaning: "this node's state is in Redis and will
+    // be restored". The connection itself belongs to RedisStorage, which Server::initializeRedis()
+    // builds from the same configured URI; Storage does not create one. The clean start it used to
+    // run here happens on the facade instead - RedisStorage::connect() clears this node's state
+    // when it was configured for one, on the connections that will serve the restore.
     if (!redisConnectString.empty())
     {
-        // The whole URL, not its host and port: the credentials and the database it names are part
-        // of it. Reduced to host and port, this connection went to database 0 while every other one
-        // went where the configuration said, and it could not log in to a Redis with a password.
-        m_redis = make_shared<RedisConnect>();
-        m_redis->connect(redisConnectionUrl(redisConnectString));
+        m_persistent = true;
     }
-
-    if (reset && m_redis)
-    {
-        RedisConnection::clearNodeState(m_redis, m_server->getNodeName());
-    }
-
-    m_persistent = m_redis != nullptr;
 }
 
 String Storage::toString() const
 {
-    return format("Redis on {}", m_redis->toString());
+    const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
+    return redisStorage ? format("Redis on {}", redisStorage->host().toString())
+                        : String("memory");
 }
 
 void Storage::clearNodeState()
 {
-    if (m_redis)
+    const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
+    if (redisStorage)
     {
-        RedisConnection::clearNodeState(m_redis, m_server->getNodeName());
+        redisStorage->clearNodeState(m_server->getNodeName(), m_sessionNamespace);
     }
 }

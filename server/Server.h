@@ -1031,10 +1031,6 @@ public:
      */
     sptk::ProxyHeader readProxyHeader(const SocketType connectionSocket,
                                       sptk::ProxyProtocol::Version expect) const;
-
-private:
-    void registerNodeTask(const sptk::SRedisConnect& redis);
-    void registerNodeUnlocked();
 };
 
 using SServer = std::shared_ptr<Server>;

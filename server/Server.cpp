@@ -657,19 +657,23 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     // Reconnecting clients are safe either way - ClientSession::factory() loads a session
     // from Redis on demand - but publishers are not, so the port must stay closed until
     // the whole state is back.
-    const auto redisForRestore = m_storage ? m_storage->getRedis() : nullptr;
     logMessage(LogSubject::ServerEvents, startupMessagesLogPriority,
-               [storage = redisForRestore ? redisForRestore->toString() : string("memory")]
+               [storage = m_storage ? std::string(m_storage->toString()) : std::string("memory")]
                {
                    return format("Using storage at {}.", storage);
                });
     // A node leaving a cluster must select its private session namespace before restoring any
     // subscriptions or queued messages. Otherwise the new standalone server reads cluster state.
     if (!settings->m_cluster.m_enabled.isNull() && !settings->m_cluster.m_enabled.asBool() &&
-        m_storage && m_storage->isPersistent() && m_storage->getRedis() &&
-        cluster::Coordinator::membership(*m_storage->getRedis(), m_cluster.load()->nodeId()) >= 0)
+        m_storage && m_storage->isPersistent() && m_redisStorage)
     {
-        m_storage->setSessionNamespace(m_cluster.load()->nodeId() + ":");
+        // The membership check runs on a pool connection of its own: it is a synchronous
+        // ZCARD/ZSCORE, and the restore below must not pair a reply with queued writes.
+        const auto redis = m_redisStorage->connection();
+        if (redis && cluster::Coordinator::membership(*redis, m_cluster.load()->nodeId()) >= 0)
+        {
+            m_storage->setSessionNamespace(m_cluster.load()->nodeId() + ":");
+        }
     }
     restoreServerState();
 
@@ -712,34 +716,6 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     // Register server instance
     scoped_lock lock(m_instancesMutex);
     m_instancesSet.insert(this);
-}
-
-void Server::registerNodeTask(const SRedisConnect&)
-{
-    try
-    {
-        // registerNodeQuery->param("node_name") = getNodeName();
-        // registerNodeQuery->param("node_state") = static_cast<int>(getNodeState());
-        // registerNodeQuery->param("settings") = getSettings()->toString();
-        // registerNodeQuery->param("connected_nodes") = "";
-        // const auto nodeId = registerNodeQuery->scalar().asInteger();
-        // setNodeId(nodeId);
-    }
-    catch (const Exception& e)
-    {
-        logMessage(LogSubject::ServerEvents, LogPriority::Error, format("Can't register node {}: {}.", getNodeName(), e.what()));
-    }
-}
-
-void Server::registerNodeUnlocked()
-{
-    if (!m_storage || !m_storage->isPersistent()) { return; }
-
-    // if (conn)
-    // {
-    //     registerNodeTask(conn);
-    // }
-    // completed.post();
 }
 
 void Server::startBridges()
@@ -3124,7 +3100,7 @@ void Server::lookUpSessionThen(const SClientSession&             newClientSessio
     // Redis's flushes. If Redis never answers, the connection is closed by its own timer, as a
     // CONNECT that gets no answer from an extension is.
     const auto& clientId = connectMessage->getParameters()->getClientId();
-    redisStorage->getRedis()->getValueAsync("session_" + clientId,
+    redisStorage->connection()->getValueAsync("session_" + clientId,
                                             [this, newClientSession, connectMessage, decision](const Variant& record)
                                             {
                                                 // On the Redis connection's reader thread, which

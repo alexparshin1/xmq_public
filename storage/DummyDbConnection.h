@@ -36,12 +36,12 @@ public:
     /**
      * Constructor
      */
-    void connect(const SDatabase&, const sptk::SRedisConnect&) override
+    void connect(bool) override
     {
         // Do nothing
     }
 
-    void initialize(const sptk::SRedisConnect&, bool) override
+    void initialize(bool) override
     {
         // Do nothing
     }
