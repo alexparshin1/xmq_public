@@ -165,8 +165,10 @@ public:
     [[nodiscard]] std::string storageIdentityAt(const sptk::URL& url, bool clusterIdentity = false) const;
 
     /**
-     * @brief Drop one node's persisted state: its sessions, their queued messages, and its
-     *        session set. Never FLUSHDB - see RedisKeys.
+     * @brief Drop one node's persisted state: its sessions, their queued messages, its session
+     *        set and its retained messages. Never FLUSHDB - see RedisKeys.
+     * @param sessionNamespace  Storage::sessionNamespace(): the GUID prefix including its colon,
+     *                          or empty for a cluster member.
      */
     void clearNodeState(const std::string& nodeName, const std::string& sessionNamespace = {}) const;
 
@@ -280,6 +282,16 @@ public:
     void storeSessionRecordAsync(const SRedisLane& lane, std::string_view clientId,
                                  const sptk::Buffer& record, bool linkNode,
                                  const std::function<void()>& done = {}) const;
+
+    /**
+     * @brief Queue the write of one session's record followed by its node link as two async
+     *        operations, the new-session connect path. Both stay in the lane's pipeline, with no
+     *        synchronous round trip on the reader thread.
+     * @param done              Runs when the link, the last of the two writes, has been answered.
+     */
+    void storeSessionRecordPipelinedAsync(const SRedisLane& lane, std::string_view clientId,
+                                          const sptk::Buffer& record, bool linkNode,
+                                          const std::function<void()>& done = {}) const;
 
     /**
      * @brief Move a session between nodes: unlink it from the node it left, link it to the node
@@ -444,9 +456,10 @@ public:
     };
 
     /**
-     * @brief The statistics figures, each read on its own dedicated lane: a synchronous command
-     *        on a pool connection would share its socket with queued async writes and could read
-     *        another command's reply.
+     * @brief The statistics figures, read on one dedicated lane: a synchronous command on a pool
+     *        connection would share its socket with queued async writes and could read another
+     *        command's reply. Each figure has its own try, and a failed connection is discarded
+     *        before the next figure.
      */
     [[nodiscard]] Statistics statistics() const;
 
@@ -501,6 +514,7 @@ private:
     [[nodiscard]] SRedisLane makeConnectionAt(const sptk::URL& url,
                                               std::chrono::milliseconds readTimeout,
                                               std::chrono::milliseconds connectTimeout) const;
+    [[nodiscard]] std::string sessionKeyNamespace() const;
     void clear() const;
 
     [[nodiscard]] AofSettings readAofSettings(const SRedisLane& lane) const;

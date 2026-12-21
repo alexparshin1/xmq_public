@@ -457,9 +457,9 @@ bool RetainedMessages::decode(string_view message, const Handler& handler)
     return true;
 }
 
-string RetainedMessages::storageKey(const string& nodeId)
+string RetainedMessages::storageKey(const string& nodeId, const string& sessionNamespace)
 {
-    return redis::nodeRetained({}, nodeId);
+    return redis::nodeRetained(sessionNamespace, nodeId);
 }
 
 Buffer RetainedMessages::pack(const Record& record)

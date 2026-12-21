@@ -649,7 +649,27 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
             {
                 return "Can't connect to Redis: " + string(message) + ".";
             });
+            if (settings->m_persistence.m_ack_after_store.asBool())
+            {
+                throw;
+            }
+            logMessage(LogSubject::ServerEvents, LogPriority::Warning,
+                       "Persistence is unavailable; serving without persistent storage.");
+            m_storage = Storage::create(this, "", false);
+            m_redisStorage.reset();
         }
+    }
+    else if (settings->m_persistence.m_enabled.asBool() &&
+             !settings->m_persistence.m_redis_uri.asString().empty())
+    {
+        if (settings->m_persistence.m_ack_after_store.asBool())
+        {
+            throw Exception("ack_after_store requires available persistent Redis storage");
+        }
+        logMessage(LogSubject::ServerEvents, LogPriority::Warning,
+                   format("Failed to initialize storage for {}; serving without persistent storage.",
+                          UriSecret::hidden(settings->m_persistence.m_redis_uri.asString()).c_str()));
+        m_storage = Storage::create(this, "", false);
     }
 
     // Restore before any listener exists. The restore rebuilds subscriptions, and a

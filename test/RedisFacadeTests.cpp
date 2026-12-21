@@ -135,6 +135,28 @@ TEST_F(XMQ_RedisFacadeTests, dedicatedLaneOpensAndClosesAConnection)
     EXPECT_TRUE(closed) << "Destroying a dedicated lane must close its connection";
 }
 
+TEST_F(XMQ_RedisFacadeTests, clearNodeStateUsesTheNamespaceWithoutAddingAnotherColon)
+{
+    const RedisStorage storage(URL(TestServers::redisUri()), nullptr, 1, false);
+    const auto         raw = testRedisConnection(URL(TestServers::redisUri()));
+
+    raw->setValue("ns:session_c1", Buffer("record"));
+    raw->setHashValue("ns:session_c1_messages", "1", Buffer("message"));
+    raw->addSetMembers("ns:node_node1_sessions", {"c1"});
+    raw->setHashValue("ns:node_node1_retained", "topic", Buffer("retained"));
+    raw->setValue("ns::session_c1", Buffer("wrong-prefix"));
+    raw->setValue("session_c1", Buffer("global"));
+
+    storage.clearNodeState("node1", "ns:");
+
+    EXPECT_TRUE(raw->getValue("ns:session_c1").isNull());
+    EXPECT_TRUE(raw->getHashValues("ns:session_c1_messages").empty());
+    EXPECT_TRUE(raw->getSetMembers("ns:node_node1_sessions").empty());
+    EXPECT_TRUE(raw->getHashValues("ns:node_node1_retained").empty());
+    EXPECT_FALSE(raw->getValue("ns::session_c1").isNull()) << "the namespace already carries its colon";
+    EXPECT_FALSE(raw->getValue("session_c1").isNull()) << "another namespace must be left alone";
+}
+
 TEST_F(XMQ_RedisFacadeTests, everyScriptHasBodyAndMatchingKeyCount)
 {
     const auto scripts = allScripts();

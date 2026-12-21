@@ -299,8 +299,11 @@ def parse_backend_uri(value: str) -> tuple[str, str]:
     if text.lower() in ("none", "off"):
         return "none", ""
     scheme = urllib.parse.urlparse(text).scheme.lower()
+    if not scheme:
+        raise BrokerError("backend URI has no scheme; use none or a redis://, postgresql://, "
+                          "mysql:// or sqlite3:// URI")
     if scheme not in XMQ_BACKEND_SCHEMES:
-        raise BrokerError(f"backend URI scheme '{scheme or text.partition(':')[0]}' is not supported; "
+        raise BrokerError(f"backend URI scheme '{scheme}' is not supported; "
                           "use none, redis, postgresql, mysql or sqlite3")
     parsed = urllib.parse.urlparse(text)
     if scheme == "sqlite3":
@@ -426,12 +429,20 @@ def _xmq_modified_persistence(persistence: dict, mode: str,
     return modified
 
 
-def _xmq_verify_backend(persistence: dict, backend: Optional[tuple[str, str]]) -> None:
+def _xmq_backend_key(persistence: dict) -> str:
+    return "uri" if "uri" in persistence else "redis_uri"
+
+
+def _xmq_verify_backend(persistence: dict, backend: Optional[tuple[str, str]],
+                        key: Optional[str] = None) -> None:
     if backend is None or backend[0] == "none":
         return
-    key = "uri" if "uri" in persistence else "redis_uri"
-    if not str(persistence.get(key, "")):
-        raise BrokerError(f"persistence.{key} is empty after applying the backend URI")
+    expected_key = key or _xmq_backend_key(persistence)
+    if expected_key not in persistence:
+        # The build accepted the URI but does not echo that field; there is nothing to compare.
+        return
+    if not str(persistence.get(expected_key, "")):
+        raise BrokerError(f"persistence.{expected_key} is empty after applying the backend URI")
 
 
 def read_xmq(ctx: Context, for_status: bool = False) -> str:
@@ -489,6 +500,7 @@ def apply_xmq_database(ctx: Context, mode: str,
                        backend: Optional[tuple[str, str]] = None) -> None:
     persistence, token = _xmq_rest_persistence()
     current = _xmq_persistence_mode(persistence)
+    backend_key = _xmq_backend_key(persistence)
     modified = _xmq_modified_persistence(persistence, mode, backend)
     if mode == "durable" or current == "durable":
         # Transitioning to or from durable requires apply: it configures Redis AOF and
@@ -506,7 +518,7 @@ def apply_xmq_database(ctx: Context, mode: str,
     if actual != mode:
         raise BrokerError(
             f"{ctx.config}: persistence is {actual}, asked for {mode} - the broker overwrote it")
-    _xmq_verify_backend(actual_persistence, backend)
+    _xmq_verify_backend(actual_persistence, backend, backend_key)
 
 
 def apply_xmq_backend(ctx: Context, mode: str, backend: tuple[str, str],
@@ -515,7 +527,7 @@ def apply_xmq_backend(ctx: Context, mode: str, backend: tuple[str, str],
     scheme, uri = backend
     config_persistence = _xmq_json(ctx.config).get("persistence", {})
     if _xmq_file_state(config_persistence) is not None:
-        key = "uri" if "uri" in config_persistence else "redis_uri"
+        key = _xmq_backend_key(config_persistence)
         if _xmq_persistence_mode(config_persistence) == mode and str(config_persistence.get(key, "")) == uri:
             if force_restart and ctx.active_units:
                 service_action("restart", ctx.active_units)
@@ -524,6 +536,7 @@ def apply_xmq_backend(ctx: Context, mode: str, backend: tuple[str, str],
     if _xmq_file_state(_xmq_json(ctx.config)) is None:
         apply_xmq_database(ctx, mode, backend)
         return
+    key = _xmq_backend_key(config_persistence)
     running = bool(ctx.active_units)
     if running:
         service_action("stop", ctx.active_units)
@@ -534,7 +547,7 @@ def apply_xmq_backend(ctx: Context, mode: str, backend: tuple[str, str],
     actual = read_xmq(ctx)
     if actual != mode:
         raise BrokerError(f"{ctx.config}: persistence is {actual}, asked for {mode}")
-    _xmq_verify_backend(_xmq_json(ctx.config).get("persistence", {}), backend)
+    _xmq_verify_backend(_xmq_json(ctx.config).get("persistence", {}), backend, key)
 
 
 # --- Registry ---
@@ -634,7 +647,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     backend: Optional[tuple[str, str]] = None
     requested = args.mode
-    if args.mode == "off" and args.backend_uri not in (None, "none", "off"):
+    backend_value = args.backend_uri.strip().lower() if args.backend_uri is not None else None
+    if args.mode == "off" and backend_value not in (None, "none", "off"):
         parser.error("--backend-uri needs an enabled mode; do not pass off")
 
     adapter = resolve_adapter(args.broker)
@@ -654,6 +668,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
 
         if args.backend_uri is not None:
+            if adapter.key != "xmq":
+                print(f"{adapter.display}: --backend-uri is only supported by XMQ", file=sys.stderr)
+                return 2
             backend = parse_backend_uri(args.backend_uri)
             scheme = backend[0]
             if scheme == "none":
@@ -666,9 +683,6 @@ def main(argv: Optional[list[str]] = None) -> int:
                     parser.error("durable mode is Redis-only; use on for a SQL backend")
 
         if backend is not None and backend[0] != "none":
-            if adapter.key != "xmq":
-                print(f"{adapter.display}: --backend-uri is only supported by XMQ", file=sys.stderr)
-                return 2
             apply_xmq_backend(ctx, requested, backend, args.force_restart)
             return 0
 

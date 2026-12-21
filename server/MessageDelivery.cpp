@@ -19,6 +19,7 @@
 #include "common/mqtt/PublishMessage.h"
 #include "storage/RedisKeys.h"
 #include "storage/RedisStorage.h"
+#include "storage/Storage.h"
 
 #include <chrono>
 #include <format>
@@ -46,6 +47,16 @@ unordered_map<RecordId, MessageDelivery::PendingWrite>& MessageDelivery::m_pendi
 STimerEvent                                             MessageDelivery::m_pauseTimeout;
 
 namespace {
+
+string sessionNamespaceOf(const shared_ptr<ClientSession>& session)
+{
+    if (!session)
+    {
+        return {};
+    }
+    const auto storage = session->serverUnlockedForDiagnostics().getStorage();
+    return storage ? storage->sessionNamespace() : string();
+}
 
 // Never wait forever on Redis: if writes stopped completing the broker should keep delivering,
 // degraded, rather than stall every sending thread.
@@ -263,7 +274,7 @@ MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSes
     // string for every delivered message, even though no record is ever written.
     if (lane())
     {
-        m_sessionMessagesKey = redis::sessionMessages({}, clientSession->getClientIdUnlocked());
+        m_sessionMessagesKey = redis::sessionMessages(sessionNamespaceOf(clientSession), clientSession->getClientIdUnlocked());
     }
 }
 
@@ -271,7 +282,7 @@ MessageDelivery::MessageDelivery(const std::shared_ptr<ClientSession>& clientSes
     : PersistentObject(clientSession->lane())
       , m_redisStorage(clientSession ? clientSession->serverUnlockedForDiagnostics().getRedisStorage() : nullptr)
       , m_clientSession(clientSession)
-      , m_sessionMessagesKey(redis::sessionMessages({}, clientSession->getClientIdUnlocked()))
+      , m_sessionMessagesKey(redis::sessionMessages(sessionNamespaceOf(clientSession), clientSession->getClientIdUnlocked()))
 {
     MessageDelivery::unpack(packedData);
     // The packed data came from Redis, and unpack() restored its record id.

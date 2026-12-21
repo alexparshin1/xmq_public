@@ -18,6 +18,7 @@
 #include "storage/MessageDeliveryPacker.h"
 #include "storage/RedisKeys.h"
 #include "storage/RedisStorage.h"
+#include "storage/Storage.h"
 
 #include <ranges>
 
@@ -32,6 +33,12 @@ SRedisLane sessionLane(const Server* server)
 {
     const auto redisStorage = server->getRedisStorage();
     return redisStorage ? redisStorage->sharedLane() : nullptr;
+}
+
+string sessionNamespace(const Server& server)
+{
+    const auto storage = server.getStorage();
+    return storage ? storage->sessionNamespace() : string();
 }
 
 } // namespace
@@ -68,11 +75,12 @@ void PersistentClientSession::redisStoreSession(SessionStoreType sessionStoreTyp
             }
             Buffer data;
             pack(data);
-            transaction->set(redis::session({}, getClientId()), data);
+            const string ns = sessionNamespace(server());
+            transaction->set(redis::session(ns, getClientId()), data);
             transaction->onRollback([store] { store->invalidate(); });
             if (sessionStoreType == SessionStoreType::SessionDataAndNodeLink)
             {
-                transaction->addMember(redis::nodeSessions({}, server().getNodeName()), getClientId());
+                transaction->addMember(redis::nodeSessions(ns, server().getNodeName()), getClientId());
             }
             if (own) own->commit();
         }
@@ -213,15 +221,16 @@ PersistentClientSession::initSession(const string&                              
             // later still lands after the session record it belongs to.
             Buffer sessionData;
             pack(sessionData);
+            const string ns = sessionNamespace(server());
             if (auto* store = server().reliableMessageStore())
             {
                 ReliableMessageStore::Transaction transaction(*store);
-                transaction.set(redis::session({}, clientId), sessionData);
-                transaction.addMember(redis::nodeSessions({}, serverNodeName), clientId);
+                transaction.set(redis::session(ns, clientId), sessionData);
+                transaction.addMember(redis::nodeSessions(ns, serverNodeName), clientId);
                 transaction.commit();
                 return sessionInitType;
             }
-            redisStorage->storeSessionRecordAsync(lane(), clientId, sessionData, true);
+            redisStorage->storeSessionRecordPipelinedAsync(lane(), clientId, sessionData, true);
         }
         return sessionInitType;
     }
@@ -250,8 +259,9 @@ PersistentClientSession::initSession(const string&                              
         return SessionInitType::New;
     }
 
-    auto* store = server().reliableMessageStore();
-    const bool restoredFromNodeSet = m_prefetchedMessages.has_value();
+    auto*       store = server().reliableMessageStore();
+    const bool  restoredFromNodeSet = m_prefetchedMessages.has_value();
+    const string ns = sessionNamespace(server());
     try
     {
         if (store)
@@ -261,7 +271,7 @@ PersistentClientSession::initSession(const string&                              
             if (!restoredFromNodeSet)
             {
                 ReliableMessageStore::Transaction transaction(*store);
-                transaction.addMember(redis::nodeSessions({}, serverNodeName), clientId);
+                transaction.addMember(redis::nodeSessions(ns, serverNodeName), clientId);
                 transaction.commit();
             }
         }
@@ -294,7 +304,7 @@ PersistentClientSession::initSession(const string&                              
         Buffer sessionData;
         pack(sessionData);
         ReliableMessageStore::Transaction transaction(*store);
-        transaction.set(redis::session({}, clientId), sessionData);
+        transaction.set(redis::session(ns, clientId), sessionData);
         transaction.commit();
     }
 

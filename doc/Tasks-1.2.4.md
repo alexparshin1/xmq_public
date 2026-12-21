@@ -127,6 +127,26 @@ with persistence off.
   Acceptance: the website and `gui-react/src/documentation/` agree (`node scripts/sync-documentation.js
   --check` exits 0); every `Capabilities` field an operator can hit is described in the manual.
 
+### Follow-ups from the item 0 review
+
+- [ ] **RetainedMessages write lane.** `RetainedMessages::store()` keeps a lane obtained from
+  `RedisStorage::sharedLane()` for the object's lifetime, so retained writes share the session
+  pipeline and `waitForWrites()` waits for them; this preserves the connection count but couples the
+  two. Decide before `StorageBackend` item 1 freezes lane ownership whether retained writes need a
+  dedicated lane or an explicit shared-lane contract, and re-measure both persistence runs if a
+  connection is added.
+
+- [ ] **Per-GUID namespace end-to-end coverage.** The facade now takes
+  `Storage::sessionNamespace()` for session, node-set and retained keys and `clearNodeState()` uses
+  it verbatim (no second colon). Add a cluster test that serves a standalone node on a cluster's
+  Redis, verifies its keys under `<guid>:`, and checks that clean start/stop removes its state
+  without touching the cluster's keys.
+
+- [ ] **Startup without reachable Redis coverage.** `Server` falls back to memory storage when
+  `RedisStorage::connect()` fails (unless `ack_after_store` is set), but no unit test exercises the
+  fallback. Add one that starts with an unreachable Redis URI, asserts the broker starts in memory
+  mode with the warning, and asserts `ack_after_store` still refuses to start.
+
 ## Out of scope for 1.2.4
 
 - A SQL implementation of `ClusterRegistry`. The interface is planned; the implementation is a

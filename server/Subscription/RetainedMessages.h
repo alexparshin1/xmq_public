@@ -252,7 +252,7 @@ public:
     /**
      * @return Storage key holding a node's own retained messages, when it is not in a cluster.
      */
-    static std::string storageKey(const std::string& nodeId);
+    static std::string storageKey(const std::string& nodeId, const std::string& sessionNamespace = {});
 
 private:
     /**

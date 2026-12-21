@@ -109,6 +109,7 @@ void Storage::disconnect()
 void Storage::initialize(const string& redisConnectString, const bool reset)
 {
     disconnect();
+    (void) reset;
 
     // The persistence flag stays Storage's own meaning: "this node's state is in Redis and will
     // be restored". The connection itself belongs to RedisStorage, which Server::initializeRedis()
@@ -133,6 +134,6 @@ void Storage::clearNodeState()
     const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
     if (redisStorage)
     {
-        redisStorage->clearNodeState(m_server->getNodeName());
+        redisStorage->clearNodeState(m_server->getNodeName(), m_sessionNamespace);
     }
 }
