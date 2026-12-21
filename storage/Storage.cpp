@@ -133,6 +133,6 @@ void Storage::clearNodeState()
     const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
     if (redisStorage)
     {
-        redisStorage->clearNodeState(m_server->getNodeName(), m_sessionNamespace);
+        redisStorage->clearNodeState(m_server->getNodeName());
     }
 }

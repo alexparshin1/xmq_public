@@ -248,7 +248,7 @@ public:
     /**
      * @brief One session's record, waited for synchronously on the lane.
      * @return The record, or nullopt when Redis answered that there is none.
-     * @throws xmq::Exception  When Redis did not answer within timeout; the lane is discarded.
+     * @throws xmq::Exception  When Redis did not answer within timeout.
      */
     [[nodiscard]] std::optional<std::string> waitSessionRecord(const SRedisLane& lane,
                                                                std::string_view clientId,

@@ -297,22 +297,23 @@ void RedisStorage::clearNodeState(const string& nodeName, const string& sessionN
 bool RedisStorage::storeNodeRecord(const string_view nodeName, const Buffer& record) const
 {
     // Synchronous write on a lane of its own: a pool connection carries queued async writes, and
-    // a synchronous command there shares its socket with them. The cluster registry gives this
-    // record a lane of its own in stage 2; until then the write opens one for itself.
+    // a synchronous command there shares its socket with them. Only an unreachable backend is
+    // reported as false; a refused command throws with Redis's own reason for the caller to log.
+    SRedisLane lane;
     try
     {
-        const auto lane = dedicatedLane();
-        if (!isConnected(lane))
-        {
-            return false;
-        }
-        lane->m_connection->setValue(redis::nodeRecord(nodeName), record);
-        return true;
+        lane = dedicatedLane();
     }
     catch (const Exception&)
     {
         return false;
     }
+    if (!isConnected(lane))
+    {
+        return false;
+    }
+    lane->m_connection->setValue(redis::nodeRecord(nodeName), record);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -481,13 +482,12 @@ optional<string> RedisStorage::waitSessionRecord(const SRedisLane& lane, const s
                             answered->set_value();
                         });
     // A failed command reaches the connection's error handler and never this callback, so a
-    // timeout is the only signal a dead lookup gives; the lane is dropped rather than reused
-    // against a possibly half-read reply. A non-positive timeout waits without a bound, as
-    // std::future does.
+    // timeout is the only signal a dead lookup gives. A session's lane comes from the shared
+    // pool, so it cannot be discarded here: the next command must find the connection that is
+    // still in the pool. A non-positive timeout waits without a bound, as std::future does.
     const auto answeredInTime = timeout.count() > 0 ? future.wait_for(timeout) == future_status::ready : (future.wait(), true);
     if (!answeredInTime)
     {
-        discard(lane);
         throw Exception("Redis did not answer the session lookup for " + string(clientId));
     }
     if (record->isNull())
@@ -527,21 +527,22 @@ void RedisStorage::storeSessionRecordAsync(const SRedisLane&              lane,
                                            const bool                    linkNode,
                                            const function<void()>&       done) const
 {
-    // SET then SADD, queued on the same lane back-to-back: the connection performs what it
-    // holds in order, so the link can never land before the record it names, and both go out
-    // in one pipeline as they did before the facade. The client id is copied: the callback
-    // runs after the caller's view has gone out of scope.
+    // SET then SADD: the link is added only from the SET's success callback, exactly as before
+    // the facade. On one lane that callback runs after the record it names is safely in Redis.
     const string key = redis::session({}, clientId);
     if (linkNode)
     {
         const string nodeKey = redis::nodeSessions({}, m_server->getNodeName());
         const string client(clientId);
-        lane->m_connection->setValueAsync(key, record);
-        lane->m_connection->addSetMembersAsync(nodeKey, {client},
-                                              [done](size_t)
+        lane->m_connection->setValueAsync(key, record,
+                                          [lane, nodeKey, client, done]
+                                          {
+                                              lane->m_connection->addSetMembers(nodeKey, {client});
+                                              if (done)
                                               {
-                                                  if (done) done();
-                                              });
+                                                  done();
+                                              }
+                                          });
     }
     else
     {

@@ -137,7 +137,10 @@ void ServerNodes::updateNodeRecord(const SServerNode& node, const bool offline) 
 
         Buffer nodeData;
         nodeJson.exportTo(xdoc::DataFormat::JSON, nodeData);
-        redisStorage->storeNodeRecord(node->getName(), nodeData);
+        if (!redisStorage->storeNodeRecord(node->getName(), nodeData))
+        {
+            throw Exception("Redis isn't available");
+        }
 
         // TODO:
         // When a node goes offline, its sessions should be re-assigned to other nodes
