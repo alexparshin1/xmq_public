@@ -81,7 +81,7 @@ public:
      * @brief List available scenario files, grouped by their containing sub-directory.
      * Enumerates the installed scenario directory (${CMAKE_INSTALL_PREFIX}/share/xmq), located
      * relative to the given executable directory. Each immediate sub-directory of it is a group;
-     * every '*.json' file directly inside a group is listed as a scenario, using the path
+     * every '*.scn' file directly inside a group is listed as a scenario, using the path
      * (relative to the installed scenario directory) that can be passed to --scenario.
      * @param executableDirectory Directory containing this utility's executable.
      * @return Scenario file paths, grouped by sub-directory name, sorted by group and file name.

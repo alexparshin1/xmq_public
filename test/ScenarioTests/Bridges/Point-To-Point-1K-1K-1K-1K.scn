@@ -7,7 +7,7 @@
     "The two brokers must be bridged for the topics below, in the direction",
     "publisher-server -> subscriber-server.",
     "Both servers default to localhost here. Point them at the real hosts with",
-    "  xmq_scn -s Bridges/Point-To-Point-1K-1K-1K-1K.json \\",
+    "  xmq_scn -s Bridges/Point-To-Point-1K-1K-1K-1K.scn \\",
     "          -h <publisher host> -p 1883 --subscriber-host <subscriber host> --subscriber-port 1883"
   ],
   "publishers": {

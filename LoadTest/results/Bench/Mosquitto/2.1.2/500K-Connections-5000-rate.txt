@@ -1,0 +1,39 @@
+Server:   Mosquitto
+Version:  2.1.2
+Host:     thinker11
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-21
+Started:  2026-12-21 18:22:26 AEDT
+Total execution time: 42:21
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: 500K-Connections-5000-rate
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms             49998      373us         4999      382us      460us      486us      576us     226 Mb     22%
+10000ms         50001      387us         5000      384us      466us      494us      628us     496 Mb     22%
+20000ms         49999      416us         4999      384us      466us      496us      700us     712 Mb     21%
+30000ms         50000      506us         5000      386us      468us      496us      628us     985 Mb     22%
+40000ms         49987      383us         4998      388us      468us      496us      628us    1203 Mb     22%
+50000ms         50013     1955us         5001      388us      472us      512us     2176us    1478 Mb     22%
+60000ms         49999     3009us         4999      444us     1040us     1672us     3504us    1709 Mb     21%
+70000ms         50000      525us         5000      416us      764us     1256us     2896us    1993 Mb     21%
+80000ms         50000      715us         5000      512us     1416us     1944us     3120us    2233 Mb     21%
+90000ms         47533      850us         4753      516us     1392us     1976us     3264us    2472 Mb     21%
+100000ms         2470    53307us          247      536us     1424us  1003520us  1028096us    2472 Mb     21%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total          497530                                                                        2472 Mb     22%
+Average                    912us         4975      408us      656us     1048us     2656us    2472 Mb     22%
+
+Percentiles
+p50    408us
+p90    656us
+p95    1048us
+p99    2656us
+p99.9  22016us
+max    1040384us
+  interval p50 408us over 11 samples (as xmq_scn reports it), range 382-536us
+  server CPU   mean 21%, peak 22%
+  server RSS   2472 Mb peak

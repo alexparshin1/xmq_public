@@ -2,7 +2,7 @@
   "name": "Fan-Out 250K (5 min)",
   "type": "Fan-Out",
   "comments": [
-    "5-minute variant of Fan-Out-5-1000-5-250K.json, for quick cross-broker comparison.",
+    "5-minute variant of Fan-Out-5-1000-5-250K.scn, for quick cross-broker comparison.",
     "5 publishers, 5 topics, 1000 subscribers each subscribed to all 5 topics.",
     "Publish rate 50/s per publisher = 250/s in, delivered as 250/s x 1000 = 250k/s out.",
     "The inbound side is trivial; what this measures is delivery fan-out - one received",

@@ -5,4 +5,4 @@
 #
 #   ./stand_run.py --version X.Y.Z --managed-profile --set Scenario-Set-Experiment.txt
 
-Experiment-50K-1-50K-100K.json
+Experiment-50K-1-50K-100K.scn

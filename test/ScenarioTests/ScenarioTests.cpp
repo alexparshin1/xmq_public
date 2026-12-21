@@ -244,7 +244,7 @@ void XMQ_ScenarioTests::loadScenarioGroup(const path& scenarioDirectory, map<Sce
     {
         try
         {
-            if (dir_entry.path().extension() == ".json")
+            if (dir_entry.path().extension() == ".scn")
             {
                 const auto testScenario = make_shared<ScenarioEngine>();
                 testScenario->load(dir_entry.path());
@@ -350,7 +350,7 @@ TEST_F(XMQ_ScenarioTests, BasicFanInScenario)
 TEST_F(XMQ_ScenarioTests, FanInPublishesToEachPublisherTopic)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.json");
+    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.scn");
     auto&      scenario = engine.scenario();
     const auto [publisherId, observerId, topicRoot] = makeTestNames();
     scenario.m_publishers.m_client_count = 3;
@@ -396,7 +396,7 @@ TEST_F(XMQ_ScenarioTests, FanInPublishesToEachPublisherTopic)
 TEST_F(XMQ_ScenarioTests, FanInNamespaceAndOffsetWithServerList)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.json");
+    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.scn");
     engine.enableTopicNamespace();
     auto&      scenario = engine.scenario();
     const auto [publisherId, observerId, topicRoot] = makeTestNames();
@@ -494,7 +494,7 @@ TEST_F(XMQ_ScenarioTests, BasicPointToPointScenario)
 TEST_F(XMQ_ScenarioTests, WarmupRunsTheSameLoadBeforeMeasurement)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.json");
+    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.scn");
     auto& scenario = engine.scenario();
     scenario.m_publishers.m_client_count = 1;
     scenario.m_subscribers.m_client_count = 1;
@@ -657,7 +657,7 @@ TEST(ScenarioConnectProgress, completionsPairWithTheirOwnSendTimes)
 TEST_F(XMQ_ScenarioTests, PublishFailureKeepsPartialMeasuredIntervalsAndStillThrows)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.json");
+    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.scn");
     auto& scenario = engine.scenario();
     scenario.m_publishers.m_client_count = 1;
     scenario.m_subscribers.m_client_count = 1;

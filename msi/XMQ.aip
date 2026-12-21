@@ -79,9 +79,9 @@
     <ROW Component="AllowList.cpp" ComponentId="{2B211413-BD59-4C39-88F0-593A88F9EFF7}" Directory_="allowlist_Dir" Attributes="0" KeyPath="AllowList.cpp" Type="0"/>
     <ROW Component="C4FE6FD5B7C4D07B3A313E754A9A6A8" ComponentId="{546E51B1-9052-4FE7-99A0-C85901F5B5AE}" Directory_="APPDIR" Attributes="260" KeyPath="C4FE6FD5B7C4D07B3A313E754A9A6A8" Options="2"/>
     <ROW Component="CMakeLists.txt" ComponentId="{DD0AFF29-5C92-47F7-A3CD-7E6443C3D307}" Directory_="eventlog_Dir" Attributes="0" KeyPath="CMakeLists.txt_1" Type="0"/>
-    <ROW Component="Connections10k100.json" ComponentId="{B144AE05-0851-4043-BEA5-48C741084C42}" Directory_="Basic_Dir" Attributes="0" KeyPath="Connections10k100.json" Type="0"/>
-    <ROW Component="FanIn1K51K1K.json" ComponentId="{C9B0E5B0-C48C-43D9-AFDE-53AB9B529EF9}" Directory_="Bridges_Dir" Attributes="0" KeyPath="FanIn1K51K1K.json_1" Type="0"/>
-    <ROW Component="FanOut510005250K.json" ComponentId="{15DEC01D-7FE5-4AD6-BB85-3964BBDB67B2}" Directory_="Enterprise_Dir" Attributes="0" KeyPath="FanOut510005250K.json" Type="0"/>
+    <ROW Component="Connections10k100.scn" ComponentId="{B144AE05-0851-4043-BEA5-48C741084C42}" Directory_="Basic_Dir" Attributes="0" KeyPath="Connections10k100.scn" Type="0"/>
+    <ROW Component="FanIn1K51K1K.scn" ComponentId="{C9B0E5B0-C48C-43D9-AFDE-53AB9B529EF9}" Directory_="Bridges_Dir" Attributes="0" KeyPath="FanIn1K51K1K.scn_1" Type="0"/>
+    <ROW Component="FanOut510005250K.scn" ComponentId="{15DEC01D-7FE5-4AD6-BB85-3964BBDB67B2}" Directory_="Enterprise_Dir" Attributes="0" KeyPath="FanOut510005250K.scn" Type="0"/>
     <ROW Component="ProductInformation" ComponentId="{1A999732-BDB1-418B-AD45-2D93AA0BF2D7}" Directory_="APPDIR" Attributes="260" KeyPath="Version"/>
     <ROW Component="README" ComponentId="{15B2512E-40FF-4AFF-A094-2579055F148B}" Directory_="APPDIR" Attributes="0" KeyPath="README" Type="0"/>
     <ROW Component="README.md" ComponentId="{7E29B434-AE5E-41D6-B7F7-2F7670AB46D6}" Directory_="extension_Dir" Attributes="0" KeyPath="README.md" Type="0"/>
@@ -151,16 +151,16 @@
     <ROW File="README" Component_="README" FileName="README" Attributes="0" SourcePath="..\README.md" SelfReg="false"/>
     <ROW File="xmq_server.conf.template" Component_="xmq_server.conf.template" FileName="XMQ_SE~1.TEM|xmq_server.conf.template" Version="65535.65535.65535.65535" Attributes="0" SourcePath="..\..\..\ProgramData\xmq\xmq_server.conf.template" SelfReg="false"/>
     <ROW File="xmq_scn.exe" Component_="xmq_scn.exe" FileName="xmq_scn.exe" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\bin\xmq_scn.exe" SelfReg="false" DigSign="true"/>
-    <ROW File="Connections10k100.json" Component_="Connections10k100.json" FileName="CONNEC~1.JSO|Connections-10k-100.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Connections-10k-100.json" SelfReg="false"/>
-    <ROW File="FanIn1K51K1K.json" Component_="Connections10k100.json" FileName="FAN-IN~1.JSO|Fan-In-1K-5-1K-1K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Fan-In-1K-5-1K-1K.json" SelfReg="false"/>
-    <ROW File="FanOut11k11K.json" Component_="Connections10k100.json" FileName="FAN-OU~1.JSO|Fan-Out-1-1k-1-1K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Fan-Out-1-1k-1-1K.json" SelfReg="false"/>
-    <ROW File="PointToPoint1K1K1K1K.json" Component_="Connections10k100.json" FileName="POINT-~1.JSO|Point-To-Point-1K-1K-1K-1K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Point-To-Point-1K-1K-1K-1K.json" SelfReg="false"/>
-    <ROW File="FanOut510005250K.json" Component_="FanOut510005250K.json" FileName="FAN-OU~1.JSO|Fan-Out-5-1000-5-250K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Fan-Out-5-1000-5-250K.json" SelfReg="false"/>
-    <ROW File="PointToPoint20Kpersistent.json" Component_="FanOut510005250K.json" FileName="POINT-~1.JSO|Point-To-Point-20K-persistent.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Point-To-Point-20K-persistent.json" SelfReg="false"/>
-    <ROW File="PointToPoint50K50K50K50K.json" Component_="FanOut510005250K.json" FileName="POINT-~2.JSO|Point-To-Point-50K-50K-50K-50K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Point-To-Point-50K-50K-50K-50K.json" SelfReg="false"/>
-    <ROW File="MConnections5Krate.json" Component_="FanOut510005250K.json" FileName="1M-CON~1.JSO|1M-Connections-5K-rate.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\1M-Connections-5K-rate.json" SelfReg="false"/>
-    <ROW File="KConnections2500rate.json" Component_="FanOut510005250K.json" FileName="500K-C~1.JSO|500K-Connections-2500-rate.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\500K-Connections-2500-rate.json" SelfReg="false"/>
-    <ROW File="FanIn50K50050K50K.json" Component_="FanOut510005250K.json" FileName="FAN-IN~1.JSO|Fan-In-50K-500-50K-50K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Fan-In-50K-500-50K-50K.json" SelfReg="false"/>
+    <ROW File="Connections10k100.scn" Component_="Connections10k100.scn" FileName="CONNEC~1.SCN|Connections-10k-100.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Connections-10k-100.scn" SelfReg="false"/>
+    <ROW File="FanIn1K51K1K.scn" Component_="Connections10k100.scn" FileName="FAN-IN~1.SCN|Fan-In-1K-5-1K-1K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Fan-In-1K-5-1K-1K.scn" SelfReg="false"/>
+    <ROW File="FanOut11k11K.scn" Component_="Connections10k100.scn" FileName="FAN-OU~1.SCN|Fan-Out-1-1k-1-1K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Fan-Out-1-1k-1-1K.scn" SelfReg="false"/>
+    <ROW File="PointToPoint1K1K1K1K.scn" Component_="Connections10k100.scn" FileName="POINT-~1.SCN|Point-To-Point-1K-1K-1K-1K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Basic\Point-To-Point-1K-1K-1K-1K.scn" SelfReg="false"/>
+    <ROW File="FanOut510005250K.scn" Component_="FanOut510005250K.scn" FileName="FAN-OU~1.SCN|Fan-Out-5-1000-5-250K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Fan-Out-5-1000-5-250K.scn" SelfReg="false"/>
+    <ROW File="PointToPoint20Kpersistent.scn" Component_="FanOut510005250K.scn" FileName="POINT-~1.SCN|Point-To-Point-20K-persistent.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Point-To-Point-20K-persistent.scn" SelfReg="false"/>
+    <ROW File="PointToPoint50K50K50K50K.scn" Component_="FanOut510005250K.scn" FileName="POINT-~2.SCN|Point-To-Point-50K-50K-50K-50K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Point-To-Point-50K-50K-50K-50K.scn" SelfReg="false"/>
+    <ROW File="MConnections5Krate.scn" Component_="FanOut510005250K.scn" FileName="1M-CON~1.SCN|1M-Connections-5K-rate.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\1M-Connections-5K-rate.scn" SelfReg="false"/>
+    <ROW File="KConnections2500rate.scn" Component_="FanOut510005250K.scn" FileName="500K-C~1.SCN|500K-Connections-2500-rate.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\500K-Connections-2500-rate.scn" SelfReg="false"/>
+    <ROW File="FanIn50K50050K50K.scn" Component_="FanOut510005250K.scn" FileName="FAN-IN~1.SCN|Fan-In-50K-500-50K-50K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Fan-In-50K-500-50K-50K.scn" SelfReg="false"/>
     <ROW File="XMQInterface.url" Component_="XMQInterface.url" FileName="XMQINT~1.URL|XMQ Interface.url" Attributes="0" SourcePath="XMQ Interface.url" SelfReg="false"/>
     <ROW File="README.md" Component_="README.md" FileName="README.md" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\include\xmq\extension\README.md" SelfReg="false"/>
     <ROW File="XmqExtension.h" Component_="README.md" FileName="XMQEXT~1.H|XmqExtension.h" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\include\xmq\extension\XmqExtension.h" SelfReg="false"/>
@@ -174,11 +174,11 @@
     <ROW File="event_provider.rc" Component_="event_provider.rc" FileName="EVENT_~1.RC|event_provider.rc" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\sptk5\resources\event_provider.rc" SelfReg="false"/>
     <ROW File="MSG00409.bin" Component_="event_provider.rc" FileName="MSG00409.bin" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\sptk5\resources\MSG00409.bin" SelfReg="false"/>
     <ROW File="README_1" Component_="event_provider.rc" FileName="README" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\sptk5\resources\README" SelfReg="false"/>
-    <ROW File="FanIn1K51K1K.json_1" Component_="FanIn1K51K1K.json" FileName="FAN-IN~1.JSO|Fan-In-1K-5-1K-1K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Bridges\Fan-In-1K-5-1K-1K.json" SelfReg="false"/>
-    <ROW File="FanOut11k11K.json_1" Component_="FanIn1K51K1K.json" FileName="FAN-OU~1.JSO|Fan-Out-1-1k-1-1K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Bridges\Fan-Out-1-1k-1-1K.json" SelfReg="false"/>
-    <ROW File="PointToPoint1K1K1K1K.json_1" Component_="FanIn1K51K1K.json" FileName="POINT-~1.JSO|Point-To-Point-1K-1K-1K-1K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Bridges\Point-To-Point-1K-1K-1K-1K.json" SelfReg="false"/>
+    <ROW File="FanIn1K51K1K.scn_1" Component_="FanIn1K51K1K.scn" FileName="FAN-IN~1.SCN|Fan-In-1K-5-1K-1K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Bridges\Fan-In-1K-5-1K-1K.scn" SelfReg="false"/>
+    <ROW File="FanOut11k11K.scn_1" Component_="FanIn1K51K1K.scn" FileName="FAN-OU~1.SCN|Fan-Out-1-1k-1-1K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Bridges\Fan-Out-1-1k-1-1K.scn" SelfReg="false"/>
+    <ROW File="PointToPoint1K1K1K1K.scn_1" Component_="FanIn1K51K1K.scn" FileName="POINT-~1.SCN|Point-To-Point-1K-1K-1K-1K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Bridges\Point-To-Point-1K-1K-1K-1K.scn" SelfReg="false"/>
     <ROW File="XmqExtension.cmake" Component_="XmqExtension.cmake" FileName="XMQEXT~1.CMA|XmqExtension.cmake" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\cmake\XmqExtension.cmake" SelfReg="false"/>
-    <ROW File="PointToPoint50K50K50K100K.json" Component_="FanOut510005250K.json" FileName="POINT-~3.JSO|Point-To-Point-50K-50K-50K-100K.json" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Point-To-Point-50K-50K-50K-100K.json" SelfReg="false"/>
+    <ROW File="PointToPoint50K50K50K100K.scn" Component_="FanOut510005250K.scn" FileName="POINT-~3.SCN|Point-To-Point-50K-50K-50K-100K.scn" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\Enterprise\Point-To-Point-50K-50K-50K-100K.scn" SelfReg="false"/>
     <ROW File="AllowList.cpp" Component_="AllowList.cpp" FileName="ALLOWL~1.CPP|AllowList.cpp" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\examples\extensions\allow-list\AllowList.cpp" SelfReg="false"/>
     <ROW File="CMakeLists.txt" Component_="AllowList.cpp" FileName="CMAKEL~1.TXT|CMakeLists.txt" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\examples\extensions\allow-list\CMakeLists.txt" SelfReg="false"/>
     <ROW File="CMakeLists.txt_1" Component_="CMakeLists.txt" FileName="CMAKEL~1.TXT|CMakeLists.txt" Attributes="0" SourcePath="..\..\..\Program Files\XMQ\share\xmq\examples\extensions\event-log\CMakeLists.txt" SelfReg="false"/>
@@ -480,14 +480,14 @@
     <ROW Feature_="XMQServer" Component_="lib"/>
     <ROW Feature_="Feature_3" Component_="zlib.dll"/>
     <ROW Feature_="Feature_1" Component_="README"/>
-    <ROW Feature_="XMQServer" Component_="Connections10k100.json"/>
+    <ROW Feature_="XMQServer" Component_="Connections10k100.scn"/>
     <ROW Feature_="XMQServer" Component_="xmq_server.conf.template"/>
     <ROW Feature_="XMQServer" Component_="user_database_conf_template"/>
     <ROW Feature_="XMQServer" Component_="webhook_conf_template"/>
     <ROW Feature_="XMQServer" Component_="xmq_user_database_dll"/>
     <ROW Feature_="XMQServer" Component_="xmq_ldap_dll"/>
     <ROW Feature_="XMQServer" Component_="xmq_webhook_dll"/>
-    <ROW Feature_="XMQServer" Component_="FanOut510005250K.json"/>
+    <ROW Feature_="XMQServer" Component_="FanOut510005250K.scn"/>
     <ROW Feature_="XMQServer" Component_="AI_ExePath"/>
     <ROW Feature_="XMQServer" Component_="XMQInterface.url"/>
     <ROW Feature_="XMQServer" Component_="README.md"/>
@@ -495,7 +495,7 @@
     <ROW Feature_="XMQServer" Component_="main.6a21d5fa.css"/>
     <ROW Feature_="XMQServer" Component_="fd62c76.chunk.js"/>
     <ROW Feature_="XMQServer" Component_="event_provider.rc"/>
-    <ROW Feature_="XMQServer" Component_="FanIn1K51K1K.json"/>
+    <ROW Feature_="XMQServer" Component_="FanIn1K51K1K.scn"/>
     <ROW Feature_="XMQServer" Component_="XmqExtension.cmake"/>
     <ROW Feature_="XMQServer" Component_="AllowList.cpp"/>
     <ROW Feature_="XMQServer" Component_="CMakeLists.txt"/>

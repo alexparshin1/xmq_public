@@ -5,4 +5,4 @@
 #
 #   ./stand_run.py --version X.Y.Z --managed-profile --set Scenario-Set-Smoke.txt
 
-500K-Connections-5000-rate.json
+500K-Connections-5000-rate.scn

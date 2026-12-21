@@ -295,7 +295,7 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileReturnsAbsolutePathAsIs)
     // makes a path absolute on Linux, but on Windows it is only root-relative - it carries no drive
     // letter - so is_absolute() is false there and the path would not take the branch under test.
     // The path still doesn't have to exist.
-    const filesystem::path absolutePath = filesystem::temp_directory_path() / "does" / "not" / "need" / "to" / "exist" / "scenario.json";
+    const filesystem::path absolutePath = filesystem::temp_directory_path() / "does" / "not" / "need" / "to" / "exist" / "scenario.scn";
 
     EXPECT_EQ(Scenario::resolveScenarioFile(absolutePath, "unused-executable-dir").string(), absolutePath.string());
 }
@@ -307,14 +307,14 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileReturnsAbsolutePathAsIs)
 TEST(ScenarioUtilityTests, ResolveScenarioFileFindsFileInCurrentDirectory)
 {
     const auto tempDir = makeEmptyTempDirectory("cwd");
-    writeFile(tempDir / "my" / "own" / "scenario.json");
+    writeFile(tempDir / "my" / "own" / "scenario.scn");
 
     {
         const CurrentDirectoryGuard guard(tempDir);
 
-        const auto resolved = Scenario::resolveScenarioFile("my/own/scenario.json", tempDir / "executable-dir-does-not-exist");
+        const auto resolved = Scenario::resolveScenarioFile("my/own/scenario.scn", tempDir / "executable-dir-does-not-exist");
 
-        EXPECT_EQ(resolved, filesystem::path("my") / "own" / "scenario.json");
+        EXPECT_EQ(resolved, filesystem::path("my") / "own" / "scenario.scn");
     }
 
     // Outside the guard's scope, so the current directory is no longer inside tempDir: Windows
@@ -331,7 +331,7 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileFallsBackToInstalledDirectory)
     const auto tempDir = makeEmptyTempDirectory("installed");
     const auto executableDirectory = tempDir / "bin";
     filesystem::create_directories(executableDirectory);
-    const auto installedScenarioFile = tempDir / "share" / "xmq" / "Basic" / "scenario.json";
+    const auto installedScenarioFile = tempDir / "share" / "xmq" / "Basic" / "scenario.scn";
     writeFile(installedScenarioFile);
 
     // Guard against the file accidentally being found relative to the current directory too.
@@ -340,7 +340,7 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileFallsBackToInstalledDirectory)
     {
         const CurrentDirectoryGuard guard(emptyCwd);
 
-        const auto resolved = Scenario::resolveScenarioFile("Basic/scenario.json", executableDirectory);
+        const auto resolved = Scenario::resolveScenarioFile("Basic/scenario.scn", executableDirectory);
 
         EXPECT_TRUE(filesystem::exists(resolved));
         EXPECT_TRUE(filesystem::equivalent(resolved, installedScenarioFile));
@@ -359,7 +359,7 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileThrowsWhenNotFoundAnywhere)
     {
         const CurrentDirectoryGuard guard(tempDir);
 
-        EXPECT_THROW((void) Scenario::resolveScenarioFile("does-not-exist.json", tempDir / "bin"), Exception);
+        EXPECT_THROW((void) Scenario::resolveScenarioFile("does-not-exist.scn", tempDir / "bin"), Exception);
     }
 
     // Removed only once the guard has restored the current directory - see the note in
@@ -410,7 +410,7 @@ TEST(ScenarioUtilityTests, ResolveBindInterfacesRejectsInvalidMaskAddress)
 }
 
 /**
- * Sub-directories of the installed scenario directory are groups; '*.json' files directly
+ * Sub-directories of the installed scenario directory are groups; '*.scn' files directly
  * inside a group are listed, sorted, as paths that can be passed straight to --scenario.
  */
 TEST(ScenarioUtilityTests, ListScenariosGroupsByImmediateSubDirectory)
@@ -419,9 +419,9 @@ TEST(ScenarioUtilityTests, ListScenariosGroupsByImmediateSubDirectory)
     const auto executableDirectory = tempDir / "bin";
     filesystem::create_directories(executableDirectory);
     const auto scenarioDirectory = tempDir / "share" / "xmq";
-    writeFile(scenarioDirectory / "Basic" / "Fan-Out.json");
-    writeFile(scenarioDirectory / "Basic" / "Connections.json");
-    writeFile(scenarioDirectory / "Enterprise" / "Fan-In.json");
+    writeFile(scenarioDirectory / "Basic" / "Fan-Out.scn");
+    writeFile(scenarioDirectory / "Basic" / "Connections.scn");
+    writeFile(scenarioDirectory / "Enterprise" / "Fan-In.scn");
 
     const auto groups = Scenario::listScenarios(executableDirectory);
 
@@ -430,30 +430,31 @@ TEST(ScenarioUtilityTests, ListScenariosGroupsByImmediateSubDirectory)
     const auto basic = groups.find("Basic");
     ASSERT_NE(basic, groups.end());
     ASSERT_EQ(basic->second.size(), 2u);
-    EXPECT_EQ(basic->second[0], (filesystem::path("Basic") / "Connections.json").string());
-    EXPECT_EQ(basic->second[1], (filesystem::path("Basic") / "Fan-Out.json").string());
+    EXPECT_EQ(basic->second[0], (filesystem::path("Basic") / "Connections.scn").string());
+    EXPECT_EQ(basic->second[1], (filesystem::path("Basic") / "Fan-Out.scn").string());
 
     const auto enterprise = groups.find("Enterprise");
     ASSERT_NE(enterprise, groups.end());
     ASSERT_EQ(enterprise->second.size(), 1u);
-    EXPECT_EQ(enterprise->second[0], (filesystem::path("Enterprise") / "Fan-In.json").string());
+    EXPECT_EQ(enterprise->second[0], (filesystem::path("Enterprise") / "Fan-In.scn").string());
 
     filesystem::remove_all(tempDir);
 }
 
 /**
- * Non-'.json' files and files directly under the scenario directory (not inside a group
+ * Non-'.scn' files and files directly under the scenario directory (not inside a group
  * sub-directory) must not appear in the listing.
  */
-TEST(ScenarioUtilityTests, ListScenariosIgnoresNonJsonFilesAndTopLevelFiles)
+TEST(ScenarioUtilityTests, ListScenariosIgnoresNonScnFilesAndTopLevelFiles)
 {
     const auto tempDir = makeEmptyTempDirectory("list-scenarios-ignore");
     const auto executableDirectory = tempDir / "bin";
     filesystem::create_directories(executableDirectory);
     const auto scenarioDirectory = tempDir / "share" / "xmq";
-    writeFile(scenarioDirectory / "Basic" / "Connections.json");
+    writeFile(scenarioDirectory / "Basic" / "Connections.scn");
     writeFile(scenarioDirectory / "Basic" / "README.txt");
-    writeFile(scenarioDirectory / "top-level.json");
+    writeFile(scenarioDirectory / "Basic" / "legacy.json");
+    writeFile(scenarioDirectory / "top-level.scn");
 
     const auto groups = Scenario::listScenarios(executableDirectory);
 
@@ -461,7 +462,7 @@ TEST(ScenarioUtilityTests, ListScenariosIgnoresNonJsonFilesAndTopLevelFiles)
     const auto basic = groups.find("Basic");
     ASSERT_NE(basic, groups.end());
     ASSERT_EQ(basic->second.size(), 1u);
-    EXPECT_EQ(filesystem::path(basic->second[0]), filesystem::path("Basic") / "Connections.json");
+    EXPECT_EQ(filesystem::path(basic->second[0]), filesystem::path("Basic") / "Connections.scn");
 
     filesystem::remove_all(tempDir);
 }
@@ -534,7 +535,7 @@ filesystem::path writeScenarioFile(const filesystem::path& path, const string& s
 TEST(ScenarioUtilityTests, ClientGroupCarriesItsOwnServer)
 {
     const auto tempDir = makeEmptyTempDirectory("group-server");
-    const auto scenarioFile = writeScenarioFile(tempDir / "bridged.json",
+    const auto scenarioFile = writeScenarioFile(tempDir / "bridged.scn",
                                                 R"(,
     "server": {
       "hostname": "subscriber-host",
@@ -563,7 +564,7 @@ TEST(ScenarioUtilityTests, ClientGroupCarriesItsOwnServer)
 TEST(ScenarioUtilityTests, ClientGroupWithoutServerLeavesItEmpty)
 {
     const auto tempDir = makeEmptyTempDirectory("group-server-absent");
-    const auto scenarioFile = writeScenarioFile(tempDir / "plain.json", "");
+    const auto scenarioFile = writeScenarioFile(tempDir / "plain.scn", "");
 
     ScenarioEngine engine;
     engine.load(scenarioFile);
@@ -603,7 +604,7 @@ TEST(ScenarioUtilityTests, PersistenceModeIsParsedAndValidated)
     const auto tempDir = makeEmptyTempDirectory("scenario-persistence");
     for (const string mode: {"off", "on", "durable"})
     {
-        const auto scenarioFile = tempDir / (mode + ".json");
+        const auto scenarioFile = tempDir / (mode + ".scn");
         ofstream file(scenarioFile);
         file << R"({
   "name": "persistence-test",
@@ -644,7 +645,7 @@ TEST(ScenarioUtilityTests, PersistenceModeIsParsedAndValidated)
         EXPECT_EQ(string(engine.scenario().m_parameters.m_persistence.asString().c_str()), mode);
     }
 
-    const auto invalidFile = tempDir / "invalid.json";
+    const auto invalidFile = tempDir / "invalid.scn";
     {
         ofstream file(invalidFile);
         file << R"({
@@ -690,7 +691,7 @@ TEST(ScenarioUtilityTests, LoadsTwelveNode500KConnections)
 {
     ScenarioEngine engine;
     const auto root = filesystem::path(XMQ_TEST_SCENARIO_DIRECTORY).parent_path().parent_path();
-    ASSERT_NO_THROW(engine.load(root / "LoadTest/Cluster-12-500K-Connections.json"));
+    ASSERT_NO_THROW(engine.load(root / "LoadTest/Cluster-12-500K-Connections.scn"));
     auto& group = engine.scenario().m_publishers;
     EXPECT_EQ(500000, group.m_client_count.asInteger());
     ASSERT_EQ(12U, group.m_servers.size());

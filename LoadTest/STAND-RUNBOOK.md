@@ -106,7 +106,7 @@ sampling and record writing all work against the systemd service. Its numbers ar
 measurement: never file or publish them.
 
 `--set` also accepts a list of scenario names instead of a set file: names without extensions,
-separated by `|`, each resolved to `<name>.json` next to the script:
+separated by `|`, each resolved to `<name>.scn` next to the script:
 
 ```bash
 ./stand_run.py --version 1.1.2 --set 'Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate'
@@ -173,7 +173,7 @@ xmq_runner --edit xmq-1.1.2.run.py
 ```
 
 The default home install puts the binary in `~/.local/bin` and its scenario sets,
-JSON scenarios and helper scripts in `~/.local/etc/xmq_runner`.
+.scn scenario files and helper scripts in `~/.local/etc/xmq_runner`.
 Run files live in `~/.local/var/lib/xmq/xmq_runner/` for the default home install, or
 `/var/lib/xmq/xmq_runner/` for a system install. Raw logs and filed benchmarks
 live in its `results/raw/` and `results/Bench/` subdirectories. On a system install,
@@ -181,7 +181,7 @@ the administrator must make the state directory writable by the account running 
 Existing results and run files are not migrated automatically.
 
 Enter edits a value, Enter again keeps it, arrows move, F2 writes the file, Esc leaves without
-writing. The Scenarios field is a checklist of the `*.json` scenarios next to `stand_run.py`:
+writing. The Scenarios field is a checklist of the `*.scn` scenarios next to `stand_run.py`:
 `Tab`/`Shift-Tab` move between fields, `↑`/`↓` move inside the list (Home/End and PageUp/PageDown
 jump), and Space or Enter toggles a scenario. The chosen names become the `scenarios = [...]` array
 at the top of the run file. A value that cannot work - a scenario that is not there, a host that is

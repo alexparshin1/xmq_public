@@ -86,7 +86,7 @@ def usage(stream=None):
                             blank lines ignored. Scenario names are resolved relative to the set
                             file's own directory.
   --scenario NAME           One scenario, repeatable: names the set itself instead of a set file.
-                            A name carries no extension (run_scenario_set adds .json), is resolved
+                            A name carries no extension (run_scenario_set adds .scn), is resolved
                             next to this script and may also be given as a full file name.
                             Mutually exclusive with a set file.
 
@@ -846,7 +846,7 @@ def main():
         for name in scenario_args:
             if not name:
                 die("--scenario cannot be empty")
-            scenarios.append(name if name.endswith('.json') else name + '.json')
+            scenarios.append(name if name.endswith('.scn') else name + '.scn')
     else:
         if not set_file:
             sys.stderr.write("No set file given.\n")
@@ -908,7 +908,7 @@ def main():
 
     for scenario in scenarios:
         scenario_started_epoch = int(time.time())
-        name = scenario[:-5] if scenario.endswith('.json') else scenario
+        name = scenario[:-4] if scenario.endswith('.scn') else scenario
         log_dir = os.path.join(out_dir, name)
         log = os.path.join(log_dir, name + '.log')
         env = dict(os.environ)

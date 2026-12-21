@@ -707,7 +707,7 @@ xmq_pub -h mq-a -p 1883 -u user -P secret -t test/bridge -q 1 -m "over the bridg
                 to one server and subscribe on the other:
             </p>
 
-            <pre className="userManualCode">{`xmq_scn -s Basic/Point-To-Point-1K-1K-1K-1K.json \\
+            <pre className="userManualCode">{`xmq_scn -s Basic/Point-To-Point-1K-1K-1K-1K.scn \\
         --host mq-a --port 1883 --subscriber-host mq-b --subscriber-port 1883`}</pre>
 
             <p>

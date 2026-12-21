@@ -185,9 +185,9 @@ vector<string> availableScenarios()
     for (const auto& entry: fs::directory_iterator(directory, error))
     {
         const auto name = entry.path().filename().string();
-        if (entry.is_regular_file(error) && name.ends_with(".json"))
+        if (entry.is_regular_file(error) && name.ends_with(".scn"))
         {
-            scenarios.push_back(name.substr(0, name.size() - 5));
+            scenarios.push_back(name.substr(0, name.size() - 4));
         }
     }
     sort(scenarios.begin(), scenarios.end());
@@ -599,8 +599,8 @@ string toScript(const RunSpec& spec)
     if (!spec.scenarios.empty())
     {
         // The scenarios are the set: a Python array the file keeps readable and editable, passed to
-        // stand_run.py as one --set value of names joined by '|', each resolved to <name>.json.
-        text << "# Scenarios to run, in order: the names stand_run.py resolves to <name>.json next\n"
+        // stand_run.py as one --set value of names joined by '|', each resolved to <name>.scn.
+        text << "# Scenarios to run, in order: the names stand_run.py resolves to <name>.scn next\n"
              << "# to its own script. Edit this list to change the set; xmq_runner --edit shows the\n"
              << "# same choices as a checklist.\n"
              << "scenarios = [";
@@ -864,10 +864,10 @@ bool fromScript(const fs::path& file, RunSpec& spec)
             const auto value = valueAfter(at);
             if (value.find('|') == string::npos)
             {
-                if (value.ends_with(".json"))
+                if (value.ends_with(".scn"))
                 {
                     // A single scenario chosen by file name: a list of one, not a set file.
-                    spec.scenarios.push_back(value.substr(0, value.size() - 5));
+                    spec.scenarios.push_back(value.substr(0, value.size() - 4));
                 }
                 else
                 {
@@ -882,9 +882,9 @@ bool fromScript(const fs::path& file, RunSpec& spec)
                 {
                     const auto bar = value.find('|', start);
                     auto       name = value.substr(start, bar == string::npos ? string::npos : bar - start);
-                    if (!name.empty() && name.ends_with(".json"))
+                    if (!name.empty() && name.ends_with(".scn"))
                     {
-                        name.resize(name.size() - 5);
+                        name.resize(name.size() - 4);
                     }
                     if (!name.empty())
                     {
@@ -986,7 +986,7 @@ vector<string> validate(const RunSpec& spec)
                 problems.push_back("an empty scenario name in the list");
                 continue;
             }
-            const auto scenarioPath = loadTestDirectory() / (name + ".json");
+            const auto scenarioPath = loadTestDirectory() / (name + ".scn");
             if (!fs::is_regular_file(scenarioPath, error))
             {
                 problems.push_back("scenario not found: " + scenarioPath.string());

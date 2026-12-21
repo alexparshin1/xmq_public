@@ -84,7 +84,7 @@ TEST(ScenarioCommandLineTests, AllOverridableShortOptionsAreRecognized)
                                            "-p", "1885",
                                            "-u", "bob",
                                            "-P", "secret",
-                                           "-s", "some.json",
+                                           "-s", "some.scn",
                                            "-m", "64",
                                            "-r", "500",
                                            "-C", "1000",

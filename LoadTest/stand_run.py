@@ -88,7 +88,7 @@ Options:
   --managed-profile      Restart the broker's systemd unit before each scenario.
   --set SET              Scenarios to run, without extensions and separated by '|', e.g.
                          Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate. Each name is
-                         resolved to <name>.json next to this script. A set file (default:
+                         resolved to <name>.scn next to this script. A set file (default:
                          Scenario-Set-Bench.txt, one scenario per line) is still accepted.
   --server HOST          Server host (default: thinker11).
   --nic IFACE            Client NIC to watch for drops (default: enp86s0).
@@ -262,7 +262,7 @@ def resolve_set():
 
     Returns the set file when --set names one (or was omitted, leaving the default), and None
     when --set is a scenario list: names separated by '|', without extensions, each resolved to
-    <name>.json next to this script.
+    <name>.scn next to this script.
     """
     global set_file, scenario_names
     if set_arg is None:
@@ -270,8 +270,8 @@ def resolve_set():
     if not set_arg:
         die("--set is empty")
     # A readable file path is a set file - the published Scenario-Set-*.txt sets and the run
-    # files that name one. A scenario file (*.json) is one scenario, not a set of them.
-    if not set_arg.endswith(".json"):
+    # files that name one. A scenario file (*.scn) is one scenario, not a set of them.
+    if not set_arg.endswith(".scn"):
         for candidate in (set_arg, os.path.join(SCRIPT_DIR, set_arg)):
             if os.path.isfile(candidate) and os.access(candidate, os.R_OK):
                 set_file = candidate
@@ -284,9 +284,9 @@ def resolve_set():
         name = raw.strip()
         if not name:
             die("empty scenario name in --set: " + set_arg)
-        if name.endswith(".json"):
-            name = name[:-5]
-        scenario_path = os.path.join(SCRIPT_DIR, name + ".json")
+        if name.endswith(".scn"):
+            name = name[:-4]
+        scenario_path = os.path.join(SCRIPT_DIR, name + ".scn")
         if not os.path.isfile(scenario_path) or not os.access(scenario_path, os.R_OK):
             die("no scenario {0} (looked for {1})".format(name, scenario_path))
         scenario_names.append(name)
@@ -556,7 +556,7 @@ def main():
     if tls_port:
         print("  TLS port   : {0}".format(tls_port))
     if scenario_names:
-        print("  scenarios  : {0}".format(", ".join(name + ".json" for name in scenario_names)))
+        print("  scenarios  : {0}".format(", ".join(name + ".scn" for name in scenario_names)))
     else:
         print("  set        : {0}".format(set_file))
     print("  logs       : {0}".format(out_dir))

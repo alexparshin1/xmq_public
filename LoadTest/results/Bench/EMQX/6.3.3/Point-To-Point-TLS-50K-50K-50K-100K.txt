@@ -1,0 +1,37 @@
+Server:   EMQX
+Version:  6.3.3
+Host:     thinker11
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-21
+Started:  2026-12-21 17:06:23 AEDT
+Total execution time: 41:44
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Point-To-Point-TLS-50K-50K-50K-100K
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           1978737     1176us        32978     1144us     1616us     1784us     2224us   13056 Mb    765%
+60000ms       1970394     1180us        32839     1152us     1616us     1784us     2208us   13379 Mb    787%
+120000ms      1969264     1181us        32821     1152us     1616us     1784us     2208us   13500 Mb    786%
+180000ms      1977889     1176us        32964     1144us     1608us     1776us     2192us   13586 Mb    786%
+240000ms      1963823     1185us        32730     1152us     1624us     1792us     2208us   13653 Mb    786%
+300000ms      1976458     1176us        32940     1144us     1608us     1776us     2192us   13700 Mb    787%
+360000ms      1971316     1179us        32855     1152us     1616us     1784us     2192us   13740 Mb    786%
+420000ms      1968083     1181us        32801     1152us     1616us     1784us     2208us   13772 Mb    786%
+480000ms      1977683     1175us        32961     1144us     1608us     1776us     2192us   13794 Mb    787%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        19721018                                                                       13794 Mb    787%
+Average                   1179us        32868     1152us     1616us     1784us     2208us   13794 Mb    787%
+
+Percentiles
+p50    1152us
+p90    1616us
+p95    1784us
+p99    2208us
+p99.9  3584us
+max    31744us
+  interval p50 1152us over 9 samples (as xmq_scn reports it), range 1144-1152us
+  server CPU   mean 784%, peak 787%
+  server RSS   13794 Mb peak

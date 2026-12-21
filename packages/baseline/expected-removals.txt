@@ -37,3 +37,40 @@ usr/local/share/xmq/xmq_runner/Diag-P2P-Scale1K-180s.json
 
 # Replaced by broker_persistent_mode.py in 1.2.3.
 usr/local/share/xmq/set_persistence.sh
+
+# Scenario files renamed from .json to .scn.
+usr/local/share/xmq/Basic/Connections-10k-100.json
+usr/local/share/xmq/Basic/Fan-In-1K-5-1K-1K.json
+usr/local/share/xmq/Basic/Fan-Out-1-1k-1-1K.json
+usr/local/share/xmq/Basic/Point-To-Point-1K-1K-1K-1K.json
+usr/local/share/xmq/Bridges/Fan-In-1K-5-1K-1K.json
+usr/local/share/xmq/Bridges/Fan-Out-1-1k-1-1K.json
+usr/local/share/xmq/Bridges/Point-To-Point-1K-1K-1K-1K.json
+usr/local/share/xmq/Enterprise/1M-Connections-5K-rate.json
+usr/local/share/xmq/Enterprise/500K-Connections-2500-rate.json
+usr/local/share/xmq/Enterprise/Fan-In-50K-500-50K-50K.json
+usr/local/share/xmq/Enterprise/Fan-Out-5-1000-5-250K.json
+usr/local/share/xmq/Enterprise/Point-To-Point-20K-persistent.json
+usr/local/share/xmq/Enterprise/Point-To-Point-50K-50K-50K-100K.json
+usr/local/share/xmq/Enterprise/Point-To-Point-50K-50K-50K-50K.json
+usr/local/share/xmq/cluster/chaos-p2p.json
+usr/local/share/xmq/cluster/cluster-p2p-round-robin.json
+usr/local/share/xmq/cluster/cluster-p2p-small.json
+usr/local/share/xmq/cluster/cluster-p2p-two-windows-nodes.json
+usr/local/share/xmq/xmq_runner/500K-Connections-10000-rate.json
+usr/local/share/xmq/xmq_runner/500K-Connections-5000-rate.json
+usr/local/share/xmq/xmq_runner/Cluster-12-500K-Connections.json
+usr/local/share/xmq/xmq_runner/Cluster-4-Fan-In-50K-500-50K-50K.json
+usr/local/share/xmq/xmq_runner/Cluster-4-Fan-Out-5-1000-5-250K-5min.json
+usr/local/share/xmq/xmq_runner/Cluster-4-P2P-50K-50K-50K-100K.json
+usr/local/share/xmq/xmq_runner/Cluster-P2P-100K-cross.json
+usr/local/share/xmq/xmq_runner/Cluster-P2P-100K-lb.json
+usr/local/share/xmq/xmq_runner/Cluster-P2P-50K-cross.json
+usr/local/share/xmq/xmq_runner/Cluster-P2P-50K-lb.json
+usr/local/share/xmq/xmq_runner/Fan-In-50K-500-50K-50K.json
+usr/local/share/xmq/xmq_runner/Fan-Out-5-1000-5-250K-5min.json
+usr/local/share/xmq/xmq_runner/Point-To-Point-50K-50K-50K-100K.json
+usr/local/share/xmq/xmq_runner/Point-To-Point-60K-persistent.json
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-100K.json
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-50K.json
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-75K.json

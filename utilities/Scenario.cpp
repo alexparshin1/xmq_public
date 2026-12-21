@@ -281,7 +281,7 @@ map<string, vector<string>, less<>> Scenario::listScenarios(const filesystem::pa
         vector<string> scenarioFiles;
         for (const auto& fileEntry: filesystem::directory_iterator(groupEntry.path()))
         {
-            if (fileEntry.is_regular_file() && fileEntry.path().extension() == ".json")
+            if (fileEntry.is_regular_file() && fileEntry.path().extension() == ".scn")
             {
                 scenarioFiles.push_back((filesystem::path(groupName) / fileEntry.path().filename()).string());
             }
@@ -507,6 +507,18 @@ void Scenario::executeScenario() const
         const auto count = String(resultInterval.substr(0, resultInterval.length() - 1)).toInt();
         const auto unit = resultInterval.back() == 'm' ? 60 : 1;
         runner.resultInterval(chrono::seconds(count * unit));
+    }
+
+    if (const auto ackWindow = commandLine().getOptionValue("ack-window"); !ackWindow.empty())
+    {
+        if (ackWindow == "auto")
+        {
+            runner.autoAckWindow();
+        }
+        else
+        {
+            runner.ackWindow(static_cast<size_t>(String(ackWindow).toInt()));
+        }
     }
 
     // Two ways the traffic can leave through something that is not the network being measured: the

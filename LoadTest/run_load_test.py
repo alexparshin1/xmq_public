@@ -34,11 +34,11 @@ def usage(stream=None):
     user = os.environ.get("XMQ_CLIENT_USER", "")
     password = os.environ.get("XMQ_CLIENT_PASSWORD", "")
     text = (
-        "Usage: {script} [options] <scenario file.json>\n"
+        "Usage: {script} [options] <scenario file.scn>\n"
         "\n"
         "Client identity / scenario:\n"
         "  --id-prefix PREFIX        xmq_scn --id-prefix, e.g. vm1- or vm2- (default: vm1-).\n"
-        "  --scenario FILE           Scenario JSON, relative to to this directory or absolute path.\n"
+        "  --scenario FILE           Scenario .scn file, relative to this directory or absolute path.\n"
         "\n"
         "Secondary-IP setup (passed through to make_ip_addresses.py):\n"
         "  --iface IFACE             Interface to bind to, default: autodetect.\n"
@@ -98,7 +98,7 @@ def _die_unknown(option):
 
 def parse_args(argv):
     id_prefix = os.environ.get("XMQ_CLIENT_PREFIX", "vm1-")
-    scenario = "100K-Connections-2500-rate.json"
+    scenario = "100K-Connections-2500-rate.scn"
     iface = ""
     subnet = os.environ.get("XMQ_CLIENT_SUBNET", "172.31.14")
     prefix_len = 24
@@ -233,7 +233,7 @@ def parse_args(argv):
             if i >= n:
                 _die_unknown(arg)
             max_inflight = argv[i]
-        elif arg.endswith(".json"):
+        elif arg.endswith(".scn"):
             scenario = arg
         else:
             _die_unknown(arg)

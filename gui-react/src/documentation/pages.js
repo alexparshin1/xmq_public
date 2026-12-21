@@ -202,7 +202,7 @@ export const documentationPages = [
     {id: "cli_runner", label: "xmq_runner", path: "/xmq_doc_cli_runner",
         section: "test-suite",
         title: "xmq_runner",
-        description: "Terminal interface for running and filing load-test scenario sets: where scenario JSON files and run files live, run setup and broker restarts.",
+        description: "Terminal interface for running and filing load-test scenario sets: where scenario files and run files live, run setup and broker restarts.",
         anchors: []},
     {id: "cli_scn_cluster", label: "xmq_scn_cluster", path: "/xmq_doc_cli_scn_cluster",
         section: "test-suite",

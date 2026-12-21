@@ -76,9 +76,9 @@ private:
     {
         static const vector<string> yesNo {"no", "yes"};
 
-        // The scenarios are the set: the form shows every *.json next to stand_run.py as a
+        // The scenarios are the set: the form shows every *.scn next to stand_run.py as a
         // checklist, and the chosen names are the run file's scenarios array. A name the file
-        // already selected stays on the list even when its *.json is gone, so it can be unchecked;
+        // already selected stays on the list even when its *.scn is gone, so it can be unchecked;
         // a run file read from disk with an older --set file keeps its set from that file.
         m_scenarios = availableScenarios();
         for (const auto& name: m_spec.scenarios)
@@ -94,9 +94,9 @@ private:
             for (const auto& name: names)
             {
                 auto bare = name;
-                if (bare.ends_with(".json"))
+                if (bare.ends_with(".scn"))
                 {
-                    bare.resize(bare.size() - 5);
+                    bare.resize(bare.size() - 4);
                 }
                 if (find(m_scenarios.begin(), m_scenarios.end(), bare) == m_scenarios.end())
                 {
@@ -693,7 +693,7 @@ private:
     bool           m_saved {false};
     bool           m_done {false};
 
-    // The scenario checklist: every *.json next to stand_run.py, the cursor's row, and how many
+    // The scenario checklist: every *.scn next to stand_run.py, the cursor's row, and how many
     // rows the dialog gives it.
     vector<string> m_scenarios;
     size_t         m_listCursor {0};

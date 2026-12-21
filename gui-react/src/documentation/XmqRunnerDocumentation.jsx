@@ -25,9 +25,9 @@ xmq_runner --results [--once]         list filed result sets
 xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
         </section>
         <section>
-            <h2 id="xmq-runner-scenarios">Where scenario JSON files come from</h2>
+            <h2 id="xmq-runner-scenarios">Where scenario files come from</h2>
             <p>
-                Scenario JSON files are installed for the runner in its own resource directory:
+                Scenario .scn files are installed for the runner in its own resource directory:
                 <code> ~/.local/share/xmq/xmq_runner</code> for the default home installation
                 (prefix <code>~/.local</code>), or
                 <code> /usr/local/share/xmq/xmq_runner</code> for a system installation. In a
@@ -35,17 +35,17 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 executable instead.
             </p>
             <p>
-                The resource directory holds the copies of <code>LoadTest/*.json</code> installed
+                The resource directory holds the copies of <code>LoadTest/*.scn</code> installed
                 by the runner component, together with the scenario sets
                 <code> Scenario-Set-*.txt</code> (for example
                 <code> Scenario-Set-Bench.txt</code>) and the helper scripts such as
                 <code> stand_run.py</code>. The <b>Scenarios</b> field in the run form is a
-                checklist: every <code>*.json</code> in that directory, each row toggled with
+                checklist: every <code>*.scn</code> in that directory, each row toggled with
                 Space or Enter, and the chosen names are what the run executes. Each non-comment
-                line of a set file is also a scenario JSON file name resolved relative to that same
-                resource directory; <code>.json</code> is appended when the line omits the
+                line of a set file is also a scenario file name resolved relative to that same
+                resource directory; <code>.scn</code> is appended when the line omits the
                 extension. Commands and arguments can include an absolute scenario path, which is
-                used as is. Putting a new <code>Scenario-Set-*.txt</code> or JSON file in the
+                used as is. Putting a new <code>Scenario-Set-*.txt</code> or .scn file in the
                 resource directory makes it available to the runner without rebuilding it.
             </p>
             <p>

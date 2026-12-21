@@ -13,6 +13,7 @@
 #include <sptk5/StreamLogEngine.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -32,6 +33,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace stand {
@@ -239,8 +241,9 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
 }
 
 int executeRun(const RunSpec& spec, const string& outOverride, const string& logFile, const Sink& sink,
-               const ScenarioBegin& beginScenario, const atomic<bool>& stop,
-               mutex& stopMutex, function<void()>& stopRunner, ostream& out, string& failureOut)
+               const ScenarioBegin& beginScenario, const function<void(bool)>& setWarmingUp,
+               const function<void(size_t)>& setAckLimit, const atomic<bool>& stop, mutex& stopMutex,
+               function<void()>& stopRunner, ostream& out, string& failureOut)
 {
     // When the campaign started, for the record's Date and Started lines.
     const auto startedAt = chrono::system_clock::now();
@@ -323,10 +326,27 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     long              cpuSamples = 0;
     long              rssPeak = 0;
     atomic<bool>      sampling {true};
-    const auto        process = spec.broker == "FlashMQ" ? string("flashmq") : string("xmq_server");
+    // The sampler needs the broker's process, which is not one name for every broker: EMQX is
+    // beam.smp, Mosquitto is mosquitto, FlashMQ is flashmq, and HiveMQ runs as a JVM whose
+    // process is java. pgrep -x xmq_server finds nothing on any of them, and the record then
+    // carries zeros in its CPU and RSS columns. A machine may run more than one java process,
+    // so the HiveMQ match is the command line rather than the name: one that starts with java
+    // and carries the hivemq.jar it was given. The ^java anchor keeps the pattern off every
+    // other process, the shell carrying the pattern included. The broker name is matched without
+    // regard to case: a run whose broker was typed "FLashMQ" still selects flashmq, not xmq_server,
+    // so one mistyped capital does not silently zero the CPU and RSS columns. A broker not known
+    // here keeps the xmq_server default.
+    string brokerLower = spec.broker;
+    transform(brokerLower.begin(), brokerLower.end(), brokerLower.begin(),
+              [](unsigned char c) { return static_cast<char>(tolower(c)); });
+    const auto pgrep = brokerLower == "flashmq"              ? string("pgrep -x flashmq")
+                       : brokerLower == "mosquitto"         ? string("pgrep -x mosquitto")
+                       : brokerLower.starts_with("emqx")    ? string("pgrep -x beam.smp")
+                       : brokerLower.starts_with("hivemq")  ? string("pgrep -f \"^java .*hivemq.jar\"")
+                                                            : string("pgrep -x xmq_server");
     // hz from the broker's own clock ticks, since the ticks in /proc/pid/stat are in those.
     const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(spec.server) +
-                              " 'pid=$(pgrep -x " + process + " | head -1); [ -n \"$pid\" ] || exit 0;"
+                              " 'pid=$(" + pgrep + " | head -1); [ -n \"$pid\" ] || exit 0;"
                               " echo $pid;"
                               " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
                               " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
@@ -398,15 +418,15 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             break;
         }
         // A set entry is normally a bare file name. Only an absolute path is complete; treating
-        // any *.json name as absolute would look for it in the TUI's working directory.
+        // any *.scn name as absolute would look for it in the TUI's working directory.
         auto         scenarioFile = filesystem::path(name);
         if (!scenarioFile.is_absolute())
         {
             scenarioFile = loadTest / scenarioFile;
         }
-        if (scenarioFile.extension() != ".json")
+        if (scenarioFile.extension() != ".scn")
         {
-            scenarioFile += ".json";
+            scenarioFile += ".scn";
         }
         if (!filesystem::exists(scenarioFile))
         {
@@ -442,11 +462,51 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
         const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
-        if (call(persistence, out, logFile) != 0)
+        const auto persistenceRc = call(persistence, out, logFile);
+        if (persistenceRc != 0)
         {
+            // The helper writes the specific refusal (for example an unsupported broker name) to
+            // the run log, while the screen only shows failureOut. Carry the last non-empty line
+            // into failureOut so the screen says what failed instead of only which host.
+            string detail;
+            if (!logFile.empty())
+            {
+                ifstream logInput(logFile);
+                for (string line; getline(logInput, line);)
+                {
+                    const auto first = line.find_first_not_of(" \t\r");
+                    if (first != string::npos)
+                    {
+                        detail = line.substr(first);
+                    }
+                }
+            }
             failureOut = "broker persistence switch failed on " + spec.server;
-            out << "xmq_runner: " << failureOut << endl;
-            return 1;
+            if (!detail.empty())
+            {
+                failureOut += ": " + detail;
+            }
+            int exitStatus = 0;
+            bool  exited = false;
+#ifdef WIFEXITED
+            exited = WIFEXITED(persistenceRc) && (exitStatus = WEXITSTATUS(persistenceRc), true);
+#endif
+            if (exited && exitStatus == 2)
+            {
+                // A broker outside the five with automatic persistence/restart control is not a
+                // reason to refuse the run: skip the switch and let the scenario measure the
+                // broker as it is configured. The user gets the concrete warning in run.log
+                // instead of an opaque failed campaign.
+                out << "xmq_runner: WARNING: " << detail
+                    << "; continuing without persistence switch" << (spec.restartBroker ? " or broker restart" : "")
+                    << endl;
+                failureOut.clear();
+            }
+            else
+            {
+                out << "xmq_runner: " << failureOut << endl;
+                return 1;
+            }
         }
         out << "xmq_runner: " << name << " running" << endl;
         results.push_back(ScenarioResult {name, {}, {}});
@@ -472,6 +532,12 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         clientLog->minPriority(sptk::LogPriority::Info);
         runner.logEngine(clientLog);
         runner.bindAddresses(addresses);
+        // Only scenarios with a publish loop have an ACK window; Connections has none, so its
+        // property stays 0 and the screen shows ACK limit: off rather than a global default.
+        if (runner.type() != "Connections")
+        {
+            runner.autoAckWindow();
+        }
         runner.warmup(seconds(30));
         runner.runOutput(true);
         runner.resultInterval(milliseconds(max<int64_t>(1000, durationSec * 100)));
@@ -532,6 +598,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         });
         while (!done && !stop)
         {
+            setWarmingUp(runner.warmingUp());
+            setAckLimit(runner.ackWindowLimit());
             {
                 lock_guard<mutex> lock(queueMutex);
                 while (!rows.empty())
@@ -542,6 +610,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             }
             this_thread::sleep_for(milliseconds(200));
         }
+        setWarmingUp(false);
+        setAckLimit(runner.ackWindowLimit());
         if (stop)
         {
             runner.requestStop();
@@ -610,6 +680,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
     m_error.clear();
     m_scenarios.clear();
     m_scenario.clear();
+    m_warmingUp = false;
     m_record = (filesystem::path(runDirectory(spec, outDir)) / "record.txt").string();
     m_startedAt = steady_clock::now();
     m_running = true;
@@ -644,13 +715,27 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
         {
             log.open(logFile, ios::trunc);
         }
+        const auto warmingUp = [this](const bool warming)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            m_warmingUp = warming;
+        };
+        const auto ackLimit = [this](const size_t limit)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            if (!m_scenarios.empty())
+            {
+                m_scenarios.back().ackLimit = limit;
+            }
+        };
         ostream& out = log.is_open() ? static_cast<ostream&>(log) : cout;
-        const auto code = executeRun(spec, outDir, logFile, sink, begin, m_stop, m_runnerMutex, m_stopRunner, out, failure);
+        const auto code = executeRun(spec, outDir, logFile, sink, begin, warmingUp, ackLimit, m_stop, m_runnerMutex, m_stopRunner, out, failure);
         lock_guard<mutex> lock(m_mutex);
         if (!m_scenarios.empty())
         {
             m_scenarios.back().finished = true;
         }
+        m_warmingUp = false;
         m_exitCode = code;
         m_error = failure;
         m_finished = true;
@@ -683,6 +768,7 @@ ManagedRun::Snapshot ManagedRun::snapshot() const
     Snapshot result;
     result.running = m_running;
     result.finished = m_finished;
+    result.warmingUp = m_warmingUp;
     result.exitCode = m_exitCode;
     result.elapsedSec = static_cast<long>(duration_cast<seconds>(steady_clock::now() - m_startedAt).count());
     result.scenario = m_scenario;
@@ -699,7 +785,7 @@ int runHeadless(const RunSpec& spec)
     function<void()> stopRunner;
     string failure;
     return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](const string&, long) {},
-                      stop, stopMutex, stopRunner, cout, failure);
+                      [](bool) {}, [](size_t) {}, stop, stopMutex, stopRunner, cout, failure);
 }
 
 } // namespace stand

@@ -133,7 +133,7 @@ load-test failure.
 
 ## Repeatable comparison runs
 
-Run every broker against the same `Scenario-Set.txt` and scenario JSON files. Record the broker
+Run every broker against the same `Scenario-Set.txt` and scenario .scn files. Record the broker
 and `xmq_scn` versions; the exact client flags; the broker's effective listener, thread, queue,
 authentication and persistence settings; the Redis settings used by the persistent scenario;
 the host OS and kernel; CPU affinity; the client source address range; and NIC drops. Restart

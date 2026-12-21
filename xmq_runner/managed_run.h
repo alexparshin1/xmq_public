@@ -40,6 +40,7 @@ struct LiveScenario
     long                      durationSec {0};
     std::vector<LiveInterval> intervals;
     bool                      finished {false};
+    size_t                    ackLimit {0}; ///< Final/current ACK window of this scenario.
 };
 
 /// A run driven by this process, with intervals delivered as they close.
@@ -56,6 +57,7 @@ public:
     {
         bool                    running {false};
         bool                    finished {false};
+        bool                    warmingUp {false};
         int                     exitCode {0};
         long                    elapsedSec {0};
         std::string             scenario;
@@ -79,6 +81,7 @@ private:
     int                    m_exitCode {0};
     std::chrono::steady_clock::time_point m_startedAt;
     std::string            m_scenario;
+    bool                   m_warmingUp {false};
     std::vector<LiveScenario> m_scenarios;
     std::string            m_record;
     std::string            m_error;

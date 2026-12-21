@@ -6,7 +6,7 @@ export default function XmqScnDocumentation() {
     return <DocumentationPage page="cli_scn">
         <p>
             The <code>xmq_scn</code> utility is the scenario engine for MQTT load testing. It runs
-            scenarios described by JSON files, covering connection ramps, fan-in, fan-out, and
+            scenarios described by JSON scenario files (.scn), covering connection ramps, fan-in, fan-out, and
             point-to-point patterns at sizes from 10,000 to 1,000,000 connections.
         </p>
         <section>
@@ -16,16 +16,16 @@ export default function XmqScnDocumentation() {
         <section>
             <h2>Examples</h2>
             <pre className="userManualCode">{`# Run a point-to-point scenario:
-xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json --progress
+xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn --progress
 
 # Run against a remote broker with 1000 publishers at 500 messages/sec:
-xmq_scn -s xmq_runner/Fan-Out-5-1000-5-250K-5min.json -h broker.example.com -p 1883
+xmq_scn -s xmq_runner/Fan-Out-5-1000-5-250K-5min.scn -h broker.example.com -p 1883
 
 # List available scenario files, grouped by sub-directory:
 xmq_scn --list-scenarios
 
 # Override scenario parameters for a one-off run:
-xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json -r 1000 -C 500000 -d 60`}</pre>
+xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn -r 1000 -C 500000 -d 60`}</pre>
         </section>
         <section>
             <h2>Options</h2>
@@ -59,7 +59,7 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json -r 1000 -C 500000 -d 6
                 <li><code>-r</code>, <code>--publish-rate</code>: Messages send rate per publisher, messages per second. Total scenario throughput is this rate multiplied by the publisher count. 0 means unpaced: publish as fast as possible. (Default: 0)</li>
                 <li><code>-q</code>, <code>--qos</code>: Message QOS: {0,1,2}. (Default: 0)</li>
                 <li><code>--result-interval</code>: How much time each reported result row covers, e.g. <code>30s</code> or <code>1m</code>. Omit to divide the run into ten intervals.</li>
-                <li><code>-s</code>, <code>--scenario</code>: Scenario JSON file. An absolute path is used as is. A relative path is looked up in the current directory first, then in the installed scenario directory (<code>share/xmq</code> next to this utility's executable); that directory is not searched recursively, so name the sub-directory too, e.g. <code>Enterprise/1M-Connections-5K-rate.json</code>. <code>--list-scenarios</code> prints the names with their sub-directories.</li>
+                <li><code>-s</code>, <code>--scenario</code>: Scenario .scn file. An absolute path is used as is. A relative path is looked up in the current directory first, then in the installed scenario directory (<code>share/xmq</code> next to this utility's executable); that directory is not searched recursively, so name the sub-directory too, e.g. <code>Enterprise/1M-Connections-5K-rate.scn</code>. <code>--list-scenarios</code> prints the names with their sub-directories.</li>
                 <li><code>-n</code>, <code>--sessions</code>: Number of sessions to connect. (Default: 1)</li>
                 <li><code>--show-counters</code>: Show progress counters.</li>
                 <li><code>--show-counters-csv</code>: Show progress counters in CSV format.</li>

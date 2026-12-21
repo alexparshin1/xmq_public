@@ -158,6 +158,34 @@ def wait_for_services(units: list[str], timeout: float = 60.0) -> None:
             f"service {', '.join(pending)}: systemctl status did not report active within {int(timeout)} seconds")
 
 
+def wait_for_ready(unit: str, phrases: list[str], timeout: float = 60.0,
+                   since: Optional[str] = None) -> None:
+    """Wait until the unit's journal shows one of the readiness phrases.
+
+    A Type=simple unit is active as soon as the process is forked, which for a JVM broker is
+    seconds before its listeners are up; the run launches its scenario the moment this script
+    returns. The phrase each broker prints once its listeners are bound is the readiness signal.
+
+    `since` is a journal --since expression captured before the restart. Without it the journal
+    still holds the phrase from the previous start of the unit, the wait returns the instant it
+    is called, and the run's probe connects while the listener is still closed.
+    """
+    if not phrases:
+        return
+    deadline = time.monotonic() + timeout
+    command = ["journalctl", "-u", unit, "--no-pager"]
+    if since is not None:
+        command += ["--since", since]
+    command += ["-n", "200"]
+    while time.monotonic() < deadline:
+        result = subprocess.run(command, capture_output=True, text=True)
+        for phrase in phrases:
+            if phrase in result.stdout:
+                return
+        time.sleep(0.5)
+    raise BrokerError(
+        f"service {unit}: none of {phrases} appeared in the journal within {int(timeout)} seconds")
+
 
 # --- FlashMQ ---
 
@@ -468,12 +496,17 @@ class Adapter:
     read_state: Callable[[Context], str]
     apply_state: Callable[[Context, str], None]
     status_reader: Optional[Callable[[Context], str]] = None
+    # The journal phrase the broker prints once its MQTT listeners are bound; a Type=simple
+    # unit is active long before that, and the run's probe connects the moment this script
+    # returns. Empty means no phrase is known: the unit state alone is the signal.
+    ready_phrases: tuple[str, ...] = ()
 
 
 ADAPTERS = (
     Adapter(
         "xmq", "XMQ", ("xmq",), XMQ_CONFIG, ("xmq_server",),
-        read_xmq, apply_xmq, lambda ctx: read_xmq(ctx, for_status=True)),
+        read_xmq, apply_xmq, lambda ctx: read_xmq(ctx, for_status=True),
+        ("Server started.",)),
     Adapter(
         "mosquitto", "Mosquitto", ("mosquitto",), MOSQUITTO_CONFIG, ("mosquitto",),
         read_mosquitto, apply_mosquitto),
@@ -481,12 +514,14 @@ ADAPTERS = (
         "flashmq", "FlashMQ", ("flashmq",), "/etc/flashmq/flashmq.conf", ("flashmq",),
         read_flashmq, apply_flashmq),
     Adapter(
-        "hivemq", "HiveMQ", ("hivemq", "hivemq-ce", "hivemq_ce"),
+        "hivemq", "HiveMQ", ("hivemq", "hivemq-ce", "hivemq_ce", "hivemq ce"),
         "/opt/hivemq-ce-*/conf/config.xml", ("hivemq", "hivemq-bench"),
-        read_hivemq, apply_hivemq),
+        read_hivemq, apply_hivemq, None,
+        ("Started HiveMQ",)),
     Adapter(
         "emqx", "EMQX", ("emqx",), "/etc/emqx/emqx.conf", ("emqx",),
-        read_emqx, apply_emqx),
+        read_emqx, apply_emqx, None,
+        ("is running now!",)),
 )
 
 BY_ALIAS = {alias: adapter for adapter in ADAPTERS for alias in adapter.aliases}
@@ -548,7 +583,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     adapter = resolve_adapter(args.broker)
     if adapter is None:
-        print(f"Unknown broker '{args.broker}'; known brokers: {KNOWN_BROKERS}", file=sys.stderr)
+        print(f"broker '{args.broker}' is not supported for persistence/restart control; "
+              f"supported brokers: {KNOWN_BROKERS}", file=sys.stderr)
         return 2
 
     try:
@@ -556,6 +592,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         units = [args.service] if args.service else list(adapter.units)
         active_units = _active_units(units) if platform.system() == "Linux" else []
         ctx = Context(adapter.key, adapter.display, config, units, active_units)
+        # Readiness is judged on the one unit that was actually restarted; both restart sites
+        # below are guarded by active_units, so an empty list never reaches wait_for_ready.
+        ready_unit = active_units[0] if active_units else ""
 
         if args.status:
             reader = adapter.status_reader or adapter.read_state
@@ -570,8 +609,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         if current == requested:
             if args.force_restart and active_units:
+                since = time.strftime("%Y-%m-%d %H:%M:%S")
                 service_action("restart", active_units)
                 wait_for_services(active_units)
+                wait_for_ready(ready_unit, adapter.ready_phrases, since=since)
             return 0
 
         if adapter.key == "xmq" and _xmq_file_state(_xmq_json(config)) is None:
@@ -583,8 +624,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             service_action("stop", active_units)
         adapter.apply_state(ctx, requested)
         if running:
+            since = time.strftime("%Y-%m-%d %H:%M:%S")
             service_action("restart", active_units)
             wait_for_services(active_units)
+            wait_for_ready(ready_unit, adapter.ready_phrases, since=since)
         _verify_state(ctx, adapter, requested)
         return 0
     except BrokerError as error:

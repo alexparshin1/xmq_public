@@ -14,7 +14,7 @@
 серверный код и частота публикаций между этими версиями не менялись.
 Все изменения находятся в ветке `2026-11-06-Reliable-message-store`.
 
-Сценарий: `LoadTest/Point-To-Point-60K-persistent.json`, запуск через
+Сценарий: `LoadTest/Point-To-Point-60K-persistent.scn`, запуск через
 `LoadTest/run_load_test.sh`. В каждой группе одинаковое число клиентов: N издателей
 и N подписчиков, всего 2N соединений. MQTT 5, QoS 1, payload 16 байт,
 persistent sessions, 1 сообщение/с на издателя, 30 секунд прогрева,

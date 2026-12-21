@@ -3,7 +3,7 @@
 # campaign passes --connection-rate 10000). No 1M-Connections test; 500K-Connections stays.
 # Persistence is a set of its own, for XMQ alone: Scenario-Set-AWS-Persistence.txt.
 
-Fan-Out-5-1000-5-250K-5min.json
-Fan-In-50K-500-50K-50K.json
-Point-To-Point-50K-50K-50K-100K.json
-500K-Connections-10000-rate.json
+Fan-Out-5-1000-5-250K-5min.scn
+Fan-In-50K-500-50K-50K.scn
+Point-To-Point-50K-50K-50K-100K.scn
+500K-Connections-10000-rate.scn

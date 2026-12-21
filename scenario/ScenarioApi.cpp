@@ -100,6 +100,26 @@ void ScenarioRunner::subscriptionTimeout(std::chrono::seconds value)
     m_engine->subscriptionTimeout(value);
 }
 
+void ScenarioRunner::ackWindow(size_t value)
+{
+    m_engine->ackWindow(value);
+}
+
+void ScenarioRunner::autoAckWindow()
+{
+    m_engine->autoAckWindow();
+}
+
+bool ScenarioRunner::warmingUp() const
+{
+    return m_engine && m_engine->warmingUp();
+}
+
+size_t ScenarioRunner::ackWindowLimit() const
+{
+    return m_engine ? m_engine->ackWindowLimit() : 0;
+}
+
 void ScenarioRunner::connectDelay(std::chrono::microseconds delay)
 {
     m_engine->connectDelay(delay);

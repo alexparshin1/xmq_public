@@ -144,7 +144,7 @@ Two things to know:
     --setenv=XMQ_CLIENT_SUBNET="$XMQ_CLIENT_SUBNET" --setenv=XMQ_CLIENT_FIRST=150 \
     --setenv=XMQ_CLIENT_COUNT=29 --setenv=XMQ_CLIENT_PREFIX=vm1- \
     --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
-    python3 ./run_load_test.py <scenario>.json -p 1884 --skip-ip-setup
+    python3 ./run_load_test.py <scenario>.scn -p 1884 --skip-ip-setup
   ```
 
 ## 3. sysctl (`/etc/sysctl.d/`)

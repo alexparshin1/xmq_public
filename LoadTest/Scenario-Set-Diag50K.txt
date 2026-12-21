@@ -1,1 +1,1 @@
-Diag-P2P-50K-180s.json
+Diag-P2P-50K-180s.scn

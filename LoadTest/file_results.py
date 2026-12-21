@@ -63,11 +63,13 @@ def parse(record_text):
     for line in lines:
         match = re.match(r"^Scenario:\s+(\S+)", line)
         if match:
-            # The in-process runner names the scenario file, "Fan-In-50K-500-50K-50K.json"; the
+            # The in-process runner names the scenario file, "Fan-In-50K-500-50K-50K.scn"; the
             # filed result and both sides of a comparison are keyed by the test without the
-            # extension, as every record written before it was.
+            # extension, as every record written before it was. Old records used ".json".
             name = match.group(1)
-            if name.endswith(".json"):
+            if name.endswith(".scn"):
+                name = name[:-4]
+            elif name.endswith(".json"):
                 name = name[:-5]
             current = name
             # A test run twice in one record keeps its last table, which is the one that counted.

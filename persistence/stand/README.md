@@ -35,7 +35,7 @@ Persistence database: redis://theater:6379/1
 
 ## The two runs
 
-**Standard.** `LoadTest/Point-To-Point-60K-persistent.json` through
+**Standard.** `LoadTest/Point-To-Point-60K-persistent.scn` through
 `LoadTest/run_scenario_set.py` with `--restart-cmd` pointing at the profile's `restart.sh`,
 `--stats-host thinker11`, `--nic` the client NIC, and inside `redis-cli -h theater -n 1 info
 commandstats` snapshots before and after. HSET is the message record count; SET and SADD are the
@@ -53,7 +53,7 @@ ps -o pid= -C xmq_sub | xargs -r kill
 xmq_pub -h thinker11 -u user -P '...' -t bulk/test -n 200 -q 1 -g 315 -r 14175 --max-inflight 1024
 ```
 
-`Publish-Bulk-backlog.json` is the same shape as a scenario file, kept for the record; `xmq_scn`
+`Publish-Bulk-backlog.scn` is the same shape as a scenario file, kept for the record; `xmq_scn`
 refuses it because the scenario loader insists on equal publisher and subscriber counts, which is
 why the publishers are driven by `xmq_pub` instead.
 

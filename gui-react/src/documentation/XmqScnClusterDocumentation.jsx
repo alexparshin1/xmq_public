@@ -36,7 +36,7 @@ xmq_scn_cluster --suite LoadTest/Cluster --repeat 3
 
 # Run a different load against a cluster and timeline that are already understood:
 xmq_scn_cluster -s LoadTest/Cluster/the-second-node-comes-back.json \\
-                --load-scenario Enterprise/Point-To-Point-50K-50K-50K-50K.json
+                --load-scenario Enterprise/Point-To-Point-50K-50K-50K-50K.scn
 
 # One read against the shared storage, the same one a redis check makes:
 xmq_scn_cluster --redis redis://farm-host:6379/4 --redis-command 'KEYS cluster:*'`}</pre>
@@ -100,7 +100,7 @@ xmq_scn_cluster --redis redis://farm-host:6379/4 --redis-command 'KEYS cluster:*
     "comments": "short, for whoever runs it",
     "server": { "host": "...", "port": 2884, "username": "user", "password": "..." },
     "load": {
-        "scenario": "cluster-p2p-small.json",
+        "scenario": "cluster-p2p-small.scn",
         "groups": [ { "name": "publishers", "node": "node3" },
                     { "name": "subscribers", "node": "node6", "servers": ["node1", "node3"] } ]
     },

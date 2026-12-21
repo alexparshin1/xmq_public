@@ -16,7 +16,8 @@
 # The defaults come from the test cluster's cluster.env. At least three nodes are required: with two,
 # a crash leaves a cluster too small to prove that anything but the survivor still works.
 #
-# The generated test file is left in $CLUSTER_DIR/chaos-run.generated.json for the run's record.
+# The generated test file is left in $CLUSTER_DIR/chaos-run.generated.json and its load scenario
+# in $CLUSTER_DIR/chaos-load.generated.scn, for the run's record.
 # Any other argument is passed to xmq_scn_cluster, so --dry-run and --keep-cluster work as there.
 #
 set -u
@@ -112,8 +113,8 @@ OUT=$CLUSTER_DIR/chaos-run.generated.json
 # The load lasts exactly as long as the run, so that it is the timeline, not the scenario's own
 # default, that decides when a chaos run ends. The generated copy is kept with the plan: a record of
 # what was actually run against the cluster.
-LOAD=$CLUSTER_DIR/chaos-load.generated.json
-sed "s/\"duration_sec\": [0-9]\+/\"duration_sec\": $DURATION/" "$HERE/chaos-p2p.json" > "$LOAD"
+LOAD=$CLUSTER_DIR/chaos-load.generated.scn
+sed "s/\"duration_sec\": [0-9]\+/\"duration_sec\": $DURATION/" "$HERE/chaos-p2p.scn" > "$LOAD"
 STEPS=$(mktemp)
 CHECKS=$(mktemp)
 NODE_LIST=$(mktemp)

@@ -218,6 +218,54 @@ public:
     }
 
     /**
+     * @brief Cap the total number of unacknowledged QoS 1/2 publications across every publisher.
+     *
+     * Zero, the default, keeps the open-loop behaviour: PaceMaker decides when the next publish
+     * is sent and PUBACKs do not hold it back. A positive value makes the publish loop skip a
+     * scheduled turn while that many PUBLISHes are still awaiting a broker PUBACK, so a slow
+     * broker throttles the offered load instead of letting the generator pile up messages faster
+     * than the broker can accept them.
+     *
+     * Only applies to QoS 1/2 publishes: QoS 0 has no acknowledgement to wait for. The cap is
+     * applied during warm-up as well, because a warm-up that fills the broker's queue leaves the
+     * measured window starting in the same saturated state.
+     */
+    void ackWindow(const size_t window)
+    {
+        m_autoAckWindow = false;
+        m_ackWindow = window;
+        m_currentAckWindow.store(window, std::memory_order_relaxed);
+    }
+
+    /**
+     * @brief Auto-tune the global ACK window during warm-up.
+     *
+     * Starts at 1024 and sweeps down to 16 through the candidate ladder during the first warm-up
+     * intervals, then doubles the window when more than 5% of slots are skipped while latency
+     * stays flat (the window itself is limiting a faster broker) and halves it when latency rises
+     * above twice the best interval seen (the broker is building a queue). A broker that keeps its
+     * latency flat and never fills the window is never throttled.
+     */
+    void autoAckWindow()
+    {
+        m_autoAckWindow = true;
+        m_ackWindow = 0;
+        m_currentAckWindow.store(1024, std::memory_order_relaxed);
+    }
+
+    /// True while the publish loop is in its pre-measurement warm-up.
+    [[nodiscard]] bool warmingUp() const
+    {
+        return m_warmingUp.load();
+    }
+
+    /// The ACK window currently in force (or 0 when ACK pacing is off).
+    [[nodiscard]] size_t ackWindowLimit() const
+    {
+        return m_currentAckWindow.load(std::memory_order_relaxed);
+    }
+
+    /**
      * @brief Attach a log engine so client-side connect failures (caught and reduced to a
      * ReasonCode inside MqttClient) get their real error message logged instead of discarded.
      */
@@ -299,6 +347,12 @@ private:
     bool                             m_showProgress {false};
     bool                             m_runnerOutput {false}; ///< --output runner: interval lines, no bar.
     std::chrono::microseconds        m_reportInterval {0};   ///< 0 = ten intervals per run.
+    size_t                           m_ackWindow {0};        ///< 0 = open-loop; >0 = cap total pending PUBACKs.
+    bool                             m_autoAckWindow {false}; ///< Auto-tune the window during warm-up.
+    std::atomic<size_t>              m_currentAckWindow {0};  ///< Limit currently shown/used by the run.
+    /// Auto-window warm-up sample accumulator (non-null only while auto-tuning).
+    std::shared_ptr<std::atomic<uint64_t>> m_autoLatencySumUs;
+    std::shared_ptr<std::atomic<uint64_t>> m_autoLatencyCount;
     size_t                           m_connectIntervals {10}; ///< Rows the connect phase reports.
     std::chrono::microseconds        m_connectDelay {0};      ///< Validation hook: hold every connect this long.
     std::shared_ptr<sptk::LogEngine> m_logEngine;

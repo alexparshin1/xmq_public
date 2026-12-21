@@ -100,6 +100,7 @@ struct Scenario
     long                  warmupSec {30};    ///< From --warmup in the Executing: line, default 30.
     long                  durationSec {0};
     long                  windowMs {0};      ///< Width of one reported interval, from the log itself.
+    size_t                ackLimit {0};      ///< ACK window from this scenario's own summary line.
     vector<Interval>      intervals;
     filesystem::path      block;
     chrono::system_clock::time_point lastWrite;
@@ -172,6 +173,7 @@ void parseScenario(Scenario& scenario)
     scenario.durationSec = 0;
     scenario.started = false;
     scenario.warmupSec = 30;
+    scenario.ackLimit = 0;
     const regex warmupPattern {R"(--warmup[ =]+(\d+))"};
 
     for (const auto& line: [&]
@@ -215,6 +217,25 @@ void parseScenario(Scenario& scenario)
             if (const auto seconds = field(line, "duration_seconds"))
             {
                 scenario.durationSec = static_cast<long>(*seconds);
+            }
+            continue;
+        }
+        if (line.starts_with("ACK window:"))
+        {
+            auto start = line.find("->");
+            start = start == string::npos ? line.find(':') + 1 : start + 2;
+            while (start < line.size() && (line[start] == ' ' || line[start] == '\t'))
+            {
+                ++start;
+            }
+            auto end = start;
+            while (end < line.size() && isdigit(static_cast<unsigned char>(line[end])))
+            {
+                ++end;
+            }
+            if (end > start)
+            {
+                scenario.ackLimit = stoull(line.substr(start, end - start));
             }
             continue;
         }
@@ -663,7 +684,7 @@ struct ScenarioPlan
 };
 
 /// The plan of a run's scenarios: how many, and how long they are declared to take. The names
-/// come from the run's own scenario list, with .json added; a set file's names are read the same
+/// come from the run's own scenario list, with .scn added; a set file's names are read the same
 /// way run_scenario_set.py reads them.
 ScenarioPlan readScenarioPlan(const vector<string>& scenarios)
 {
@@ -680,9 +701,9 @@ ScenarioPlan readScenarioPlan(const vector<string>& scenarios)
         {
             scenarioFile = stand::loadTestDirectory() / scenarioFile;
         }
-        if (scenarioFile.extension() != ".json")
+        if (scenarioFile.extension() != ".scn")
         {
-            scenarioFile += ".json";
+            scenarioFile += ".scn";
         }
         error_code error;
         if (!filesystem::is_regular_file(scenarioFile, error))
@@ -733,6 +754,7 @@ vector<Scenario> liveScenarios(const stand::ManagedRun::Snapshot& live)
         scenario.started = true;
         scenario.runPhase = true;
         scenario.finished = entry.finished;
+        scenario.ackLimit = entry.ackLimit;
         for (const auto& item: entry.intervals)
         {
             Interval interval;
@@ -1028,7 +1050,7 @@ void printOperator(const stand::RunControl* control, const Pending& pending)
 {
     if (control == nullptr)
     {
-        printf("run:   watching only - no --run given, so nothing can be started from here\n");
+        printf(" run:   watching only - no --run given, so nothing can be started from here\n");
         return;
     }
 
@@ -1036,25 +1058,32 @@ void printOperator(const stand::RunControl* control, const Pending& pending)
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            printf("run:   running %s\n", humanDuration(state.elapsedSec).c_str());
+            if (state.warmingUp)
+            {
+                printf(" run:   warming up\n");
+            }
+            else
+            {
+                printf(" run:   running %s\n", humanDuration(state.elapsedSec).c_str());
+            }
             break;
         case stand::RunPhase::Exited:
-            printf("run:   exited with status %d\n", state.exitCode);
+            printf(" run:   exited with status %d\n", state.exitCode);
             break;
         case stand::RunPhase::Idle:
-            printf("run:   idle\n");
+            printf(" run:   idle\n");
             break;
         case stand::RunPhase::NoRunFile:
-            printf("run:   nothing to start\n");
+            printf(" run:   nothing to start\n");
             break;
     }
     if (!state.lastAction.empty())
     {
-        printf("       %s\n", state.lastAction.c_str());
+        printf("        %s\n", state.lastAction.c_str());
     }
     if (!state.failure.empty())
     {
-        printf("       %s\n       log: %s\n", state.failure.c_str(), state.log.c_str());
+        printf("        %s\n        log: %s\n", state.failure.c_str(), state.log.c_str());
     }
 
     if (pending.kind != Pending::Kind::None)
@@ -1639,7 +1668,8 @@ void showAbout(tui::Frame& frame, tui::Terminal& terminal)
 /// What the run is doing, as the lines above the table: the client it is loading from, the broker
 /// it is loading, and the run itself. Above the table because the table's height changes with the
 /// run's own output, and a line that moves is a line that gets misread.
-vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* control)
+vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* control,
+                             const Scenario& scenario)
 {
     vector<ScreenLine> lines;
 
@@ -1693,9 +1723,12 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
             break;
     }
 
+    const string ackLine = scenario.ackLimit > 0 ? " ACK limit: " + to_string(scenario.ackLimit)
+                                                 : string(" ACK limit: off");
     if (control == nullptr)
     {
-        lines.push_back({"run:   watching only - no --run given, so nothing can be started here", theme::desktop});
+        lines.push_back({" run:   watching only - no --run given, so nothing can be started here", theme::desktop});
+        lines.push_back({ackLine, theme::desktop});
         return lines;
     }
 
@@ -1703,19 +1736,27 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            lines.push_back({"run:   running " + humanDuration(state.elapsedSec), theme::desktop});
+            if (state.warmingUp)
+            {
+                lines.push_back({" run:   warming up", theme::desktop});
+            }
+            else
+            {
+                lines.push_back({" run:   running " + humanDuration(state.elapsedSec), theme::desktop});
+            }
             break;
         case stand::RunPhase::Exited:
-            lines.push_back({"run:   exited with status " + to_string(state.exitCode),
+            lines.push_back({" run:   exited with status " + to_string(state.exitCode),
                              state.exitCode == 0 ? theme::desktop : theme::warningDesktop});
             break;
         case stand::RunPhase::Idle:
-            lines.push_back({"run:   idle", theme::desktop});
+            lines.push_back({" run:   idle", theme::desktop});
             break;
         case stand::RunPhase::NoRunFile:
-            lines.push_back({"run:   nothing to start", theme::desktop});
+            lines.push_back({" run:   nothing to start", theme::desktop});
             break;
     }
+    lines.push_back({ackLine, theme::desktop});
     if (!state.failure.empty())
     {
         lines.push_back({state.failure, theme::warningDesktop});
@@ -2000,7 +2041,14 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
     // are read. There is therefore no "earlier run" note to explain here.
     const bool runningNow = control != nullptr && control->state().phase == stand::RunPhase::Running;
 
-    auto info = infoLines(report, control);
+    // One test at a time. A full set is five scenarios of several minutes each, so a table of all
+    // of them is unreadable by the second one and unusable by the third; the arrows choose, and
+    // unless somebody chooses, the table follows the test that is running. The ACK limit shown
+    // below "run:" belongs to this shown scenario, not to whichever test the worker is on.
+    const size_t shown = shownScenario(report, chosen);
+    const auto& scenario = report.scenarios.empty() ? emptyScenario : report.scenarios[shown];
+
+    auto info = infoLines(report, control, scenario);
     if (control && !control->state().failure.empty())
     {
         const int columns = max(1, width - 5);
@@ -2064,13 +2112,8 @@ void drawScreen(tui::Frame& frameStorage, const Report& report, const filesystem
         put(row++, left + 2, line.color, padded(" " + line.text, inner - 2));
     }
 
-    // One test at a time. A full set is five scenarios of several minutes each, so a table of all
-    // of them is unreadable by the second one and unusable by the third; the arrows choose, and
-    // unless somebody chooses, the table follows the test that is running.
-    const size_t shown = shownScenario(report, chosen);
-
-    const auto& scenario = report.scenarios.empty() ? emptyScenario : report.scenarios[shown];
-
+    // Which test is on the table is `shown`/`scenario`, selected above before the info lines so
+    // the ACK limit property printed there follows the same scenario.
     // Which test is on the table, and how far into it.
     {
         ostringstream text;

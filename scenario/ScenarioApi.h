@@ -115,6 +115,10 @@ public:
 
     void subscriptionRate(size_t value);
     void subscriptionTimeout(std::chrono::seconds value);
+    void ackWindow(size_t value);
+    void autoAckWindow();
+    [[nodiscard]] bool warmingUp() const;
+    [[nodiscard]] size_t ackWindowLimit() const;
 
     /**
      * @brief Hold every connect this long before it is issued.

@@ -13,7 +13,7 @@
     "password": "User-Secret1"
   },
   "load": {
-    "scenario": "cluster-p2p-small.json",
+    "scenario": "cluster-p2p-small.scn",
     "groups": [
       {
         "name": "publishers",

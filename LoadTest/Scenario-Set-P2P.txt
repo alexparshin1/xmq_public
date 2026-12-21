@@ -5,4 +5,4 @@
 #
 #   ./stand_run.py --version X.Y.Z --managed-profile --set Scenario-Set-P2P.txt
 
-Point-To-Point-50K-50K-50K-100K.json
+Point-To-Point-50K-50K-50K-100K.scn

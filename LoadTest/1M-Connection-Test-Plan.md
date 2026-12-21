@@ -91,12 +91,12 @@ watch memory instead of expecting backpressure.
 ## 5. Scenario files
 
 `xmq_scn` has no CLI override for connection *count* — it's JSON-only. The same file can be
-reused for both machines: `--id-prefix` is *prepended* to the JSON file's `id_prefix` (not a
+reused for both machines: `--id-prefix` is *prepended* to the scenario file's `id_prefix` (not a
 replacement), specifically so one scenario file works unmodified across hosts — pass
 `--id-prefix vm1-` / `--id-prefix vm2-` on the command line and each machine's client IDs come
 out as `vm1-client-N` / `vm2-client-N`.
 
-**Full run** — `Connections-500k.json`:
+**Full run** — `Connections-500k.scn`:
 ```json
 {
   "name": "1M Connection Test - 500K per host",
@@ -123,7 +123,7 @@ out as `vm1-client-N` / `vm2-client-N`.
 }
 ```
 
-**Pilot run** — `Connections-50k-pilot.json`: same file with `"client_count": 50000` and
+**Pilot run** — `Connections-50k-pilot.scn`: same file with `"client_count": 50000` and
 `"duration_sec": 300`.
 
 ## 6. Pilot before the full run
@@ -144,14 +144,14 @@ that no amount of code-reading settles definitively:
 
 ```bash
 # Machine 1 (pilot)
-./xmq_scn --scenario Connections-50k-pilot.json \
+./xmq_scn --scenario Connections-50k-pilot.scn \
   --host "$XMQ_SERVER_HOST" \
   --bind-to-interfaces "${XMQ_CLIENT_SUBNET}.150/24" \
   --id-prefix vm1- \
   --connection-rate 2500 --qos 1 --payload-size 16 --keep-alive 300 --duration 300
 
 # Machine 2 (pilot)
-./xmq_scn --scenario Connections-50k-pilot.json \
+./xmq_scn --scenario Connections-50k-pilot.scn \
   --host "$XMQ_SERVER_HOST" \
   --bind-to-interfaces "${XMQ_CLIENT_SUBNET}.150/24" \
   --id-prefix vm2- \
@@ -165,14 +165,14 @@ While it runs, watch on the server: `ps -o rss -p $(pgrep xmq_server)` (or `/pro
 
 ```bash
 # Machine 1
-./xmq_scn --scenario Connections-500k.json \
+./xmq_scn --scenario Connections-500k.scn \
   --host "$XMQ_SERVER_HOST" \
   --bind-to-interfaces "${XMQ_CLIENT_SUBNET}.150/24" \
   --id-prefix vm1- \
   --connection-rate 2500 --qos 1 --payload-size 16 --keep-alive 300 --duration 1800
 
 # Machine 2
-./xmq_scn --scenario Connections-500k.json \
+./xmq_scn --scenario Connections-500k.scn \
   --host "$XMQ_SERVER_HOST" \
   --bind-to-interfaces "${XMQ_CLIENT_SUBNET}.150/24" \
   --id-prefix vm2- \

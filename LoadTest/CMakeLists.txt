@@ -79,7 +79,8 @@ ENDIF ()
 # Unix tool - bash, ssh, openssl, pgrep - and goes to every Unix; the
 # tests and their load scenario are what xmq_scn_cluster reads anywhere, Windows included, and serve
 # as examples: their nodes are our machines, and a test is moved to others by editing its nodes.
-FILE(GLOB XMQ_CLUSTER_TESTS Cluster/*.json)
+# Cluster test files stay JSON; the load scenarios beside them are .scn.
+FILE(GLOB XMQ_CLUSTER_TESTS Cluster/*.json Cluster/*.scn)
 IF (NOT WIN32)
     INSTALL(PROGRAMS Cluster/test_cluster.sh DESTINATION share/xmq/cluster)
 ENDIF ()

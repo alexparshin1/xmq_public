@@ -16,7 +16,7 @@ own timeout instead of one it named itself.
 | Piece | Where | What it is |
 |---|---|---|
 | test cluster | `LoadTest/Cluster/test_cluster.sh` | builds a cluster of plain processes on one or several machines: nodes, certificates, one shared storage, one shared accounts database |
-| tests | `LoadTest/Cluster/*.json` | a cluster test: nodes, the load to run, a timeline, checks |
+| tests | `LoadTest/Cluster/*.json` | a cluster test: nodes, the load to run, a timeline, checks; the load scenarios it names are `.scn` files beside it |
 | runner | `utilities/ClusterTestRunner.*`, `ClusterTestDefinition.*`, `ClusterTestCommandLine.*` | runs the load in a thread, walks the timeline, runs the checks, prints PASS/FAIL |
 | executable | `xmq_scn_cluster` | the runner's entry point, installed beside `xmq_scn` |
 | load | an ordinary scenario file | the same engine `xmq_scn` uses, so a scenario written for the bench runs as it is |
@@ -43,10 +43,10 @@ $env:CLUSTER_CONTROL_HOST = "theater"   # a Linux host with ~/cluster/test_clust
 
 `CLUSTER_CONTROL_USER` names the account on that host; it defaults to `alexeyp`. `lb` is still a
 Linux command: the front-end sends it to the control host, because IPVS and keepalived do not exist
-on Windows. `cluster-p2p-round-robin.json` is the load-balancer-free cluster scenario, for hosts
+on Windows. `cluster-p2p-round-robin.scn` is the load-balancer-free cluster scenario, for hosts
 without IPVS.
 
-`cluster-p2p-two-windows-nodes.json` is the same idea for two installs of the Windows package - the
+`cluster-p2p-two-windows-nodes.scn` is the same idea for two installs of the Windows package - the
 brokers as services, each on its own machine, with the shared Redis and accounts database on another
 host. Its server list is the pair's addresses, and a run that stops one node's service shows the
 other taking the clients over: every client reconnects to the next server in the list.
@@ -79,7 +79,7 @@ NODES="node1@client-host node2@client-host node3@server-host node4@server-host" 
     "comments": "short, for whoever runs it",
     "server": { "host": "...", "port": 2884, "username": "user", "password": "..." },
     "load": {
-        "scenario": "cluster-p2p-small.json",
+        "scenario": "cluster-p2p-small.scn",
         "groups": [ { "name": "publishers", "node": "node3" },
                     { "name": "subscribers", "node": "node6", "servers": ["node1", "node3"] } ]
     },
@@ -122,7 +122,7 @@ xmq_scn_cluster --scenario ... --dry-run     # print the plan, run nothing
 
 ## A chaos run
 
-`chaos_run.sh` is the survivability run: under the constant `chaos-p2p.json` load it kills each node
+`chaos_run.sh` is the survivability run: under the constant `chaos-p2p.scn` load it kills each node
 outright - `kill -9`, so nothing hands over and no lease is released - and brings it back, one node at
 a time, over the whole run. The survivors must keep serving clients and carrying messages while a node
 is gone, and the victim must carry traffic again afterwards. Every node is taken in turn, so the
@@ -141,7 +141,7 @@ gives it 45 seconds to serve again before the next cycle; the run needs at least
 with two a crash leaves too little behind to prove that anything but the survivor still works.
 
 `chaos_run.sh` writes the test it runs to `$CLUSTER_DIR/chaos-run.generated.json` and a copy of the load
-with `duration_sec` set to `--duration` to `$CLUSTER_DIR/chaos-load.generated.json`; both are the record
+with `duration_sec` set to `--duration` to `$CLUSTER_DIR/chaos-load.generated.scn`; both are the record
 of what was run. The load reconnects clients whose node goes away, and skips their turns while they are
 reconnecting instead of ending the run, which is what makes it a measure of the cluster rather than of
 the load's patience. `--keep-cluster` and the other `xmq_scn_cluster` options pass through.

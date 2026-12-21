@@ -64,7 +64,7 @@ std::filesystem::path newestRunDirectory(const RunSpec& spec);
 /// Scenario set files that exist next to stand_run.py, sorted, for the form's chooser.
 std::vector<std::string> availableScenarioSets();
 
-/// Scenario JSON files that exist next to stand_run.py, without their extension, sorted, for the
+/// Scenario .scn files that exist next to stand_run.py, without their extension, sorted, for the
 /// form's scenario checklist.
 std::vector<std::string> availableScenarios();
 

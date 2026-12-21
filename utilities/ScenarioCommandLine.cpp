@@ -28,9 +28,9 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
 {
     const Visibility alwaysVisible("");
     defineParameter("scenario", "s", "file", "", alwaysVisible, "",
-                    "Scenario JSON file. An absolute path is used as is. A relative path is looked up "
+                    "Scenario file. An absolute path is used as is. A relative path is looked up "
                     "in the current directory first, then in the installed scenario directory "
-                    "(share/xmq next to this utility's executable), e.g. '1M-Connections-5K-rate.json'.");
+                    "(share/xmq next to this utility's executable), e.g. '1M-Connections-5K-rate.scn'.");
     defineParameter("subscriber-host", "", "host", "", alwaysVisible, "",
                     "Broker the subscribers connect to, when it differs from the publishers'. "
                     "Used to test bridging: messages published on the scenario's server must "
@@ -67,6 +67,12 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
                     "this option is typed, and 0 means the default rather than staying silent. "
                     "Lower this to have each publisher throttle against its own ack round-trip time "
                     "instead of sending at publish-rate regardless of whether the broker keeps up.");
+    defineParameter("ack-window", "", "number", R"(^(auto|\d+)$)", alwaysVisible, "0",
+                    "Maximum un-acked QoS1/2 PUBLISHes across all publishers. 0 (default) keeps "
+                    "open-loop pacing; a positive value skips scheduled turns while that many "
+                    "PUBACKs are outstanding, including during warm-up. 'auto' sweeps from 1024 "
+                    "down to 16 during warm-up, then grows by doubling when slots are skipped with "
+                    "flat latency and halves when latency rises above twice the best interval.");
     defineParameter("subscribe-rate", "", "per second", R"(^\d+$)", alwaysVisible, "0",
                     "Pace subscription setup only; 0 keeps the existing unpaced setup.");
     defineParameter("subscribe-timeout", "", "seconds", R"(^\d+$)", alwaysVisible, "30",

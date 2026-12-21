@@ -1,0 +1,35 @@
+Server:   HiveMQ CE
+Version:  2026.6
+Host:     thinker11
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-21
+Started:  2026-12-21 14:05:40 AEDT
+Total execution time: 40:23
+Campaign status: passed
+
+Scenario: Point-To-Point-50K-50K-50K-100K
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           5505699      294us        91761      241us      472us      596us      948us    3333 Mb    582%
+60000ms       5479454      297us        91324      241us      486us      616us      964us    3333 Mb    711%
+120000ms      5436850      302us        90614      245us      488us      620us      992us    3333 Mb    705%
+180000ms      4108294      390us        68471      262us      608us      920us     2944us    3333 Mb    542%
+240000ms      5378965      308us        89649      244us      488us      620us     1112us    3333 Mb    673%
+300000ms      5687499      291us        94791      241us      472us      592us      876us    3333 Mb    732%
+360000ms      5701132      290us        95018      241us      472us      588us      864us    3333 Mb    734%
+420000ms      5645500      287us        94091      238us      462us      576us      860us    3333 Mb    730%
+480000ms      5626409      285us        93773      237us      456us      568us      856us    3333 Mb    730%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        54026266                                                                        3333 Mb    734%
+Average                    302us        90043      242us      486us      620us     1032us    3333 Mb    734%
+
+Percentiles
+p50    242us
+p90    486us
+p95    620us
+p99    1032us
+p99.9  3072us
+max    34560us
+  interval p50 242us over 9 samples (as xmq_scn reports it), range 237-262us
+  server CPU   mean 682%, peak 734%
+  server RSS   3333 Mb peak

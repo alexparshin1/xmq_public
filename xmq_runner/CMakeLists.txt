@@ -16,7 +16,7 @@ IF (UNIX AND NOT APPLE)
 ENDIF ()
 
 SET(loadTest "${PROJECT_SOURCE_DIR}/LoadTest")
-FILE(GLOB runnerScenarios CONFIGURE_DEPENDS "${loadTest}/*.json" "${loadTest}/Scenario-Set*.txt")
+FILE(GLOB runnerScenarios CONFIGURE_DEPENDS "${loadTest}/*.scn" "${loadTest}/Scenario-Set*.txt")
 INSTALL(FILES ${runnerScenarios} DESTINATION "${XMQ_RUNNER_CONF_INSTALL_DESTINATION}" COMPONENT runner)
 SET(runnerScripts stand_run.py stand_run.sh agent_run.py regression.py run_scenario_set.py
     run_load_test.py stand_readiness.py preflight.py make_ip_addresses.py file_results.py)

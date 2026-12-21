@@ -103,7 +103,7 @@ for broker in $BROKERS; do
         continue
     fi
     for rate in ${RATES:-50 75 100}; do
-        scenario=Point-To-Point-TLS-${rate}K.json
+        scenario=Point-To-Point-TLS-${rate}K.scn
         if [ "$rate" != 50 ] && { [ -z "$previous" ] || [ "$previous" -ge "$LIMIT_US" ]; }; then
             say "$broker ${rate}K: not run - the median at the rate before was ${previous:-unknown} us, the limit is $LIMIT_US"
             # A record all the same, so that the site says why the broker is not in this rate.
@@ -132,7 +132,7 @@ for broker in $BROKERS; do
             --subnet "$SUBNET" --first 150 --count 29 -h "$ADDR" -p "$tls" -u user -P secret ${CONNECT_RATE:+--connection-rate "$CONNECT_RATE"} \
             > "$OUT/$broker-${rate}K.console" 2>&1
         rc=$?
-        previous=$(median_us "$OUT/$broker-${rate}K/${scenario%.json}.block")
+        previous=$(median_us "$OUT/$broker-${rate}K/${scenario%.scn}.block")
         say "$broker ${rate}K: exit $rc, median ${previous:-none} us"
     done
 done

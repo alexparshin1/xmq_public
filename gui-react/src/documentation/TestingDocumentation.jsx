@@ -9,7 +9,7 @@ export default function TestingDocumentation() {
 
             <p>
                 <Link to="/xmq_doc_cli_scn"><code>xmq_scn</code></Link> runs load-test scenarios
-                described by JSON files. It is broker-neutral: it speaks plain MQTT and can be
+                described by JSON scenario files (.scn). It is broker-neutral: it speaks plain MQTT and can be
                 pointed at Mosquitto, EMQX, NanoMQ or anything else, which is what makes its numbers
                 comparable across brokers.
             </p>
@@ -26,9 +26,9 @@ export default function TestingDocumentation() {
                 On Linux, <Link to="/xmq_doc_cli_runner"><code>xmq_runner</code></Link> provides a
                 terminal interface for running and watching scenario sets. A default home
                 installation puts the executable in <code> ~/.local/bin</code> and its scenario
-                sets, JSON scenarios and helper scripts in
+                sets, .scn scenario files and helper scripts in
                 <code> ~/.local/share/xmq/xmq_runner</code>; the runner page lists the exact
-                locations of scenario JSON files and run files.
+                locations of scenario files and run files.
             </p>
             <p>
                 Run files and the <code>results/</code> directory live under
@@ -99,8 +99,8 @@ export default function TestingDocumentation() {
                 the closest and changing the numbers.
             </p>
 
-            <pre className="userManualCode">{`xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.json --progress
-xmq_scn -s Enterprise/1M-Connections-5K-rate.json -h broker -p 1883`}</pre>
+            <pre className="userManualCode">{`xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn --progress
+xmq_scn -s Enterprise/1M-Connections-5K-rate.scn -h broker -p 1883`}</pre>
 
             <table className="userManualTable">
                 <thead>

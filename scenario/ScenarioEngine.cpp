@@ -1019,8 +1019,26 @@ void ScenarioEngine::subscribeClients(size_t subscriberCount, const size_t total
         subscriber->onMessage([this, totalMessageCount, &clientPublishLatency, clientIndex,
                                pairing = m_publishPairing](const auto& message)
         {
-            if (m_scenarioCompleted.load() || m_warmingUp.load())
+            if (m_scenarioCompleted.load())
             {
+                return;
+            }
+            if (m_warmingUp.load())
+            {
+                if (m_autoAckWindow && message->is(Message::Type::Publish))
+                {
+                    const auto sequence = messageSequence(*message);
+                    if (sequence)
+                    {
+                        if (const auto sentAt = pairing->received(*sequence, clientIndex))
+                        {
+                            const auto latencyUs = static_cast<uint64_t>(
+                                duration_cast<microseconds>(steady_clock::now() - *sentAt).count());
+                            m_autoLatencySumUs->fetch_add(latencyUs, memory_order_relaxed);
+                            m_autoLatencyCount->fetch_add(1, memory_order_relaxed);
+                        }
+                    }
+                }
                 return;
             }
             if (message->is(Message::Type::Publish))
@@ -1030,6 +1048,11 @@ void ScenarioEngine::subscribeClients(size_t subscriberCount, const size_t total
                 {
                     clientPublishLatency[SessionThread::receiveWorkerIndex()].recordDelivery(
                         pairing->received(*sequence, clientIndex));
+                }
+                else if (sequence && m_autoAckWindow)
+                {
+                    // Retire a warm-up entry that arrived after the warm-up ended.
+                    pairing->received(*sequence, clientIndex);
                 }
                 // ClientReceive was already snapped in Session::receiveMessages(),
                 // right before this callback ran; only present when the publisher
@@ -1416,6 +1439,11 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
     }
 
     m_publishPairing = make_shared<PublishPairing>();
+    if (m_autoAckWindow)
+    {
+        m_autoLatencySumUs = make_shared<atomic<uint64_t>>(0);
+        m_autoLatencyCount = make_shared<atomic<uint64_t>>(0);
+    }
     m_scenarioCompleted = true;
     clientPublishLatencies.resize(client::Session::receiveWorkerCount());
 
@@ -1424,6 +1452,23 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
 
 void ScenarioEngine::disconnectClients()
 {
+    // A stopped run can have thousands of clients whose broker is no longer answering. Destroying
+    // them one by one would call MqttClient::disconnect() and wait 100ms per client in the worst
+    // case, which is minutes for Fan-In and leaves the UI on "stopping". Hang the sockets up
+    // abortively first when a stop was requested; the destructors then find them already
+    // disconnected and return immediately. A normal end keeps the orderly DISCONNECT teardown.
+    if (m_stopRequested.load())
+    {
+        for (const auto& publisher: m_publishers)
+        {
+            publisher->hangup();
+        }
+        for (const auto& subscriber: m_subscribers)
+        {
+            subscriber->hangup();
+        }
+    }
+
     // subscribeClients() registers onMessage callbacks that capture clientPublishLatency by
     // reference (owned by the caller, Scenario::executeScenario's clientPublishLatencies).
     // MqttClient::onMessage({}) drains any already-in-flight callback before returning, so by
@@ -1570,6 +1615,37 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
 
     const auto qos = static_cast<Qos>(m_scenario.m_subscribers.m_qos.asInteger());
 
+    // A global ACK window across every publisher: the loop may skip a scheduled turn while the
+    // broker still has this many QoS1/2 PUBLISHes unacknowledged. Per-publisher --max-inflight
+    // bounds only what one client queues locally; in Fan-In each publisher sends once a second, so
+    // that per-client window never binds and an overloaded broker receives the full offered rate
+    // until its own queue collapses. Applying the cap here, including during warm-up, lets the
+    // broker's PUBACKs (which on HiveMQ wait for the shared-queue insert) throttle the generator.
+    const bool  ackPaced = (m_autoAckWindow || m_ackWindow > 0) && qos != Qos::Qos0;
+    size_t      ackWindow = m_autoAckWindow ? 1024 : m_ackWindow;
+    m_currentAckWindow.store(ackPaced ? ackWindow : 0, memory_order_relaxed);
+    constexpr size_t ackWindowMin = 16;
+    string      autoWindowPath = to_string(ackWindow);
+    shared_ptr<atomic_size_t> unackedPublishes;
+    if (ackPaced)
+    {
+        unackedPublishes = make_shared<atomic_size_t>(0);
+        for (const auto& publisher: m_publishers)
+        {
+            publisher->onAck([unackedPublishes](const SMessage& ack)
+            {
+                if (ack->isOneOf({Message::Type::PublishAck, Message::Type::PublishComplete}))
+                {
+                    auto current = unackedPublishes->load(memory_order_relaxed);
+                    while (current > 0 &&
+                           !unackedPublishes->compare_exchange_weak(current, current - 1, memory_order_relaxed))
+                    {
+                    }
+                }
+            });
+        }
+    }
+
     // A scenario that asks its clients to reconnect can outlive a broker: a chaos run takes a node
     // away under the load, and the clients on it spend the outage reconnecting. Their turn is
     // skipped while they are away - the survivor keeps carrying what it can - instead of the first
@@ -1581,6 +1657,19 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     size_t   sendMessageCount = 0;
     uint64_t messageIndex = 0;
     uint32_t sequenceCounter = 0;
+    size_t   ackWindowSkips = 0;
+    size_t   warmupAckWindowSkips = 0;
+    auto     autoNextEval = steady_clock::now() + 100ms;
+    size_t   autoSlots = 0;
+    size_t   autoSkips = 0;
+    double   autoMinAvgLatencyUs = 0;
+    bool     autoSweeping = m_autoAckWindow;
+    size_t   autoSkipStrikes = 0;
+    // Windows are powers of two. Once latency has risen at a window, halving and later
+    // doubling straight back into it produced a 64-32-64-32 flutter across warm-up. The
+    // ceiling makes that window a known-bad upper bound: seek down freely, grow only up to
+    // the ceiling, and settle at the largest window that has not raised latency.
+    size_t   autoWindowCeiling = m_autoAckWindow ? size_t {1024} : 0;
 
     // Duration-based scenarios carry no message_count to stop on: completion is only ever observed
     // on the receiving side (onMessage flips m_scenarioCompleted for the measurement window). Bound
@@ -1885,6 +1974,95 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
                 beginMeasurement();
             }
 
+            if (ackPaced && m_autoAckWindow && m_warmingUp.load())
+            {
+                if (now >= autoNextEval)
+                {
+                    const auto latencyCount = m_autoLatencyCount->exchange(0, memory_order_relaxed);
+                    const auto latencySum = m_autoLatencySumUs->exchange(0, memory_order_relaxed);
+                    const auto avgLatency = latencyCount > 0
+                                                ? static_cast<double>(latencySum) / static_cast<double>(latencyCount)
+                                                : 0.0;
+                    if (latencyCount > 0)
+                    {
+                        if (autoMinAvgLatencyUs == 0 || avgLatency < autoMinAvgLatencyUs)
+                        {
+                            autoMinAvgLatencyUs = avgLatency;
+                        }
+                    }
+                    const bool latencyRose = latencyCount > 0 && autoMinAvgLatencyUs > 0 &&
+                                             avgLatency > autoMinAvgLatencyUs * 3.0 &&
+                                             avgLatency > autoMinAvgLatencyUs + 1000.0;
+                    const bool skippedTooMuch = autoSlots > 0 && autoSkips * 100 > autoSlots * 5;
+                    const auto recordStep = [&](const size_t next, const char* note)
+                    {
+                        autoWindowPath += "->" + to_string(next) + "@" +
+                                          to_string(duration_cast<milliseconds>(now - publishStartTime).count()) + "ms" +
+                                          "(skip=" + to_string(autoSkips) + "/" + to_string(autoSlots) +
+                                          ",avg=" + to_string(static_cast<int64_t>(avgLatency)) + "us" + note + ")";
+                        ackWindow = next;
+                        m_currentAckWindow.store(ackWindow, memory_order_relaxed);
+                    };
+                    if (autoSweeping)
+                    {
+                        // First 700ms of warm-up: try the published candidate ladder from 1024
+                        // down to 16, briefly, so a slow broker is never given a high window long
+                        // enough to build an irrecoverable shared-queue backlog.
+                        const auto next = max(ackWindowMin, ackWindow / 2);
+                        if (next < ackWindow)
+                        {
+                            recordStep(next, "");
+                        }
+                        if (ackWindow == ackWindowMin)
+                        {
+                            autoSweeping = false;
+                        }
+                    }
+                    else if (latencyRose)
+                    {
+                        // Delivery latency rising above twice the best interval seen is the queue
+                        // building up: go back down, and do not grow back into the window that
+                        // raised it.
+                        const auto next = max(ackWindowMin, ackWindow / 2);
+                        if (next < ackWindow)
+                        {
+                            recordStep(next, ",latency");
+                            autoWindowCeiling = min(autoWindowCeiling, next);
+                        }
+                        autoSkipStrikes = 0;
+                    }
+                    else if (skippedTooMuch)
+                    {
+                        // More than 5% of slots left unused while latency is flat means the window
+                        // itself is the limit (a faster broker/connection): let it grow after two
+                        // consecutive intervals rather than making a full test wait through a
+                        // low window for several warm-up steps. Growth stops at the ceiling so a
+                        // window that already raised latency is not retried in a loop.
+                        if (ackWindow < autoWindowCeiling && ++autoSkipStrikes >= 2)
+                        {
+                            const auto next = min(autoWindowCeiling, ackWindow * 2);
+                            if (next > ackWindow)
+                            {
+                                recordStep(next, ",up");
+                            }
+                            autoSkipStrikes = 0;
+                        }
+                        else if (ackWindow >= autoWindowCeiling)
+                        {
+                            autoSkipStrikes = 0;
+                        }
+                    }
+                    else
+                    {
+                        autoSkipStrikes = 0;
+                    }
+                    autoSlots = 0;
+                    autoSkips = 0;
+                    autoNextEval = now + 100ms;
+                }
+                ++autoSlots;
+            }
+
             if (!m_warmingUp.load())
             {
                 if ((publishMessageCount && sendMessageCount == static_cast<size_t>(publishMessageCount)) ||
@@ -1946,9 +2124,25 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
                 continue;
             }
 
+            if (ackPaced && unackedPublishes->load(memory_order_relaxed) >= ackWindow)
+            {
+                // The slot was already paced by PaceMaker: leave it unused, keeping the round-robin
+                // order intact, rather than queueing more work for a broker that is not keeping up.
+                if (m_warmingUp.load())
+                {
+                    ++warmupAckWindowSkips;
+                    ++autoSkips;
+                }
+                else
+                {
+                    ++ackWindowSkips;
+                }
+                continue;
+            }
+
             const auto sequence = sequenceCounter++ | (m_warmingUp.load() ? warmupSequenceBit : 0);
 
-            if (!m_warmingUp.load())
+            if (!m_warmingUp.load() || m_autoAckWindow)
             {
                 switch (testType)
                 {
@@ -1972,6 +2166,10 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
             // MqttClient::publish copies the payload into its owned PUBLISH before enqueueing it.
             writeMessageSequence(payload, sequence);
 
+            if (ackPaced)
+            {
+                unackedPublishes->fetch_add(1, memory_order_relaxed);
+            }
             try
             {
                 const bool traceThisMessage = latencyTraceEnabled &&
@@ -2000,6 +2198,14 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
             }
             catch (const exception& e)
             {
+                if (ackPaced)
+                {
+                    auto current = unackedPublishes->load(memory_order_relaxed);
+                    while (current > 0 &&
+                           !unackedPublishes->compare_exchange_weak(current, current - 1, memory_order_relaxed))
+                    {
+                    }
+                }
                 if (!m_warmingUp.load())
                 {
                     m_publishPairing->cancel(sequence);
@@ -2139,6 +2345,17 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         COUT("PaceMaker re-bases: " << m_paceMaker->reBases()
             << ", catch-up debt: " << m_paceMaker->catchUpDebt().count()
             << "us (the generator fell behind and caught up at a capped rate)");
+    }
+
+    if (m_autoAckWindow)
+    {
+        COUT("ACK window: auto -> " << ackWindow << " pending PUBACK(s), path " << autoWindowPath
+            << ", warm-up skipped slots: " << warmupAckWindowSkips
+            << ", skipped slots: " << ackWindowSkips);
+    }
+    else if (m_ackWindow > 0)
+    {
+        COUT("ACK window: " << m_ackWindow << " pending PUBACK(s), skipped slots: " << ackWindowSkips);
     }
 
     if (measureCadence)

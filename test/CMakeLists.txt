@@ -160,7 +160,7 @@ IF (XMQ_EXTENSION_TEST_FILES)
     TARGET_COMPILE_DEFINITIONS(xmq_unit_tests PRIVATE XMQ_ACL_LIBRARY="$<TARGET_FILE:xmq_acl>")
 ENDIF ()
 
-# The scenario tests read their .json scenarios from the source tree, told to them here rather than
+# The scenario tests read their .scn scenarios from the source tree, told to them here rather than
 # resolved against the current directory. They used to be copied into the build tree and looked up
 # as a relative path, which meant the suite only passed when started from whichever directory the
 # copy had landed in - one directory on Windows, another everywhere else. Nothing writes to these

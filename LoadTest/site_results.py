@@ -23,57 +23,57 @@ import sys
 TESTS = {
     "Fan-In-50K-500-50K-50K": (
         "Fan-In.txt",
-        "Fan-In 50K (shared subscription) - Fan-In-50K-500-50K-50K.json\n"
+        "Fan-In 50K (shared subscription) - Fan-In-50K-500-50K-50K.scn\n"
         "          50000 publishers / 50000 topics / 500 subscribers on one shared subscription\n"
         "          ($share/benchmark/test/#), 1 msg/s per publisher = 50k/s aggregate."),
     "Fan-Out-5-1000-5-250K-5min": (
         "Fan-Out.txt",
-        "Fan-Out 250K - Fan-Out-5-1000-5-250K-5min.json\n"
+        "Fan-Out 250K - Fan-Out-5-1000-5-250K-5min.scn\n"
         "          5 publishers / 5 topics / 1000 subscribers, 50 msg/s per publisher = 250k/s delivered,\n"
         "          5 minutes."),
     "Point-To-Point-50K-50K-50K-100K": (
         "Point-To-Point.txt",
-        "Point-To-Point 50K - Point-To-Point-50K-50K-50K-100K.json\n"
+        "Point-To-Point 50K - Point-To-Point-50K-50K-50K-100K.scn\n"
         "          50000 publishers / 50000 subscribers, one topic each, 2 msg/s per publisher =\n"
         "          100k/s aggregate, 100000 connections."),
     "Point-To-Point-60K-persistent": (
         "Persistence.txt",
-        "Point-To-Point 60K, persistent sessions - Point-To-Point-60K-persistent.json\n"
+        "Point-To-Point 60K, persistent sessions - Point-To-Point-60K-persistent.scn\n"
         "          60000 publishers / 60000 subscribers with persistent sessions, 60k/s aggregate.\n"
         "          Each broker with the persistence it offers, empty at the start: XMQ writes every\n"
         "          message to Redis; HiveMQ file persistence; EMQX durable sessions; FlashMQ saves its\n"
         "          sessions to storage_dir periodically and at stop; Mosquitto saves an interval snapshot."),
     "500K-Connections-5000-rate": (
         "Connections.txt",
-        "500K Connections - 500K-Connections-5000-rate.json\n"
+        "500K Connections - 500K-Connections-5000-rate.scn\n"
         "          500000 clients connecting at 5000/s; latency is the connect time."),
     "Point-To-Point-TLS-50K": (
         "Encryption-50K.txt",
-        "Point-To-Point over TLS, 50K messages/s - Point-To-Point-TLS-50K.json\n"
+        "Point-To-Point over TLS, 50K messages/s - Point-To-Point-TLS-50K.scn\n"
         "          25000 publishers / 25000 subscribers, one topic each, 2 msg/s per publisher =\n"
         "          50k/s aggregate, 50000 connections, every one over TLS 1.3 (self-signed certificate,\n"
         "          the load client verifies nothing)."),
     "Point-To-Point-TLS-75K": (
         "Encryption-75K.txt",
-        "Point-To-Point over TLS, 75K messages/s - Point-To-Point-TLS-75K.json\n"
+        "Point-To-Point over TLS, 75K messages/s - Point-To-Point-TLS-75K.scn\n"
         "          37500 publishers / 37500 subscribers, one topic each, 2 msg/s per publisher =\n"
         "          75k/s aggregate, 75000 connections, every one over TLS 1.3. Run for the brokers\n"
         "          whose median at 50K/s was under 100 ms."),
     "Point-To-Point-TLS-100K": (
         "Encryption-100K.txt",
-        "Point-To-Point over TLS, 100K messages/s - Point-To-Point-TLS-100K.json\n"
+        "Point-To-Point over TLS, 100K messages/s - Point-To-Point-TLS-100K.scn\n"
         "          50000 publishers / 50000 subscribers, one topic each, 2 msg/s per publisher =\n"
         "          100k/s aggregate, 100000 connections, every one over TLS 1.3. Run for the brokers\n"
         "          whose median at 75K/s was under 100 ms."),
     # The AWS campaign of October 2026: all tests connect at 10000/s.
     "500K-Connections-10000-rate": (
         "Connections.txt",
-        "500K Connections - 500K-Connections-10000-rate.json\n"
+        "500K Connections - 500K-Connections-10000-rate.scn\n"
         "          500000 clients connecting at 10000/s; latency is the connect time."),
     # The same test before 2026-10-08, at half the connection rate.
     "500K-Connections-2500-rate": (
         "Connections.txt",
-        "500K Connections - 500K-Connections-2500-rate.json\n"
+        "500K Connections - 500K-Connections-2500-rate.scn\n"
         "          500000 clients connecting at 2500/s; latency is the connect time."),
 }
 
