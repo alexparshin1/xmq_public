@@ -39,9 +39,6 @@ restart_cmd = ""
 allow_no_stats = 0
 stats_host = ""
 stats_process = "xmq_server"
-sys_host = ""
-sys_user = ""
-sys_pass = ""
 output_mode = "runner"
 setup_cmd = ""
 wait_host = ""
@@ -59,7 +56,6 @@ scenarios = []
 scenario_path = {}
 
 stats_dir = "/tmp/xmq_broker_stats"
-sys_dir = "/tmp/xmq_sys_stats"
 
 summary = []
 blocks = []
@@ -159,7 +155,7 @@ def die(message):
 
 def parse_args(argv):
     global set_file, scenario_args, restart_cmd, allow_no_stats, stats_host, stats_process
-    global sys_host, sys_user, sys_pass, output_mode, setup_cmd, wait_host, wait_port
+    global output_mode, setup_cmd, wait_host, wait_port
     global out_dir, record, version, broker, server_note, client_note, notes, passthrough, nic
 
     i = 0
@@ -232,27 +228,6 @@ def awk_num(value):
 def log_lines(log):
     with open(log, encoding='utf-8', errors='replace') as f:
         return f.read().replace('\r', '\n').split('\n')
-
-
-# Where the broker listens and with which account, as given to run_load_test.py: a run that cannot
-# log into the broker's host still has these, and they are what the $SYS sampler below needs.
-def find_sys_credentials():
-    global sys_port, sys_host, sys_user, sys_pass
-    sys_port = wait_port or "1883"
-    sys_user = ""
-    sys_pass = ""
-    for i, arg in enumerate(passthrough):
-        nxt = passthrough[i + 1] if i + 1 < len(passthrough) else ""
-        if arg in ("-h", "--host"):
-            sys_host = nxt
-        elif arg in ("-p", "--port"):
-            sys_port = nxt or "1883"
-        elif arg in ("-u", "--user"):
-            sys_user = nxt
-        elif arg in ("-P", "--password"):
-            sys_pass = nxt
-    if not sys_host:
-        sys_host = wait_host
 
 
 def nic_counters_pair():
@@ -606,12 +581,10 @@ def write_record():
     return 0
 
 
-# The broker's own cost, sampled where it can be: from /proc on the host that runs it over ssh, or -
-# when there is no ssh to that host, because the broker was already running and its host is not ours
-# to log into - from the broker's own $SYS topics. Two functions rather than one because the samples
-# have to be taken while the scenario runs and read after it ends.
+# The broker's own cost, sampled from /proc on the host that runs it over ssh. Two functions rather
+# than one because the samples have to be taken while the scenario runs and read after it ends.
 #
-# The ssh sampler reads /proc directly rather than asking ps for %cpu: ps reports an average over the
+# The sampler reads /proc directly rather than asking ps for %cpu: ps reports an average over the
 # whole life of the process, and a broker started before the run and left running after it is not
 # the run.
 SAMPLER = """    # Whatever the last scenario left behind goes first, or two samplers write one file.
@@ -639,22 +612,6 @@ READER = """    [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
     [ -f "$DIR/samples" ] && cat "$DIR/samples"
     rm -rf "$DIR"
 """
-
-SYS_SAMPLER = """
-    dir=$1; host=$2; port=$3; user=$4; pass=$5; id=$6; topic=$7
-    set -- -h "$host" -p "$port" -t "$topic" -v -i "$id"
-    [ -n "$user" ] && set -- "$@" -u "$user" -P "$pass"
-    xmq_sub "$@" 2>/dev/null | while IFS= read -r line; do
-      case "$line" in
-        *"/memory/rss_bytes"*)
-          value=${line##*[}; rss=${value%]*} ;;
-        *"/cpu/percent"*)
-          value=${line##*[}
-          [ -n "${rss:-}" ] && printf "%s %s %s\\n" "${value%]*}" "$((rss / 1024))" "$(date +%s)" >> "$dir/samples" ;;
-      esac
-    done
-"""
-
 
 def _follow(pid_file, command, live_samples):
     try:
@@ -701,43 +658,6 @@ def start_broker_stats(live_samples):
         _follow(stats_dir + '.follow',
                 ["ssh", stats_host, "tail -F '{0}/samples' 2>/dev/null".format(stats_dir)],
                 live_samples)
-        return
-
-    # XMQ publishes its CPU and RSS once a second, retained, under $SYS (SystemStatistics.cpp). Another
-    # broker's system topics are not these, and a subscriber that gets nothing leaves no samples and no
-    # column - so this is asked of XMQ only.
-    if broker.lower() != 'xmq':
-        return
-    if not sys_host:
-        return
-    shutil.rmtree(sys_dir, ignore_errors=True)
-    try:
-        os.makedirs(sys_dir)
-    except OSError:
-        return
-
-    # A child of its own, in its own session: the scenario runs on this terminal, and the sampler has
-    # to be stopped from outside when the run ends. The client id is unique per run for the same reason
-    # every xmq_sub needs one - two of them on one broker disconnect each other.
-    # The snippet stays bash, like the ssh sampler: it is the client half of an existing shell
-    # script (see the task's list of snippets that are not ported), not new shell logic.
-    try:
-        # start_new_session, not the setsid command: setsid(1) is util-linux and does not exist on
-        # FreeBSD, where this client also runs - it failed to start there and the run simply had
-        # no samples. The session is what _kill_pid(group=True) needs, and Python can make one.
-        proc = subprocess.Popen(
-            [BASH, "-c", SYS_SAMPLER, "_", sys_dir, sys_host, str(sys_port),
-             sys_user, sys_pass, "xmq-sys-{0}".format(os.getpid()), '$SYS/broker/system/#'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        with open(os.path.join(sys_dir, 'pid'), 'w') as f:
-            f.write(str(proc.pid) + "\n")
-    except OSError:
-        pass
-    # The same live copy for the $SYS source, so the run screen sees the figures as they arrive.
-    with open(live_samples, 'wb'):
-        pass
-    _follow(os.path.join(sys_dir, 'follow'),
-            ["tail", "-F", os.path.join(sys_dir, 'samples')], live_samples)
 
 
 # Prints "server CPU" and "server RSS" lines for the scenario's block, or nothing when not sampling.
@@ -753,16 +673,6 @@ def read_broker_stats(samples_file):
                                stdout=out, stderr=subprocess.DEVNULL, check=False)
         except OSError:
             pass
-    elif os.path.isfile(os.path.join(sys_dir, 'pid')):
-        if os.path.isfile(os.path.join(sys_dir, 'follow')):
-            _kill_pid(os.path.join(sys_dir, 'follow'))
-        # The whole session, not just the subshell: xmq_sub is inside it and would otherwise stay
-        # subscribed to the broker for the rest of the set.
-        _kill_pid(os.path.join(sys_dir, 'pid'), group=True)
-        samples = os.path.join(sys_dir, 'samples')
-        if os.path.isfile(samples):
-            shutil.copyfile(samples, samples_file)
-        shutil.rmtree(sys_dir, ignore_errors=True)
     try:
         with open(samples_file, encoding='utf-8', errors='replace') as f:
             lines = f.read().splitlines()
@@ -817,7 +727,7 @@ def xmq_scn_running():
 
 def main():
     global set_file, restart_cmd, allow_no_stats, stats_host, stats_process
-    global sys_host, sys_user, sys_pass, output_mode, setup_cmd, wait_host, wait_port
+    global output_mode, setup_cmd, wait_host, wait_port
     global out_dir, record, version, broker, server_note, client_note, notes, passthrough
     global scenarios, scenario_path, failed, median_reckoned_here
 
@@ -831,7 +741,6 @@ def main():
     global run_ended_epoch, log
 
     parse_args(sys.argv[1:])
-    find_sys_credentials()
 
     # The directory scenario names are resolved against: the set file's own directory when a set
     # file is given, otherwise this script's directory, where the scenario files live.

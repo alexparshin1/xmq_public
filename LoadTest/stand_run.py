@@ -458,8 +458,7 @@ def main():
         if not server_note:
             server_note = server + ":1883"
         # The broker is not ours to restart, but its host may still be ours to log into: /proc over ssh
-        # gives the same CPU and RSS a managed run reads, whatever the broker is. Without that, XMQ
-        # publishes its own figures on $SYS and run_scenario_set.py subscribes there instead.
+        # gives the same CPU and RSS a managed run reads, whatever the broker is.
         if not stats_process:
             key = broker.lower()
             if key == "xmq":
@@ -479,8 +478,6 @@ def main():
             ssh_stats = True
         if ssh_stats:
             notes.append("Existing broker; no restart between scenarios. CPU and RSS read from /proc of {0} on {1} over ssh.".format(stats_process, server))
-        elif broker.lower() == "xmq":
-            notes.append("Existing broker; no restart between scenarios. CPU and RSS read from its $SYS topics.")
         else:
             notes.append("Existing broker; no restart between scenarios and no CPU/RSS sampling.")
     else:

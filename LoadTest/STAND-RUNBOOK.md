@@ -298,23 +298,17 @@ The rows come from the `INTERVAL` lines `xmq_scn` writes under `--output runner`
 set): rate, average and p99 latency, and the client process's CPU and memory. A run made before that
 mode existed has none of those lines and shows as `not started`, so watch a set from 1.1.2 or later.
 
-The broker's own CPU and memory come from its `$SYS` topics, read through `xmq_sub` on the broker
-host named in the run file: it needs `xmq_sub` in `PATH` and a broker that publishes those topics
-(1.1.2 or later). A broker line that reads `xmq_sub exited` means the subscriber died - the broker
-restarted under it, or the binary is missing - and the figures stop rather than going stale.
+The broker's own CPU and memory come from its `/proc` on its host, read over ssh: the runner
+samples `/proc/<pid>/stat` and `/proc/<pid>/status` once a screen tick, the record sampler once
+every two seconds, and both pick the process by broker name - `xmq_server`, `flashmq`,
+`mosquitto`, `beam.smp` for EMQX, `java` for HiveMQ - with `--stats-process` naming any other. The
+figures are Linux-only, because they come from procfs.
 
-The record carries the same figures on its own, without the runner. `run_scenario_set.py` reads the
-broker's `/proc` over ssh whenever it was given a host to log into: the managed runs always do,
-and `--existing-broker` does when the broker's host answers ssh without a password, which is how a
-FlashMQ or Mosquitto already running on thinker11 is recorded. The process is derived from the
-broker name - `xmq_server`, `flashmq`, `mosquitto`, `beam.smp` for EMQX, `java` for HiveMQ - and
-named with `--stats-process` for any other. The figures are Linux-only, because they come from
-procfs.
-
-Without ssh, XMQ's own topics are the fallback: it subscribes to `$SYS` itself (XMQ only), so an
-`--existing-broker` record of XMQ still shows CPU and RSS with no login to its host. A broker with
-neither ssh nor those topics records no figures, and the note in the record says which of the three
-cases it was.
+Passwordless ssh to the broker host is what makes the figures appear. Without it the runner and the
+scripts still do everything else - the scenarios run, the record is written and filed - but the
+broker's CPU and RSS stay at 0: the run records the broker as it is measured, not as it would be
+with a login to its host. A broker line that reads `broker: sampling, no figures yet` means the
+watcher has no sample yet; a stale figure ages rather than staying live.
 
 Wherever the figures come from, the interval table carries them as its last two columns: the
 interval's peak RSS in Mb and its mean CPU in percent, and the `Total`, `Average` and `Median` rows

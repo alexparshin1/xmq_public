@@ -402,6 +402,24 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         ~SamplerGuard() { flag = false; if (worker.joinable()) { worker.join(); } }
     } samplerGuard {sampling, sampler};
 
+    // One ssh round to the broker host, done once before the first scenario instead of once per
+    // scenario. BatchMode is the difference between "ssh refused, the host is unreachable" and
+    // "ssh is waiting for a password": in the second case the command never runs, and the exit
+    // status says nothing about the broker. With no ssh the run still measures everything it can -
+    // scenarios, record, filing - and the broker's CPU and RSS stay at 0, the same way the sampler
+    // above reports them when it gets nothing back.
+    bool sshToBroker = true;
+    {
+        const auto probeCommand = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(spec.server) +
+                                  " true </dev/null";
+        if (call(probeCommand, out, logFile) != 0)
+        {
+            sshToBroker = false;
+            out << "xmq_runner: WARNING: cannot ssh to " << spec.server
+                << " without a password; the broker's CPU and RSS will be recorded as 0" << endl;
+        }
+    }
+
     sptk::Strings addresses;
     const auto first = stoi(spec.firstOctet);
     for (int index = 0; index < stoi(spec.count); ++index)
@@ -455,19 +473,23 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         }
         // Switch persistence for every scenario to the mode its parameters name. The helper
         // restarts the broker when the mode changes, and with --force-restart also when the run
-        // asks for a restart before every scenario. A failed switch aborts the scenario.
+        // asks for a restart before every scenario. A failed switch aborts the scenario. Without
+        // passwordless ssh there is nothing to switch: the run measures the broker as it is
+        // configured, and its CPU and RSS stay at 0 (see the probe above).
         const auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
                                         shellQuote(spec.broker) + " " + persistenceMode +
                                         (spec.restartBroker ? " --force-restart" : "");
         // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
         const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
-        const auto persistenceRc = call(persistence, out, logFile);
+        const auto persistenceRc = sshToBroker ? call(persistence, out, logFile) : 0;
         if (persistenceRc != 0)
         {
             // The helper writes the specific refusal (for example an unsupported broker name) to
             // the run log, while the screen only shows failureOut. Carry the last non-empty line
-            // into failureOut so the screen says what failed instead of only which host.
+            // into failureOut so the screen says what failed instead of only which host. Only the
+            // command's own output is read, not the echoed ssh line: with `ssh host 'cmd'` both go
+            // to the log, and a detail taken from the echo would name the command as the refusal.
             string detail;
             if (!logFile.empty())
             {
@@ -475,10 +497,19 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 for (string line; getline(logInput, line);)
                 {
                     const auto first = line.find_first_not_of(" \t\r");
-                    if (first != string::npos)
+                    if (first == string::npos)
                     {
-                        detail = line.substr(first);
+                        continue;
                     }
+                    const auto trimmed = line.substr(first);
+                    // The echoed command is not the helper's output: "ssh -o ..." or "bash -lc ..."
+                    // is the call() log line, and taking it as the refusal would print the whole
+                    // command line as the diagnostic.
+                    if (trimmed.starts_with("ssh ") || trimmed.starts_with("bash -lc "))
+                    {
+                        continue;
+                    }
+                    detail = trimmed;
                 }
             }
             failureOut = "broker persistence switch failed on " + spec.server;
@@ -499,6 +530,16 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 // instead of an opaque failed campaign.
                 out << "xmq_runner: WARNING: " << detail
                     << "; continuing without persistence switch" << (spec.restartBroker ? " or broker restart" : "")
+                    << endl;
+                failureOut.clear();
+            }
+            else if (!sshToBroker)
+            {
+                // The probe said the host answers ssh; it stopped answering between the probe and
+                // this scenario. The run keeps going: the persistence switch is a convenience, and
+                // the record's CPU and RSS columns carry 0 for the scenario without it.
+                out << "xmq_runner: WARNING: broker host " << spec.server
+                    << " stopped answering ssh; continuing without persistence switch, CPU and RSS at 0"
                     << endl;
                 failureOut.clear();
             }
