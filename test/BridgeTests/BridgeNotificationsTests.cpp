@@ -154,7 +154,7 @@ protected:
     {
         ServerTests_Suite::SetUp();
         stopServers();
-        TestServers::flushRedis();
+        TestServers::resetStorage();
 
         // The remote broker, plain MQTT, nothing else.
         createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);

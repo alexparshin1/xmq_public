@@ -79,8 +79,7 @@ TEST_F(XMQ_StorageTests, loadPersistentSessionPerformance)
     constexpr auto maxIterations = 2000;
 
     // Create session records manually:
-    const auto redis = testRedisConnection(server()->getRedisStorage());
-    redis->flush();
+    server()->getStorageBackend()->clearAll();
 
     // Query deleteSessionRecords(redis, "DELETE FROM xmq_session");
     // deleteSessionRecords.exec();

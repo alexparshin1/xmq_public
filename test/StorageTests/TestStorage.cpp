@@ -17,6 +17,9 @@
 #include "common/RedisCredentials.h"
 #include "service/CClientSessionInfo.h"
 #include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
+
+#include <future>
 
 using namespace std;
 using namespace sptk;
@@ -36,6 +39,90 @@ SRedisConnect testRedisConnection(const URL& configuredUrl)
     redis->connect(redisConnectionUrl(configuredUrl));
     return redis;
 }
+
+std::optional<Buffer> storageGet(const SStorageBackend& backend, const RecordKey& key,
+                                 const chrono::milliseconds timeout)
+{
+    if (!backend)
+    {
+        return nullopt;
+    }
+    auto answer = make_shared<promise<optional<Buffer>>>();
+    auto future = answer->get_future();
+    try
+    {
+        backend->get(key, [answer](const optional<RecordData>& record)
+                     {
+                         answer->set_value(record);
+                     });
+    }
+    catch (const Exception&)
+    {
+        return nullopt;
+    }
+    if (future.wait_for(timeout) != future_status::ready)
+    {
+        return nullopt;
+    }
+    return future.get();
+}
+
+std::vector<RecordKey> storageKeys(const SStorageBackend& backend, const string_view prefix)
+{
+    vector<RecordKey> keys;
+    if (backend)
+    {
+        backend->forEach(prefix, [&keys](const RecordKey& key, const RecordData&)
+                         {
+                             keys.push_back(key);
+                         });
+    }
+    return keys;
+}
+
+size_t storageCount(const SStorageBackend& backend, const string_view prefix)
+{
+    size_t count = 0;
+    if (backend)
+    {
+        backend->forEach(prefix, [&count](const RecordKey&, const RecordData&)
+                         {
+                             ++count;
+                         });
+    }
+    return count;
+}
+
+
+std::vector<std::pair<RecordKey, Buffer>> storageEntries(const SStorageBackend& backend, const string_view prefix)
+{
+    vector<pair<RecordKey, Buffer>> entries;
+    if (backend)
+    {
+        backend->forEach(prefix, [&entries](const RecordKey& key, const RecordData& data)
+                         {
+                             entries.emplace_back(key, data);
+                         });
+    }
+    return entries;
+}
+
+std::optional<Buffer> storageFirst(const SStorageBackend& backend, const string_view prefix)
+{
+    optional<Buffer> value;
+    if (backend)
+    {
+        backend->forEach(prefix, [&value](const RecordKey&, const RecordData& data)
+                         {
+                             if (!value)
+                             {
+                                 value = data;
+                             }
+                         });
+    }
+    return value;
+}
+
 
 TestStorage::TestStorage(const SServer& server, const bool cleanSession)
     : m_server(server)
@@ -87,10 +174,9 @@ size_t TestStorage::countSessionSubscriptions(const string& topicName, const SCl
 {
     const auto testSession = session ? session : m_session;
     const auto clientId = testSession->getClientId();
-    const auto redis = testRedisConnection(m_server->getRedisStorage());
-    const auto sessionKey = format("session_{}", clientId);
-    const auto sessionValue = redis->getValue(sessionKey);
-    if (sessionValue.isNull())
+    const auto sessionValue = storageGet(m_server->getStorageBackend(),
+                                         storage::key(RecordKind::Session, {clientId}));
+    if (!sessionValue)
     {
         return 0;
     }
@@ -100,7 +186,7 @@ size_t TestStorage::countSessionSubscriptions(const string& topicName, const SCl
     string          packedClientId;
     ProtocolVersion protocolVersion;
     Destinations    destinations;
-    testSession->unpack(sessionValue.asBuffer(), nodeName, packedClientId, protocolVersion, destinations);
+    testSession->unpack(*sessionValue, nodeName, packedClientId, protocolVersion, destinations);
 
     size_t subscriptionCount = 0;
     for (const auto& destination: destinations)

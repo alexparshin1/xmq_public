@@ -33,6 +33,8 @@
 
 namespace xmq {
 
+class Server;
+
 using RecordKey = std::string;
 using RecordData = sptk::Buffer;
 using RecordFields = std::unordered_map<std::string, sptk::Buffer>;
@@ -211,10 +213,17 @@ public:
     virtual void forEach(std::string_view keyPrefix,
                          const std::function<void(const RecordKey&, const RecordData&)>& visit) = 0;
     virtual void clearNode() = 0;
+    /// Drops every record of every node. A test/reset operation only; the broker uses clearNode().
+    virtual void clearAll() = 0;
     [[nodiscard]] virtual sptk::DateTime now() const = 0;
     [[nodiscard]] virtual Capabilities capabilities() const = 0;
 };
 
 using SStorageBackend = std::shared_ptr<StorageBackend>;
+
+/// Build a storage backend from a configured persistence URI (Redis, SQLite, PostgreSQL, MySQL).
+[[nodiscard]] XMQ_EXPORT SStorageBackend createStorageBackend(std::string uri, Server* server = nullptr,
+                                                              size_t connectionPoolSize = 2,
+                                                              bool cleanStart = false);
 
 } // namespace xmq

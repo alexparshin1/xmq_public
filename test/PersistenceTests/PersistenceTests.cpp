@@ -14,7 +14,7 @@
 
 #include "test/PersistenceTests/PersistenceTests.h"
 
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 #include "test/ServerTests/ServerTestsLink.h"
 #include "test/TestServers.h"
 
@@ -34,7 +34,7 @@ void XMQ_PersistenceTests::SetUp()
     stopServers();
     // Sessions and queues of the last test are in the shared storage: a fresh server must start
     // over a database that has none.
-    TestServers::flushRedis();
+    TestServers::resetStorage();
     createServer(TestTcpPortNumber, TestSslPortNumber, TestServicePortNumber, true);
 }
 
@@ -66,36 +66,32 @@ SClientSession XMQ_PersistenceTests::createClientSession(const std::string& clie
     return clientSession;
 }
 
-bool XMQ_PersistenceTests::isClientSessionInRedis(const SClientSession& clientSession)
+bool XMQ_PersistenceTests::isClientSessionStored(const SClientSession& clientSession)
 {
-    const auto redis = testRedisConnection(server()->getRedisStorage());
-    const auto sessionKey = "session_" + clientSession->getClientId();
-    const auto sessionInfo = redis->getValue(sessionKey);
-    return !sessionInfo.isNull();
+    const auto backend = server()->getStorageBackend();
+    return storageGet(backend, storage::key(RecordKind::Session, {clientSession->getClientId()})).has_value();
 }
 
-bool XMQ_PersistenceTests::areClientSessionMessagesInRedis(const SClientSession& clientSession, const size_t expectedMessageCount)
+bool XMQ_PersistenceTests::areClientSessionMessagesStored(const SClientSession& clientSession, const size_t expectedMessageCount)
 {
-    const auto redis = testRedisConnection(server()->getRedisStorage());
-    const auto sessionMessagesKey = "session_" + clientSession->getClientId() + "_messages";
-    if (const auto sessionMessages = redis->getHashValues(sessionMessagesKey);
-        sessionMessages.size() != expectedMessageCount)
+    const auto backend = server()->getStorageBackend();
+    const auto count = storageCount(backend, storage::keyPrefix(RecordKind::SessionMessage, {clientSession->getClientId()}));
+    if (count != expectedMessageCount)
     {
-        CERR("Expected " << expectedMessageCount << " client session messages in Redis, but got " << sessionMessages.size());
+        CERR("Expected " << expectedMessageCount << " stored client session messages, but got " << count);
         return false;
     }
-
     return true;
 }
 
-bool XMQ_PersistenceTests::isClientSessionInRedis(const SClientSession& clientSession, size_t expectedMessageCount)
+bool XMQ_PersistenceTests::isClientSessionStored(const SClientSession& clientSession, size_t expectedMessageCount)
 {
-    if (!isClientSessionInRedis(clientSession))
+    if (!isClientSessionStored(clientSession))
     {
         return false;
     }
 
-    if (!areClientSessionMessagesInRedis(clientSession, expectedMessageCount))
+    if (!areClientSessionMessagesStored(clientSession, expectedMessageCount))
     {
         return false;
     }
@@ -114,14 +110,14 @@ TEST_F(XMQ_PersistenceTests, createAndCheckClientSession)
     this_thread::sleep_for(10ms);
 
     // Find session:
-    EXPECT_TRUE(isClientSessionInRedis(clientSession, 0));
+    EXPECT_TRUE(isClientSessionStored(clientSession, 0));
 
     // Delete the persistent session object - the database record should be removed.
     clientSession->unpersist();
 
     this_thread::sleep_for(10ms);
 
-    EXPECT_FALSE(isClientSessionInRedis(clientSession, 0));
+    EXPECT_FALSE(isClientSessionStored(clientSession, 0));
 
     stopServers();
 }
@@ -139,12 +135,12 @@ TEST_F(XMQ_PersistenceTests, createAndRestoreClientSession)
 
     this_thread::sleep_for(10ms);
 
-    EXPECT_TRUE(isClientSessionInRedis(clientSession, 4));
+    EXPECT_TRUE(isClientSessionStored(clientSession, 4));
 
     logger->info("Remove session");
     server()->getClientSessionManager()->remove(clientSession);
 
-    EXPECT_TRUE(isClientSessionInRedis(clientSession, 4));
+    EXPECT_TRUE(isClientSessionStored(clientSession, 4));
 
     // Reload session:
     EXPECT_NO_THROW(clientSession = createClientSession(clientId));
@@ -159,8 +155,8 @@ TEST_F(XMQ_PersistenceTests, createAndRestoreClientSession)
     // Remove session from the database:
     clientSession->unpersist();
     this_thread::sleep_for(10ms);
-    EXPECT_FALSE(isClientSessionInRedis(clientSession));
-    EXPECT_TRUE(areClientSessionMessagesInRedis(clientSession, 0));
+    EXPECT_FALSE(isClientSessionStored(clientSession));
+    EXPECT_TRUE(areClientSessionMessagesStored(clientSession, 0));
 
     stopServers();
 }

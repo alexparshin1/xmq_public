@@ -13,8 +13,7 @@
 */
 
 #include "TestServers.h"
-#include "common/RedisCredentials.h"
-#include <sptk5/net/RedisConnect.h>
+#include "storage/StorageBackend.h"
 
 #include <cstdlib>
 
@@ -100,14 +99,26 @@ String TestServers::redisUri()
     return "redis://redis_server:6379/2";
 }
 
-void TestServers::flushRedis() noexcept
+String TestServers::storageUri()
+{
+    for (const char* name: {"XMQ_TEST_STORAGE", "XMQ_TEST_PERSISTENCE_URI"})
+    {
+        if (const auto* fromEnvironment = ::getenv(name); fromEnvironment != nullptr && *fromEnvironment != 0)
+        {
+            return fromEnvironment;
+        }
+    }
+    return redisUri();
+}
+
+void TestServers::resetStorage() noexcept
 {
     try
     {
-        RedisConnect redis;
-        redis.connect(redisConnectionUrl(redisUri()));
-        redis.flush();
-        redis.disconnect();
+        const auto backend = createStorageBackend(storageUri(), nullptr, 1, false);
+        backend->connect();
+        backend->clearAll();
+        backend->disconnect();
     }
     catch (const Exception&)
     {

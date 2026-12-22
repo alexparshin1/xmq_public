@@ -28,7 +28,7 @@ void XMQ_BridgeTests::SetUp()
 {
     // Bridges queue through the shared storage: a database the last test left anything in would
     // be this test's before its servers started.
-    TestServers::flushRedis();
+    TestServers::resetStorage();
 
     // Create two nodes: "primary" @ port 1880 and "other" @ port 1886.
     XMQ_ServerTests::SetUp();

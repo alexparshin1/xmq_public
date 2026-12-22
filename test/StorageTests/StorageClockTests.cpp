@@ -31,10 +31,10 @@ TEST_F(XMQ_StorageTests, storageClockTracksBackend)
     const auto storage = testStorage->storage();
     ASSERT_TRUE(storage);
 
-    const auto redisStorage = server()->getRedisStorage();
-    ASSERT_TRUE(redisStorage);
-    const auto backendTime = redisStorage->now();
-    ASSERT_FALSE(backendTime.zero()) << "Could not read the time from Redis";
+    const auto backend = server()->getStorageBackend();
+    ASSERT_TRUE(backend);
+    const auto backendTime = backend->now();
+    ASSERT_FALSE(backendTime.zero()) << "Could not read the time from the storage backend";
 
     const auto storageTime = storage->getCurrentTime();
     ASSERT_FALSE(storageTime.zero());

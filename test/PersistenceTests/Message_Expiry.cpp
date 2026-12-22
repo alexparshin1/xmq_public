@@ -14,7 +14,7 @@
 
 #include "common/mqtt/PublishMessage.h"
 #include "base/MessageProperties.h"
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 #include "test/PersistenceTests/PersistenceTests.h"
 #include "test/TestServers.h"
 
@@ -84,9 +84,9 @@ void publishWithExpiry(const string& clientId, const string& topicName, const ui
     publisher->disconnect();
 }
 
-size_t queuedMessagesInRedis(const SRedisConnect& redis, const string& clientId)
+size_t queuedMessagesInStorage(const SStorageBackend& backend, const string& clientId)
 {
-    return redis->getHashValues("session_" + clientId + "_messages").size();
+    return storageCount(backend, storage::keyPrefix(RecordKind::SessionMessage, {clientId}));
 }
 
 } // namespace
@@ -105,26 +105,26 @@ TEST_F(XMQ_PersistenceTests, Message_ExpiredMessageRemovedFromStorage)
     createOfflineMqtt5Session(subscriberClientId, topicName);
     publishWithExpiry(publisherClientId, topicName, messageExpirySeconds);
 
-    const auto redis = testRedisConnection(server->getRedisStorage());
+    const auto backend = server->getStorageBackend();
 
-    // Inside its lifetime the message is queued for the offline session, in memory and in Redis.
-    expectSessionInRedis(redis, subscriberClientId, 1);
+    // Inside its lifetime the message is queued for the offline session, in memory and in storage.
+    expectSessionInStorage(backend, subscriberClientId, 1);
     expectRestoredSession(subscriberClientId, {topicName}, 1);
 
     // The overrun is a limit, not a wait: the test goes on as soon as the message is gone.
     this_thread::sleep_for(chrono::seconds(messageExpirySeconds));
     const auto deadline = chrono::steady_clock::now() + expiryOverrun;
-    while (queuedMessagesInRedis(redis, subscriberClientId) > 0 && chrono::steady_clock::now() < deadline)
+    while (queuedMessagesInStorage(backend, subscriberClientId) > 0 && chrono::steady_clock::now() < deadline)
     {
         this_thread::sleep_for(50ms);
     }
 
     // Past it, the message is undeliverable and must be gone - while the session itself, whose
     // own expiry is an hour away, stays.
-    EXPECT_FALSE(redis->getValue("session_" + subscriberClientId).isNull())
+    EXPECT_TRUE(storageGet(backend, storage::key(RecordKind::Session, {subscriberClientId})).has_value())
         << "The session expires in " << sessionExpirySeconds << "s and must outlive its message";
-    EXPECT_EQ(0U, queuedMessagesInRedis(redis, subscriberClientId))
-        << "An expired message is still queued in Redis for " << subscriberClientId;
+    EXPECT_EQ(0U, queuedMessagesInStorage(backend, subscriberClientId))
+        << "An expired message is still queued in storage for " << subscriberClientId;
     expectRestoredSession(subscriberClientId, {topicName}, 0);
 
     stopServers();

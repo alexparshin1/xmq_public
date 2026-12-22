@@ -13,7 +13,7 @@
 */
 
 #include "common/mqtt/PublishMessage.h"
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 #include "test/PersistenceTests/PersistenceTests.h"
 #include "test/TestServers.h"
 
@@ -96,17 +96,17 @@ size_t receiveQueuedMessages(const string& clientId, const size_t expectedCount)
 
 } // namespace
 
-void XMQ_PersistenceTests::expectSessionInRedis(const SRedisConnect& redis, const string& clientId, const size_t expectedMessageCount)
+void XMQ_PersistenceTests::expectSessionInStorage(const SStorageBackend& backend, const string& clientId,
+                                                   const size_t expectedMessageCount)
 {
-    EXPECT_FALSE(redis->getValue("session_" + clientId).isNull())
-        << "Session " << clientId << " is not in Redis";
+    EXPECT_TRUE(storageGet(backend, storage::key(RecordKind::Session, {clientId})).has_value())
+        << "Session " << clientId << " is not in the storage backend";
 
-    const auto nodeSessions = redis->getSetMembers(format("node_{}_sessions", server()->getNodeName()));
-    EXPECT_NE(ranges::find(nodeSessions, clientId), nodeSessions.end())
+    EXPECT_TRUE(storageGet(backend, storage::key(RecordKind::NodeSession, {server()->getNodeName(), clientId})).has_value())
         << "Session " << clientId << " is not in its node's session set - it will not be restored";
 
-    EXPECT_EQ(expectedMessageCount, redis->getHashValues("session_" + clientId + "_messages").size())
-        << "Unexpected number of queued messages in Redis for " << clientId;
+    EXPECT_EQ(expectedMessageCount, storageCount(backend, storage::keyPrefix(RecordKind::SessionMessage, {clientId})))
+        << "Unexpected number of queued messages for " << clientId;
 }
 
 void XMQ_PersistenceTests::expectRestoredSession(const string& clientId, const list<string>& topicNames, const size_t expectedMessageCount)
@@ -146,14 +146,14 @@ TEST_F(XMQ_PersistenceTests, Session_ContinueAfterServerRestart)
     createOfflineSession(subscriberClientId, topicNames);
     publishOneMessagePerTopic(publisherClientId, topicNames);
 
-    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, messageCount);
+    expectSessionInStorage(server->getStorageBackend(), subscriberClientId, messageCount);
     expectRestoredSession(subscriberClientId, topicNames, messageCount);
 
     server = restartServer();
 
     // Before any client reconnects - so this measures what startup restored, not what a
     // CONNECT loaded.
-    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, messageCount);
+    expectSessionInStorage(server->getStorageBackend(), subscriberClientId, messageCount);
     expectRestoredSession(subscriberClientId, topicNames, messageCount);
 
     const auto restoredCount = server->getClientSessionManager()->clientCount();
@@ -181,8 +181,8 @@ TEST_F(XMQ_PersistenceTests, Session_CleanSessionNotRestoredAfterServerRestart)
 
     EXPECT_FALSE(server->getClientSessionManager()->find(subscriberClientId))
         << "A clean session must not survive a restart";
-    EXPECT_TRUE(testRedisConnection(server->getRedisStorage())->getValue("session_" + subscriberClientId).isNull())
-        << "A clean session must not be left behind in Redis";
+    EXPECT_FALSE(storageGet(server->getStorageBackend(), storage::key(RecordKind::Session, {subscriberClientId})).has_value())
+        << "A clean session must not be left behind in storage";
 
     stopServers();
 }
@@ -225,7 +225,7 @@ TEST_F(XMQ_PersistenceTests, Session_Qos2MessagesRestoredAfterServerRestart)
     createOfflineSession(subscriberClientId, topicNames);
     publishOneMessagePerTopic(publisherClientId, topicNames, Qos::Qos2);
 
-    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, messageCount);
+    expectSessionInStorage(server->getStorageBackend(), subscriberClientId, messageCount);
 
     server = restartServer();
 
@@ -276,7 +276,7 @@ TEST_F(XMQ_PersistenceTests, Session_TakeoverAfterRestartProcessesWhatFollowsThe
     // The PUBACK for that delivery has to reach the session. If it does not, the record stays in
     // Redis and the message is delivered again after the next restart.
     this_thread::sleep_for(500ms);
-    expectSessionInRedis(testRedisConnection(server->getRedisStorage()), subscriberClientId, 0);
+    expectSessionInStorage(server->getStorageBackend(), subscriberClientId, 0);
 
     // And a SUBSCRIBE sent after the CONNECT has to be processed, not discarded.
     subscriber->subscribe(secondTopic);

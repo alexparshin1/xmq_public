@@ -554,6 +554,11 @@ void SQLStorage::forEach(const string_view keyPrefix,
     }
 }
 
+void SQLStorage::clearAll()
+{
+    clearNode(*pool());
+}
+
 void SQLStorage::clearNode()
 {
     const auto storage = pool();

@@ -42,7 +42,7 @@ class RedisCleanup
 public:
     void OnTestEnd(const testing::TestInfo&) override
     {
-        TestServers::flushRedis();
+        TestServers::resetStorage();
     }
 };
 

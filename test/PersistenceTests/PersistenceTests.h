@@ -26,17 +26,17 @@ public:
 
     static SClientSession createClientSession(const std::string& clientId, const std::vector<std::string>& topicNames = {}, const std::vector<std::string>& messagePayloadsPerTopic = {});
 
-    static bool areClientSessionMessagesInRedis(const SClientSession& clientSession, size_t expectedMessageCount);
-    static bool isClientSessionInRedis(const SClientSession& clientSession);
-    static bool isClientSessionInRedis(const SClientSession& clientSession, size_t expectedMessageCount);
+    static bool areClientSessionMessagesStored(const SClientSession& clientSession, size_t expectedMessageCount);
+    static bool isClientSessionStored(const SClientSession& clientSession);
+    static bool isClientSessionStored(const SClientSession& clientSession, size_t expectedMessageCount);
 
     /**
-     * @brief Assert the session, its node membership, and its queued messages are all in Redis.
-     * @param redis                 Redis connection.
+     * @brief Assert the session, its node membership, and its queued messages are in storage.
+     * @param backend               Storage backend under test.
      * @param clientId              Session client id.
      * @param expectedMessageCount  Expected number of queued messages.
      */
-    static void expectSessionInRedis(const sptk::SRedisConnect& redis, const std::string& clientId, size_t expectedMessageCount);
+    static void expectSessionInStorage(const SStorageBackend& backend, const std::string& clientId, size_t expectedMessageCount);
 
     /**
      * @brief Assert the server holds a session with the given subscriptions and queued messages.

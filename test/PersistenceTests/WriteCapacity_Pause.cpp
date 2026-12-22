@@ -45,8 +45,8 @@ shared_ptr<client::MqttClient> connectClient(const string& clientId, const bool 
 
 size_t sessionRecordCount(const string& clientId)
 {
-    const auto redis = testRedisConnection(XMQ_PersistenceTests::server()->getRedisStorage());
-    return redis->getHashValues("session_" + clientId + "_messages").size();
+    return storageCount(XMQ_PersistenceTests::server()->getStorageBackend(),
+                        storage::keyPrefix(RecordKind::SessionMessage, {clientId}));
 }
 
 } // namespace

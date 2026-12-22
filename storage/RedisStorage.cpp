@@ -967,6 +967,12 @@ void RedisStorage::clearNode()
     clearNodeState(m_server->getNodeName(), sessionKeyNamespace());
 }
 
+void RedisStorage::clearAll()
+{
+    const auto lane = dedicatedLane();
+    lane->m_connection->flush();
+}
+
 RedisStorage::Capabilities RedisStorage::capabilities() const
 {
     return {.durable = true, .cluster = true, .maxBatchRecords = 0, .backendClock = true};

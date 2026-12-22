@@ -13,7 +13,6 @@
 */
 
 #include "common/mqtt/PublishMessage.h"
-#include "storage/RedisStorage.h"
 #include "test/PersistenceTests/PersistenceTests.h"
 #include "test/TestServers.h"
 

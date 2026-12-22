@@ -725,7 +725,7 @@ protected:
     {
         ServerTests_Suite::SetUp();
         stopServers();
-        TestServers::flushRedis();
+        TestServers::resetStorage();
 
         m_certificateDirectory = filesystem::temp_directory_path() /
                                  ("xmq_bridge_options_" + to_string(currentProcessId()));
@@ -776,7 +776,7 @@ protected:
     void restartWithBridge(const std::function<void(CBridge&)>& configure)
     {
         stopServers();
-        TestServers::flushRedis();
+        TestServers::resetStorage();
 
         createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);
         createServer(LocalPort, 0, 0, true, "bridge-local", "user", "secret", LogPriority::Info, false, true,
@@ -888,7 +888,7 @@ protected:
     {
         ensureClientCertificate();
         stopServers();
-        TestServers::flushRedis();
+        TestServers::resetStorage();
 
         createServer(RemotePort, RemoteSslPort, 0, true, "bridge-remote", "user", "secret",
                      LogPriority::Info, false, false,
@@ -951,7 +951,7 @@ TEST_F(BridgeOptionsTests, WithoutTheOptionsNothingIsSent)
     // The same pair, with the bridge naming neither value: the remote must not be told an expiry
     // it was never asked for, which is what every earlier release did.
     stopServers();
-    TestServers::flushRedis();
+    TestServers::resetStorage();
 
     createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);
     createServer(LocalPort, 0, 0, true, "bridge-local", "user", "secret", LogPriority::Info, false, true,
@@ -1292,7 +1292,7 @@ TEST_F(BridgeOptionsTests, bridgeAlpnIsOfferedInTlsHandshake)
     alpnServer.start();
 
     stopServers();
-    TestServers::flushRedis();
+    TestServers::resetStorage();
     createServer(LocalPort, 0, 0, true, "bridge-local", "user", "secret", LogPriority::Info, false, true,
                  [this, serverCertificate](Settings& settings)
                  {
@@ -1443,7 +1443,7 @@ TEST_F(BridgeOptionsTests, bridgeTcpKeepAliveIsSetOnTheConnectedSocket)
 {
 #ifndef _WIN32
     stopServers();
-    TestServers::flushRedis();
+    TestServers::resetStorage();
     createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);
     createServer(LocalPort, 0, 0, true, "bridge-local", "user", "secret", LogPriority::Info, false, false);
 
@@ -1485,7 +1485,7 @@ TEST_F(BridgeOptionsTests, bridgeTcpUserTimeoutIsSetOnTheConnectedSocket)
 {
 #ifndef _WIN32
     stopServers();
-    TestServers::flushRedis();
+    TestServers::resetStorage();
     createServer(RemotePort, 0, 0, true, "bridge-remote", "user", "secret", LogPriority::Info, false, false);
     createServer(LocalPort, 0, 0, true, "bridge-local", "user", "secret", LogPriority::Info, false, false);
 

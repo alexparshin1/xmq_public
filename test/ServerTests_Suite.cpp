@@ -173,7 +173,7 @@ void ServerTests_Suite::SetUp()
         // and a server here joins the cluster by default: a session another node still owns, as
         // the previous run's server does until its lease runs out, makes claimSession() refuse
         // every CONNECT with "Server not available". A suite starts from a database of its own.
-        TestServers::flushRedis();
+        TestServers::resetStorage();
         createServer(TestTcpPortNumber, TestSslPortNumber, TestServicePortNumber, true, "primary",
                      "user", "secret", LogPriority::Info, true, bridgesNeeded());
         this_thread::sleep_for(100ms);
@@ -366,10 +366,10 @@ SServer ServerTests_Suite::createServer(const uint16_t listenerPortTcp, const ui
         },
         "persistence": {
             "enabled": true,
-            "redis_uri": ")" + TestServers::redisUri() + R"(",
+            "uri": ")" + TestServers::storageUri() + R"(",
             "clean_start": true,
             "max_threads": 8,
-            "max_redis_connections": 2
+            "max_storage_connections": 2
         },
         "logging": {
             "log_to": "xmq_server.log",
@@ -516,6 +516,7 @@ SServer ServerTests_Suite::createServer(const uint16_t listenerPortTcp, const ui
         {
             // Run entirely in memory: no Redis connection at all, so the code paths that
             // guard on a null storage are actually exercised.
+            settings->m_persistence.m_uri = "";
             settings->m_persistence.m_redis_uri = "";
             settings->m_persistence.m_enabled = false;
         }

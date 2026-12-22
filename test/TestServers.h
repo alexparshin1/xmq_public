@@ -56,13 +56,25 @@ public:
     static sptk::String redisUri();
 
     /**
-     * @brief Empties that Redis with FLUSHDB.
-     * @remarks Sessions, queued messages and node membership all outlive the server that wrote
-     *          them, so whatever a test leaves behind is visible to the next one - and has made
-     *          tests fail depending on what ran before them. Failures are swallowed: a machine
-     *          with no Redis must still be able to run the suites that do not need one.
+     * @brief The storage URI under test: XMQ_TEST_STORAGE, or XMQ_TEST_REDIS, or the shared Redis.
+     * @remarks A non-Redis URI (for example sqlite3://localhost//tmp/xmq-test.db) runs the
+     *          backend-neutral suites against that backend.
      */
-    static void flushRedis() noexcept;
+    static sptk::String storageUri();
+
+    /**
+     * @brief Drops every stored record through the configured StorageBackend.
+     * @remarks Sessions, queued messages and node membership all outlive the server that wrote
+     *          them, so whatever a test leaves behind is visible to the next one. Failures are
+     *          swallowed: a machine with no storage must still run the suites that do not need it.
+     */
+    static void resetStorage() noexcept;
+
+    /// Legacy name kept for callers that reset the test storage; no direct Redis command.
+    static void flushRedis() noexcept
+    {
+        resetStorage();
+    }
 
 private:
     static bool localhostHasListener(uint16_t port);

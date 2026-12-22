@@ -386,52 +386,23 @@ SStorageBackend Server::initializeStorageBackend(const Settings&            sett
         {
             return nullptr;
         }
-        const auto lower = [&configuredUri]()
+        const auto& canonical = settings.m_persistence.m_max_storage_connections;
+        const auto& legacy = settings.m_persistence.m_max_redis_connections;
+        auto        connections = !canonical.isNull() ? canonical.asInteger() : legacy.asInteger();
+        if (connections < 1)
         {
-            string value = configuredUri;
-            for (char& c: value)
-            {
-                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-            }
-            return value;
-        }();
-        const auto configuredConnections = [&settings]()
-        {
-            const auto& canonical = settings.m_persistence.m_max_storage_connections;
-            const auto& legacy = settings.m_persistence.m_max_redis_connections;
-            auto value = !canonical.isNull() ? canonical.asInteger() : legacy.asInteger();
-            if (value < 1)
-            {
-                value = 2;
-            }
-            return value;
-        }();
-        if (lower.starts_with("redis://") || lower.starts_with("rediss://"))
-        {
-            // The URL carries the optional username and password through to the Redis connection,
-            // so it's passed on whole rather than reduced to host and port.
-            URL connectString = redisConfiguredUrl(configuredUri);
-            if (const auto [hostname, port] = connectString.hostAndPort();
-                hostname.empty())
-            {
-                connectString = URL("redis", "localhost", 6379,
-                                    connectString.username(), connectString.password());
-            }
-            return make_shared<RedisStorage>(connectString, this, static_cast<size_t>(configuredConnections),
-                                             cleanStartFor(settings, cleanStart));
+            connections = 2;
         }
-        if (SQLStorage::dialectOf(configuredUri))
+        auto backend = createStorageBackend(configuredUri, this, static_cast<size_t>(connections),
+                                            cleanStartFor(settings, cleanStart));
+        if (dynamic_pointer_cast<SQLStorage>(backend))
         {
-            auto backend = make_shared<SQLStorage>(configuredUri, this, static_cast<size_t>(configuredConnections),
-                                                   cleanStartFor(settings, cleanStart));
             // Connect before the cluster object is built: its constructor writes this node's
             // record through the backend. A failure is reported by the caller as a fallback to
             // memory storage (or a refused start with ack_after_store).
             backend->connect();
-            return backend;
         }
-        throw Exception(format("Unsupported persistence URI scheme in {}.",
-                               UriSecret::hidden(configuredUri).c_str()));
+        return backend;
     }
     catch (const exception& e)
     {

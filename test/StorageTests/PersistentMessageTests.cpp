@@ -42,12 +42,11 @@ TEST_F(XMQ_StorageTests, messagePackUnpack)
     completed.wait();
     const auto publish = dynamic_pointer_cast<PublishMessage>(messageDelivery->m_message);
 
-    const auto sessionKeyId = "session_" + testStorage->session()->getClientId() + "_messages";
-    const auto redis = testRedisConnection(server()->getRedisStorage());
-    const auto messagesKeyValues = redis->getHashValues(sessionKeyId);
-    ASSERT_EQ(1U, messagesKeyValues.size());
+    const auto entries = storageEntries(server()->getStorageBackend(),
+                                        storage::keyPrefix(RecordKind::SessionMessage, {testStorage->session()->getClientId()}));
+    ASSERT_EQ(1U, entries.size());
 
-    const auto messageDelivery2 = make_shared<MessageDelivery>(testStorage->session(), messagesKeyValues.begin()->second.asBuffer());
+    const auto messageDelivery2 = make_shared<MessageDelivery>(testStorage->session(), entries.begin()->second);
     // QoS and retain survive the round-trip unchanged.
     EXPECT_EQ(messageDelivery->m_flags.getQos(), messageDelivery2->m_flags.getQos());
     EXPECT_EQ(messageDelivery->m_flags.isRetain(), messageDelivery2->m_flags.isRetain());
@@ -102,11 +101,11 @@ TEST_F(XMQ_StorageTests, messagePackUnpackPreservesDeliveryId)
     ASSERT_TRUE(completed->wait_for(10s)) << "Message persistence did not complete within 10 seconds";
     ASSERT_EQ(originalDeliveryId, messageDelivery->m_deliveryId);
 
-    const auto sessionKeyId = "session_" + testStorage->session()->getClientId() + "_messages";
-    const auto messagesKeyValues = testRedisConnection(server()->getRedisStorage())->getHashValues(sessionKeyId);
-    ASSERT_FALSE(messagesKeyValues.empty());
+    const auto entries = storageEntries(server()->getStorageBackend(),
+                                        storage::keyPrefix(RecordKind::SessionMessage, {testStorage->session()->getClientId()}));
+    ASSERT_FALSE(entries.empty());
 
-    const auto restored = make_shared<MessageDelivery>(testStorage->session(), messagesKeyValues.begin()->second.asBuffer());
+    const auto restored = make_shared<MessageDelivery>(testStorage->session(), entries.begin()->second);
     EXPECT_EQ(originalDeliveryId, restored->m_deliveryId)
         << "The packet id an unacknowledged message was sent under did not survive persistence";
 }
@@ -123,10 +122,9 @@ TEST_F(XMQ_StorageTests, messagePackUnpackPerformance)
     sw.stop();
     COUT(format("Create {} messages took {:0.1f} ms, {:0.1f}K/s", messageCount, sw.milliseconds(), messageCount / sw.milliseconds()));
 
-    const auto sessionKeyId = "session_" + testStorage->session()->getClientId() + "_messages";
-    const auto redis = testRedisConnection(server()->getRedisStorage());
-    const auto messagesKeyValues = redis->getHashValues(sessionKeyId);
-    ASSERT_EQ(messageCount, messagesKeyValues.size());
+    const auto entries = storageEntries(server()->getStorageBackend(),
+                                        storage::keyPrefix(RecordKind::SessionMessage, {testStorage->session()->getClientId()}));
+    ASSERT_EQ(messageCount, entries.size());
 
-    const auto messageDelivery2 = make_shared<MessageDelivery>(testStorage->session(), messagesKeyValues.begin()->second.asBuffer());
+    const auto messageDelivery2 = make_shared<MessageDelivery>(testStorage->session(), entries.begin()->second);
 }

@@ -40,17 +40,29 @@ namespace {
  * Returns what it last read either way, so the caller's assertion reports the real contents rather
  * than a timeout.
  */
-template<typename Redis>
-auto waitForStoredIds(const Redis& redis, const String& key, const size_t expectedCount,
-                      const chrono::milliseconds timeout = chrono::seconds(5))
+vector<string> waitForStoredIds(const SStorageBackend& backend, const string& clientId, const size_t expectedCount,
+                                const chrono::milliseconds timeout = chrono::seconds(5))
 {
     const auto deadline = chrono::steady_clock::now() + timeout;
-
-    auto ids = redis->getHashKeys(key);
+    const auto prefix = storage::keyPrefix(RecordKind::SessionQos2, {clientId});
+    auto       collect = [&backend, &prefix]()
+    {
+        vector<string> ids;
+        backend->forEach(prefix, [&ids](const RecordKey& key, const RecordData&)
+                         {
+                             const auto parsed = storage::parseKey(key);
+                             if (parsed.parts.size() == 2)
+                             {
+                                 ids.push_back(parsed.parts[1]);
+                             }
+                         });
+        return ids;
+    };
+    auto ids = collect();
     while (ids.size() != expectedCount && chrono::steady_clock::now() < deadline)
     {
         this_thread::sleep_for(10ms);
-        ids = redis->getHashKeys(key);
+        ids = collect();
     }
     return ids;
 }
@@ -106,14 +118,13 @@ TEST_F(XMQ_StorageTests, Qos2Receive_IdsPersistAndClear)
 {
     const string clientId = "qos2_persist_client";
     const auto   session = makeSession(server().get(), clientId);
-    const auto   redis = testRedisConnection(server()->getRedisStorage());
-    const auto   qos2Key = format("session_{}_qos2", clientId);
+    const auto   backend = server()->getStorageBackend();
 
     constexpr MessageId packetId = 43;
 
     EXPECT_TRUE(session->beginQos2Receive(packetId));
 
-    auto storedIds = waitForStoredIds(redis, qos2Key, 1);
+    auto storedIds = waitForStoredIds(backend, clientId, 1);
     ASSERT_EQ(1U, storedIds.size()) << "An unreleased QoS 2 packet id was not persisted";
     EXPECT_EQ(to_string(packetId), storedIds.front());
 
@@ -121,7 +132,7 @@ TEST_F(XMQ_StorageTests, Qos2Receive_IdsPersistAndClear)
     // would be mistaken for a duplicate and silently dropped.
     session->endQos2Receive(packetId);
 
-    storedIds = waitForStoredIds(redis, qos2Key, 0);
+    storedIds = waitForStoredIds(backend, clientId, 0);
     EXPECT_TRUE(storedIds.empty()) << "A released QoS 2 packet id outlived its PUBREL";
 }
 

@@ -17,21 +17,43 @@
 #include "common/DirectoryNames.h"
 #include "server/Server.h"
 #include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
+#include <chrono>
 #include <memory>
+#include <optional>
+#include <vector>
 #include <sptk5/cutils>
 
 namespace xmq {
 
 /**
- * @brief Test-only raw Redis connection for inspecting state the production API does not expose.
+ * @brief Test-only raw Redis connection for the Redis-specific suites.
  *
- * Production code reaches Redis only through RedisStorage; tests that assert on the stored layout
- * may open a raw connection here. The facade's URL is already decoded, so it is passed as-is.
+ * Backend-neutral tests inspect stored state through StorageBackend (storageGet/storageCount/
+ * storageKeys). Only the facade, lane and cluster tests, which assert on the physical Redis
+ * layout or configure Redis itself, use these raw connections.
  */
 [[nodiscard]] sptk::SRedisConnect testRedisConnection(const SRedisStorage& redisStorage);
 
 /// Test-only raw connection to a configured (not yet decoded) URL.
 [[nodiscard]] sptk::SRedisConnect testRedisConnection(const sptk::URL& configuredUrl);
+
+/// Synchronous test read through StorageBackend; nullopt when absent or not answered in time.
+[[nodiscard]] std::optional<sptk::Buffer> storageGet(const SStorageBackend& backend, const RecordKey& key,
+                                                     std::chrono::milliseconds timeout = std::chrono::seconds(5));
+
+/// All logical keys under a prefix, through StorageBackend::forEach.
+[[nodiscard]] std::vector<RecordKey> storageKeys(const SStorageBackend& backend, std::string_view prefix);
+
+/// Number of logical records under a prefix, through StorageBackend::forEach.
+[[nodiscard]] size_t storageCount(const SStorageBackend& backend, std::string_view prefix);
+
+/// The first field value under a prefix, or nullopt when empty. Convenient for one-record lookups.
+[[nodiscard]] std::optional<sptk::Buffer> storageFirst(const SStorageBackend& backend, std::string_view prefix);
+
+/// Key/value pairs under a prefix, in backend order.
+[[nodiscard]] std::vector<std::pair<RecordKey, sptk::Buffer>> storageEntries(const SStorageBackend& backend,
+                                                                             std::string_view prefix);
 
 class XMQ_EXPORT TestStorage
 {

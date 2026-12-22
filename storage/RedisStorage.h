@@ -95,6 +95,7 @@ public:
     void forEach(std::string_view keyPrefix,
                  const std::function<void(const RecordKey&, const RecordData&)>& visit) override;
     void clearNode() override;
+    void clearAll() override;
     [[nodiscard]] Capabilities capabilities() const override;
 
     /**
