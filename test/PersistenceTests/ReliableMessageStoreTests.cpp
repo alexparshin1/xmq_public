@@ -47,7 +47,7 @@ public:
         // These tests require an AOF-enabled Redis >=7.2. Use a private instance; no CONFIG SET
         // or other administrative changes are made to the developer's shared Redis.
         RedisStorage probe(URL(TestServers::redisUri()), nullptr, 1, false);
-        try { ReliableMessageStore::sync(probe, probe.dedicatedLane()); }
+        try { probe.prepareDurable(); }
         catch (const Exception& e) { GTEST_SKIP() << "AOF/WAITAOF prerequisite: " << e.what(); }
         createServer(TestTcpPortNumber, TestSslPortNumber, TestServicePortNumber, false,
                      "primary", "user", "secret", LogPriority::Error, true, false,

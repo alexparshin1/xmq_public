@@ -15,7 +15,7 @@
 
 #include "ClientSessionData.h"
 #include "server/MessageDelivery.h"
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 
 #include <optional>
 
@@ -110,7 +110,7 @@ public:
      * them, each session costs two more synchronous round trips - sixty thousand sessions spent
      * half a minute in round trips on a link whose Redis answered every command in a microsecond.
      */
-    void setPrefetchedMessages(RedisStorage::RedisFields messages)
+    void setPrefetchedMessages(RecordFields messages)
     {
         m_prefetchedMessages = std::move(messages);
     }
@@ -157,12 +157,12 @@ public:
     }
 
     /**
-     * @brief Whether this session's record has a Redis lane: only a session that ran initSession()
-     *        has one, as its old m_redisConnection was assigned there. A clean session has none.
+     * @brief Whether this session's record has storage: only a session that ran initSession()
+     *        has one. A clean session has none.
      */
     [[nodiscard]] bool hasPersistentSessionStorage() const noexcept
     {
-        return lane() && m_sessionInitialized;
+        return backend() && m_sessionInitialized;
     }
 
     bool initSession(const std::string& clientId, bool cleanSession);
@@ -198,7 +198,7 @@ public:
 
 private:
     std::optional<sptk::Variant>        m_prefetchedSession; ///< See setPrefetchedSession(); consumed by the next lookup.
-    std::optional<RedisStorage::RedisFields> m_prefetchedMessages;
+    std::optional<RecordFields>               m_prefetchedMessages;
     std::optional<std::vector<std::string>>           m_prefetchedQos2Keys;
     bool m_restoringSubscriptions {false}; ///< Replay already-durable metadata without rewriting partial state.
     bool                                m_sessionInitialized {false}; ///< Set once initSession() gave this session a Redis lane; see redisStoreSession().

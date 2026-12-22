@@ -15,7 +15,7 @@
 #include "ClientSessionManager.h"
 #include "common/mqtt/PublishMessage.h"
 #include "server/Server.h"
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 
 #include "base/DescriptorLimit.h"
 
@@ -115,35 +115,64 @@ void ClientSessionManager::load(const SStorage& storage, const string& nodeId)
         return;
     }
 
-    const auto redisStorage = getServer()->getRedisStorage();
-    if (!redisStorage)
+    const auto backend = getServer()->getStorageBackend();
+    if (!backend)
     {
         return;
     }
 
-    // Restoring a session used to mean three synchronous round trips - the session record, its
-    // message hash and its unreleased QoS 2 ids - one after another. At 60,000 sessions on a
-    // 10GbE link that came to 180,000 waits, 31.7 seconds, while Redis itself spent 0.2 seconds
-    // answering them. The facade below asks for the same data for a few thousand sessions at a
-    // time on one dedicated lane: one MGET for the records, and the hash reads queued so the
-    // connection pipelines them, with a single wait per batch.
-    const auto batches = redisStorage->loadNodeSessions(redisStorage->dedicatedLane(), nodeId);
+    vector<string> clientIds;
+    backend->forEach(storage::keyPrefix(RecordKind::NodeSession, {nodeId}),
+                     [&clientIds](const RecordKey& key, const RecordData&)
+                     {
+                         const auto parsed = storage::parseKey(key);
+                         if (parsed.parts.size() == 2)
+                         {
+                             clientIds.push_back(parsed.parts[1]);
+                         }
+                     });
 
-    for (const auto& batch: batches)
+    for (const auto& clientId: clientIds)
     {
         auto connectMessageParameters = make_shared<ConnectMessageParameters>();
         connectMessageParameters->m_cleanSession = false;
-        connectMessageParameters->setClientId(batch.clientId);
+        connectMessageParameters->setClientId(clientId);
 
-        if (batch.record)
-        {
-            add(ClientSession::factory(getServer(), connectMessageParameters, {}, sptk::Buffer(batch.record->c_str(), batch.record->size()),
-                                       batch.messages, batch.qos2));
-        }
-        else
+        optional<RecordData> record;
+        backend->forEach(storage::key(RecordKind::Session, {clientId}),
+                         [&record](const RecordKey&, const RecordData& data)
+                         {
+                             record = data;
+                         });
+        if (!record)
         {
             add(ClientSession::factory(getServer(), connectMessageParameters));
+            continue;
         }
+
+        RecordFields messages;
+        backend->forEach(storage::keyPrefix(RecordKind::SessionMessage, {clientId}),
+                         [&messages](const RecordKey& key, const RecordData& data)
+                         {
+                             const auto parsed = storage::parseKey(key);
+                             if (parsed.parts.size() == 2)
+                             {
+                                 messages.emplace(parsed.parts[1], data);
+                             }
+                         });
+        vector<string> qos2Keys;
+        backend->forEach(storage::keyPrefix(RecordKind::SessionQos2, {clientId}),
+                         [&qos2Keys](const RecordKey& key, const RecordData&)
+                         {
+                             const auto parsed = storage::parseKey(key);
+                             if (parsed.parts.size() == 2)
+                             {
+                                 qos2Keys.push_back(parsed.parts[1]);
+                             }
+                         });
+
+        add(ClientSession::factory(getServer(), connectMessageParameters, {},
+                                   Buffer(record->c_str(), record->bytes()), messages, qos2Keys));
     }
 }
 

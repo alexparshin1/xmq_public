@@ -25,7 +25,7 @@
 #include "common/ConnectMessage.h"
 #include "common/MessageRouter.h"
 #include "common/mqtt/PacketReaderMqtt.h"
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -113,7 +113,7 @@ public:
                                                   const SConnectMessageParameters& connectMessageParameters,
                                                   const SMessageProperties&        connectMessageProperties,
                                                   sptk::Variant                    sessionRecord,
-                                                  RedisStorage::RedisFields        messages,
+                                                  RecordFields                     messages,
                                                   std::vector<std::string>         qos2Keys);
 
     /**
@@ -651,7 +651,6 @@ private:
     /**
      * @brief Storage key of this session's inbound QoS 2 packet ids awaiting PUBREL.
      */
-    [[nodiscard]] std::string qos2ReceiveKey() const;
 
     std::atomic<SessionState>               m_sessionState {SessionState::Accepted}; ///< What the session is waiting for.
     sptk::STimerEvent                       m_sessionTimerEvent;          ///< The session's one timer event, armed at what its state waits for.

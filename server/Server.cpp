@@ -41,6 +41,7 @@
 #include "common/ListenerPort.h"
 #include "common/SocketFactory.h"
 #include "storage/RedisStorage.h"
+#include "storage/SQLStorage.h"
 
 #ifdef _WIN32
 #include <io.h>
@@ -371,8 +372,8 @@ bool Server::cleanStartFor(const Settings& settings, const std::optional<bool>& 
     return !settings.m_persistence.m_clean_start.isNull() && settings.m_persistence.m_clean_start.asBool();
 }
 
-std::shared_ptr<RedisStorage> Server::initializeRedis(const Settings&            settings, const shared_ptr<LogEngine>& logEngine,
-                                                      const std::optional<bool>& cleanStart)
+SStorageBackend Server::initializeStorageBackend(const Settings&            settings, const shared_ptr<LogEngine>& logEngine,
+                                                 const optional<bool>& cleanStart)
 {
     try
     {
@@ -380,25 +381,61 @@ std::shared_ptr<RedisStorage> Server::initializeRedis(const Settings&           
         {
             return nullptr;
         }
-        // The URL carries the optional username and password through to the Redis connection,
-        // so it's passed on whole rather than reduced to host and port.
-        URL connectString = redisConfiguredUrl(settings.m_persistence.m_redis_uri.asString());
-        if (const auto [hostname, port] = connectString.hostAndPort();
-            hostname.empty())
+        const string configuredUri = settings.m_persistence.m_redis_uri.asString();
+        if (configuredUri.empty())
         {
-            connectString = URL("redis", "localhost", 6379,
-                                connectString.username(), connectString.password());
+            return nullptr;
         }
-        auto maxRedisConnections = settings.m_persistence.m_max_redis_connections.asInteger();
-        if (maxRedisConnections < 1)
+        const auto lower = [&configuredUri]()
         {
-            maxRedisConnections = 2;
+            string value = configuredUri;
+            for (char& c: value)
+            {
+                c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+            }
+            return value;
+        }();
+        const auto configuredConnections = [&settings]()
+        {
+            const auto& canonical = settings.m_persistence.m_max_storage_connections;
+            const auto& legacy = settings.m_persistence.m_max_redis_connections;
+            auto value = !canonical.isNull() ? canonical.asInteger() : legacy.asInteger();
+            if (value < 1)
+            {
+                value = 2;
+            }
+            return value;
+        }();
+        if (lower.starts_with("redis://") || lower.starts_with("rediss://"))
+        {
+            // The URL carries the optional username and password through to the Redis connection,
+            // so it's passed on whole rather than reduced to host and port.
+            URL connectString = redisConfiguredUrl(configuredUri);
+            if (const auto [hostname, port] = connectString.hostAndPort();
+                hostname.empty())
+            {
+                connectString = URL("redis", "localhost", 6379,
+                                    connectString.username(), connectString.password());
+            }
+            return make_shared<RedisStorage>(connectString, this, static_cast<size_t>(configuredConnections),
+                                             cleanStartFor(settings, cleanStart));
         }
-        return make_shared<RedisStorage>(connectString, this, maxRedisConnections, cleanStartFor(settings, cleanStart));
+        if (SQLStorage::dialectOf(configuredUri))
+        {
+            auto backend = make_shared<SQLStorage>(configuredUri, this, static_cast<size_t>(configuredConnections),
+                                                   cleanStartFor(settings, cleanStart));
+            // Connect before the cluster object is built: its constructor writes this node's
+            // record through the backend. A failure is reported by the caller as a fallback to
+            // memory storage (or a refused start with ack_after_store).
+            backend->connect();
+            return backend;
+        }
+        throw Exception(format("Unsupported persistence URI scheme in {}.",
+                               UriSecret::hidden(configuredUri).c_str()));
     }
     catch (const exception& e)
     {
-        const Logger logger(*logEngine, "[Redis Initialization] ");
+        const Logger logger(*logEngine, "[Storage Initialization] ");
         logger.error(std::string(e.what()) + ".");
         return nullptr;
     }
@@ -406,12 +443,6 @@ std::shared_ptr<RedisStorage> Server::initializeRedis(const Settings&           
 
 SStorage Server::initializeStorage(const Settings& settings, const std::optional<bool>& cleanStart)
 {
-    if (settings.m_persistence.m_ack_after_store.asBool() &&
-        (!settings.m_persistence.m_enabled.asBool() || cleanStartFor(settings, cleanStart) ||
-         settings.m_persistence.m_max_queued_writes.asInteger() != 0))
-    {
-        throw Exception("ack_after_store requires persistence.enabled=true, clean_start=false and max_queued_writes=0");
-    }
     SStorage   storage;
     const auto redisConnectString = settings.m_persistence.m_redis_uri.asString();
     if (const auto storageEnabled = settings.m_persistence.m_enabled.asBool() && !redisConnectString.empty();
@@ -428,13 +459,7 @@ SStorage Server::initializeStorage(const Settings& settings, const std::optional
                        format("Failed to initialize storage for {}: {}.", UriSecret::hidden(redisConnectString).c_str(), exception.what()));
         }
     }
-
-    if (settings.m_persistence.m_ack_after_store.asBool())
-    {
-        throw Exception("ack_after_store cannot fall back to memory storage");
-    }
     storage = Storage::create(this, "", false);
-
     return storage;
 }
 
@@ -443,8 +468,9 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     : ServerData(settings, logEngine, socketEventsMode)
       , m_sessionTimer(make_shared<Timer>())
       , m_publishSchemaPolicies(PublishSchemaPolicies::load(settings->configurationPath()))
+      , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
       , m_storage(initializeStorage(*settings, cleanStart))
-      , m_redisStorage(initializeRedis(*settings, logEngine, cleanStart))
+      , m_redisStorage(dynamic_pointer_cast<RedisStorage>(m_storageBackend))
       , m_subscriptionManager(make_shared<SubscriptionManager>(this, getTopicManager(), *logEngine))
       , m_clientSessionThreads(this,
                                resolveThreadCount(settings->m_server_limits.m_send_threads.asString()),
@@ -482,11 +508,22 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         throw Exception(clusterError);
     }
 
+    const auto storageCapabilities = m_storageBackend ? m_storageBackend->capabilities()
+                                                      : StorageBackend::Capabilities {};
+    if (!settings->m_cluster.m_enabled.isNull() && settings->m_cluster.m_enabled.asBool() &&
+        (!m_storageBackend || !storageCapabilities.cluster))
+    {
+        throw Exception("Cluster mode requires a storage backend with the cluster capability; "
+                        "the configured backend reports cluster=false.");
+    }
+
     if (settings->m_persistence.m_ack_after_store.asBool())
     {
-        if (!settings->m_persistence.m_enabled.asBool() || !m_storage->isPersistent() || !m_redisStorage)
+        if (!settings->m_persistence.m_enabled.asBool() || !m_storage->isPersistent() ||
+            !m_storageBackend || !storageCapabilities.durable)
         {
-            throw Exception("ack_after_store requires available persistent Redis storage");
+            throw Exception("ack_after_store requires persistent storage with the durable capability; "
+                            "the configured backend reports durable=false.");
         }
         if (cleanStartFor(*settings, cleanStart) || settings->m_persistence.m_max_queued_writes.asInteger() != 0)
         {
@@ -498,9 +535,9 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         {
             throw Exception("ack_after_store currently supports standalone without bridges only");
         }
-        m_reliableMessageStore = make_unique<ReliableMessageStore>(m_redisStorage);
+        m_reliableMessageStore = make_unique<ReliableMessageStore>(m_storageBackend);
         logMessage(LogSubject::ServerEvents, LogPriority::Info,
-                   "Reliable message store enabled: publication ACK waits for local Redis AOF fsync.");
+                   "Reliable message store enabled: publication ACK waits for the storage backend's durable commit.");
     }
 
     // The statistics object has no way to reach the thread pools, so the broker hands it the
@@ -634,20 +671,28 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         return "XMQ server version " + getVersion() + ".";
     });
 
-    if (m_redisStorage)
+    if (m_storageBackend)
     {
         try
         {
-            logMessage(LogSubject::ServerEvents,
-                       LogPriority::Info,
-                       format("Using Redis at {}.", m_redisStorage->host().toString()));
-            m_redisStorage->connect();
+            if (m_redisStorage)
+            {
+                logMessage(LogSubject::ServerEvents, LogPriority::Info,
+                           format("Using Redis at {}.", m_redisStorage->host().toString()));
+            }
+            else
+            {
+                logMessage(LogSubject::ServerEvents, LogPriority::Info,
+                           format("Using storage at {}.",
+                                  UriSecret::hidden(settings->m_persistence.m_redis_uri.asString()).c_str()));
+            }
+            m_storageBackend->connect();
         }
         catch (const exception& e)
         {
             logMessage(LogSubject::ServerEvents, LogPriority::Error, [message = e.what()]
             {
-                return "Can't connect to Redis: " + string(message) + ".";
+                return "Storage connection failed: " + string(message) + ".";
             });
             if (settings->m_persistence.m_ack_after_store.asBool())
             {
@@ -656,6 +701,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
             logMessage(LogSubject::ServerEvents, LogPriority::Warning,
                        "Persistence is unavailable; serving without persistent storage.");
             m_storage = Storage::create(this, "", false);
+            m_storageBackend.reset();
             m_redisStorage.reset();
         }
     }
@@ -664,7 +710,8 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     {
         if (settings->m_persistence.m_ack_after_store.asBool())
         {
-            throw Exception("ack_after_store requires available persistent Redis storage");
+            throw Exception("ack_after_store requires persistent storage with the durable capability; "
+                            "the configured backend is unavailable.");
         }
         logMessage(LogSubject::ServerEvents, LogPriority::Warning,
                    format("Failed to initialize storage for {}; serving without persistent storage.",
@@ -686,10 +733,11 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     // A node leaving a cluster must select its private session namespace before restoring any
     // subscriptions or queued messages. Otherwise the new standalone server reads cluster state.
     if (!settings->m_cluster.m_enabled.isNull() && !settings->m_cluster.m_enabled.asBool() &&
-        m_storage && m_storage->isPersistent() && m_redisStorage)
+        m_storage && m_storage->isPersistent() && m_redisStorage &&
+        m_storageBackend && m_storageBackend->capabilities().cluster)
     {
-        cluster::ClusterRegistry registry(m_redisStorage);
-        if (registry.membership(m_cluster.load()->nodeId()) >= 0)
+        const auto registry = cluster::createClusterRegistry(m_redisStorage);
+        if (registry->membership(m_cluster.load()->nodeId()) >= 0)
         {
             m_storage->setSessionNamespace(m_cluster.load()->nodeId() + ":");
         }
@@ -3074,7 +3122,7 @@ bool Server::needsSessionLookup(const SConnectMessage& connectMessage) const
     // A clean session loads nothing - its old record is removed asynchronously - and a client this
     // node already holds is taken over rather than looked up.
     const auto& parameters = connectMessage->getParameters();
-    return getRedisStorage() != nullptr && !parameters->m_cleanSession && !getClientSession(parameters->getClientId());
+    return getStorageBackend() != nullptr && !parameters->m_cleanSession && !getClientSession(parameters->getClientId());
 }
 
 void Server::lookUpSessionThen(const SClientSession&             newClientSession, const SConnectMessage& connectMessage,
@@ -3108,28 +3156,32 @@ void Server::lookUpSessionThen(const SClientSession&             newClientSessio
         return;
     }
 
-    const auto redisStorage = getRedisStorage();
-    if (refused || !redisStorage || !needsSessionLookup(connectMessage))
+    const auto storage = getStorageBackend();
+    if (refused || !storage || !needsSessionLookup(connectMessage))
     {
         completePendingConnect(newClientSession, connectMessage, decision);
         return;
     }
 
-    // The lookups of every CONNECT in flight share the connection's pipeline, and so share each of
-    // Redis's flushes. If Redis never answers, the connection is closed by its own timer, as a
-    // CONNECT that gets no answer from an extension is.
+    // The lookups of every CONNECT in flight share the storage's read path. If the storage never
+    // answers, the connection is closed by its own timer, as a CONNECT that gets no answer from
+    // an extension is.
     const auto& clientId = connectMessage->getParameters()->getClientId();
-    redisStorage->getSessionRecordAsync(newClientSession->lane(), clientId,
-                                        [this, newClientSession, connectMessage, decision](const Variant& record)
-                                        {
-                                            // On the Redis connection's reader thread, which
-                                            // every reply waits behind: hand the work over.
-                                            runConnectCompletion([this, newClientSession, connectMessage, decision, record]
-                                            {
-                                                newClientSession->setPrefetchedSession(record);
-                                                completePendingConnect(newClientSession, connectMessage, decision);
-                                            });
-                                        });
+    storage->get(storage::key(RecordKind::Session, {clientId}),
+                 [this, newClientSession, connectMessage, decision](const optional<RecordData>& record)
+                 {
+                     Variant prefetched;
+                     if (record)
+                     {
+                         prefetched = Variant(Buffer(record->c_str(), record->bytes()));
+                     }
+                     // On the storage reader thread, which every reply waits behind: hand the work over.
+                     runConnectCompletion([this, newClientSession, connectMessage, decision, prefetched = std::move(prefetched)]() mutable
+                     {
+                         newClientSession->setPrefetchedSession(std::move(prefetched));
+                         completePendingConnect(newClientSession, connectMessage, decision);
+                     });
+                 });
 }
 
 void Server::completePendingConnect(const SClientSession&             newClientSession, const SConnectMessage& connectMessage,

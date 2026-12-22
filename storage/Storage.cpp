@@ -14,6 +14,7 @@
 
 #include "Storage.h"
 #include "server/Server.h"
+#include "server/Settings/UriSecret.h"
 
 #include <sptk5/cutils>
 
@@ -42,17 +43,17 @@ chrono::milliseconds Storage::storageClockOffset() const
         return m_clockOffset;
     }
 
-    // The clock belongs to RedisStorage now, and it may not exist yet: Storage is constructed
-    // before it (Server's member order), and a node without Redis has none at all. Host time
-    // stands in until one appears.
-    const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
-    if (!redisStorage)
+    // The clock belongs to the storage backend now, and it may not exist yet: Storage is
+    // constructed before it (Server's member order), and a node without persistence has none at
+    // all. Host time stands in until one appears.
+    const SStorageBackend backend = m_server ? m_server->getStorageBackend() : nullptr;
+    if (!backend)
     {
         return m_clockOffset;
     }
 
     const auto before = DateTime::Now();
-    const auto storageTime = redisStorage->now();
+    const auto storageTime = backend->now();
     const auto after = DateTime::Now();
 
     if (storageTime.zero())
@@ -124,16 +125,29 @@ void Storage::initialize(const string& redisConnectString, const bool reset)
 
 String Storage::toString() const
 {
-    const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
-    return redisStorage ? format("Redis on {}", redisStorage->host().toString())
-                        : String("memory");
+    const auto redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
+    if (redisStorage)
+    {
+        return format("Redis on {}", redisStorage->host().toString());
+    }
+    if (m_server && m_server->getStorageBackend())
+    {
+        const auto settings = m_server->getSettings();
+        if (settings)
+        {
+            return format("Storage at {}",
+                          UriSecret::hidden(settings->m_persistence.m_redis_uri.asString()).c_str());
+        }
+        return "persistent storage";
+    }
+    return "memory";
 }
 
 void Storage::clearNodeState()
 {
-    const SRedisStorage redisStorage = m_server ? m_server->getRedisStorage() : nullptr;
-    if (redisStorage)
+    const SStorageBackend backend = m_server ? m_server->getStorageBackend() : nullptr;
+    if (backend)
     {
-        redisStorage->clearNodeState(m_server->getNodeName(), m_sessionNamespace);
+        backend->clearNode();
     }
 }

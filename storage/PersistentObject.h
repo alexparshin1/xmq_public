@@ -14,6 +14,7 @@
 #pragma once
 
 #include "Storage.h"
+#include "StorageBackend.h"
 #include "base/MessageProperties.h"
 #include <sptk5/Buffer.h>
 
@@ -454,11 +455,10 @@ class XMQ_EXPORT PersistentObject
 public:
     /**
      * @brief Constructor
-     * @param lane              The object's Redis lane: one connection, kept for the object's
-     *                          life, so its writes stay in order. Null when persistence is off.
+     * @param backend           The storage backend, or null when persistence is off.
      */
-    explicit PersistentObject(SRedisLane lane)
-        : m_lane(std::move(lane))
+    explicit PersistentObject(SStorageBackend backend)
+        : m_backend(std::move(backend))
     {
     }
 
@@ -493,16 +493,15 @@ public:
     virtual void storeRecordAsync(const std::function<void()>& callback) = 0;
 
     /**
-     * @brief The object's Redis lane, or null when persistence is off. Writes that must stay in
-     *        order go through the facade on this one lane.
+     * @brief The storage backend this object writes through, or null when persistence is off.
      */
-    [[nodiscard]] const SRedisLane& lane() const
+    [[nodiscard]] const SStorageBackend& backend() const
     {
-        return m_lane;
+        return m_backend;
     }
 
 private:
-    SRedisLane m_lane;
+    SStorageBackend m_backend;
 };
 
 } // namespace xmq

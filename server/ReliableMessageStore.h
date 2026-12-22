@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #pragma once
 
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 #include <functional>
 #include <atomic>
 #include <mutex>
@@ -20,13 +20,12 @@ namespace xmq {
 /** A standalone broker's serialized publication transactions. No success ACK precedes fsync. */
 class ReliableMessageStore
 {
-    struct Operation { std::string kind, key, field, value; };
+    using Operation = BatchOperation;
     struct CommitAction { std::function<void()> run; bool durableOnly; };
     struct Pending;
 public:
-    explicit ReliableMessageStore(const SRedisStorage& redisStorage);
+    explicit ReliableMessageStore(const SStorageBackend& storage);
     ~ReliableMessageStore();
-    static void sync(const RedisStorage& redisStorage, const SRedisLane& lane);
     void invalidate() { m_indeterminate = true; }
     void drain();
     void shutdown();
@@ -36,6 +35,10 @@ public:
                        std::function<void(std::exception_ptr)> failure, bool coalesceQos1 = false);
     void writeDelivery(std::string key, std::string field, const sptk::Buffer& value,
                        std::function<void()> success, std::function<void(std::exception_ptr)> failure);
+    void eraseDeliveryRecord(const RecordKey& key, std::function<void()> success,
+                             std::function<void(std::exception_ptr)> failure, bool coalesceQos1 = false);
+    void writeDeliveryRecord(const RecordKey& key, const sptk::Buffer& value,
+                             std::function<void()> success, std::function<void(std::exception_ptr)> failure);
 
     struct Statistics
     {
@@ -54,7 +57,10 @@ public:
         Transaction(const Transaction&) = delete;
         Transaction& operator=(const Transaction&) = delete;
 
-        // Each operation is validated by the script before any write is attempted.
+        // Backend-neutral operations; each operation is validated before any write is attempted.
+        void put(const RecordKey& key, const sptk::Buffer& value);
+        void erase(const RecordKey& key);
+        // Legacy raw Redis-shaped helpers, kept for existing persistence tests.
         void set(const std::string& key, const sptk::Buffer& value);
         void hashSet(const std::string& key, const std::string& field, const sptk::Buffer& value);
         void addMember(const std::string& key, const std::string& member);
@@ -97,7 +103,7 @@ private:
     };
     struct CleanupEntry
     {
-        std::string field;
+        RecordKey key;
         std::function<void()> success;
         std::function<void(std::exception_ptr)> failure;
         size_t bytes;
@@ -117,9 +123,7 @@ private:
     };
     void run();
     void complete();
-    void loadCommitScript();
-    SRedisStorage m_redisStorage;
-    SRedisLane m_lane;
+    SStorageBackend m_storageBackend;
     // Protects staging/visibility order, never held while awaiting disk I/O.
     std::mutex m_mutex;
     std::atomic_bool m_indeterminate {false};

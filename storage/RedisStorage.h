@@ -17,6 +17,7 @@
 #include "ClusterRegistrySnapshot.h"
 #include "RedisLane.h"
 #include "RedisScripts.h"
+#include "StorageBackend.h"
 
 #include <sptk5/net/Host.h>
 #include <sptk5/net/URL.h>
@@ -49,10 +50,12 @@ struct AofSettings
  * its SCRIPT LOAD state warm. Only this class issues commands on a lane.
  */
 class RedisStorage
+    : public StorageBackend
 {
 public:
     using RedisFields = std::unordered_map<std::string, sptk::Variant>;
     using AofSettings = ::xmq::AofSettings;
+    using Capabilities = StorageBackend::Capabilities;
 
     /**
      * @brief Constructor.
@@ -71,8 +74,28 @@ public:
      */
     virtual ~RedisStorage();
 
-    void connect() const;
-    void disconnect() const;
+    void connect() override;
+    void disconnect() override;
+    void initialize(bool cleanStart) override;
+    [[nodiscard]] bool persistent() const override
+    {
+        return true;
+    }
+
+    // StorageBackend record primitives. Keys are logical addresses; the Redis layout is built
+    // here and never leaks to the session layer.
+    void get(const RecordKey& key, const RecordCallback& done) override;
+    void put(const RecordKey& key, const RecordData& record, const Completion& done = {}) override;
+    void erase(const RecordKey& key, const Completion& done = {}) override;
+    void writeBatch(std::span<const BatchItem> batch, const Completion& done = {}) override;
+    void eraseBatch(std::span<const RecordKey> keys, const Completion& done = {}) override;
+    void prepareDurable() override;
+    void applyBatch(std::span<const BatchOperation> operations) override;
+    void fenceDurable() override;
+    void forEach(std::string_view keyPrefix,
+                 const std::function<void(const RecordKey&, const RecordData&)>& visit) override;
+    void clearNode() override;
+    [[nodiscard]] Capabilities capabilities() const override;
 
     /**
      * @brief Wait until every command queued on the pool's connections so far has been answered.
@@ -98,7 +121,7 @@ public:
     /**
      * @brief Whether any pool connection is live.
      */
-    [[nodiscard]] bool isConnected() const;
+    [[nodiscard]] bool isConnected() const override;
 
     /**
      * @brief Whether this lane's connection is live - the "Redis is there" check a writer makes
@@ -123,6 +146,7 @@ public:
      *        anything whose writes must stay in order; the pool never closes it under the holder.
      */
     [[nodiscard]] SRedisLane sharedLane() const;
+    [[nodiscard]] SRedisLane sharedLaneFor(std::string_view orderingKey) const;
 
     /**
      * @brief A dedicated connection of this storage's own, closed when the lane dies. For a
@@ -145,7 +169,7 @@ public:
      * @brief The storage backend's current time (TIME). The reference every cluster node compares
      *        against; zero when the backend could not be read.
      */
-    [[nodiscard]] sptk::DateTime now() const;
+    [[nodiscard]] sptk::DateTime now() const override;
 
     /**
      * @brief The persistent identity of this storage, made on first use and kept in Redis.
@@ -498,6 +522,7 @@ private:
     sptk::URL          m_redisUrl; ///< Redis server URL, including the optional credentials.
     Server*            m_server {nullptr};
     bool               m_cleanStart {false}; ///< If true then clean the database upon the connecting.
+    std::atomic_bool   m_connected {false};  ///< connect() completed while this facade has been open.
 
     /// persistence.max_redis_connections of them, shared round-robin rather than one per thread:
     /// fewer connections carry more commands per write, and Redis spends its time on commands
@@ -510,6 +535,11 @@ private:
     /// synchronous TIME on a pool socket would share it with the async writes queued there.
     mutable std::mutex    m_clockMutex;
     mutable SRedisLane    m_clockLane;
+
+    /// The serialised durable writer's lane: SCRIPT LOAD state stays warm on this connection and
+    /// WAITAOF runs on the same one.
+    mutable std::mutex    m_durableMutex;
+    SRedisLane            m_durableLane;
 
     [[nodiscard]] SRedisLane makeConnectionAt(const sptk::URL& url,
                                               std::chrono::milliseconds readTimeout,

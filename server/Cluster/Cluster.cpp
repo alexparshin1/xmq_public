@@ -434,8 +434,8 @@ void Cluster::startup()
         return;
     }
 
-    ClusterRegistry registry(redisStorage);
-    const auto      membership = registry.membership(m_nodeId);
+    const auto registry = createClusterRegistry(redisStorage);
+    const auto membership = registry->membership(m_nodeId);
 
     if (enabled || (membership == 1 && m_settings->m_cluster.m_enabled.isNull()))
     {
@@ -475,8 +475,7 @@ bool Cluster::clusterExists() const
     {
         return false;
     }
-    ClusterRegistry registry(redisStorage);
-    return registry.membership(m_nodeId) >= 0;
+    return createClusterRegistry(redisStorage)->membership(m_nodeId) >= 0;
 }
 
 void Cluster::rejoinInBackground()

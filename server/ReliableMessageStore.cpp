@@ -5,23 +5,17 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
-namespace {
-constexpr auto Timeout = chrono::seconds(5);
-}
-
 thread_local ReliableMessageStore::Transaction* ReliableMessageStore::Transaction::s_current = nullptr;
 
-ReliableMessageStore::ReliableMessageStore(const SRedisStorage& redisStorage)
-    : m_redisStorage(redisStorage)
+ReliableMessageStore::ReliableMessageStore(const SStorageBackend& storage)
+    : m_storageBackend(storage)
 {
-    if (!m_redisStorage)
+    if (!m_storageBackend)
     {
-        throw Exception("Reliable message store needs the Redis storage.");
+        throw Exception("Reliable message store needs the storage backend.");
     }
-    m_lane = m_redisStorage->dedicatedLane(Timeout + chrono::seconds(1));
-    // WAITAOF fails when AOF is disabled or the command is unavailable. Fail before listening.
-    sync(*m_redisStorage, m_lane);
-    loadCommitScript(); // Fail before starting workers if SCRIPT LOAD is not permitted.
+    // Fail before listening if durable fsync or the durable commit script is not available.
+    m_storageBackend->prepareDurable();
     m_worker = thread([this] { run(); });
     try { m_completer = thread([this] { complete(); }); }
     catch (...)
@@ -30,19 +24,6 @@ ReliableMessageStore::ReliableMessageStore(const SRedisStorage& redisStorage)
         m_changed.notify_all();
         m_worker.join();
         throw;
-    }
-}
-
-void ReliableMessageStore::loadCommitScript()
-{
-    m_redisStorage->loadScript(m_lane, RedisScript::ReliableCommit);
-}
-
-void ReliableMessageStore::sync(const RedisStorage& redisStorage, const SRedisLane& lane)
-{
-    if (!redisStorage.waitAof(lane, 1, 0, chrono::milliseconds(5000)))
-    {
-        throw Exception("Reliable message store: local AOF fsync was not confirmed");
     }
 }
 
@@ -112,24 +93,41 @@ ReliableMessageStore::Transaction::~Transaction()
     }
 }
 
+void ReliableMessageStore::Transaction::put(const RecordKey& key, const Buffer& value)
+{
+    Operation operation;
+    operation.kind = Operation::Kind::Put;
+    operation.key = key;
+    operation.record = value;
+    m_operations.push_back(std::move(operation));
+}
+
+void ReliableMessageStore::Transaction::erase(const RecordKey& key)
+{
+    Operation operation;
+    operation.kind = Operation::Kind::Erase;
+    operation.key = key;
+    m_operations.push_back(std::move(operation));
+}
+
 void ReliableMessageStore::Transaction::set(const string& key, const Buffer& value)
 {
-    m_operations.push_back({"SET", key, "", string(value.c_str(), value.bytes())});
+    put(storage::rawStringKey(key), value);
 }
 
 void ReliableMessageStore::Transaction::hashSet(const string& key, const string& field, const Buffer& value)
 {
-    m_operations.push_back({"HSET", key, field, string(value.c_str(), value.bytes())});
+    put(storage::rawHashKey(key, field), value);
 }
 
 void ReliableMessageStore::Transaction::addMember(const string& key, const string& member)
 {
-    m_operations.push_back({"SADD", key, member, ""});
+    put(storage::rawSetKey(key, member), Buffer());
 }
 
 void ReliableMessageStore::Transaction::hashDelete(const string& key, const string& field)
 {
-    m_operations.push_back({"HDEL", key, field, ""});
+    erase(storage::rawHashKey(key, field));
 }
 
 void ReliableMessageStore::Transaction::onCommit(function<void()> action)
@@ -164,7 +162,7 @@ std::shared_ptr<ReliableMessageStore::Pending> ReliableMessageStore::Transaction
     pending->changesRetained = m_changesRetained;
     pending->bytes = sizeof(Pending);
     for (const auto& op: pending->operations)
-        pending->bytes += sizeof(Operation) + op.kind.size() + op.key.size() + op.field.size() + op.value.size();
+        pending->bytes += sizeof(Operation) + op.key.size() + op.record.bytes();
     try { m_store.enqueue(pending); }
     catch (...)
     {
@@ -216,12 +214,32 @@ void ReliableMessageStore::enqueue(const shared_ptr<Pending>& pending)
 void ReliableMessageStore::eraseDelivery(string key, string field, function<void()> success,
                                           function<void(exception_ptr)> failure, const bool coalesceQos1)
 {
+    eraseDeliveryRecord(storage::rawHashKey(key, field), std::move(success), std::move(failure), coalesceQos1);
+}
+
+void ReliableMessageStore::eraseDeliveryRecord(const RecordKey& key, function<void()> success,
+                                               function<void(exception_ptr)> failure, const bool coalesceQos1)
+{
     // QoS 1 permits replay after an ACK: defer only deletion, never the publication's write.
-    // Numeric record ids can share one HDEL; QoS 2 and general hash deletes stay immediate.
+    // Numeric record ids can share one flush group; QoS 2 and general deletes stay immediate.
+    const auto parsed = storage::parseKey(key);
+    string     groupKey;
+    string     field;
+    if (parsed.kind == RecordKind::SessionMessage && parsed.parts.size() == 2)
+    {
+        groupKey = storage::keyPrefix(RecordKind::SessionMessage, {parsed.parts[0]});
+        field = parsed.parts[1];
+    }
+    else if (parsed.kind == RecordKind::RawHash && parsed.parts.size() == 2)
+    {
+        groupKey = parsed.parts[0];
+        field = parsed.parts[1];
+    }
+
     if (coalesceQos1 && !field.empty() && field.find_first_not_of("0123456789") == string::npos)
     {
         constexpr size_t MaxFields = 262144, MaxBytes = 128 * 1024 * 1024;
-        const auto bytes = sizeof(Pending) + sizeof(Operation) + sizeof(CleanupEntry) + key.size() + field.size();
+        const auto bytes = sizeof(Pending) + sizeof(Operation) + sizeof(CleanupEntry) + key.size();
         {
             lock_guard lock(m_queueMutex);
             if (m_stopping) throw Exception("Reliable message store is stopping");
@@ -229,11 +247,11 @@ void ReliableMessageStore::eraseDelivery(string key, string field, function<void
             if (m_cleanupCount < MaxFields && bytes <= MaxBytes - m_cleanupBytes)
             {
                 if (m_cleanup.empty()) m_cleanupDue = chrono::steady_clock::now() + chrono::seconds(4);
-                auto& entries = m_cleanup[key];
-                entries.push_back({move(field), move(success), move(failure), bytes});
+                auto& entries = m_cleanup[groupKey];
+                entries.push_back({key, std::move(success), std::move(failure), bytes});
                 // A busy recipient must not retain an entire packet-id cycle of ACKed records.
                 // Put each group into FIFO storage order after at most 64 ACKs, not just on time.
-                if (entries.size() >= 64) flushCleanupLocked(key);
+                if (entries.size() >= 64) flushCleanupLocked(groupKey);
                 ++m_cleanupCount;
                 m_cleanupBytes += bytes;
                 m_changed.notify_all();
@@ -244,7 +262,10 @@ void ReliableMessageStore::eraseDelivery(string key, string field, function<void
         }
         m_changed.notify_all();
     }
-    queueDeliveryOperation({"HDEL", move(key), move(field), ""}, move(success), move(failure));
+    Operation operation;
+    operation.kind = Operation::Kind::Erase;
+    operation.key = key;
+    queueDeliveryOperation(std::move(operation), std::move(success), std::move(failure));
 }
 
 void ReliableMessageStore::enqueueCleanupLocked(const string& key, vector<CleanupEntry>& entries)
@@ -255,15 +276,15 @@ void ReliableMessageStore::enqueueCleanupLocked(const string& key, vector<Cleanu
         auto callbacks = make_shared<vector<CleanupEntry>>();
         const auto end = min(entries.size(), offset + 64);
         callbacks->reserve(end - offset);
-        string fields;
         for (size_t i = offset; i < end; ++i)
         {
-            if (!fields.empty()) fields += ',';
-            fields += entries[i].field;
             pending->cleanupBytes += entries[i].bytes;
+            Operation operation;
+            operation.kind = Operation::Kind::Erase;
+            operation.key = entries[i].key;
+            pending->operations.push_back(std::move(operation));
             callbacks->push_back(move(entries[i]));
         }
-        pending->operations.push_back({"HDELS", key, move(fields), ""});
         pending->cleanupCount = callbacks->size();
         pending->bytes = pending->cleanupBytes; // Conservative bound also used for batching.
         pending->success = [callbacks]
@@ -323,14 +344,24 @@ void ReliableMessageStore::flushReadyCleanupLocked()
 void ReliableMessageStore::writeDelivery(string key, string field, const Buffer& value,
                                          function<void()> success, function<void(exception_ptr)> failure)
 {
-    queueDeliveryOperation({"HSET", move(key), move(field), string(value.c_str(), value.bytes())}, move(success), move(failure));
+    writeDeliveryRecord(storage::rawHashKey(key, field), value, std::move(success), std::move(failure));
+}
+
+void ReliableMessageStore::writeDeliveryRecord(const RecordKey& key, const Buffer& value,
+                                               function<void()> success, function<void(exception_ptr)> failure)
+{
+    Operation operation;
+    operation.kind = Operation::Kind::Put;
+    operation.key = key;
+    operation.record = value;
+    queueDeliveryOperation(std::move(operation), std::move(success), std::move(failure));
 }
 
 void ReliableMessageStore::queueDeliveryOperation(Operation operation, function<void()> success,
                                                    function<void(exception_ptr)> failure)
 {
     auto pending = make_shared<Pending>();
-    pending->bytes = sizeof(Pending) + sizeof(Operation) + operation.kind.size() + operation.key.size() + operation.field.size() + operation.value.size();
+    pending->bytes = sizeof(Pending) + sizeof(Operation) + operation.key.size() + operation.record.bytes();
     pending->operations.push_back(move(operation));
     pending->success = move(success);
     pending->failure = move(failure);
@@ -394,47 +425,31 @@ void ReliableMessageStore::run()
         try
         {
             if (m_indeterminate) throw Exception("Reliable message store requires restart");
-            size_t operations = 0;
+            vector<Operation> operations;
             for (const auto& request: batch)
             {
-                operations += request->operations.size();
-                for (const auto& op: request->operations)
-                    profile = profile || op.kind == "HSET" || op.kind == "HDEL" || op.kind == "HDELS";
-            }
-            vector<string> keys;
-            vector<string> arguments;
-            keys.reserve(operations);
-            arguments.reserve(operations * 3);
-            for (const auto& request: batch)
-            {
+                operations.reserve(operations.size() + request->operations.size());
                 for (const auto& op: request->operations)
                 {
-                    keys.emplace_back(op.key);
-                    arguments.emplace_back(op.kind);
-                    arguments.emplace_back(op.field);
-                    arguments.emplace_back(op.value);
+                    try
+                    {
+                        const auto kind = storage::parseKey(op.key).kind;
+                        profile = profile || kind == RecordKind::SessionMessage || kind == RecordKind::SessionQos2 ||
+                                  kind == RecordKind::Retained || kind == RecordKind::RawHash;
+                    }
+                    catch (const Exception&)
+                    {
+                    }
+                    operations.push_back(op);
                 }
             }
             const auto serialized = chrono::steady_clock::now();
             phases[0] = ns(serialized - started);
-            vector<Variant> result;
-            try { result = m_redisStorage->evalScriptShaResults(m_lane, RedisScript::ReliableCommit, keys, arguments); }
-            catch (const RedisConnectException& e)
-            {
-                // NOSCRIPT guarantees that this invocation made no writes. Never retry
-                // network failures or other script errors whose effects may be ambiguous.
-                const string message = e.message();
-                if (message.compare(0, 9, "NOSCRIPT ") != 0) throw;
-                loadCommitScript();
-                result.clear();
-                result = m_redisStorage->evalScriptShaResults(m_lane, RedisScript::ReliableCommit, keys, arguments); // One retry; a second miss fails closed.
-            }
+            m_storageBackend->applyBatch(operations);
             const auto evaluated = chrono::steady_clock::now();
             phases[1] = ns(evaluated - serialized);
-            if (result.size() != 1 || result[0].asInt64() != 1)
-                throw Exception("Reliable publication batch failed");
             applied = true;
-            sync(*m_redisStorage, m_lane); // Same connection, one durable barrier for every record in the batch.
+            m_storageBackend->fenceDurable(); // Same backend writer, one durable barrier for every record in the batch.
             phases[2] = ns(chrono::steady_clock::now() - evaluated);
             durable = true;
         }

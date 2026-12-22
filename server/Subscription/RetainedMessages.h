@@ -16,8 +16,8 @@
 
 #include "base/Qos.h"
 #include "base/Topic.h"
-#include "storage/RedisStorage.h"
 #include "storage/Storage.h"
+#include "storage/StorageBackend.h"
 
 #include <sptk5/Buffer.h>
 
@@ -273,13 +273,9 @@ private:
     /// Show a committed state; returns what clients see change. Erases nothing.
     static Change show(Entry& entry, const Record& committed);
 
-    [[nodiscard]] SRedisLane storageLane(RedisStorage& storage) const;
-
     mutable std::shared_mutex              m_mutex;
     std::unordered_map<std::string, Entry> m_messages; ///< Present messages, and clearings in flight.
-    SRedisStorage                          m_redisStorage; ///< Where this node's retained records live, when known.
-    mutable std::mutex                     m_laneMutex;
-    mutable SRedisLane                     m_storageLane; ///< This object's one write lane, acquired on first use.
+    SStorageBackend                        m_storageBackend; ///< Where this node's retained records live, when known.
 };
 
 } // namespace xmq

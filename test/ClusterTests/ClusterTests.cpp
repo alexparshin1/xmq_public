@@ -49,7 +49,7 @@ void XMQ_ClusterTests::clearClusterState()
     // The storage outlives each test's cluster: members and a coordinator left by the last one
     // would be this one's before any of its nodes started.
     const auto storage = make_shared<RedisStorage>(URL(TestServers::redisUri()), nullptr, 1, false);
-    cluster::ClusterRegistry registry(storage, storage->dedicatedLane());
+    cluster::RedisClusterRegistry registry(storage, storage->dedicatedLane());
     registry.clearClusterState();
 }
 

@@ -24,12 +24,136 @@
 
 #include <openssl/sha.h>
 
+#include <atomic>
 #include <ranges>
 #include <sptk5/net/Host.h>
 
 using namespace std;
 using namespace sptk;
 using namespace xmq;
+
+namespace {
+
+struct ResolvedRecord
+{
+    enum class Form
+    {
+        String,
+        Hash,
+        Set
+    };
+
+    Form              form {Form::String};
+    string            key;          ///< Physical Redis key (or hash/set key).
+    string            field;        ///< Hash field or set member.
+    string            orderingKey;  ///< All writes of one session/node share one lane.
+};
+
+string recordKindName(const RecordKind kind)
+{
+    switch (kind)
+    {
+        case RecordKind::Session: return "session";
+        case RecordKind::SessionMessage: return "session message";
+        case RecordKind::SessionQos2: return "session qos2";
+        case RecordKind::SessionOwner: return "session owner";
+        case RecordKind::NodeSession: return "node session";
+        case RecordKind::Retained: return "retained";
+        case RecordKind::NodeRecord: return "node record";
+        case RecordKind::RawString: return "raw string";
+        case RecordKind::RawHash: return "raw hash";
+        case RecordKind::RawSet: return "raw set";
+    }
+    return "unknown";
+}
+
+void expectParts(const storage::ParsedRecordKey& parsed, const size_t expected)
+{
+    if (parsed.parts.size() != expected)
+    {
+        throw Exception(format("Storage record key for {} has {} part(s), expected {}.",
+                               recordKindName(parsed.kind), parsed.parts.size(), expected));
+    }
+}
+
+ResolvedRecord resolveRecordKey(const RecordKey& recordKey, const string& ns)
+{
+    const auto parsed = storage::parseKey(recordKey);
+    switch (parsed.kind)
+    {
+        case RecordKind::Session:
+            expectParts(parsed, 1);
+            return {ResolvedRecord::Form::String, redis::session(ns, parsed.parts[0]), {},
+                    redis::session(ns, parsed.parts[0])};
+        case RecordKind::SessionMessage:
+            expectParts(parsed, 2);
+            return {ResolvedRecord::Form::Hash, redis::sessionMessages(ns, parsed.parts[0]), parsed.parts[1],
+                    redis::session(ns, parsed.parts[0])};
+        case RecordKind::SessionQos2:
+            expectParts(parsed, 2);
+            return {ResolvedRecord::Form::Hash, redis::sessionQos2(ns, parsed.parts[0]), parsed.parts[1],
+                    redis::session(ns, parsed.parts[0])};
+        case RecordKind::SessionOwner:
+            expectParts(parsed, 1);
+            return {ResolvedRecord::Form::String, redis::sessionOwner(ns, parsed.parts[0]), {},
+                    redis::session(ns, parsed.parts[0])};
+        case RecordKind::NodeSession:
+            expectParts(parsed, 2);
+            return {ResolvedRecord::Form::Set, redis::nodeSessions(ns, parsed.parts[0]), parsed.parts[1],
+                    redis::session(ns, parsed.parts[1])};
+        case RecordKind::Retained:
+            expectParts(parsed, 2);
+            return {ResolvedRecord::Form::Hash, redis::nodeRetained(ns, parsed.parts[0]), parsed.parts[1],
+                    redis::nodeRetained(ns, parsed.parts[0])};
+        case RecordKind::NodeRecord:
+            expectParts(parsed, 1);
+            return {ResolvedRecord::Form::String, redis::nodeRecord(parsed.parts[0]), {},
+                    redis::nodeRecord(parsed.parts[0])};
+        case RecordKind::RawString:
+            expectParts(parsed, 1);
+            return {ResolvedRecord::Form::String, parsed.parts[0], {}, parsed.parts[0]};
+        case RecordKind::RawHash:
+            expectParts(parsed, 2);
+            return {ResolvedRecord::Form::Hash, parsed.parts[0], parsed.parts[1], parsed.parts[0]};
+        case RecordKind::RawSet:
+            expectParts(parsed, 2);
+            return {ResolvedRecord::Form::Set, parsed.parts[0], parsed.parts[1], parsed.parts[0]};
+    }
+    throw Exception("Storage record key has an unknown record kind.");
+}
+
+optional<RecordData> optionalRecordData(const Variant& value)
+{
+    if (value.isNull())
+    {
+        return nullopt;
+    }
+    const auto buffer = value.asBuffer();
+    return RecordData(buffer.c_str(), buffer.bytes());
+}
+
+RecordData copyRecordData(const Variant& value)
+{
+    const auto buffer = value.asBuffer();
+    return RecordData(buffer.c_str(), buffer.bytes());
+}
+
+string removePrefix(const string& value, const string& prefix)
+{
+    return value.starts_with(prefix) ? value.substr(prefix.size()) : value;
+}
+
+string betweenPrefixAndSuffix(const string& value, const string& prefix, const string& suffix)
+{
+    auto middle = removePrefix(value, prefix);
+    if (middle.ends_with(suffix))
+    {
+        middle.resize(middle.size() - suffix.size());
+    }
+    return middle;
+}
+
+} // namespace
 
 RedisStorage::RedisStorage(URL redisUrl, Server* server, const size_t connectionPoolSize, const bool cleanStart)
     : m_redisUrl(redisConnectionUrl(redisUrl))
@@ -44,7 +168,7 @@ RedisStorage::~RedisStorage()
     disconnect();
 }
 
-void RedisStorage::connect() const
+void RedisStorage::connect()
 {
     const scoped_lock lock(m_mutex);
     if (m_cleanStart)
@@ -52,6 +176,16 @@ void RedisStorage::connect() const
         clear();
     }
     (void) storageIdentity();
+    m_connected = true;
+}
+
+void RedisStorage::initialize(const bool cleanStart)
+{
+    m_cleanStart = cleanStart;
+    if (cleanStart && isConnected())
+    {
+        clear();
+    }
 }
 
 bool RedisStorage::waitForWrites(const chrono::milliseconds timeout) const
@@ -73,8 +207,9 @@ bool RedisStorage::waitForWrites(const chrono::milliseconds timeout) const
     return finished;
 }
 
-void RedisStorage::disconnect() const
+void RedisStorage::disconnect()
 {
+    m_connected = false;
     {
         const scoped_lock lock(m_mutex);
         for (const auto& lane: m_sharedLanes)
@@ -93,6 +228,10 @@ void RedisStorage::disconnect() const
         }
         m_clockLane.reset();
     }
+    {
+        const scoped_lock lock(m_durableMutex);
+        m_durableLane.reset();
+    }
 }
 
 void RedisStorage::clear() const
@@ -104,6 +243,10 @@ void RedisStorage::clear() const
 
 bool RedisStorage::isConnected() const
 {
+    if (m_connected.load())
+    {
+        return true;
+    }
     const scoped_lock lock(m_mutex);
     return ranges::any_of(m_sharedLanes,
                           [](const auto& lane)
@@ -168,6 +311,18 @@ SRedisLane RedisStorage::makeConnectionAt(const URL&              url,
 SRedisLane RedisStorage::sharedLane() const
 {
     const auto index = m_nextSharedConnection++ % m_sharedLanes.size();
+    const scoped_lock lock(m_mutex);
+    auto& lane = m_sharedLanes[index];
+    if (!lane)
+    {
+        lane = makeConnectionAt(m_redisUrl, {}, {});
+    }
+    return lane;
+}
+
+SRedisLane RedisStorage::sharedLaneFor(const string_view orderingKey) const
+{
+    const auto index = std::hash<string_view>{}(orderingKey) % m_sharedLanes.size();
     const scoped_lock lock(m_mutex);
     auto& lane = m_sharedLanes[index];
     if (!lane)
@@ -242,6 +397,579 @@ DateTime RedisStorage::now() const
         // Callers treat an epoch result as "unavailable" and keep using what they had.
         return DateTime();
     }
+}
+
+// ---------------------------------------------------------------------------
+// StorageBackend record contract
+// ---------------------------------------------------------------------------
+
+void RedisStorage::get(const RecordKey& key, const RecordCallback& done)
+{
+    const auto target = resolveRecordKey(key, sessionKeyNamespace());
+    const auto lane = sharedLaneFor(target.orderingKey);
+    auto&      redis = *lane->m_connection;
+
+    switch (target.form)
+    {
+        case ResolvedRecord::Form::String:
+            redis.getValueAsync(target.key,
+                                [done](const Variant& value)
+                                {
+                                    if (done)
+                                    {
+                                        done(optionalRecordData(value));
+                                    }
+                                });
+            break;
+        case ResolvedRecord::Form::Hash:
+            redis.getHashValueAsync(target.key, target.field,
+                                    [done](const Variant& value)
+                                    {
+                                        if (done)
+                                        {
+                                            done(optionalRecordData(value));
+                                        }
+                                    });
+            break;
+        case ResolvedRecord::Form::Set:
+            redis.isSetMemberAsync(target.key, target.field,
+                                   [done](const bool present)
+                                   {
+                                       if (done)
+                                       {
+                                           done(present ? optional<RecordData>(RecordData()) : nullopt);
+                                       }
+                                   });
+            break;
+    }
+}
+
+void RedisStorage::put(const RecordKey& key, const RecordData& record, const Completion& done)
+{
+    const auto target = resolveRecordKey(key, sessionKeyNamespace());
+    const auto lane = sharedLaneFor(target.orderingKey);
+    auto&      redis = *lane->m_connection;
+
+    switch (target.form)
+    {
+        case ResolvedRecord::Form::String:
+            redis.setValueAsync(target.key, Variant(record), done);
+            break;
+        case ResolvedRecord::Form::Hash:
+            redis.setHashValueAsync(target.key, target.field, Variant(record), done);
+            break;
+        case ResolvedRecord::Form::Set:
+            redis.addSetMembersAsync(target.key, {target.field},
+                                     [done](size_t)
+                                     {
+                                         if (done)
+                                         {
+                                             done();
+                                         }
+                                     });
+            break;
+    }
+}
+
+void RedisStorage::erase(const RecordKey& key, const Completion& done)
+{
+    const auto target = resolveRecordKey(key, sessionKeyNamespace());
+    const auto lane = sharedLaneFor(target.orderingKey);
+    auto&      redis = *lane->m_connection;
+
+    switch (target.form)
+    {
+        case ResolvedRecord::Form::String:
+            redis.deleteKeysAsync({target.key},
+                                  [done](size_t)
+                                  {
+                                      if (done)
+                                      {
+                                          done();
+                                      }
+                                  });
+            break;
+        case ResolvedRecord::Form::Hash:
+            redis.deleteHashKeysAsync(target.key, {target.field}, done);
+            break;
+        case ResolvedRecord::Form::Set:
+            redis.deleteSetMembersAsync(target.key, {target.field},
+                                        [done](size_t)
+                                        {
+                                            if (done)
+                                            {
+                                                done();
+                                            }
+                                        });
+            break;
+    }
+}
+
+void RedisStorage::writeBatch(const span<const BatchItem> batch, const Completion& done)
+{
+    if (batch.empty())
+    {
+        if (done)
+        {
+            done();
+        }
+        return;
+    }
+
+    const string ns = sessionKeyNamespace();
+    vector<ResolvedRecord> targets;
+    targets.reserve(batch.size());
+    for (const auto& item: batch)
+    {
+        targets.push_back(resolveRecordKey(item.key, ns));
+    }
+
+    auto       remaining = make_shared<atomic<size_t>>(batch.size());
+    const auto complete = [remaining, done]
+    {
+        if (remaining->fetch_sub(1) == 1 && done)
+        {
+            done();
+        }
+    };
+
+    for (size_t index = 0; index < batch.size(); ++index)
+    {
+        const auto& target = targets[index];
+        const auto& record = batch[index].record;
+        const auto  lane = sharedLaneFor(target.orderingKey);
+        auto&       redis = *lane->m_connection;
+        switch (target.form)
+        {
+            case ResolvedRecord::Form::String:
+                redis.setValueAsync(target.key, Variant(record), complete);
+                break;
+            case ResolvedRecord::Form::Hash:
+                redis.setHashValueAsync(target.key, target.field, Variant(record), complete);
+                break;
+            case ResolvedRecord::Form::Set:
+                redis.addSetMembersAsync(target.key, {target.field},
+                                         [complete](size_t)
+                                         {
+                                             complete();
+                                         });
+                break;
+        }
+    }
+}
+
+void RedisStorage::eraseBatch(const span<const RecordKey> keys, const Completion& done)
+{
+    if (keys.empty())
+    {
+        if (done)
+        {
+            done();
+        }
+        return;
+    }
+
+    const string ns = sessionKeyNamespace();
+    vector<ResolvedRecord> targets;
+    targets.reserve(keys.size());
+    for (const auto& key: keys)
+    {
+        targets.push_back(resolveRecordKey(key, ns));
+    }
+
+    auto       remaining = make_shared<atomic<size_t>>(keys.size());
+    const auto complete = [remaining, done]
+    {
+        if (remaining->fetch_sub(1) == 1 && done)
+        {
+            done();
+        }
+    };
+
+    for (const auto& target: targets)
+    {
+        const auto lane = sharedLaneFor(target.orderingKey);
+        auto&      redis = *lane->m_connection;
+        switch (target.form)
+        {
+            case ResolvedRecord::Form::String:
+                redis.deleteKeysAsync({target.key},
+                                      [complete](size_t)
+                                      {
+                                          complete();
+                                      });
+                break;
+            case ResolvedRecord::Form::Hash:
+                redis.deleteHashKeysAsync(target.key, {target.field}, complete);
+                break;
+            case ResolvedRecord::Form::Set:
+                redis.deleteSetMembersAsync(target.key, {target.field},
+                                            [complete](size_t)
+                                            {
+                                                complete();
+                                            });
+                break;
+        }
+    }
+}
+
+void RedisStorage::prepareDurable()
+{
+    const scoped_lock lock(m_durableMutex);
+    if (m_durableLane)
+    {
+        return;
+    }
+
+    // Same timeout the old standalone ReliableMessageStore connection used, and the script cache
+    // stays warm on this lane for the life of the storage.
+    auto lane = dedicatedLane(chrono::seconds(6));
+    if (!waitAof(lane, 1, 0, chrono::milliseconds(5000)))
+    {
+        throw Exception("Reliable message store: local AOF fsync was not confirmed");
+    }
+    loadScript(lane, RedisScript::ReliableCommit);
+    m_durableLane = std::move(lane);
+}
+
+void RedisStorage::applyBatch(const span<const BatchOperation> operations)
+{
+    if (operations.empty())
+    {
+        return;
+    }
+
+    const scoped_lock lock(m_durableMutex);
+    if (!m_durableLane)
+    {
+        throw Exception("Reliable message store: durable storage was not prepared.");
+    }
+
+    const string ns = sessionKeyNamespace();
+    vector<string> keys;
+    vector<string> arguments;
+    keys.reserve(operations.size());
+    arguments.reserve(operations.size() * 3);
+    for (const auto& operation: operations)
+    {
+        const auto target = resolveRecordKey(operation.key, ns);
+        string     kind;
+        string     field;
+        string     value;
+        if (operation.kind == BatchOperation::Kind::Put)
+        {
+            switch (target.form)
+            {
+                case ResolvedRecord::Form::String:
+                    kind = "SET";
+                    value.assign(operation.record.c_str(), operation.record.bytes());
+                    break;
+                case ResolvedRecord::Form::Hash:
+                    kind = "HSET";
+                    field = target.field;
+                    value.assign(operation.record.c_str(), operation.record.bytes());
+                    break;
+                case ResolvedRecord::Form::Set:
+                    kind = "SADD";
+                    field = target.field;
+                    break;
+            }
+        }
+        else
+        {
+            if (target.form != ResolvedRecord::Form::Hash)
+            {
+                throw Exception("Reliable durable batch cannot erase a record of this kind.");
+            }
+            kind = "HDEL";
+            field = target.field;
+        }
+        keys.push_back(target.key);
+        arguments.push_back(kind);
+        arguments.push_back(field);
+        arguments.push_back(value);
+    }
+
+    vector<Variant> result;
+    try
+    {
+        result = evalScriptShaResults(m_durableLane, RedisScript::ReliableCommit, keys, arguments);
+    }
+    catch (const RedisConnectException& error)
+    {
+        const string message = error.message();
+        if (message.compare(0, 9, "NOSCRIPT ") != 0)
+        {
+            throw;
+        }
+        loadScript(m_durableLane, RedisScript::ReliableCommit);
+        result = evalScriptShaResults(m_durableLane, RedisScript::ReliableCommit, keys, arguments);
+    }
+    if (result.size() != 1 || result[0].asInt64() != 1)
+    {
+        throw Exception("Reliable publication batch failed");
+    }
+}
+
+void RedisStorage::fenceDurable()
+{
+    const scoped_lock lock(m_durableMutex);
+    if (!m_durableLane)
+    {
+        throw Exception("Reliable message store: durable storage was not prepared.");
+    }
+    if (!waitAof(m_durableLane, 1, 0, chrono::milliseconds(5000)))
+    {
+        throw Exception("Reliable message store: local AOF fsync was not confirmed");
+    }
+}
+
+void RedisStorage::forEach(const string_view keyPrefix,
+                           const function<void(const RecordKey&, const RecordData&)>& visit)
+{
+    const auto parsed = storage::parseKey(keyPrefix);
+    const auto ns = sessionKeyNamespace();
+    const auto matches = [&keyPrefix](const RecordKey& key)
+    {
+        return string_view(key).starts_with(keyPrefix);
+    };
+    const auto lane = sharedLaneFor(keyPrefix);
+    auto&      redis = *lane->m_connection;
+
+    const auto visitHash = [&](const RecordKind kind, const string& creator, const string& hashKey)
+    {
+        for (const auto& [field, value]: redis.getHashValues(hashKey))
+        {
+            const auto key = storage::key(kind, {creator, field});
+            if (matches(key))
+            {
+                visit(key, copyRecordData(value));
+            }
+        }
+    };
+
+    switch (parsed.kind)
+    {
+        case RecordKind::Session:
+        {
+            const auto visitSession = [&](const string& clientId)
+            {
+                const auto key = storage::key(RecordKind::Session, {clientId});
+                if (!matches(key))
+                {
+                    return;
+                }
+                const auto value = redis.getValue(redis::session(ns, clientId));
+                if (!value.isNull())
+                {
+                    visit(key, copyRecordData(value));
+                }
+            };
+            if (!parsed.parts.empty())
+            {
+                visitSession(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan(ns + "session_*", size_t(-1)))
+                {
+                    const auto relative = removePrefix(physical, ns);
+                    if (!relative.starts_with("session_"))
+                    {
+                        continue;
+                    }
+                    const auto clientId = relative.substr(8);
+                    if (clientId.ends_with("_messages") || clientId.ends_with("_qos2") ||
+                        clientId.ends_with("_owner"))
+                    {
+                        continue;
+                    }
+                    visitSession(clientId);
+                }
+            }
+            break;
+        }
+        case RecordKind::SessionOwner:
+        {
+            const auto visitOwner = [&](const string& clientId)
+            {
+                const auto key = storage::key(RecordKind::SessionOwner, {clientId});
+                if (!matches(key))
+                {
+                    return;
+                }
+                const auto value = redis.getValue(redis::sessionOwner(ns, clientId));
+                if (!value.isNull())
+                {
+                    visit(key, copyRecordData(value));
+                }
+            };
+            if (!parsed.parts.empty())
+            {
+                visitOwner(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan(ns + "session_*_owner", size_t(-1)))
+                {
+                    const auto relative = removePrefix(physical, ns);
+                    if (relative.starts_with("session_") && relative.ends_with("_owner"))
+                    {
+                        visitOwner(betweenPrefixAndSuffix(relative, "session_", "_owner"));
+                    }
+                }
+            }
+            break;
+        }
+        case RecordKind::SessionMessage:
+        {
+            const auto visitClient = [&](const string& clientId)
+            {
+                visitHash(RecordKind::SessionMessage, clientId, redis::sessionMessages(ns, clientId));
+            };
+            if (!parsed.parts.empty())
+            {
+                visitClient(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan(ns + "session_*_messages", size_t(-1)))
+                {
+                    const auto relative = removePrefix(physical, ns);
+                    if (relative.starts_with("session_") && relative.ends_with("_messages"))
+                    {
+                        visitClient(betweenPrefixAndSuffix(relative, "session_", "_messages"));
+                    }
+                }
+            }
+            break;
+        }
+        case RecordKind::SessionQos2:
+        {
+            const auto visitClient = [&](const string& clientId)
+            {
+                visitHash(RecordKind::SessionQos2, clientId, redis::sessionQos2(ns, clientId));
+            };
+            if (!parsed.parts.empty())
+            {
+                visitClient(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan(ns + "session_*_qos2", size_t(-1)))
+                {
+                    const auto relative = removePrefix(physical, ns);
+                    if (relative.starts_with("session_") && relative.ends_with("_qos2"))
+                    {
+                        visitClient(betweenPrefixAndSuffix(relative, "session_", "_qos2"));
+                    }
+                }
+            }
+            break;
+        }
+        case RecordKind::NodeSession:
+        {
+            const auto visitNode = [&](const string& nodeName)
+            {
+                for (const auto& member: redis.getSetMembers(redis::nodeSessions(ns, nodeName)))
+                {
+                    const auto key = storage::key(RecordKind::NodeSession, {nodeName, member});
+                    if (matches(key))
+                    {
+                        visit(key, RecordData());
+                    }
+                }
+            };
+            if (!parsed.parts.empty())
+            {
+                visitNode(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan(ns + "node_*_sessions", size_t(-1)))
+                {
+                    const auto relative = removePrefix(physical, ns);
+                    if (relative.starts_with("node_") && relative.ends_with("_sessions"))
+                    {
+                        visitNode(betweenPrefixAndSuffix(relative, "node_", "_sessions"));
+                    }
+                }
+            }
+            break;
+        }
+        case RecordKind::Retained:
+        {
+            const auto visitNode = [&](const string& nodeName)
+            {
+                visitHash(RecordKind::Retained, nodeName, redis::nodeRetained(ns, nodeName));
+            };
+            if (!parsed.parts.empty())
+            {
+                visitNode(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan(ns + "node_*_retained", size_t(-1)))
+                {
+                    const auto relative = removePrefix(physical, ns);
+                    if (relative.starts_with("node_") && relative.ends_with("_retained"))
+                    {
+                        visitNode(betweenPrefixAndSuffix(relative, "node_", "_retained"));
+                    }
+                }
+            }
+            break;
+        }
+        case RecordKind::NodeRecord:
+        {
+            const auto visitNode = [&](const string& nodeName)
+            {
+                const auto key = storage::key(RecordKind::NodeRecord, {nodeName});
+                if (!matches(key))
+                {
+                    return;
+                }
+                const auto value = redis.getValue(redis::nodeRecord(nodeName));
+                if (!value.isNull())
+                {
+                    visit(key, copyRecordData(value));
+                }
+            };
+            if (!parsed.parts.empty())
+            {
+                visitNode(parsed.parts[0]);
+            }
+            else
+            {
+                for (const auto& physical: redis.scan("node_*", size_t(-1)))
+                {
+                    if (!physical.ends_with("_sessions") && !physical.ends_with("_retained"))
+                    {
+                        visitNode(removePrefix(physical, "node_"));
+                    }
+                }
+            }
+            break;
+        }
+        case RecordKind::RawString:
+        case RecordKind::RawHash:
+        case RecordKind::RawSet:
+            throw Exception("Storage iteration over raw record keys is not supported.");
+    }
+}
+
+void RedisStorage::clearNode()
+{
+    if (m_server == nullptr)
+    {
+        throw Exception("Storage backend clearNode requires a server node.");
+    }
+    clearNodeState(m_server->getNodeName(), sessionKeyNamespace());
+}
+
+RedisStorage::Capabilities RedisStorage::capabilities() const
+{
+    return {.durable = true, .cluster = true, .maxBatchRecords = 0, .backendClock = true};
 }
 
 string RedisStorage::storageIdentity(const bool clusterIdentity) const
@@ -456,7 +1184,7 @@ bool RedisStorage::removeOfflineMemberAt(const URL& url, const string_view nodeI
 void RedisStorage::moveNodeSessionSet(const URL& url, const string_view ns,
                                       const string_view from, const string_view to) const
 {
-    if (from == to || get<0>(url.hostAndPort()).empty())
+    if (from == to || std::get<0>(url.hostAndPort()).empty())
     {
         return;
     }
@@ -1083,7 +1811,7 @@ RedisStorage::AofSettings RedisStorage::readAofSettings(const SRedisLane& lane) 
 
 RedisStorage::AofSettings RedisStorage::readAofSettings(const URL& url) const
 {
-    if (get<0>(url.hostAndPort()).empty())
+    if (std::get<0>(url.hostAndPort()).empty())
     {
         throw Exception("Redis address is required while persistence is enabled.");
     }
@@ -1145,7 +1873,7 @@ void RedisStorage::waitForAof(const SRedisLane& lane) const
 
 RedisStorage::AofSettings RedisStorage::configureAof(const URL& url, const bool durable) const
 {
-    if (get<0>(url.hostAndPort()).empty())
+    if (std::get<0>(url.hostAndPort()).empty())
     {
         throw Exception("Redis address is required while persistence is enabled.");
     }

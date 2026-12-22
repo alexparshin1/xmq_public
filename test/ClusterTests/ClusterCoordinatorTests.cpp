@@ -131,7 +131,7 @@ TEST_F(XMQ_ClusterTests, forceRemovalRequiresExpiredLeaseAndPreservesRecovery)
     failed.start();
     RedisConnect redis;
     redis.connect(uri);
-    cluster::ClusterRegistry registry(storage, storage->dedicatedLane());
+    cluster::RedisClusterRegistry registry(storage, storage->dedicatedLane());
     EXPECT_FALSE(registry.removeOfflineMember(id));
     EXPECT_EQ(1, registry.membership(id));
     failed.stop();

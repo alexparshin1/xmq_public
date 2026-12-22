@@ -16,7 +16,7 @@
 
 #include "server/Server.h"
 #include "storage/RedisKeys.h"
-#include "storage/RedisStorage.h"
+#include "storage/StorageBackend.h"
 
 #include <sptk5/DateTime.h>
 #include <sptk5/Printer.h>
@@ -539,25 +539,8 @@ bool RetainedMessages::unpack(const Buffer& packed, Record& record)
 }
 
 RetainedMessages::RetainedMessages(Server* server)
-    : m_redisStorage(server ? server->getRedisStorage() : nullptr)
+    : m_storageBackend(server ? server->getStorageBackend() : nullptr)
 {
-}
-
-SRedisLane RetainedMessages::storageLane(RedisStorage& storage) const
-{
-    const scoped_lock lock(m_laneMutex);
-    if (!m_storageLane)
-    {
-        try
-        {
-            m_storageLane = storage.sharedLane();
-        }
-        catch (const Exception&)
-        {
-            return nullptr;
-        }
-    }
-    return m_storageLane;
 }
 
 void RetainedMessages::load(const SStorage& storage, const string& nodeId)
@@ -567,30 +550,29 @@ void RetainedMessages::load(const SStorage& storage, const string& nodeId)
         return;
     }
 
-    const SRedisStorage redisStorage = m_redisStorage ? m_redisStorage : (storage->server() ? storage->server()->getRedisStorage() : nullptr);
-    if (!redisStorage)
+    const SStorageBackend backend = m_storageBackend ? m_storageBackend
+                                                      : (storage->server() ? storage->server()->getStorageBackend() : nullptr);
+    if (!backend)
     {
         return;
     }
 
-    // One dedicated lane for the whole read: the hash is walked once at startup, and a pool
-    // connection would carry the broker's other queued writes into the same round trip.
-    SRedisLane lane;
-    try
-    {
-        lane = redisStorage->dedicatedLane();
-    }
-    catch (const Exception&)
-    {
-        return;
-    }
-    const auto stored = redisStorage->loadRetained(lane, nodeId);
+    vector<pair<string, Buffer>> stored;
+    backend->forEach(storage::keyPrefix(RecordKind::Retained, {nodeId}),
+                     [&stored](const RecordKey& key, const RecordData& packed)
+                     {
+                         const auto parsed = storage::parseKey(key);
+                         if (parsed.parts.size() == 2)
+                         {
+                             stored.emplace_back(parsed.parts[1], packed);
+                         }
+                     });
 
     const unique_lock lock(m_mutex);
     for (const auto& [topicName, packed]: stored)
     {
         // A clearing left by a version that kept them is nothing to hold.
-        if (Record record; unpack(packed.asBuffer(), record) && !record.clears())
+        if (Record record; unpack(packed, record) && !record.clears())
         {
             auto& entry = m_messages[topicName];
             entry.m_record = std::move(record);
@@ -606,28 +588,25 @@ void RetainedMessages::store(const SStorage& storage, const string& nodeId, cons
         return;
     }
 
-    const SRedisStorage redisStorage = m_redisStorage ? m_redisStorage : (storage->server() ? storage->server()->getRedisStorage() : nullptr);
-    if (!redisStorage)
-    {
-        return;
-    }
-    const auto lane = storageLane(*redisStorage);
-    if (!lane || !redisStorage->isConnected(lane))
+    const SStorageBackend backend = m_storageBackend ? m_storageBackend
+                                                      : (storage->server() ? storage->server()->getStorageBackend() : nullptr);
+    if (!backend)
     {
         return;
     }
 
-    Buffer packed;
+    const auto key = storage::key(RecordKind::Retained, {nodeId, topicName});
+    Buffer     packed;
     {
         const shared_lock lock(m_mutex);
         const auto        message = m_messages.find(topicName);
         if (message == m_messages.end() || !message->second.m_present)
         {
-            redisStorage->clearRetainedAsync(lane, nodeId, topicName);
+            backend->erase(key);
             return;
         }
         packed = pack(message->second.m_record);
     }
 
-    redisStorage->storeRetainedAsync(lane, nodeId, topicName, packed);
+    backend->put(key, packed);
 }

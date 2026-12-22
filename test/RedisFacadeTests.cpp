@@ -26,6 +26,8 @@
 #include <sptk5/net/RedisCommand.h>
 
 #include <chrono>
+#include <future>
+#include <map>
 #include <set>
 #include <string>
 #include <thread>
@@ -155,6 +157,109 @@ TEST_F(XMQ_RedisFacadeTests, clearNodeStateUsesTheNamespaceWithoutAddingAnotherC
     EXPECT_TRUE(raw->getHashValues("ns:node_node1_retained").empty());
     EXPECT_FALSE(raw->getValue("ns::session_c1").isNull()) << "the namespace already carries its colon";
     EXPECT_FALSE(raw->getValue("session_c1").isNull()) << "another namespace must be left alone";
+}
+
+TEST_F(XMQ_RedisFacadeTests, storageBackendRecordContractWorksOnRedis)
+{
+    RedisStorage    storage(URL(TestServers::redisUri()), nullptr, 2, false);
+    StorageBackend& backend = storage;
+    backend.initialize(false);
+    backend.connect();
+    EXPECT_TRUE(backend.persistent());
+    const auto capabilities = backend.capabilities();
+    EXPECT_TRUE(capabilities.durable);
+    EXPECT_TRUE(capabilities.cluster);
+    EXPECT_TRUE(capabilities.backendClock);
+
+    const auto waitDone = [](const std::function<void(StorageBackend::Completion)>& action)
+    {
+        auto completed = make_shared<promise<void>>();
+        auto future = completed->get_future();
+        action([completed]
+               {
+                   completed->set_value();
+               });
+        ASSERT_EQ(future_status::ready, future.wait_for(chrono::seconds(5))) << "completion timed out";
+    };
+
+    const auto sessionKey = storage::key(RecordKind::Session, {"backend-client"});
+    waitDone([&](const StorageBackend::Completion& done)
+    {
+        backend.put(sessionKey, Buffer("session-record"), done);
+    });
+
+    {
+        auto read = make_shared<promise<optional<RecordData>>>();
+        auto future = read->get_future();
+        backend.get(sessionKey,
+                    [read](const optional<RecordData>& record)
+                    {
+                        read->set_value(record);
+                    });
+        ASSERT_EQ(future_status::ready, future.wait_for(chrono::seconds(5)));
+        const auto record = future.get();
+        ASSERT_TRUE(record.has_value());
+        EXPECT_EQ("session-record", string(record->c_str(), record->bytes()));
+    }
+
+    const auto message1 = storage::key(RecordKind::SessionMessage, {"backend-client", "1"});
+    const auto message2 = storage::key(RecordKind::SessionMessage, {"backend-client", "2"});
+    const vector<BatchItem> batch {{message1, Buffer("one")}, {message2, Buffer("two")}};
+    waitDone([&](const StorageBackend::Completion& done)
+    {
+        backend.writeBatch(batch, done);
+    });
+
+    map<string, string> messages;
+    backend.forEach(storage::keyPrefix(RecordKind::SessionMessage, {"backend-client"}),
+                    [&](const RecordKey& key, const RecordData& data)
+                    {
+                        const auto parsed = storage::parseKey(key);
+                        ASSERT_EQ(2U, parsed.parts.size());
+                        messages[parsed.parts[1]] = string(data.c_str(), data.bytes());
+                    });
+    EXPECT_EQ((map<string, string> {{"1", "one"}, {"2", "two"}}), messages);
+
+    const vector<RecordKey> messageKeys {message1, message2};
+    waitDone([&](const StorageBackend::Completion& done)
+    {
+        backend.eraseBatch(messageKeys, done);
+    });
+    backend.forEach(storage::keyPrefix(RecordKind::SessionMessage, {"backend-client"}),
+                    [](const RecordKey&, const RecordData&)
+                    {
+                        FAIL() << "the erased message survived";
+                    });
+
+    const auto memberKey = storage::key(RecordKind::NodeSession, {"backend-node", "backend-client"});
+    waitDone([&](const StorageBackend::Completion& done)
+    {
+        backend.put(memberKey, Buffer(), done);
+    });
+    vector<string> members;
+    backend.forEach(storage::keyPrefix(RecordKind::NodeSession, {"backend-node"}),
+                    [&](const RecordKey& key, const RecordData&)
+                    {
+                        members.push_back(storage::parseKey(key).parts[1]);
+                    });
+    EXPECT_EQ((vector<string> {"backend-client"}), members);
+    waitDone([&](const StorageBackend::Completion& done)
+    {
+        backend.erase(memberKey, done);
+    });
+
+    const auto retainedKey = storage::key(RecordKind::Retained, {"backend-node", "topic/retained"});
+    waitDone([&](const StorageBackend::Completion& done)
+    {
+        backend.put(retainedKey, Buffer("retained-record"), done);
+    });
+    map<string, string> retained;
+    backend.forEach(storage::keyPrefix(RecordKind::Retained, {"backend-node"}),
+                    [&](const RecordKey& key, const RecordData& data)
+                    {
+                        retained[storage::parseKey(key).parts[1]] = string(data.c_str(), data.bytes());
+                    });
+    EXPECT_EQ("retained-record", retained["topic/retained"]);
 }
 
 TEST_F(XMQ_RedisFacadeTests, everyScriptHasBodyAndMatchingKeyCount)

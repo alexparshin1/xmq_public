@@ -54,10 +54,10 @@
     "allow_anonymous": false
   },
   "persistence": {
-    "redis_uri": "redis://localhost:6379",
+    "uri": "redis://localhost:6379",
     "clean_start": true,
     "enabled": false,
-    "max_redis_connections": 2,
+    "max_storage_connections": 2,
     "max_queued_writes": 1000
   },
   "logging": {
