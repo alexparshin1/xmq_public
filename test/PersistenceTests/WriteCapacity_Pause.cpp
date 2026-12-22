@@ -49,6 +49,21 @@ size_t sessionRecordCount(const string& clientId)
                         storage::keyPrefix(RecordKind::SessionMessage, {clientId}));
 }
 
+// Writes are asynchronous and a networked backend answers in its own time: wait for the
+// expected count instead of guessing how long 200 ms is on this backend.
+size_t waitForSessionRecordCount(const string& clientId, const size_t expected,
+                                 const chrono::milliseconds timeout = 5s)
+{
+    const auto deadline = chrono::steady_clock::now() + timeout;
+    auto       count = sessionRecordCount(clientId);
+    while (count != expected && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(10ms);
+        count = sessionRecordCount(clientId);
+    }
+    return count;
+}
+
 } // namespace
 
 // With max_queued_writes at 1 nearly every PUBLISH arrives while a record write is still
@@ -100,8 +115,7 @@ TEST_F(XMQ_PersistenceTests, WriteCapacity_PausedPublisherLosesNothing)
 
     // Every delivery was acknowledged, so whatever was written has been deleted again and whatever
     // was not written yet was dropped: nothing may be left behind.
-    this_thread::sleep_for(200ms);
-    EXPECT_EQ(0U, sessionRecordCount(subscriberClientId));
+    EXPECT_EQ(0U, waitForSessionRecordCount(subscriberClientId, 0));
 
     publisher->disconnect();
     subscriber->disconnect();
@@ -131,8 +145,7 @@ TEST_F(XMQ_PersistenceTests, WriteBehind_OfflineSubscriberRecordsAreWritten)
     {
         publisher->publish(topicName, to_string(i), Qos::Qos1);
     }
-    this_thread::sleep_for(200ms);
-    EXPECT_EQ(static_cast<size_t>(messageCount), sessionRecordCount(subscriberClientId))
+    EXPECT_EQ(static_cast<size_t>(messageCount), waitForSessionRecordCount(subscriberClientId, messageCount))
         << "Records for an offline subscriber were not written";
 
     atomic_int received {0};
@@ -146,8 +159,7 @@ TEST_F(XMQ_PersistenceTests, WriteBehind_OfflineSubscriberRecordsAreWritten)
                                               }
                                           });
     EXPECT_TRUE(allReceived.wait_for(5s)) << "Received " << received.load() << " of " << messageCount;
-    this_thread::sleep_for(200ms);
-    EXPECT_EQ(0U, sessionRecordCount(subscriberClientId)) << "Acknowledged records were not deleted";
+    EXPECT_EQ(0U, waitForSessionRecordCount(subscriberClientId, 0)) << "Acknowledged records were not deleted";
 
     publisher->disconnect();
     subscriber->disconnect();
