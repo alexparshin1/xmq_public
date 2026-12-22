@@ -45,9 +45,6 @@ size_t boundAddressCount(const std::string& nic, const std::string& subnet, int 
 /// @brief Whether the broker host answers ssh without a password.
 bool sshReachable(const std::string& server);
 
-/// @brief The password the screen keeps for this process only, or empty.
-std::string& setupPassword();
-
 /// @brief Remove the addresses this process added, if any are still there.
 ///
 /// Registered at exit the first time the screen adds addresses: they are the stand's state, put

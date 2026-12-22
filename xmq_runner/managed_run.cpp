@@ -415,8 +415,9 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         if (call(probeCommand, out, logFile) != 0)
         {
             sshToBroker = false;
-            out << "xmq_runner: WARNING: cannot ssh to " << spec.server
-                << " without a password; the broker's CPU and RSS will be recorded as 0" << endl;
+            out << "xmq_runner: WARNING: no passwordless ssh to " << spec.server
+                << "; continuing without broker restart before tests, persistence mode switch, or broker CPU/RSS (recorded as 0)"
+                << endl;
         }
     }
 
@@ -540,8 +541,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 // going: the persistence switch is a convenience, and the record's CPU and RSS
                 // columns carry 0 for the scenario without it.
                 sshToBroker = false;
-                out << "xmq_runner: WARNING: broker host " << spec.server
-                    << " stopped answering ssh; continuing without persistence switch, CPU and RSS at 0"
+                out << "xmq_runner: WARNING: ssh to " << spec.server
+                    << " stopped answering; continuing without broker restart before tests, persistence mode switch, or broker CPU/RSS (recorded as 0)"
                     << endl;
                 failureOut.clear();
             }

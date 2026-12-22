@@ -238,8 +238,9 @@ run file: a run file says what to measure, not whose numbers these are or agains
 name and version, the source addresses, and the restart policy all come from this dialog, and the
 record, the results directory and the process the sampler reads follow them.
 
-When ssh to the broker needs a password, a password field appears between `Restart broker` and the
-buttons; it is kept in this process only and never written to the run file.
+When ssh to the broker host is unavailable without a password, the dialog says so before `[Ok]`
+and lists what the run will not do: no broker restart before tests, no persistence mode switch, and
+no broker RSS or CPU (the columns stay 0). The run still starts.
 
 Two settings belong to the stand rather than to the machine, which is why they are asked
 for at every start instead of being remembered in the run file:
@@ -251,9 +252,9 @@ for at every start instead of being remembered in the run file:
   without restarts is a different instrument from one run with them, and the record says which it
   was.
 
-The screen refuses to start with no interface carrying a link, with an empty broker name or version,
-or with `restart broker` on and the broker host not answering ssh without a password. A missing
-address is not a refusal: creating it is part of starting.
+The screen refuses to start with no interface carrying a link, or with an empty broker name or
+version. A missing address is not a refusal: creating it is part of starting, and a broker host
+without passwordless ssh is a warning rather than a refusal.
 
 The interface names change when a cable moves to the other port of the same machine, and that is
 not a fault to be repaired by hand - the list is what has a link at that moment.
