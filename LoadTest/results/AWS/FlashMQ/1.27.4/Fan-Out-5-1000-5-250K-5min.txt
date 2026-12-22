@@ -1,9 +1,9 @@
 Server:   FlashMQ
 Version:  1.27.4
-Host:     AWS c5n.4xlarge, flashmq on 1885
+Host:     AWS c5n.4xlarge, FlashMQ on 1883/8883, auth user
 Client:   AWS c5n.4xlarge, client flags: none
-Started:  2026-12-05 16:14:49 AEDT
-Total execution time: 00:29:25
+Started:  2026-12-22 20:18:53 AEDT
+Total execution time: 00:05:34
 Campaign status: passed
 
 Broker restarted before each scenario.
@@ -11,27 +11,27 @@ Broker restarted before each scenario.
 Scenario: Fan-Out-5-1000-5-250K-5min
 Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-0ms           7498938     2165us       249964     2176us     3632us     3888us     4224us      28 Mb    572%
-30000ms       7500022     2193us       250000     2192us     3696us     3936us     4288us      28 Mb    579%
-60000ms       7499981     2178us       249999     2192us     3664us     3904us     4256us      28 Mb    578%
-90000ms       7500051     2171us       250001     2176us     3664us     3904us     4256us      28 Mb    576%
-120000ms      7499951     2172us       249998     2176us     3648us     3904us     4256us      28 Mb    575%
-150000ms      7499989     2170us       249999     2176us     3648us     3888us     4224us      28 Mb    574%
-180000ms      7500006     2170us       250000     2176us     3648us     3888us     4256us      28 Mb    574%
-210000ms      7500008     2170us       250000     2176us     3648us     3888us     4224us      28 Mb    574%
-240000ms      7499888     2168us       249996     2176us     3648us     3888us     4224us      28 Mb    574%
-270000ms      7500123     2181us       250004     2192us     3664us     3920us     4288us      28 Mb    577%
+0ms           7498970     2136us       249965     2128us     3600us     3872us     4224us      30 Mb    587%
+30000ms       7500005     2137us       250000     2128us     3600us     3872us     4224us      30 Mb    586%
+60000ms       7499967     2143us       249998     2128us     3616us     3872us     4224us      30 Mb    588%
+90000ms       7500047     2146us       250001     2128us     3616us     3888us     4224us      30 Mb    589%
+120000ms      7500009     2147us       250000     2128us     3616us     3888us     4224us      30 Mb    591%
+150000ms      7499998     2152us       249999     2144us     3616us     3888us     4256us      30 Mb    592%
+180000ms      7500002     2137us       250000     2128us     3600us     3872us     4192us      30 Mb    588%
+210000ms      7499956     2145us       249998     2128us     3616us     3888us     4224us      30 Mb    589%
+240000ms      7499899     2140us       249996     2128us     3600us     3872us     4224us      30 Mb    588%
+270000ms      7500137     2141us       250004     2128us     3600us     3872us     4224us      30 Mb    589%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Total        74998957                                                                          28 Mb    575%
-Average                   2174us       249996     2176us     3664us     3904us     4256us      28 Mb    575%
+Total        74998990                                                                          30 Mb    589%
+Average                   2142us       249996     2128us     3616us     3872us     4224us      30 Mb    589%
 
 Percentiles
-p50    2176us
-p90    3664us
-p95    3904us
-p99    4256us
-p99.9  4864us
-max    17792us
-  interval p50 2176us over 10 samples (as xmq_scn reports it), range 2165-2193us
-  server CPU   mean 575%, peak 588%
-  server RSS   28 Mb peak
+p50    2128us
+p90    3616us
+p95    3872us
+p99    4224us
+p99.9  4832us
+max    9216us
+  interval p50 2128us over 10 samples (as xmq_scn reports it), range 2136-2152us
+  server CPU   mean 588%, peak 599%
+  server RSS   30 Mb peak

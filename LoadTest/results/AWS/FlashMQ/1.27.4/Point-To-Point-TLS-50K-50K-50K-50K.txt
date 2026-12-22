@@ -1,0 +1,37 @@
+Server:   FlashMQ
+Version:  1.27.4
+Host:     AWS c5n.4xlarge, FlashMQ on 1883/8883, auth user
+Client:   AWS c5n.4xlarge, client flags: none
+Started:  2026-12-22 20:43:05 AEDT
+Total execution time: 00:10:55
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Point-To-Point-TLS-50K-50K-50K-50K
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           2999990      245us        49999      229us      344us      390us      464us    5436 Mb    341%
+60000ms       2999997      245us        49999      229us      344us      390us      464us    5436 Mb    342%
+120000ms      3000000      245us        50000      230us      344us      390us      464us    5436 Mb    344%
+180000ms      3000001      245us        50000      230us      344us      392us      464us    5436 Mb    344%
+240000ms      3000000      245us        50000      230us      344us      390us      462us    5436 Mb    345%
+300000ms      3000000      244us        50000      229us      344us      390us      462us    5436 Mb    342%
+360000ms      3000000      244us        50000      228us      342us      390us      462us    5436 Mb    341%
+420000ms      3000000      242us        50000      227us      340us      386us      460us    5437 Mb    343%
+480000ms      2999999      244us        49999      229us      344us      390us      464us    5437 Mb    341%
+540000ms      3000000      245us        50000      229us      344us      390us      464us    5437 Mb    324%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        29999987                                                                        5436 Mb    341%
+Average                    244us        49999      229us      344us      390us      464us    5436 Mb    341%
+
+Percentiles
+p50    229us
+p90    344us
+p95    390us
+p99    464us
+p99.9  564us
+max    9664us
+  interval p50 229us over 10 samples (as xmq_scn reports it), range 242-245us
+  server CPU   mean 361%, peak 1527%
+  server RSS   5437 Mb peak

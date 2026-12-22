@@ -1,9 +1,9 @@
 Server:   FlashMQ
 Version:  1.27.4
-Host:     AWS c5n.4xlarge, flashmq on 1885
+Host:     AWS c5n.4xlarge, FlashMQ on 1883/8883, auth user
 Client:   AWS c5n.4xlarge, client flags: none
-Started:  2026-12-05 16:14:49 AEDT
-Total execution time: 00:29:25
+Started:  2026-12-22 20:07:28 AEDT
+Total execution time: 00:10:46
 Campaign status: passed
 
 Broker restarted before each scenario.
@@ -11,27 +11,27 @@ Broker restarted before each scenario.
 Scenario: Fan-In-50K-500-50K-50K
 Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-0ms           2999989      213us        49999      196us      330us      370us      442us     253 Mb    222%
-60000ms       3000003      213us        50000      195us      330us      370us      442us     253 Mb    224%
-120000ms      2999997      214us        49999      196us      330us      372us      442us     253 Mb    224%
-180000ms      2999997      214us        49999      196us      332us      372us      444us     253 Mb    226%
-240000ms      3000004      215us        50000      197us      332us      374us      444us     253 Mb    225%
-300000ms      2999992      214us        49999      196us      332us      372us      444us     253 Mb    222%
-360000ms      3000007      214us        50000      196us      332us      372us      444us     253 Mb    224%
-420000ms      3000002      213us        50000      195us      330us      370us      442us     253 Mb    225%
-480000ms      2999996      215us        49999      196us      332us      372us      444us     253 Mb    226%
-540000ms      3000003      214us        50000      196us      330us      372us      442us     253 Mb    225%
+0ms           2999988      217us        49999      199us      332us      374us      442us     255 Mb    232%
+60000ms       3000000      217us        50000      199us      332us      374us      442us     255 Mb    233%
+120000ms      3000002      218us        50000      200us      334us      376us      444us     255 Mb    234%
+180000ms      2999997      218us        49999      200us      334us      374us      442us     255 Mb    234%
+240000ms      3000000      219us        50000      201us      334us      376us      444us     255 Mb    235%
+300000ms      3000001      219us        50000      201us      334us      376us      444us     255 Mb    235%
+360000ms      3000003      219us        50000      201us      334us      376us      444us     255 Mb    235%
+420000ms      2999997      219us        49999      201us      334us      376us      444us     255 Mb    236%
+480000ms      2999999      218us        49999      201us      334us      374us      442us     255 Mb    235%
+540000ms      3000001      219us        50000      201us      334us      376us      444us     255 Mb    234%
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-Total        29999990                                                                         253 Mb    224%
-Average                    214us        49999      196us      332us      372us      442us     253 Mb    224%
+Total        29999988                                                                         255 Mb    234%
+Average                    218us        49999      200us      334us      374us      444us     255 Mb    234%
 
 Percentiles
-p50    196us
-p90    332us
-p95    372us
-p99    442us
-p99.9  552us
-max    9920us
-  interval p50 196us over 10 samples (as xmq_scn reports it), range 213-215us
-  server CPU   mean 222%, peak 231%
-  server RSS   253 Mb peak
+p50    200us
+p90    334us
+p95    374us
+p99    444us
+p99.9  544us
+max    7328us
+  interval p50 200us over 10 samples (as xmq_scn reports it), range 217-219us
+  server CPU   mean 236%, peak 393%
+  server RSS   255 Mb peak

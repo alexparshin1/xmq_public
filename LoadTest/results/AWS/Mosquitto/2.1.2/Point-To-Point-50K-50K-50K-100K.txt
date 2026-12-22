@@ -1,30 +1,37 @@
 Server:   Mosquitto
 Version:  2.1.2
-Host:     AWS c5n.4xlarge, 16 vCPU (8 physical cores x 2 threads), 40Gb RAM, Ubuntu 26.04, kernel 7.0.0-1013-aws, CONFIG_HZ=1000, no IOMMU, apt timers disabled, no CPU affinity; Mosquitto 2.1.2 on port 1883, LimitNOFILE 1200000 (systemd drop-in), max_queued_messages 0, max_inflight_messages 0; persistence false
-Client:   AWS c5n.4xlarge, 29 bound source addresses, xmq_scn 0.9.20, no CPU affinity
-Date:     2026-10-16
-Started:  2026-10-16 09:16:49 AEDT
-Total execution time: 00:26:53
+Host:     AWS c5n.4xlarge, Mosquitto on 1883/8883, auth user
+Client:   AWS c5n.4xlarge, client flags: --ack-window auto
+Started:  2026-12-23 00:26:17 AEDT
+Total execution time: 00:10:57
+Campaign status: passed
 
 Broker restarted before each scenario.
 
 Scenario: Point-To-Point-50K-50K-50K-100K
-Interval        Count    Latency       Rate/s        RSS
-────────────────────────────────────────────────────────
-0ms           5754712  2135959us        95911     606 Mb
-60000ms       6021160  2395186us       100352     606 Mb
-120000ms      6005899  2198018us       100098     606 Mb
-180000ms      6001918  2184913us       100031     606 Mb
-240000ms      5997431  2173911us        99957     606 Mb
-300000ms      6002200  2162744us       100036     595 Mb
-360000ms      6000344  2159614us       100005     595 Mb
-420000ms      6000976  2158201us       100016     595 Mb
-480000ms      6000744  2180954us       100012     595 Mb
-540000ms      5944312  2154797us        99071     595 Mb
-────────────────────────────────────────────────────────
-Average      59729696  2190759us        99549     601 Mb
-Median                 2173911us                  601 Mb
-  interval median 2173911us over 10 samples (as xmq_scn reports it), range 2135959-2395186us
-  server CPU   mean 99%, peak 101%
-  server RSS   606 Mb peak
-  client NIC ens5: no dropped packets during the run
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           3054491      619us        50908      608us      732us      772us      856us     525 Mb    100%
+60000ms       3052054      620us        50867      608us      732us      776us      856us     525 Mb    100%
+120000ms      3050783      620us        50846      608us      732us      776us      856us     525 Mb    100%
+180000ms      3051827      620us        50863      608us      732us      776us      856us     525 Mb    100%
+240000ms      3049615      620us        50826      608us      732us      776us      856us     525 Mb    100%
+300000ms      3045073      621us        50751      612us      732us      776us      860us     525 Mb    100%
+360000ms      3046749      621us        50779      612us      732us      776us      856us     525 Mb    100%
+420000ms      3048734      621us        50812      608us      732us      776us      856us     525 Mb    100%
+480000ms      3047714      621us        50795      608us      732us      776us      856us     525 Mb    100%
+540000ms      3050665      620us        50844      608us      732us      776us      856us     525 Mb     98%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        30497705                                                                         525 Mb    100%
+Average                    620us        50829      608us      732us      776us      856us     525 Mb    100%
+
+Percentiles
+p50    608us
+p90    732us
+p95    776us
+p99    856us
+p99.9  960us
+max    17408us
+  interval p50 608us over 10 samples (as xmq_scn reports it), range 619-621us
+  server CPU   mean 97%, peak 101%
+  server RSS   525 Mb peak

@@ -1,0 +1,37 @@
+Server:   Mosquitto
+Version:  2.1.2
+Host:     AWS c5n.4xlarge, Mosquitto on 1883/8883, auth user
+Client:   AWS c5n.4xlarge, client flags: --ack-window auto
+Started:  2026-12-23 00:37:52 AEDT
+Total execution time: 00:12:32
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Point-To-Point-TLS-50K-50K-50K-50K
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           1675581     1128us        27926     1120us     1240us     1288us     1376us    3290 Mb    100%
+60000ms       1675341     1128us        27922     1120us     1248us     1288us     1376us    3290 Mb    100%
+120000ms      1676460     1127us        27941     1120us     1240us     1288us     1376us    3290 Mb    100%
+180000ms      1675981     1128us        27933     1120us     1240us     1288us     1376us    3290 Mb    100%
+240000ms      1676771     1127us        27946     1120us     1240us     1288us     1376us    3290 Mb    100%
+300000ms      1674894     1128us        27914     1120us     1248us     1288us     1376us    3290 Mb    100%
+360000ms      1674778     1128us        27912     1120us     1248us     1288us     1376us    3290 Mb    100%
+420000ms      1674332     1128us        27905     1120us     1248us     1288us     1376us    3290 Mb    100%
+480000ms      1675539     1128us        27925     1120us     1248us     1288us     1376us    3290 Mb    100%
+540000ms      1676697     1127us        27944     1120us     1240us     1288us     1376us    3290 Mb     96%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        16756374                                                                        3290 Mb    100%
+Average                   1128us        27927     1120us     1248us     1288us     1376us    3290 Mb    100%
+
+Percentiles
+p50    1120us
+p90    1248us
+p95    1288us
+p99    1376us
+p99.9  1480us
+max    16320us
+  interval p50 1120us over 10 samples (as xmq_scn reports it), range 1127-1128us
+  server CPU   mean 99%, peak 101%
+  server RSS   3290 Mb peak
