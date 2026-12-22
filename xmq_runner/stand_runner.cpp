@@ -482,12 +482,14 @@ public:
         {
             return;
         }
-        const auto command = "ssh -o BatchMode=yes " + shellQuote(m_server) +
+        // ConnectTimeout and stdin from nowhere: the screen calls this synchronously once per tick,
+        // and an unreachable broker host must not freeze the keyboard for ssh's default two minutes.
+        const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(m_server) +
                              " 'pid=$(" + brokerPgrep(m_broker) + " | head -1);"
                              " [ -n \"$pid\" ] || exit 0;"
                              " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
                              " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
-                             " getconf CLK_TCK' 2>/dev/null";
+                             " getconf CLK_TCK' </dev/null 2>/dev/null";
         int pid = 0;
         long long ticks = 0;
         long rssKb = 0;
@@ -502,6 +504,7 @@ public:
                     // A restarted broker has no history yet; the next sample starts the rate.
                     m_last = {pid, ticks, rssKb};
                     m_lastAt = now;
+                    m_load.cpuPct = 0;
                     m_load.rssMb = rssKb / 1024;
                 }
                 else if (now > m_lastAt)

@@ -533,11 +533,13 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                     << endl;
                 failureOut.clear();
             }
-            else if (!sshToBroker)
+            else if (exited && exitStatus == 255)
             {
                 // The probe said the host answers ssh; it stopped answering between the probe and
-                // this scenario. The run keeps going: the persistence switch is a convenience, and
-                // the record's CPU and RSS columns carry 0 for the scenario without it.
+                // this scenario (OpenSSH exits 255 on its own connection failures). The run keeps
+                // going: the persistence switch is a convenience, and the record's CPU and RSS
+                // columns carry 0 for the scenario without it.
+                sshToBroker = false;
                 out << "xmq_runner: WARNING: broker host " << spec.server
                     << " stopped answering ssh; continuing without persistence switch, CPU and RSS at 0"
                     << endl;
