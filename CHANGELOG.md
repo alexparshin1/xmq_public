@@ -12,6 +12,30 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.25.
 
+### Added
+
+- **SQL persistence backends and `persistence.uri`.** The storage URI now selects the backend by
+  scheme: `sqlite3://` (embedded, single file), `postgresql://` (also `postgres://`) and
+  `mysql://` (also `mariadb://`), alongside `redis://` and `rediss://`. The SQL backends use one
+  transactional implementation: batches are atomic, the schema is created on first connect,
+  `clean_start` clears only this node's records, and `ack_after_store` uses `PRAGMA journal_mode=WAL`
+  with `synchronous=FULL` on SQLite and `synchronous_commit=remote_apply` on PostgreSQL. SQL
+  backends are single-node: cluster mode reports `cluster=false` and is refused. Existing
+  configurations keep working: `persistence.redis_uri` and `persistence.max_redis_connections`
+  remain accepted aliases for `persistence.uri` and `persistence.max_storage_connections`, while a
+  configuration naming both URI keys is refused by `--check-config` and at start.
+
+### Changed
+
+- **One storage contract for Redis and SQL.** Redis operations, connection lanes, key builders and
+  scripts now sit behind the same `StorageBackend` interface as the SQL backends, and cluster
+  coordination is its own `ClusterRegistry`. Existing Redis configurations behave as before.
+- **Load-test runner metrics and no-SSH runs.** `xmq_runner` now samples broker CPU and RSS from
+  `/proc` over SSH instead of subscribing to `$SYS` topics, so older XMQ versions and other brokers
+  show live figures too. A managed run on a broker host without passwordless SSH still runs and
+  files its scenarios, warning before it starts and recording that broker restart, persistence
+  switching and CPU/RSS sampling were skipped.
+
 ## 1.2.3 — 2026-12-22
 
 Requires SPTK 5.6.25.
