@@ -20,11 +20,11 @@
 <ul>
     <li>
         <b>Receive workers follow the machine.</b> <code>server_limits.receive_threads: auto</code>
-        now runs one receive worker per logical CPU core (up to 256) instead of six. Unencrypted
+        now runs one receive worker per logical CPU core (up to 256) instead of total of six. Unencrypted
         connections rotate across the first half of the workers; TLS and WSS connections may use
         all of them, preferring the least loaded one. On an eight-core host the startup line reads
         <code>8 receive (4 plaintext/encrypted, 4 encrypted)</code>: the first four serve plain and
-        encrypted connections, the other four encrypted-only.
+        encrypted connections, the other four serve encrypted-only.
     </li>
     <li>
         <b>A byte limit beside the message count.</b> <code>queue_limits.max_inflight_bytes</code>
