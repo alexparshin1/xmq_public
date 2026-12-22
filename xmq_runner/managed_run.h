@@ -64,6 +64,7 @@ public:
         std::vector<LiveScenario> scenarios;
         std::string             record;
         std::string             error;
+        std::string             warning;
     };
     Snapshot snapshot() const;
 
@@ -85,6 +86,7 @@ private:
     std::vector<LiveScenario> m_scenarios;
     std::string            m_record;
     std::string            m_error;
+    std::string            m_warning;
     std::mutex             m_runnerMutex;
     std::function<void()>  m_stopRunner;
 };

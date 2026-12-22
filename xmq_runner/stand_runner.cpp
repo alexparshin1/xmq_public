@@ -972,6 +972,10 @@ void printOperator(const stand::RunControl* control, const Pending& pending)
     {
         printf("        %s\n        log: %s\n", state.failure.c_str(), state.log.c_str());
     }
+    if (!state.warning.empty())
+    {
+        printf(" !      %s\n", state.warning.c_str());
+    }
 
     if (pending.kind != Pending::Kind::None)
     {
@@ -1652,6 +1656,10 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     else if (!state.lastAction.empty() && !state.lastAction.starts_with("started, logging to "))
     {
         lines.push_back({state.lastAction, theme::desktop});
+    }
+    if (!state.warning.empty())
+    {
+        lines.push_back({" ! " + state.warning, theme::warningDesktop});
     }
     return lines;
 }

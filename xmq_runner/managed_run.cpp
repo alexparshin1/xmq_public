@@ -136,7 +136,7 @@ string timeStamp(const chrono::system_clock::time_point& at, const char* format)
 
 void writeRecord(const filesystem::path& path, const RunSpec& spec,
                  const vector<ScenarioResult>& results, long elapsedSec,
-                 const chrono::system_clock::time_point& startedAt)
+                 const chrono::system_clock::time_point& startedAt, const bool sshToBroker)
 {
     ofstream out(path, ios::trunc);
     out << "Server:   " << spec.broker << '\n'
@@ -147,9 +147,18 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
         << "Started:  " << timeStamp(startedAt, "%Y-%m-%d %H:%M:%S %Z") << '\n'
         << "Total execution time: " << timeText(elapsedSec) << '\n'
         << "Campaign status: passed\n\n";
-    if (spec.restartBroker)
+    if (spec.restartBroker && sshToBroker)
     {
         out << "Broker restarted before each scenario.\n\n";
+    }
+    else if (spec.restartBroker)
+    {
+        out << "Broker not restarted: no passwordless ssh to " << spec.server << ".\n\n";
+    }
+    if (!sshToBroker)
+    {
+        out << "No passwordless ssh to " << spec.server
+            << ": broker persistence mode not switched and broker CPU/RSS not sampled (recorded as 0).\n\n";
     }
     for (const auto& result: results)
     {
@@ -242,7 +251,8 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
 
 int executeRun(const RunSpec& spec, const string& outOverride, const string& logFile, const Sink& sink,
                const ScenarioBegin& beginScenario, const function<void(bool)>& setWarmingUp,
-               const function<void(size_t)>& setAckLimit, const atomic<bool>& stop, mutex& stopMutex,
+               const function<void(size_t)>& setAckLimit, const function<void(const string&)>& setWarning,
+               const atomic<bool>& stop, mutex& stopMutex,
                function<void()>& stopRunner, ostream& out, string& failureOut)
 {
     // When the campaign started, for the record's Date and Started lines.
@@ -415,9 +425,11 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         if (call(probeCommand, out, logFile) != 0)
         {
             sshToBroker = false;
-            out << "xmq_runner: WARNING: no passwordless ssh to " << spec.server
-                << "; continuing without broker restart before tests, persistence mode switch, or broker CPU/RSS (recorded as 0)"
-                << endl;
+            const auto warning = "no passwordless ssh to " + spec.server +
+                                 "; continuing without broker restart before tests, persistence mode switch, "
+                                 "or broker CPU/RSS (recorded as 0)";
+            out << "xmq_runner: WARNING: " << warning << endl;
+            setWarning(warning);
         }
     }
 
@@ -541,9 +553,11 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 // going: the persistence switch is a convenience, and the record's CPU and RSS
                 // columns carry 0 for the scenario without it.
                 sshToBroker = false;
-                out << "xmq_runner: WARNING: ssh to " << spec.server
-                    << " stopped answering; continuing without broker restart before tests, persistence mode switch, or broker CPU/RSS (recorded as 0)"
-                    << endl;
+                const auto warning = "ssh to " + spec.server +
+                                     " stopped answering; continuing without broker restart before tests, "
+                                     "persistence mode switch, or broker CPU/RSS (recorded as 0)";
+                out << "xmq_runner: WARNING: " << warning << endl;
+                setWarning(warning);
                 failureOut.clear();
             }
             else
@@ -683,7 +697,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     }
 
     const auto elapsed = duration_cast<seconds>(steady_clock::now() - started).count();
-    writeRecord(record, spec, results, static_cast<long>(elapsed), startedAt);
+    writeRecord(record, spec, results, static_cast<long>(elapsed), startedAt, sshToBroker);
     out << "xmq_runner: record " << record << endl;
     if (spec.fileResults)
     {
@@ -722,6 +736,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
     m_finished = false;
     m_exitCode = 0;
     m_error.clear();
+    m_warning.clear();
     m_scenarios.clear();
     m_scenario.clear();
     m_warmingUp = false;
@@ -772,8 +787,13 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
                 m_scenarios.back().ackLimit = limit;
             }
         };
+        const auto setWarning = [this](const string& warning)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            m_warning = warning;
+        };
         ostream& out = log.is_open() ? static_cast<ostream&>(log) : cout;
-        const auto code = executeRun(spec, outDir, logFile, sink, begin, warmingUp, ackLimit, m_stop, m_runnerMutex, m_stopRunner, out, failure);
+        const auto code = executeRun(spec, outDir, logFile, sink, begin, warmingUp, ackLimit, setWarning, m_stop, m_runnerMutex, m_stopRunner, out, failure);
         lock_guard<mutex> lock(m_mutex);
         if (!m_scenarios.empty())
         {
@@ -819,6 +839,7 @@ ManagedRun::Snapshot ManagedRun::snapshot() const
     result.scenarios = m_scenarios;
     result.record = m_record;
     result.error = m_error;
+    result.warning = m_warning;
     return result;
 }
 
@@ -829,7 +850,7 @@ int runHeadless(const RunSpec& spec)
     function<void()> stopRunner;
     string failure;
     return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](const string&, long) {},
-                      [](bool) {}, [](size_t) {}, stop, stopMutex, stopRunner, cout, failure);
+                      [](bool) {}, [](size_t) {}, [](const string&) {}, stop, stopMutex, stopRunner, cout, failure);
 }
 
 } // namespace stand
