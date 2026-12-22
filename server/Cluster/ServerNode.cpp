@@ -17,8 +17,6 @@
 #include "server/Settings/Settings.h"
 #include "server/Settings/ClusterStore.h"
 #include "common/ClusterLinks.h"
-#include "common/RedisCredentials.h"
-#include "common/StorageIdentity.h"
 #include "common/mqtt/PublishMessage.h"
 
 using namespace std;
@@ -192,10 +190,14 @@ void ServerNode::sendAttachNodeRequest()
     // are the ones the request is built from.
     const auto cluster = m_server->getCluster();
     auto request = cluster ? cluster->getClusterSettings() : clusterSettings;
-    RedisConnect redis;
-    redis.connect(redisConnectionUrl(m_server->getSettings()->m_persistence.m_redis_uri.asString()));
-    request.m_storage_id = storageIdentity(redis);
-    request.m_cluster_id = storageIdentity(redis, true);
+    const auto redisStorage = m_server->getRedisStorage();
+    if (!redisStorage)
+    {
+        throw Exception("Redis isn't available");
+    }
+    const auto lane = redisStorage->dedicatedLane();
+    request.m_storage_id = redisStorage->storageIdentity(lane);
+    request.m_cluster_id = redisStorage->storageIdentity(lane, true);
     publish(Command::AttachNodeRequest, request);
 }
 

@@ -140,6 +140,7 @@ SubscriptionManager::SubscriptionManager(Server* server, STopicManager topicMana
     , m_logger(logEngine, "SubscriptionManager ")
     , m_topics(server)
     , m_wildcards(server)
+    , m_retainedMessages(server)
     , m_server(server)
 {
 }
@@ -202,16 +203,16 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
         else if (auto* transaction = ReliableMessageStore::Transaction::current())
         {
             transaction->changesRetained();
-            const auto key = RetainedMessages::storageKey(m_server->getNodeName());
+            const auto key = storage::key(RecordKind::Retained, {m_server->getNodeName(), topicName});
             const string payload(msg.payload());
             const auto qos = msg.getQos();
             if (payload.empty())
             {
-                transaction->hashDelete(key, topicName);
+                transaction->erase(key);
             }
             else
             {
-                transaction->hashSet(key, topicName, RetainedMessages::packRecord({payload, qos, 0, expiresAt, msg.getSender()}));
+                transaction->put(key, RetainedMessages::packRecord({payload, qos, 0, expiresAt, msg.getSender()}));
             }
             transaction->onCommit([this, topicName, payload, qos, expiresAt, source = string(msg.getSender()), domain]
             {

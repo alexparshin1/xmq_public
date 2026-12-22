@@ -6,11 +6,13 @@
 
 #include "test/ClusterTests/ClusterTests.h"
 #include "test/ClusterTests/TestCluster.h"
+#include "server/Cluster/ClusterRegistry.h"
 #include "server/Cluster/NodeIdentity.h"
-#include "common/StorageIdentity.h"
+#include "storage/RedisStorage.h"
 #include "test/TestServers.h"
 
 #include <sptk5/net/RedisCommand.h>
+#include <sptk5/net/RedisConnect.h>
 
 #include <algorithm>
 #include <atomic>
@@ -50,15 +52,13 @@ vector<string> memberNames(cluster::Coordinator& coordinator)
 
 TEST_F(XMQ_ClusterTests, storageIdentityPersistsAcrossConnections)
 {
-    RedisConnect first;
-    first.connect(URL(TestServers::redisUri()));
-    const auto storage = storageIdentity(first);
-    const auto clusterId = storageIdentity(first, true);
+    RedisStorage first(URL(TestServers::redisUri()), nullptr, 1, false);
+    const auto storage = first.storageIdentity();
+    const auto clusterId = first.storageIdentity(true);
     EXPECT_NE(storage, clusterId);
-    RedisConnect second;
-    second.connect(URL(TestServers::redisUri()));
-    EXPECT_EQ(storage, storageIdentity(second));
-    EXPECT_EQ(clusterId, storageIdentity(second, true));
+    RedisStorage second(URL(TestServers::redisUri()), nullptr, 1, false);
+    EXPECT_EQ(storage, second.storageIdentity());
+    EXPECT_EQ(clusterId, second.storageIdentity(true));
 }
 
 TEST_F(XMQ_ClusterTests, storageIdentityInitializationIsAtomic)
@@ -71,9 +71,8 @@ TEST_F(XMQ_ClusterTests, storageIdentityInitializationIsAtomic)
         workers.emplace_back([&, i] {
             try
             {
-                RedisConnect redis;
-                redis.connect(URL(TestServers::redisUri()));
-                ids[i] = storageIdentity(redis);
+                RedisStorage redis(URL(TestServers::redisUri()), nullptr, 1, false);
+                ids[i] = redis.storageIdentity();
             }
             catch (...)
             {
@@ -91,24 +90,24 @@ TEST_F(XMQ_ClusterTests, storageIdentityDoesNotDependOnEndpointSpelling)
     const URL original(TestServers::redisUri());
     const auto& [host, port] = original.hostAndPort();
     if (host != "127.0.0.1" && host != "localhost") GTEST_SKIP() << "Requires loopback Redis";
-    RedisConnect first;
-    first.connect(original);
-    RedisConnect alias;
-    alias.connect(host == "localhost" ? "127.0.0.1" : "localhost", port,
-                  original.username(), original.password(), original.path(), 1s);
-    EXPECT_EQ(storageIdentity(first), storageIdentity(alias));
-    EXPECT_EQ(storageIdentity(first, true), storageIdentity(alias, true));
+    RedisStorage first(original, nullptr, 1, false);
+    const URL aliasUrl("redis", host == "localhost" ? "127.0.0.1" : "localhost", port,
+                       original.username(), original.password(), original.path());
+    RedisStorage alias(aliasUrl, nullptr, 1, false);
+    EXPECT_EQ(first.storageIdentity(), alias.storageIdentity());
+    EXPECT_EQ(first.storageIdentity(true), alias.storageIdentity(true));
 }
 
 TEST_F(XMQ_ClusterTests, replacementStorageAtSameEndpointHasDifferentIdentity)
 {
-    RedisConnect redis;
-    redis.connect(URL(TestServers::redisUri()));
-    const auto original = storageIdentity(redis);
+    RedisStorage storage(URL(TestServers::redisUri()), nullptr, 1, false);
+    const auto original = storage.storageIdentity();
     // This fixture owns an isolated test database; replacing it models a different Redis
     // reached through an unchanged endpoint. No cached URI-derived identity may survive.
+    RedisConnect redis;
+    redis.connect(URL(TestServers::redisUri()));
     redis.flush();
-    EXPECT_NE(original, storageIdentity(redis));
+    EXPECT_NE(original, storage.storageIdentity());
 }
 
 TEST_F(XMQ_ClusterTests, invalidStoredIdentityIsRefused)
@@ -119,22 +118,25 @@ TEST_F(XMQ_ClusterTests, invalidStoredIdentityIsRefused)
     RedisCommand command("SET", "storage:id");
     command.emplace_back("invalid");
     redis.executeCommand(command, ignored);
-    EXPECT_THROW((void) storageIdentity(redis), Exception);
+    RedisStorage storage(URL(TestServers::redisUri()), nullptr, 1, false);
+    EXPECT_THROW((void) storage.storageIdentity(), Exception);
 }
 
 TEST_F(XMQ_ClusterTests, forceRemovalRequiresExpiredLeaseAndPreservesRecovery)
 {
     const auto id = cluster::NodeIdentity::generate();
     const auto uri = URL(TestServers::redisUri());
-    cluster::Coordinator failed(id, "failed-node", "localhost:13801", uri, 1s, {});
+    const auto storage = make_shared<RedisStorage>(uri, nullptr, 1, false);
+    cluster::Coordinator failed(id, "failed-node", "localhost:13801", storage, 1s, {});
     failed.start();
     RedisConnect redis;
     redis.connect(uri);
-    EXPECT_FALSE(cluster::Coordinator::removeOfflineMember(redis, id));
-    EXPECT_EQ(1, cluster::Coordinator::membership(redis, id));
+    cluster::RedisClusterRegistry registry(storage, storage->dedicatedLane());
+    EXPECT_FALSE(registry.removeOfflineMember(id));
+    EXPECT_EQ(1, registry.membership(id));
     failed.stop();
     ASSERT_TRUE(TestCluster::waitFor([&] {
-        const auto view = cluster::Coordinator::readSnapshot(redis);
+        const auto view = registry.readSnapshot();
         return !view.m_members.empty() && !view.m_members.front().m_alive;
     }, 4s));
     vector<Variant> ignored;
@@ -144,12 +146,12 @@ TEST_F(XMQ_ClusterTests, forceRemovalRequiresExpiredLeaseAndPreservesRecovery)
     RedisCommand pending("RPUSH", "cluster:adopt:" + id);
     pending.emplace_back("pending-client");
     redis.executeCommand(pending, ignored);
-    ASSERT_TRUE(cluster::Coordinator::removeOfflineMember(redis, id));
-    EXPECT_TRUE(cluster::Coordinator::readSnapshot(redis).m_members.empty());
+    ASSERT_TRUE(registry.removeOfflineMember(id));
+    EXPECT_TRUE(registry.readSnapshot().m_members.empty());
     EXPECT_THROW(failed.start(), Exception) << "A revoked identity must not automatically rejoin";
     EXPECT_TRUE(redis.scan("node_failed-node_sessions", 10).size() == 1);
     atomic<int> recovered {0};
-    cluster::Coordinator replacement(cluster::NodeIdentity::generate(), "replacement", "localhost:13802", uri, 1s, {});
+    cluster::Coordinator replacement(cluster::NodeIdentity::generate(), "replacement", "localhost:13802", storage, 1s, {});
     replacement.onAdoptSessions([&](vector<string> clients) {
         for (const auto& client: clients)
             if (client == "persistent-client" || client == "pending-client") ++recovered;
@@ -485,8 +487,9 @@ TEST_F(XMQ_ClusterTests, coordinatorStartedTwiceAtOnceStartsOnce)
     constexpr int attempts = 50;
     for (int attempt = 0; attempt < attempts; ++attempt)
     {
+        const auto storage = make_shared<RedisStorage>(URL(TestServers::redisUri()), nullptr, 1, false);
         cluster::Coordinator coordinator(cluster::NodeIdentity::generate(), format("racing-node-{}", attempt), "localhost:1",
-                                         URL(TestServers::redisUri()), chrono::seconds(TestLeaseSeconds), {});
+                                         storage, chrono::seconds(TestLeaseSeconds), {});
         atomic_bool go {false};
         const auto  startWhenReleased = [&]
         {

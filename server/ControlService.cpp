@@ -34,9 +34,6 @@
 #include "extension/webhook/SqlEngine.h"
 #include "TlsMaterial.h"
 
-#include <sptk5/net/RedisCommand.h>
-#include <sptk5/net/RedisConnect.h>
-
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -57,9 +54,29 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
-ControlService::ControlService(IServerController* controller)
+ControlService::ControlService(IServerController* controller, SRedisStorage redisStorage)
     : m_controller(controller)
+    , m_redisStorage(std::move(redisStorage))
 {
+}
+
+SRedisStorage ControlService::redisStorage() const
+{
+    if (m_redisStorage)
+    {
+        return m_redisStorage;
+    }
+    if (const auto runningServer = server())
+    {
+        if (const auto redisStorage = runningServer->getRedisStorage())
+        {
+            return redisStorage;
+        }
+    }
+    // URI-scoped operations take their endpoint from the call, never from this facade's own URL;
+    // constructing it opens no connection. The broker is simply not running to supply its own.
+    m_redisStorage = make_shared<RedisStorage>(URL("redis://localhost:6379"), server(), 1, false);
+    return m_redisStorage;
 }
 
 Server* ControlService::server() const
@@ -108,8 +125,6 @@ void ControlService::requireReachableRedis(const CInitialSetup& setup)
     // only in the log - which is not where the person who just pressed Submit is looking.
     try
     {
-        RedisConnect probe;
-        probe.setReadTimeout(chrono::milliseconds(1500));
         const String password = setup.m_redis_password.asString();
         String username = setup.m_redis_username.asString();
         if (!username.empty() && password.empty())
@@ -122,9 +137,8 @@ void ControlService::requireReachableRedis(const CInitialSetup& setup)
         {
             throw Exception("Choose a Redis database number between 0 and 16.");
         }
-        (void) probe.connect(redisHost.c_str(), static_cast<uint16_t>(redisPort), username, password,
-                             to_string(database), chrono::milliseconds(1500));
-        probe.disconnect();
+        RedisStorage::probeReachable(redisHost.c_str(), static_cast<uint16_t>(redisPort),
+                                     username, password, database);
     }
     catch (const Exception& exception)
     {
@@ -1766,19 +1780,6 @@ void ControlService::MosquittoImportControl(const CMosquittoImportControl& input
     }
 }
 
-namespace {
-struct RedisAofSettings
-{
-    string appendOnly;
-    string appendFsync;
-};
-
-RedisAofSettings readRedisAofSettings(const string& uri);
-void validateRedisConfigWritable(const string& uri, const RedisAofSettings& current);
-RedisAofSettings configureRedisAof(const string& uri, bool durable);
-void restoreRedisAof(const string& uri, const RedisAofSettings& settings);
-}
-
 void ControlService::PersistenceControl(const CPersistenceControl& input, CPersistenceControlResponse& output, HttpAuthentication* authentication)
 {
     try
@@ -1794,10 +1795,15 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
             CPersistence desired(input.m_persistence);
             desired.m_redis_uri = UriSecret::restored(desired.m_redis_uri.asString(),
                                                       settings->m_persistence.m_redis_uri.asString());
+            const auto facade = redisStorage();
             if (desired.m_enabled.asBool())
             {
-                const auto currentRedis = readRedisAofSettings(desired.m_redis_uri.asString());
-                validateRedisConfigWritable(desired.m_redis_uri.asString(), currentRedis);
+                if (desired.m_redis_uri.asString().empty())
+                {
+                    throw Exception("Redis address is required while persistence is enabled.");
+                }
+                const auto currentRedis = facade->readAofSettings(URL(desired.m_redis_uri.asString()));
+                facade->validateAofWritable(URL(desired.m_redis_uri.asString()), currentRedis);
                 if (!desired.m_ack_after_store.asBool() && desired.m_max_queued_writes.asInteger() <= 0)
                     throw Exception("Persistent mode requires max_queued_writes above zero for the 10 ms write-behind path.");
                 if (desired.m_ack_after_store.asBool() &&
@@ -1819,16 +1825,16 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
                 try
                 {
                     OSService::queueNodeTask(settings->nodeIdentity(), settings->userDatabaseUri(),
-                        [settings, desired, previous](IServerController& controller)
+                        [settings, desired, previous, facade](IServerController& controller)
                         {
-                            RedisAofSettings previousRedis;
+                            RedisStorage::AofSettings previousRedis;
                             bool redisModeChanged = false;
                             try
                             {
                                 controller.stopServing();
                                 if (desired.m_enabled.asBool())
                                 {
-                                    previousRedis = configureRedisAof(desired.m_redis_uri.asString(), desired.m_ack_after_store.asBool());
+                                    previousRedis = facade->configureAof(URL(desired.m_redis_uri.asString()), desired.m_ack_after_store.asBool());
                                     redisModeChanged = true;
                                 }
                                 settings->persistenceControl("set", desired);
@@ -1844,7 +1850,7 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
                                 bool recoveryReady = true;
                                 if (redisModeChanged)
                                 {
-                                    try { restoreRedisAof(desired.m_redis_uri.asString(), previousRedis); }
+                                    try { facade->restoreAof(URL(desired.m_redis_uri.asString()), previousRedis); }
                                     catch (const std::exception& recovery)
                                     {
                                         recoveryReady = false;
@@ -1888,13 +1894,13 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
             else
             {
                 const CPersistence previous(settings->m_persistence);
-                RedisAofSettings previousRedis;
+                RedisStorage::AofSettings previousRedis;
                 bool redisModeChanged = false;
                 try
                 {
                     if (desired.m_enabled.asBool())
                     {
-                        previousRedis = configureRedisAof(desired.m_redis_uri.asString(), desired.m_ack_after_store.asBool());
+                        previousRedis = facade->configureAof(URL(desired.m_redis_uri.asString()), desired.m_ack_after_store.asBool());
                         redisModeChanged = true;
                     }
                     settings->persistenceControl("set", desired);
@@ -1904,7 +1910,7 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
                     string message = error.what();
                     if (redisModeChanged)
                     {
-                        try { restoreRedisAof(desired.m_redis_uri.asString(), previousRedis); }
+                        try { facade->restoreAof(URL(desired.m_redis_uri.asString()), previousRedis); }
                         catch (const std::exception& recovery) { message += "; Redis rollback failed: "; message += recovery.what(); }
                     }
                     try
@@ -2005,9 +2011,7 @@ void ControlService::ClusterControl(const CClusterControl& input, CClusterContro
             }
             if (row->m_nodeId == settings->nodeIdentity())
             {
-                RedisConnect redis;
-                redis.connect(redisConnectionUrl(row->m_redisUri));
-                if (!cluster::Coordinator::readSnapshot(redis).m_members.empty())
+                if (!redisStorage()->snapshotAt(URL(row->m_redisUri), chrono::milliseconds(0)).m_members.empty())
                 {
                     throw Exception("This storage already has cluster members. Restore an Offline member using its Dashboard, or force remove an unrecoverable member first.");
                 }
@@ -2231,12 +2235,7 @@ void ControlService::reportClusterState(CClusterControlResponse& output) const
         {
             try
             {
-                RedisConnect redis;
-                const auto url = redisConnectionUrl(uri);
-                const auto& [host, port] = url.hostAndPort();
-                redis.setReadTimeout(chrono::milliseconds(1000));
-                redis.connect(host, port, url.username(), url.password(), url.path(), chrono::milliseconds(1000));
-                position->second = cluster::Coordinator::readSnapshot(redis);
+                position->second = redisStorage()->snapshotAt(URL(uri), chrono::milliseconds(1000));
             }
             catch (const Exception&)
             {
@@ -2370,13 +2369,11 @@ void ControlService::enableClusterMode(const CClusterControl& input, CClusterCon
     // A node pointed at another cluster's storage would go on serving on that cluster's sessions.
     // Checked by connecting, so that something else listening on the port is caught too.
     {
-        RedisConnect redis;
-        redis.connect(redisConnectionUrl(redisUri));
-        const auto membership = cluster::Coordinator::membership(redis, settings->nodeIdentity());
+        const auto membership = redisStorage()->membershipAt(URL(redisUri), settings->nodeIdentity());
 
         if (membership == 0)
         {
-            const auto snapshot = cluster::Coordinator::readSnapshot(redis);
+            const auto snapshot = redisStorage()->snapshotAt(URL(redisUri), chrono::milliseconds(0));
             if (!snapshot.m_members.empty() && ranges::none_of(snapshot.m_members, [](const auto& member) { return member.m_alive; }))
             {
                 String names;
@@ -2433,12 +2430,7 @@ void ControlService::removeClusterNode(const CClusterControl& input, CClusterCon
     {
         try
         {
-            RedisConnect redis;
-            const auto url = redisConnectionUrl(row->m_redisUri);
-            const auto& [host, port] = url.hostAndPort();
-            redis.setReadTimeout(chrono::milliseconds(1000));
-            redis.connect(host, port, url.username(), url.password(), url.path(), chrono::milliseconds(1000));
-            const auto snapshot = cluster::Coordinator::readSnapshot(redis);
+            const auto snapshot = redisStorage()->snapshotAt(URL(row->m_redisUri), chrono::milliseconds(1000));
             for (const auto& member: snapshot.m_members)
             {
                 if (member.m_nodeId == row->m_nodeId)
@@ -2465,12 +2457,7 @@ void ControlService::removeClusterNode(const CClusterControl& input, CClusterCon
 
     if (input.m_force.asBool() && !row->m_redisUri.empty())
     {
-        RedisConnect redis;
-        const auto url = redisConnectionUrl(row->m_redisUri);
-        const auto& [host, port] = url.hostAndPort();
-        redis.setReadTimeout(chrono::milliseconds(1000));
-        redis.connect(host, port, url.username(), url.password(), url.path(), chrono::milliseconds(1000));
-        if (!cluster::Coordinator::removeOfflineMember(redis, row->m_nodeId))
+        if (!redisStorage()->removeOfflineMemberAt(URL(row->m_redisUri), row->m_nodeId, chrono::milliseconds(1000)))
         {
             throw Exception("This node still holds a live cluster lease. Use Leave cluster or stop the failed node and wait for its lease to expire before Force remove.");
         }
@@ -2525,12 +2512,7 @@ void ControlService::joinClusterNode(const CClusterControl& input, CClusterContr
             {
                 try
                 {
-                    RedisConnect redis;
-                    redis.setReadTimeout(chrono::milliseconds(1000));
-                    const auto url = redisConnectionUrl(n.m_redisUri);
-                    const auto& [host, port] = url.hostAndPort();
-                    redis.connect(host, port, url.username(), url.password(), url.path(), chrono::milliseconds(1000));
-                    position->second = cluster::Coordinator::readSnapshot(redis);
+                    position->second = redisStorage()->snapshotAt(URL(n.m_redisUri), chrono::milliseconds(1000));
                 }
                 catch (const Exception&)
                 {
@@ -2566,12 +2548,7 @@ void ControlService::joinClusterNode(const CClusterControl& input, CClusterContr
         }
         const auto snapshot = [&]() -> optional<cluster::Coordinator::Snapshot>
         {
-            RedisConnect redis;
-            redis.setReadTimeout(chrono::milliseconds(1000));
-            const auto url = redisConnectionUrl(leaderRedisUri);
-            const auto& [host, port] = url.hostAndPort();
-            redis.connect(host, port, url.username(), url.password(), url.path(), chrono::milliseconds(1000));
-            return cluster::Coordinator::readSnapshot(redis);
+            return redisStorage()->snapshotAt(URL(leaderRedisUri), chrono::milliseconds(1000));
         }();
         if (!snapshot || snapshot->m_members.size() >= cluster::Coordinator::MaxMembers)
         {
@@ -3335,164 +3312,6 @@ bool isLocalHost(const string& hostName)
     return false;
 }
 
-/**
- * @brief The directory Redis keeps its database in, as Redis itself reports it.
- *
- * Asked of the server rather than guessed from the configuration: the two can differ, and only
- * the server knows where it actually writes. CONFIG may be disabled or renamed on a hardened
- * instance, in which case the answer is simply unknown and the disk figures are left out.
- *
- * @return the directory, or empty when it could not be determined.
- */
-string redisDataDirectory(const SRedisConnect& connection)
-{
-    try
-    {
-        RedisCommand command("CONFIG", "GET");
-        command.emplace_back("dir");
-
-        vector<Variant> results;
-        connection->executeCommand(command, results);
-        // CONFIG GET answers as name/value pairs.
-        for (size_t index = 0; index + 1 < results.size(); index += 2)
-        {
-            if (results[index].asString() == "dir")
-            {
-                return results[index + 1].asString().c_str();
-            }
-        }
-    }
-    catch (const Exception&)
-    {
-        // Not available: reported as unknown rather than guessed.
-        return {};
-    }
-    return {};
-}
-
-string redisConfigValue(const SRedisConnect& connection, const string& name)
-{
-    RedisCommand command("CONFIG", "GET");
-    command.emplace_back(name);
-    vector<Variant> results;
-    connection->executeCommand(command, results);
-    for (size_t index = 0; index + 1 < results.size(); index += 2)
-    {
-        if (results[index].asString() == name)
-        {
-            return results[index + 1].asString().c_str();
-        }
-    }
-    throw Exception("Redis did not return CONFIG GET " + name + ".");
-}
-
-RedisAofSettings readRedisAofSettings(const string& uri)
-{
-    if (uri.empty()) throw Exception("Redis address is required while persistence is enabled.");
-    auto redis = make_shared<RedisConnect>();
-    redis->connect(redisConnectionUrl(uri));
-    RedisCommand replicationInfo("INFO", "replication");
-    vector<Variant> info;
-    redis->executeCommand(replicationInfo, info);
-    if (info.size() != 1 || string(info[0].asString().c_str()).find("role:master") == string::npos)
-        throw Exception("Redis endpoint is not a writable primary.");
-    return {redisConfigValue(redis, "appendonly"), redisConfigValue(redis, "appendfsync")};
-}
-
-void setRedisConfigValue(const SRedisConnect& redis, const string& name, const string& value)
-{
-    RedisCommand command("CONFIG", "SET");
-    command.emplace_back(name);
-    command.emplace_back(value);
-    vector<Variant> result;
-    redis->executeCommand(command, result);
-    if (result.size() != 1 || result[0].asString() != "OK")
-        throw Exception("Redis refused CONFIG SET " + name + ".");
-}
-
-void rewriteRedisConfig(const SRedisConnect& redis)
-{
-    vector<Variant> result;
-    redis->executeCommand(RedisCommand("CONFIG", "REWRITE"), result);
-    if (result.size() != 1 || result[0].asString() != "OK")
-        throw Exception("Redis refused CONFIG REWRITE; it must run with a writable configuration file.");
-}
-
-void validateRedisConfigWritable(const string& uri, const RedisAofSettings& current)
-{
-    auto redis = make_shared<RedisConnect>();
-    redis->connect(redisConnectionUrl(uri));
-    // Re-applying the live value changes no behavior. It proves CONFIG SET access before MQTT is stopped.
-    setRedisConfigValue(redis, "appendfsync", current.appendFsync);
-    rewriteRedisConfig(redis);
-}
-
-void waitForRedisAof(const SRedisConnect& redis)
-{
-    const auto deadline = chrono::steady_clock::now() + chrono::minutes(10);
-    while (chrono::steady_clock::now() < deadline)
-    {
-        RedisCommand wait("WAITAOF", "1");
-        wait.emplace_back("0");
-        wait.emplace_back("5000");
-        vector<Variant> result;
-        try { redis->executeCommand(wait, result); }
-        catch (const RedisConnectException& error)
-        {
-            // Enabling AOF builds the initial file in the background. Redis can briefly reject
-            // commands while it loads/replaces that file; continue waiting for a real fsync reply.
-            if (error.message().compare(0, 8, "LOADING ") != 0) throw;
-            this_thread::sleep_for(chrono::milliseconds(100));
-            continue;
-        }
-        if (result.size() == 2 && result[0].asInt64() == 1) return;
-        this_thread::sleep_for(chrono::milliseconds(100));
-    }
-    throw Exception("Redis did not confirm local AOF fsync with WAITAOF within 10 minutes.");
-}
-
-void restoreRedisAof(const string& uri, const RedisAofSettings& settings)
-{
-    auto redis = make_shared<RedisConnect>();
-    redis->connect(redisConnectionUrl(uri));
-    setRedisConfigValue(redis, "appendfsync", settings.appendFsync);
-    setRedisConfigValue(redis, "appendonly", settings.appendOnly);
-    rewriteRedisConfig(redis);
-    const auto actual = RedisAofSettings{redisConfigValue(redis, "appendonly"), redisConfigValue(redis, "appendfsync")};
-    if (actual.appendOnly != settings.appendOnly || actual.appendFsync != settings.appendFsync)
-        throw Exception("Redis did not restore its previous AOF settings.");
-}
-
-RedisAofSettings configureRedisAof(const string& uri, const bool durable)
-{
-    const auto previous = readRedisAofSettings(uri);
-    auto redis = make_shared<RedisConnect>();
-    redis->connect(redisConnectionUrl(uri));
-    const string appendOnly = durable ? "yes" : "no";
-    const string appendFsync = durable ? "always" : "everysec";
-    try
-    {
-        // Set fsync policy before enabling AOF, so the initial AOF build uses the target policy.
-        setRedisConfigValue(redis, "appendfsync", appendFsync);
-        setRedisConfigValue(redis, "appendonly", appendOnly);
-        rewriteRedisConfig(redis);
-        const auto actual = RedisAofSettings{redisConfigValue(redis, "appendonly"), redisConfigValue(redis, "appendfsync")};
-        if (actual.appendOnly != appendOnly || actual.appendFsync != appendFsync)
-            throw Exception("Redis AOF settings do not match the selected XMQ persistence mode.");
-        if (durable) waitForRedisAof(redis);
-    }
-    catch (const std::exception& error)
-    {
-        try { restoreRedisAof(uri, previous); }
-        catch (const std::exception& rollback)
-        {
-            throw Exception(string(error.what()) + "; Redis AOF rollback failed: " + rollback.what());
-        }
-        throw;
-    }
-    return previous;
-}
-
 } // namespace
 
 void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometheusControlResponse& output,
@@ -3663,47 +3482,21 @@ void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse
             if (const auto redisStorage = runningServer ? runningServer->getRedisStorage() : nullptr)
             {
                 redis.m_host = redisStorage->host().toString();
-
-                if (const auto connection = redisStorage->getRedis();
-                    connection && connection->isConnected())
+                const auto statistics = redisStorage->statistics();
+                redis.m_connected = statistics.connected;
+                if (statistics.connected)
                 {
-                    redis.m_connected = true;
-
-                    // Each figure is attempted on its own. A Redis that refuses one command - or
-                    // answers in a way this client cannot read - should cost that one number, not
-                    // the whole section.
-                    try
+                    if (statistics.keys)
                     {
-                        vector<Variant> keyCount;
-                        connection->executeCommand(RedisCommand("DBSIZE"), keyCount);
-                        if (!keyCount.empty())
-                        {
-                            redis.m_keys = keyCount.front().asInteger();
-                        }
+                        redis.m_keys = *statistics.keys;
                     }
-                    catch (const Exception&)
+                    if (statistics.usedMemory)
                     {
-                        // Left unset, and shown as unknown.
+                        redis.m_used_memory = *statistics.usedMemory;
                     }
-
-                    try
+                    if (statistics.usedMemoryPeak)
                     {
-                        // INFO answers with a RESP3 verbatim string, which the Redis client does
-                        // not currently parse, so this is expected to fail until it does. Kept
-                        // deliberately: the moment the client understands that reply, memory use
-                        // appears on the dashboard with no further change here.
-                        vector<Variant> results;
-                        connection->executeCommand(RedisCommand("INFO", "memory"), results);
-                        if (!results.empty())
-                        {
-                            const auto info = results.front().asString();
-                            redis.m_used_memory = static_cast<int64_t>(redisInfoValue(info, "used_memory"));
-                            redis.m_used_memory_peak = static_cast<int64_t>(redisInfoValue(info, "used_memory_peak"));
-                        }
-                    }
-                    catch (const Exception&)
-                    {
-                        // Memory use stays unknown.
+                        redis.m_used_memory_peak = *statistics.usedMemoryPeak;
                     }
 
                     // Disk only when both halves are known: that Redis is on this host, and where
@@ -3711,19 +3504,15 @@ void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse
                     // wrong filesystem.
                     const auto local = isLocalHost(redisStorage->host().hostname());
                     redis.m_is_local = local;
-                    if (local)
+                    if (local && statistics.dataDirectory && !statistics.dataDirectory->empty())
                     {
-                        if (const auto dataDirectory = redisDataDirectory(connection);
-                            !dataDirectory.empty())
+                        uint64_t diskAvailable = 0;
+                        if (uint64_t diskTotal = 0;
+                            HostMetrics::readDiskSpace(*statistics.dataDirectory, diskAvailable, diskTotal))
                         {
-                            uint64_t diskAvailable = 0;
-                            if (uint64_t diskTotal = 0;
-                                HostMetrics::readDiskSpace(dataDirectory, diskAvailable, diskTotal))
-                            {
-                                redis.m_data_directory = dataDirectory;
-                                redis.m_disk_available = static_cast<int64_t>(diskAvailable);
-                                redis.m_disk_total = static_cast<int64_t>(diskTotal);
-                            }
+                            redis.m_data_directory = *statistics.dataDirectory;
+                            redis.m_disk_available = static_cast<int64_t>(diskAvailable);
+                            redis.m_disk_total = static_cast<int64_t>(diskTotal);
                         }
                     }
                 }
@@ -4004,16 +3793,6 @@ string settingsError(const std::exception& error, const CNodeSettings& values)
     return message;
 }
 
-void moveNodeSessionSet(const String& uri, const string& ns, const String& from, const String& to)
-{
-    if (uri.empty() || from == to) return;
-    RedisConnect redis;
-    redis.connect(redisConnectionUrl(uri));
-    RedisCommand command("EVAL", "local s=redis.call('SMEMBERS',KEYS[1]); for _,v in ipairs(s) do redis.call('SADD',KEYS[2],v) end; redis.call('DEL',KEYS[1]); return #s");
-    for (const auto& value: vector<string>{"2", ns + "node_" + from.c_str() + "_sessions", ns + "node_" + to.c_str() + "_sessions"}) command.emplace_back(value);
-    vector<Variant> result;
-    redis.executeCommand(command, result);
-}
 }
 
 void ControlService::SettingsControl(const CSettingsControl& input, CSettingsControlResponse& output,
@@ -4062,11 +3841,9 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
             if (clustered && values.m_redis_uri.asString().empty()) throw Exception("Leave the cluster before disabling Redis.");
             if (!values.m_redis_uri.asString().empty())
             {
-                const auto uri = redisConnectionUrl(values.m_redis_uri.asString());
+                const auto uri = URL(values.m_redis_uri.asString());
                 if (uri.protocol() != "redis") throw Exception("Redis connection must use a redis:// URI.");
-                RedisConnect redis;
-                redis.connect(uri);
-                const auto snapshot = cluster::Coordinator::readSnapshot(redis);
+                const auto snapshot = redisStorage()->snapshotAt(uri, chrono::milliseconds(0));
                 if (clustered && ranges::none_of(snapshot.m_members, [&](const auto& member) { return member.m_nodeId == id; }))
                 {
                     throw Exception("The new Redis does not contain this node's cluster membership. Leave the cluster before changing to another storage.");
@@ -4102,9 +3879,10 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
             if (action == "set")
             {
                 settings->nodeSettingsStatus(true, "Settings update queued; MQTT will restart.");
+                const auto facade = redisStorage();
                 try
                 {
-                    OSService::queueNodeTask(id, settings->userDatabaseUri(), [settings, values, previous](IServerController& controller) {
+                    OSService::queueNodeTask(id, settings->userDatabaseUri(), [settings, values, previous, facade](IServerController& controller) {
                         std::function<void()> rollback;
                         string ns;
                         if (const auto server = controller.getServer(); server && server->getStorage()) ns = server->getStorage()->sessionNamespace();
@@ -4115,7 +3893,10 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
                             rollback = settings->saveNodeSettings(values);
                             if (previous.m_node_name.asString() != values.m_node_name.asString())
                             {
-                                moveNodeSessionSet(previous.m_redis_uri.asString(), ns, previous.m_node_name.asString(), values.m_node_name.asString());
+                                if (!previous.m_redis_uri.asString().empty())
+                                    facade->moveNodeSessionSet(URL(previous.m_redis_uri.asString()), ns,
+                                                               previous.m_node_name.asString().c_str(),
+                                                               values.m_node_name.asString().c_str());
                                 moved = true;
                             }
                             settings->loadConfiguration(settings->configurationPath());
@@ -4131,7 +3912,10 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
                             try
                             {
                                 if (rollback) rollback();
-                                if (moved) moveNodeSessionSet(previous.m_redis_uri.asString(), ns, values.m_node_name.asString(), previous.m_node_name.asString());
+                                if (moved && !previous.m_redis_uri.asString().empty())
+                                    facade->moveNodeSessionSet(URL(previous.m_redis_uri.asString()), ns,
+                                                               values.m_node_name.asString().c_str(),
+                                                               previous.m_node_name.asString().c_str());
                                 settings->loadConfiguration(settings->configurationPath());
                                 string reason;
                                 const bool webRestored = controller.moveControlService(static_cast<uint16_t>(previous.m_web_service_port.asInteger()), reason);

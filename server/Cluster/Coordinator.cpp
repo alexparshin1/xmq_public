@@ -4,6 +4,7 @@
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  copyright            © 1999-2026 by Alexey Parshin                          ║
 ║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  This Source Code Form is subject to the terms of the Mozilla Public         ║
 ║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
@@ -13,9 +14,7 @@
 
 #include "Coordinator.h"
 #include "NodeIdentity.h"
-#include "common/StorageIdentity.h"
-
-#include <sptk5/net/RedisCommand.h>
+#include "storage/RedisKeys.h"
 
 using namespace std;
 using namespace sptk;
@@ -23,211 +22,10 @@ using namespace xmq::cluster;
 
 namespace {
 
-const string MembersKey = "cluster:members";
-const string AdmissionKey = "cluster:admission";
-const string NamesKey = "cluster:names";
-const string NodePrefix = "cluster:node:";
-const string AlivePrefix = "cluster:alive:";
-const string TermKey = "cluster:term";
-const string CoordinatorKey = "cluster:coordinator";
-const string AdoptPrefix = "cluster:adopt:";
-
-// The coordinator's: the sessions of members that are gone - their lease has expired - go to the
-// members that are running, round the circle, each into the running member's adopt queue. The gone
-// member's set is emptied in the same step, so nothing is handed out twice.
-const string DistributeScript = R"(
-local live = {}
-local gone = {}
-for _, id in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
-  if redis.call('EXISTS', ARGV[2] .. id) == 1 then table.insert(live, id) else table.insert(gone, id) end
-end
-if #live == 0 then return 0 end
-local handed = 0
-local removed = redis.call('HGETALL', 'cluster:recovery')
-for i = 1, #removed, 2 do
-  local id, name = removed[i], removed[i + 1]
-  for _, client in ipairs(redis.call('SMEMBERS', 'node_' .. name .. '_sessions')) do
-    redis.call('RPUSH', ARGV[3] .. live[(handed % #live) + 1], client)
-    handed = handed + 1
-  end
-  for _, client in ipairs(redis.call('LRANGE', ARGV[3] .. id, 0, -1)) do
-    redis.call('RPUSH', ARGV[3] .. live[(handed % #live) + 1], client)
-    handed = handed + 1
-  end
-  redis.call('DEL', 'node_' .. name .. '_sessions', ARGV[3] .. id)
-  redis.call('HDEL', 'cluster:recovery', id)
-end
-for _, id in ipairs(gone) do
-  local name = redis.call('HGET', ARGV[1] .. id, 'name')
-  if name then
-    local key = 'node_' .. name .. '_sessions'
-    for _, client in ipairs(redis.call('SMEMBERS', key)) do
-      redis.call('RPUSH', ARGV[3] .. live[(handed % #live) + 1], client)
-      handed = handed + 1
-    end
-    redis.call('DEL', key)
-  end
-end
-return handed)";
-
-// Take up to ARGV[1] sessions this node was given to adopt.
-const string TakeAdoptedScript = R"(
-local taken = redis.call('LRANGE', KEYS[1], 0, tonumber(ARGV[1]) - 1)
-redis.call('LTRIM', KEYS[1], #taken, -1)
-return taken)";
-
-// Claim a session only if nobody running holds it: what adoption may take. Answers 1 when it is ours.
-const string ClaimOrphanScript = R"(
-local owner = redis.call('GET', KEYS[1])
-if (not owner) or owner == ARGV[1] or redis.call('EXISTS', ARGV[2] .. owner) == 0 then
-  redis.call('SET', KEYS[1], ARGV[1])
-  return 1
-end
-return 0)";
-
 // What JoinScript answers.
 constexpr int64_t Joined = 1;
 constexpr int64_t ClusterFull = 0;
 constexpr int64_t NameTaken = -1;
-
-// Admit a node, or let a member back in, and take its lease. A member is let back in whatever the
-// count, which is how a node that was down rejoins. Refused: a name another node has (-1), a
-// cluster that is full (0), and a lease another run of this node holds (-2).
-const string JoinScript = R"(
-if redis.call('SISMEMBER', 'cluster:revoked', ARGV[1]) == 1 then return -3 end
-local recovery = redis.call('HGETALL', 'cluster:recovery')
-for i = 1, #recovery, 2 do
-  if recovery[i + 1] == ARGV[2] then return -1 end
-end
-local owner = redis.call('HGET', KEYS[3], ARGV[2])
-if owner and owner ~= ARGV[1] then return -1 end
-local run = redis.call('GET', KEYS[5])
-if run and run ~= ARGV[5] then return -2 end
-if not redis.call('ZSCORE', KEYS[1], ARGV[1]) then
-  if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[4]) then return 0 end
-  redis.call('ZADD', KEYS[1], redis.call('INCR', KEYS[2]), ARGV[1])
-end
-local old = redis.call('HGET', KEYS[4], 'name')
-if old and old ~= ARGV[2] and redis.call('HGET', KEYS[3], old) == ARGV[1] then redis.call('HDEL', KEYS[3], old) end
-redis.call('HSET', KEYS[3], ARGV[2], ARGV[1])
-redis.call('HSET', KEYS[4], 'name', ARGV[2], 'host_port', ARGV[3])
-redis.call('SET', KEYS[5], ARGV[5], 'PX', ARGV[6])
-return 1)";
-
-// A member for a node that is not running: a GUID, a name and a place, but no lease.
-const string AdmitAbsentScript = R"(
-if redis.call('HEXISTS', KEYS[3], ARGV[2]) == 1 then return -1 end
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end
-redis.call('ZADD', KEYS[1], redis.call('INCR', KEYS[2]), ARGV[1])
-redis.call('HSET', KEYS[3], ARGV[2], ARGV[1])
-redis.call('HSET', KEYS[4], 'name', ARGV[2], 'host_port', '')
-return 1)";
-
-// Move a member to the end of the succession order.
-const string RequeueScript = R"(
-if not redis.call('ZSCORE', KEYS[1], ARGV[1]) then return 0 end
-redis.call('ZADD', KEYS[1], redis.call('INCR', KEYS[2]), ARGV[1])
-return 1)";
-
-// A step: renew this node's lease - while it is a member, and unless another run of it holds the
-// lease - and read the coordinator, its name, and the places of this node and of the coordinator in
-// the order, all at one moment.
-const string StatusScript = R"(
-local rank = redis.call('ZRANK', KEYS[2], ARGV[1]) or -1
-local own = 1
-if rank >= 0 then
-  local run = redis.call('GET', KEYS[3])
-  if run and run ~= ARGV[2] then own = 0 else redis.call('SET', KEYS[3], ARGV[2], 'PX', ARGV[3]) end
-end
-local coordinator = redis.call('GET', KEYS[1]) or ''
-local id = string.match(coordinator, ' (.+)$')
-local coordinatorRank = -1
-local coordinatorName = ''
-if id then
-  coordinatorRank = redis.call('ZRANK', KEYS[2], id) or -1
-  coordinatorName = redis.call('HGET', ARGV[4] .. id, 'name') or ''
-end
-return {coordinator, rank, coordinatorRank, coordinatorName, own})";
-
-// Become coordinator if there is none, in a new term.
-const string AcquireScript = R"(
-if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
-local term = redis.call('INCR', KEYS[2])
-redis.call('SET', KEYS[1], term .. ' ' .. ARGV[1], 'PX', ARGV[2])
-return term)";
-
-// Renew the coordinator key, if it is still ours.
-const string RenewScript = R"(
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('PEXPIRE', KEYS[1], ARGV[2])
-return 1)";
-
-// Leave: give the coordinator key up if it is ours, and free the place, the name and the lease.
-const string LeaveScript = R"(
-if redis.call('GET', KEYS[1]) == ARGV[3] then redis.call('DEL', KEYS[1]) end
-redis.call('ZREM', KEYS[2], ARGV[1])
-if redis.call('HGET', KEYS[3], ARGV[2]) == ARGV[1] then redis.call('HDEL', KEYS[3], ARGV[2]) end
-redis.call('DEL', KEYS[4], KEYS[5])
-return 1)";
-
-const string RemoveOfflineScript = R"(
-if redis.call('EXISTS', ARGV[2] .. ARGV[1]) == 1 then return 0 end
-local name = redis.call('HGET', ARGV[3] .. ARGV[1], 'name')
-redis.call('SADD', 'cluster:revoked', ARGV[1])
-if name then
-  redis.call('HSET', 'cluster:recovery', ARGV[1], name)
-  if redis.call('HGET', KEYS[2], name) == ARGV[1] then redis.call('HDEL', KEYS[2], name) end
-end
-redis.call('ZREM', KEYS[1], ARGV[1])
-local coordinator = redis.call('GET', KEYS[3])
-if coordinator and string.match(coordinator, ' (.+)$') == ARGV[1] then redis.call('DEL', KEYS[3]) end
-redis.call('DEL', ARGV[3] .. ARGV[1])
-return 1)";
-
-// Take a session's ownership: free, ours already, or held by a node that is gone. Answers '' when it
-// is ours now, else the holder's GUID.
-const string ClaimSessionScript = R"(
-local owner = redis.call('GET', KEYS[1])
-if (not owner) or owner == ARGV[1] or redis.call('EXISTS', ARGV[2] .. owner) == 0 then
-  redis.call('SET', KEYS[1], ARGV[1])
-  return ''
-end
-return owner)";
-
-// Drop this node's ownership marker when the session that carried it is gone: a clean session
-// ends at DISCONNECT, and without this the key the claim script wrote stays in Redis forever -
-// one key per connect. Only this node's own marker is removed, so a session already handed over
-// to another node is never undone by a late close.
-const string ReleaseOwnershipScript = R"(
-if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
-return 1)";
-
-// Give a session this node holds to the node that asked for it.
-const string HandOverSessionScript = R"(
-if redis.call('GET', KEYS[1]) == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2]) end
-return 1)";
-
-// The members in order: name, TLS address and whether it holds its lease, three values each.
-const string MembersScript = R"(
-local out = {}
-for _, id in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
-  local node = redis.call('HMGET', ARGV[1] .. id, 'name', 'host_port')
-  table.insert(out, node[1] or '')
-  table.insert(out, node[2] or '')
-  table.insert(out, redis.call('EXISTS', ARGV[2] .. id))
-  table.insert(out, id)
-end
-return out)";
-
-const string SnapshotScript = "local function members()\n" + MembersScript + R"(
-end
-local out = members()
-local coordinator = redis.call('GET', 'cluster:coordinator') or ''
-local id = string.match(coordinator, ' (.+)$')
-local name = ''
-if id then name = redis.call('HGET', ARGV[1] .. id, 'name') or '' end
-table.insert(out, 1, name)
-return out)";
 
 int64_t ticks(const chrono::steady_clock::time_point time)
 {
@@ -236,19 +34,24 @@ int64_t ticks(const chrono::steady_clock::time_point time)
 
 } // namespace
 
-Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, URL redisUrl,
+Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, SRedisStorage redisStorage,
                          const chrono::milliseconds lease, StateChanged stateChanged, ErrorHandler errorHandler)
     : m_nodeId(std::move(nodeId))
     , m_nodeName(std::move(nodeName))
     , m_hostPort(std::move(hostPort))
     , m_runId(NodeIdentity::generate())
-    , m_redisUrl(std::move(redisUrl))
+    , m_redisStorage(std::move(redisStorage))
     , m_lease(lease)
     // Five steps a lease: a step that is late, or a Redis command that is slow, still leaves four.
     , m_tick(lease / 5)
     , m_stateChanged(std::move(stateChanged))
     , m_errorHandler(std::move(errorHandler))
 {
+    if (!m_redisStorage)
+    {
+        throw Exception("A coordinator needs the shared Redis storage.");
+    }
+    ensureLane();
 }
 
 Coordinator::~Coordinator()
@@ -256,9 +59,9 @@ Coordinator::~Coordinator()
     stop();
 }
 
-void Coordinator::connectRedis()
+void Coordinator::ensureLane()
 {
-    if (m_redis.isConnected())
+    if (m_lane && m_redisStorage->isConnected(m_lane))
     {
         return;
     }
@@ -268,37 +71,56 @@ void Coordinator::connectRedis()
     // and no step taken, so the node came back that much later than the storage did. A timeout the
     // URL names is kept when it is shorter.
     auto timeout = chrono::duration_cast<chrono::milliseconds>(m_tick);
-    if (const auto& params = m_redisUrl.params(); params.has("connect_timeout"))
+    if (const auto& params = m_redisStorage->url().params(); params.has("connect_timeout"))
     {
         timeout = min(timeout, chrono::duration_cast<chrono::milliseconds>(chrono::seconds(params.get("connect_timeout").toInt())));
     }
     // And an answer within a step too: a connection the network lost answers nothing, and a step
     // waiting on it held this node's mutex until TCP gave up - the node came back that much later
     // than the storage did.
-    m_redis.setReadTimeout(chrono::duration_cast<chrono::milliseconds>(m_tick));
-    const auto& [host, port] = m_redisUrl.hostAndPort();
-    m_redis.connect(host, port, m_redisUrl.username(), m_redisUrl.password(), m_redisUrl.path(), timeout);
+    m_lane = m_redisStorage->dedicatedLane(chrono::duration_cast<chrono::milliseconds>(m_tick), timeout);
 }
 
-vector<Variant> Coordinator::executeRedis(const RedisCommand& command)
+void Coordinator::discardLane()
 {
-    // A timed-out read may have consumed only part of a reply. Reusing that stream
-    // pairs the next command with old data, even after Redis is reachable again.
+    // A timed-out read may have consumed only part of a reply. Reusing that stream pairs the next
+    // command with old data, even after Redis is reachable again.
+    if (m_lane)
+    {
+        m_redisStorage->discard(m_lane);
+        m_lane.reset();
+    }
+}
+
+Variant Coordinator::getValue(const string& key)
+{
     try
     {
-        connectRedis();
-        vector<Variant> results;
-        m_redis.executeCommand(command, results);
-        return results;
+        ensureLane();
+        return m_redisStorage->getValue(m_lane, key);
     }
     catch (...)
     {
-        m_redis.disconnect();
+        discardLane();
         throw;
     }
 }
 
-vector<Variant> Coordinator::eval(const string& script, const vector<string>& keys, const vector<string>& arguments)
+Variant Coordinator::getHashValue(const string& key, const string& field)
+{
+    try
+    {
+        ensureLane();
+        return m_redisStorage->getHashValue(m_lane, key, field);
+    }
+    catch (...)
+    {
+        discardLane();
+        throw;
+    }
+}
+
+vector<Variant> Coordinator::eval(const RedisScript script, const vector<string>& keys, const vector<string>& arguments)
 {
     if (m_storageLost.load())
     {
@@ -308,11 +130,16 @@ vector<Variant> Coordinator::eval(const string& script, const vector<string>& ke
     {
         this_thread::sleep_for(10ms);
     }
-    RedisCommand command("EVAL", script);
-    command.emplace_back(to_string(keys.size()));
-    command.emplace_back(keys);
-    command.emplace_back(arguments);
-    return executeRedis(command);
+    try
+    {
+        ensureLane();
+        return m_redisStorage->evalScriptResults(m_lane, script, keys, arguments);
+    }
+    catch (...)
+    {
+        discardLane();
+        throw;
+    }
 }
 
 void Coordinator::start()
@@ -323,9 +150,9 @@ void Coordinator::start()
         {
             return;
         }
-        connectRedis();
-        (void) xmq::storageIdentity(m_redis);
-        (void) xmq::storageIdentity(m_redis, true);
+        ensureLane();
+        (void) m_redisStorage->storageIdentity(m_lane);
+        (void) m_redisStorage->storageIdentity(m_lane, true);
 
         // A node that crashed and was started again finds the lease of its previous run, which
         // serves nothing but holds the lease until it expires. Any longer, and another process has
@@ -333,8 +160,9 @@ void Coordinator::start()
         const auto giveUpAt = Clock::now() + m_lease + m_tick;
         for (;;)
         {
-            const auto joined = eval(JoinScript,
-                                     {MembersKey, AdmissionKey, NamesKey, NodePrefix + m_nodeId, AlivePrefix + m_nodeId},
+            const auto joined = eval(RedisScript::Join,
+                                     {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
+                                      redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                                      {m_nodeId, m_nodeName, m_hostPort, to_string(MaxMembers), m_runId,
                                       to_string(m_lease.count())});
             const auto answer = joined.empty() ? ClusterFull : joined[0].asInt64();
@@ -410,7 +238,9 @@ void Coordinator::leave()
     const scoped_lock lock(m_mutex);
     // A failed removal is not a successful leave: otherwise restart finds the old membership
     // and silently rejoins. Let the caller report that storage could not confirm the operation.
-    (void) eval(LeaveScript, {CoordinatorKey, MembersKey, NamesKey, NodePrefix + m_nodeId, AlivePrefix + m_nodeId},
+    (void) eval(RedisScript::Leave,
+                {redis::clusterCoordinator(), redis::clusterMembers(), redis::clusterNames(),
+                 redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                 {m_nodeId, m_nodeName, format("{} {}", m_term.load(), m_nodeId)});
     m_coordinator = false;
     m_leaseUntil = 0;
@@ -447,7 +277,8 @@ string Coordinator::coordinatorName() const
 vector<Coordinator::Member> Coordinator::members()
 {
     const scoped_lock lock(m_mutex);
-    const auto        results = eval(MembersScript, {MembersKey}, {NodePrefix, AlivePrefix});
+    const auto        results = eval(RedisScript::Members, {redis::clusterMembers()},
+                                     {redis::clusterNode({}), redis::clusterAlive({})});
     vector<Member>    members;
     for (size_t i = 0; i + 3 < results.size(); i += 4)
     {
@@ -457,62 +288,33 @@ vector<Coordinator::Member> Coordinator::members()
     return members;
 }
 
-bool Coordinator::removeOfflineMember(RedisConnect& redis, const string& nodeId)
-{
-    RedisCommand command("EVAL", RemoveOfflineScript);
-    for (const auto& value: vector<string>{"3", MembersKey, NamesKey, CoordinatorKey,
-                                          nodeId, AlivePrefix, NodePrefix}) command.emplace_back(value);
-    vector<Variant> results;
-    redis.executeCommand(command, results);
-    if (results.size() != 1) throw Exception("Unexpected force removal response from Redis.");
-    return results[0].asInt64() == 1;
-}
-
-Coordinator::Snapshot Coordinator::readSnapshot(RedisConnect& redis)
-{
-    vector<Variant> results;
-    RedisCommand command("EVAL", SnapshotScript);
-    command.emplace_back("1");
-    command.emplace_back(MembersKey);
-    command.emplace_back(NodePrefix);
-    command.emplace_back(AlivePrefix);
-    redis.executeCommand(command, results);
-    if (results.empty() || (results.size() - 1) % 4 != 0)
-    {
-        throw Exception("Unexpected cluster snapshot from Redis.");
-    }
-    Snapshot snapshot;
-    snapshot.m_coordinatorName = results[0].asString().c_str();
-    for (size_t i = 1; i + 3 < results.size(); i += 4)
-    {
-        snapshot.m_members.push_back({results[i].asString().c_str(), results[i + 1].asString().c_str(),
-                                      results[i + 2].asInt64() == 1, results[i + 3].asString().c_str()});
-    }
-    return snapshot;
-}
-
 bool Coordinator::isMember(const string& nodeName)
 {
     const scoped_lock lock(m_mutex);
-    RedisCommand lookup("HGET", NamesKey);
-    lookup.emplace_back(nodeName);
-    const auto found = executeRedis(lookup);
-    const auto id = found.empty() ? Variant() : found.front();
+    const auto id = getHashValue(redis::clusterNames(), nodeName);
     if (id.isNull() || id.asString().empty())
     {
         return false;
     }
-    RedisCommand command("ZSCORE", MembersKey);
-    command.emplace_back(string(id.asString().c_str()));
-    const auto results = executeRedis(command);
-    return !results.empty() && !results[0].isNull();
+    try
+    {
+        ensureLane();
+        return m_redisStorage->sortedSetContains(m_lane, redis::clusterMembers(), string(id.asString().c_str()));
+    }
+    catch (...)
+    {
+        discardLane();
+        throw;
+    }
 }
 
 bool Coordinator::admitAbsentNode(const string& nodeName)
 {
     const scoped_lock lock(m_mutex);
     const auto        id = NodeIdentity::generate();
-    const auto        admitted = eval(AdmitAbsentScript, {MembersKey, AdmissionKey, NamesKey, NodePrefix + id},
+    const auto        admitted = eval(RedisScript::AdmitAbsent,
+                                      {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
+                                       redis::clusterNode(id)},
                                       {id, nodeName, to_string(MaxMembers)});
     return !admitted.empty() && admitted[0].asInt64() == Joined;
 }
@@ -520,68 +322,43 @@ bool Coordinator::admitAbsentNode(const string& nodeName)
 string Coordinator::claimSession(const string& clientId)
 {
     const scoped_lock lock(m_mutex);
-    const auto        result = eval(ClaimSessionScript, {format("session_{}_owner", clientId)}, {m_nodeId, AlivePrefix});
+    const auto        result = eval(RedisScript::ClaimSession, {redis::sessionOwner({}, clientId)},
+                                    {m_nodeId, redis::clusterAlive({})});
     return result.empty() ? string() : string(result[0].asString().c_str());
 }
 
 void Coordinator::releaseSessionOwnership(const string& clientId)
 {
     const scoped_lock lock(m_mutex);
-    (void) eval(ReleaseOwnershipScript, {format("session_{}_owner", clientId)}, {m_nodeId});
+    (void) eval(RedisScript::ReleaseOwnership, {redis::sessionOwner({}, clientId)}, {m_nodeId});
 }
 
 bool Coordinator::claimOrphanSession(const string& clientId)
 {
     const scoped_lock lock(m_mutex);
-    const auto        result = eval(ClaimOrphanScript, {format("session_{}_owner", clientId)}, {m_nodeId, AlivePrefix});
+    const auto        result = eval(RedisScript::ClaimOrphan, {redis::sessionOwner({}, clientId)},
+                                    {m_nodeId, redis::clusterAlive({})});
     return !result.empty() && result[0].asInt64() == 1;
 }
 
 string Coordinator::sessionOwner(const string& clientId)
 {
     const scoped_lock lock(m_mutex);
-    const auto results = executeRedis(RedisCommand("GET", format("session_{}_owner", clientId)));
-    const auto owner = results.empty() ? Variant() : results.front();
+    const auto owner = getValue(redis::sessionOwner({}, clientId));
     return owner.isNull() ? string() : string(owner.asString().c_str());
 }
 
 void Coordinator::handOverSession(const string& clientId, const string& nodeId)
 {
     const scoped_lock lock(m_mutex);
-    (void) eval(HandOverSessionScript, {format("session_{}_owner", clientId)}, {m_nodeId, nodeId});
+    (void) eval(RedisScript::HandOver, {redis::sessionOwner({}, clientId)}, {m_nodeId, nodeId});
 }
 
 string Coordinator::nodeName(const string& nodeId)
 {
     const scoped_lock lock(m_mutex);
-    RedisCommand lookup("HGET", NodePrefix + nodeId);
-    lookup.emplace_back("name");
-    const auto results = executeRedis(lookup);
-    const auto name = results.empty() ? Variant() : results.front();
+    const auto name = getHashValue(redis::clusterNode(nodeId), "name");
     return name.isNull() ? string() : string(name.asString().c_str());
-}
-
-int Coordinator::membership(RedisConnect& redis, const string& nodeId)
-{
-    vector<Variant> results;
-    redis.executeCommand(RedisCommand("ZCARD", MembersKey), results);
-    if (results.empty() || results[0].asInt64() == 0)
-    {
-        return -1;
-    }
-    RedisCommand command("ZSCORE", MembersKey);
-    command.emplace_back(nodeId);
-    results.clear();
-    redis.executeCommand(command, results);
-    return !results.empty() && !results[0].isNull() ? 1 : 0;
-}
-
-void Coordinator::clearClusterState(RedisConnect& redis)
-{
-    if (const auto keys = redis.scan("cluster:*", 1000); !keys.empty())
-    {
-        (void) redis.deleteKeys(keys);
-    }
 }
 
 void Coordinator::run()
@@ -626,8 +403,9 @@ void Coordinator::step()
     {
         const auto readStatus = [this]
         {
-            const auto status = eval(StatusScript, {CoordinatorKey, MembersKey, AlivePrefix + m_nodeId},
-                                     {m_nodeId, m_runId, to_string(m_lease.count()), NodePrefix});
+            const auto status = eval(RedisScript::Status,
+                                     {redis::clusterCoordinator(), redis::clusterMembers(), redis::clusterAlive(m_nodeId)},
+                                     {m_nodeId, m_runId, to_string(m_lease.count()), redis::clusterNode({})});
             if (status.size() != 5)
             {
                 throw Exception("Unexpected cluster status from Redis.");
@@ -651,8 +429,9 @@ void Coordinator::step()
                 // JoinScript answers "running elsewhere" when another process holds this node's
                 // lease, so a clone still cannot come up beside its original: only a node whose
                 // own lease is absent, or its own, is let back in.
-                const auto joined = eval(JoinScript,
-                                         {MembersKey, AdmissionKey, NamesKey, NodePrefix + m_nodeId, AlivePrefix + m_nodeId},
+                const auto joined = eval(RedisScript::Join,
+                                         {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
+                                          redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                                          {m_nodeId, m_nodeName, m_hostPort, to_string(MaxMembers), m_runId,
                                           to_string(m_lease.count())});
                 if (!joined.empty() && joined[0].asInt64() == Joined)
@@ -681,7 +460,8 @@ void Coordinator::step()
             // in the order that is alive wins without the others having to agree on who that is.
             if (started - m_coordinatorAbsentSince >= m_tick * rank)
             {
-                if (const auto acquired = eval(AcquireScript, {CoordinatorKey, TermKey}, {m_nodeId, to_string(m_lease.count())});
+                if (const auto acquired = eval(RedisScript::Acquire, {redis::clusterCoordinator(), redis::clusterTerm()},
+                                               {m_nodeId, to_string(m_lease.count())});
                     !acquired.empty() && acquired[0].asInt64() > 0)
                 {
                     coordinator = format("{} {}", acquired[0].asInt64(), m_nodeId);
@@ -704,7 +484,8 @@ void Coordinator::step()
 
         if (coordinatorId == m_nodeId)
         {
-            const auto renewed = eval(RenewScript, {CoordinatorKey}, {coordinator, to_string(m_lease.count())});
+            const auto renewed = eval(RedisScript::Renew, {redis::clusterCoordinator()},
+                                      {coordinator, to_string(m_lease.count())});
             const auto holds = !renewed.empty() && renewed[0].asInt64() == 1;
             // The term first: whoever sees this node coordinator sees the term it is coordinator in.
             if (holds)
@@ -714,7 +495,8 @@ void Coordinator::step()
             m_coordinator = holds;
             if (holds)
             {
-                (void) eval(DistributeScript, {MembersKey}, {NodePrefix, AlivePrefix, AdoptPrefix});
+                (void) eval(RedisScript::Distribute, {redis::clusterMembers()},
+                            {redis::clusterNode({}), redis::clusterAlive({}), redis::clusterAdopt({})});
             }
         }
         else
@@ -726,7 +508,7 @@ void Coordinator::step()
                 // be, and was passed over while it was down or cut off. It cannot claim that place
                 // back, and goes to the end, behind every node admitted meanwhile. That keeps the
                 // coordinator first in the order, so the next one is always the node after it.
-                (void) eval(RequeueScript, {MembersKey, AdmissionKey}, {m_nodeId});
+                (void) eval(RedisScript::Requeue, {redis::clusterMembers(), redis::clusterAdmission()}, {m_nodeId});
             }
         }
 
@@ -735,7 +517,7 @@ void Coordinator::step()
         if (m_adoptSessions)
         {
             constexpr int batch = 1000;
-            const auto    taken = eval(TakeAdoptedScript, {AdoptPrefix + m_nodeId}, {to_string(batch)});
+            const auto    taken = eval(RedisScript::TakeAdopted, {redis::clusterAdopt(m_nodeId)}, {to_string(batch)});
             vector<string> clients;
             for (const auto& client: taken)
             {
@@ -757,7 +539,7 @@ void Coordinator::step()
     {
         // Also discard replies with an unexpected shape: they may be leftovers of
         // a command interrupted before this step. The next step opens a fresh stream.
-        m_redis.disconnect();
+        discardLane();
         m_coordinator = false;
         if (m_errorHandler)
         {

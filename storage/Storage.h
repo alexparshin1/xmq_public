@@ -4,6 +4,7 @@
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  copyright            © 1999-2026 by Alexey Parshin                          ║
 ║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  This Source Code Form is subject to the terms of the Mozilla Public         ║
 ║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
@@ -12,18 +13,13 @@
 */
 
 #pragma once
-#include <sptk5/net/RedisConnect.h>
 
-#ifdef max
-#undef max
-#endif
+#include "RecordId.h"
+#include "RedisStorage.h"
 
-#include "StorageConnection.h"
 #include <sptk5/cutils>
 
 namespace xmq {
-
-using RecordId = int64_t;
 
 class Server;
 
@@ -120,11 +116,6 @@ public:
 
     void logError(const std::string& message) const;
 
-    sptk::SRedisConnect getRedis() const
-    {
-        return m_redis;
-    }
-
     /**
      * @brief The prefix every session key is written under while the node is not a cluster
      *        member and shares the same Redis with a cluster that is.
@@ -149,7 +140,6 @@ private:
     [[nodiscard]] std::chrono::milliseconds storageClockOffset() const;
 
     Server*             m_server;
-    sptk::SRedisConnect m_redis {std::make_shared<sptk::RedisConnect>()};
     std::atomic_bool    m_persistent {false};
 
     mutable std::mutex                m_clockMutex;      ///< Guards the sampled clock offset.

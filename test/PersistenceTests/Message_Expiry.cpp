@@ -105,7 +105,7 @@ TEST_F(XMQ_PersistenceTests, Message_ExpiredMessageRemovedFromStorage)
     createOfflineMqtt5Session(subscriberClientId, topicName);
     publishWithExpiry(publisherClientId, topicName, messageExpirySeconds);
 
-    const auto redis = server->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(server->getRedisStorage());
 
     // Inside its lifetime the message is queued for the offline session, in memory and in Redis.
     expectSessionInRedis(redis, subscriberClientId, 1);

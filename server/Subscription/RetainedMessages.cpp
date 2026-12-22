@@ -14,6 +14,10 @@
 
 #include "RetainedMessages.h"
 
+#include "server/Server.h"
+#include "storage/RedisKeys.h"
+#include "storage/StorageBackend.h"
+
 #include <sptk5/DateTime.h>
 #include <sptk5/Printer.h>
 
@@ -453,9 +457,9 @@ bool RetainedMessages::decode(string_view message, const Handler& handler)
     return true;
 }
 
-string RetainedMessages::storageKey(const string& nodeId)
+string RetainedMessages::storageKey(const string& nodeId, const string& sessionNamespace)
 {
-    return "node_" + nodeId + "_retained";
+    return redis::nodeRetained(sessionNamespace, nodeId);
 }
 
 Buffer RetainedMessages::pack(const Record& record)
@@ -534,6 +538,11 @@ bool RetainedMessages::unpack(const Buffer& packed, Record& record)
     return true;
 }
 
+RetainedMessages::RetainedMessages(Server* server)
+    : m_storageBackend(server ? server->getStorageBackend() : nullptr)
+{
+}
+
 void RetainedMessages::load(const SStorage& storage, const string& nodeId)
 {
     if (!storage || !storage->isPersistent())
@@ -541,19 +550,29 @@ void RetainedMessages::load(const SStorage& storage, const string& nodeId)
         return;
     }
 
-    const auto redis = storage->getRedis();
-    if (!redis || !redis->isConnected())
+    const SStorageBackend backend = m_storageBackend ? m_storageBackend
+                                                      : (storage->server() ? storage->server()->getStorageBackend() : nullptr);
+    if (!backend)
     {
         return;
     }
 
-    const auto stored = redis->getHashValues(storageKey(nodeId));
+    vector<pair<string, Buffer>> stored;
+    backend->forEach(storage::keyPrefix(RecordKind::Retained, {nodeId}),
+                     [&stored](const RecordKey& key, const RecordData& packed)
+                     {
+                         const auto parsed = storage::parseKey(key);
+                         if (parsed.parts.size() == 2)
+                         {
+                             stored.emplace_back(parsed.parts[1], packed);
+                         }
+                     });
 
     const unique_lock lock(m_mutex);
     for (const auto& [topicName, packed]: stored)
     {
         // A clearing left by a version that kept them is nothing to hold.
-        if (Record record; unpack(packed.asBuffer(), record) && !record.clears())
+        if (Record record; unpack(packed, record) && !record.clears())
         {
             auto& entry = m_messages[topicName];
             entry.m_record = std::move(record);
@@ -569,25 +588,25 @@ void RetainedMessages::store(const SStorage& storage, const string& nodeId, cons
         return;
     }
 
-    const auto redis = storage->getRedis();
-    if (!redis || !redis->isConnected())
+    const SStorageBackend backend = m_storageBackend ? m_storageBackend
+                                                      : (storage->server() ? storage->server()->getStorageBackend() : nullptr);
+    if (!backend)
     {
         return;
     }
 
-    const auto key = storageKey(nodeId);
-
-    Buffer packed;
+    const auto key = storage::key(RecordKind::Retained, {nodeId, topicName});
+    Buffer     packed;
     {
         const shared_lock lock(m_mutex);
         const auto        message = m_messages.find(topicName);
         if (message == m_messages.end() || !message->second.m_present)
         {
-            redis->deleteHashKeysAsync(key, {topicName});
+            backend->erase(key);
             return;
         }
         packed = pack(message->second.m_record);
     }
 
-    redis->setHashValueAsync(key, topicName, packed);
+    backend->put(key, packed);
 }

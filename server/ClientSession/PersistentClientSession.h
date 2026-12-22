@@ -15,6 +15,7 @@
 
 #include "ClientSessionData.h"
 #include "server/MessageDelivery.h"
+#include "storage/StorageBackend.h"
 
 #include <optional>
 
@@ -109,7 +110,7 @@ public:
      * them, each session costs two more synchronous round trips - sixty thousand sessions spent
      * half a minute in round trips on a link whose Redis answered every command in a microsecond.
      */
-    void setPrefetchedMessages(sptk::RedisConnect::KeysAndValues messages)
+    void setPrefetchedMessages(RecordFields messages)
     {
         m_prefetchedMessages = std::move(messages);
     }
@@ -155,6 +156,15 @@ public:
         return m_released.load();
     }
 
+    /**
+     * @brief Whether this session's record has storage: only a session that ran initSession()
+     *        has one. A clean session has none.
+     */
+    [[nodiscard]] bool hasPersistentSessionStorage() const noexcept
+    {
+        return backend() && m_sessionInitialized;
+    }
+
     bool initSession(const std::string& clientId, bool cleanSession);
 
     /**
@@ -173,11 +183,6 @@ public:
     void unpack(const sptk::Buffer& sourceData, std::string& nodeName, std::string& clientId, ProtocolVersion& protocolVersion, Destinations& destinations);
     void storeRecordAsync(const std::function<void()>& callback) override;
 
-    [[nodiscard]] std::shared_ptr<sptk::RedisConnect> getRedisConnection() const
-    {
-        return m_redisConnection;
-    }
-
     RecordId recordId() const override
     {
         return 0;
@@ -192,11 +197,11 @@ public:
     void unsubscribedFrom(const Subscription& subscription) override;
 
 private:
-    std::shared_ptr<sptk::RedisConnect> m_redisConnection;   ///< Redis connection.
     std::optional<sptk::Variant>        m_prefetchedSession; ///< See setPrefetchedSession(); consumed by the next lookup.
-    std::optional<sptk::RedisConnect::KeysAndValues> m_prefetchedMessages;
+    std::optional<RecordFields>               m_prefetchedMessages;
     std::optional<std::vector<std::string>>           m_prefetchedQos2Keys;
     bool m_restoringSubscriptions {false}; ///< Replay already-durable metadata without rewriting partial state.
+    bool                                m_sessionInitialized {false}; ///< Set once initSession() gave this session a Redis lane; see redisStoreSession().
     std::atomic_bool                    m_released {false};  ///< See markReleased().
     std::atomic_bool                    m_claimedForCluster {false}; ///< See setClaimedForCluster().
 };

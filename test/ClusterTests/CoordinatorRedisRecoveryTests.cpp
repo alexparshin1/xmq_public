@@ -5,6 +5,7 @@
  */
 #include "server/Cluster/Coordinator.h"
 #include "server/Cluster/NodeIdentity.h"
+#include "storage/RedisStorage.h"
 #include <gtest/gtest.h>
 
 #ifndef _WIN32
@@ -171,8 +172,9 @@ TEST_P(CoordinatorRedisRecoveryTests, DiscardsBrokenStreamAndKeepsRenewingLease)
 {
     InterruptedRedis redis(GetParam());
     atomic<int> failures {0};
+    const auto storage = make_shared<xmq::RedisStorage>(sptk::URL("redis://127.0.0.1:" + to_string(redis.port) + "/8"), nullptr, 1, false);
     Coordinator coordinator(NodeIdentity::generate(), "recovery-test", "localhost:13801",
-                            sptk::URL("redis://127.0.0.1:" + to_string(redis.port) + "/8"), 1s, {},
+                            storage, 1s, {},
                             [&](const string& error) { if (!error.empty()) ++failures; });
     coordinator.start();
     ASSERT_TRUE(coordinator.isOnline());

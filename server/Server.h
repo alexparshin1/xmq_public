@@ -28,6 +28,7 @@
 #include "ServerData.h"
 #include "common/AtomicSharedPtr.h"
 #include "common/IpWhitelist.h"
+#include "storage/StorageBackend.h"
 
 #include "Cluster/Cluster.h"
 #include "Extensions/ExtensionHost.h"
@@ -573,6 +574,12 @@ public:
         return m_redisStorage;
     }
 
+    /// The storage backend behind this server (Redis or a SQL backend), or null in memory mode.
+    [[nodiscard]] SStorageBackend getStorageBackend() const
+    {
+        return m_storageBackend;
+    }
+
     /**
      * @brief XMQ web service listener.
      * @return web service listener.
@@ -676,8 +683,9 @@ private:
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 
     const std::unique_ptr<const PublishSchemaPolicies> m_publishSchemaPolicies;
+    SStorageBackend                   m_storageBackend;                                          ///< Persistent storage backend (Redis or SQL).
     SStorage                          m_storage;                                                 ///< Optionally persistent storage.
-    std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis storage.
+    std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis view of m_storageBackend, when that is the backend.
     std::unique_ptr<ReliableMessageStore> m_reliableMessageStore;
     SSubscriptionManager              m_subscriptionManager;                                     ///< Subscription manager.
     ClientSessionThreadManager        m_clientSessionThreads;                                    ///< Message session threads.
@@ -808,9 +816,9 @@ private:
     [[nodiscard]] std::shared_ptr<sptk::ServerConnection> createConnectionWithListenerKey(
         sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer,
         const std::string& listenerKey);
-    std::shared_ptr<RedisStorage> initializeRedis(const Settings& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
-                                                   const std::optional<bool>& cleanStart);
-    SStorage                      initializeStorage(const Settings& settings, const std::optional<bool>& cleanStart);
+    SStorageBackend initializeStorageBackend(const Settings& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
+                                             const std::optional<bool>& cleanStart);
+    SStorage        initializeStorage(const Settings& settings, const std::optional<bool>& cleanStart);
 
     /// What this start does about the stored state: the caller's answer when it gave one, the
     /// configured persistence.clean_start otherwise.
@@ -1031,10 +1039,6 @@ public:
      */
     sptk::ProxyHeader readProxyHeader(const SocketType connectionSocket,
                                       sptk::ProxyProtocol::Version expect) const;
-
-private:
-    void registerNodeTask(const sptk::SRedisConnect& redis);
-    void registerNodeUnlocked();
 };
 
 using SServer = std::shared_ptr<Server>;

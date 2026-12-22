@@ -14,6 +14,7 @@
 
 #include "TestStorage.h"
 
+#include "common/RedisCredentials.h"
 #include "service/CClientSessionInfo.h"
 #include "storage/RedisStorage.h"
 
@@ -21,6 +22,20 @@ using namespace std;
 using namespace sptk;
 
 namespace xmq {
+
+SRedisConnect testRedisConnection(const SRedisStorage& redisStorage)
+{
+    auto redis = make_shared<RedisConnect>();
+    redis->connect(redisStorage->url());
+    return redis;
+}
+
+SRedisConnect testRedisConnection(const URL& configuredUrl)
+{
+    auto redis = make_shared<RedisConnect>();
+    redis->connect(redisConnectionUrl(configuredUrl));
+    return redis;
+}
 
 TestStorage::TestStorage(const SServer& server, const bool cleanSession)
     : m_server(server)
@@ -72,7 +87,7 @@ size_t TestStorage::countSessionSubscriptions(const string& topicName, const SCl
 {
     const auto testSession = session ? session : m_session;
     const auto clientId = testSession->getClientId();
-    const auto redis = m_server->getRedisStorage()->getRedis();
+    const auto redis = testRedisConnection(m_server->getRedisStorage());
     const auto sessionKey = format("session_{}", clientId);
     const auto sessionValue = redis->getValue(sessionKey);
     if (sessionValue.isNull())

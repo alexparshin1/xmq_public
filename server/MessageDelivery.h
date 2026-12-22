@@ -166,7 +166,13 @@ public:
 
     /// Send every queued record now. Called on shutdown, before storage disconnects.
     static void flushPendingWrites();
-    void removeRecordAsync(const std::function<void(const size_t&)>& callback) override;
+
+    /**
+     * @brief Remove this delivery's record from its session's message hash.
+     * @param callback    Runs with the number of fields removed: 1 when the record was there,
+     *                    0 when there was nothing to remove or Redis could not be reached.
+     */
+    void removeRecordAsync(const std::function<void(const size_t&)>& callback);
 
     RecordId getRecordId() const
     {
@@ -243,10 +249,9 @@ private:
 
     struct PendingWrite
     {
-        sptk::SRedisConnect redis;  ///< The delivery's own connection, so its HDEL can never overtake this HSET.
-        std::string         key;
-        std::string         field;
-        sptk::Buffer        record;
+        SStorageBackend         storage; ///< The backend the flush issues put() through.
+        RecordKey               key;     ///< Logical SessionMessage key.
+        sptk::Buffer            record;
         std::chrono::steady_clock::time_point queuedAt; ///< Written once it is WriteBehindDelay old.
     };
 
@@ -265,7 +270,8 @@ private:
     static std::atomic_size_t      m_writeCapacityWaiters;  ///< Deliveries currently blocked on Redis catching up.
     static std::atomic_size_t      m_writeCapacityResumeAt; ///< Backlog at which blocked deliveries are released.
 
-    std::string                  m_sessionMessagesKey; ///< Redis hash key of the session's messages, captured at construction.
+    /// The client id whose logical SessionMessage keys identify this delivery's record.
+    std::string                  m_clientId;
     std::vector<std::weak_ptr<Subscription>> m_sharedSubscriptions; ///< See setSharedSubscriptions(); not persisted.
     bool                         m_persisted {false};  ///< True if the record exists in Redis under m_recordId; only then is it removed on destruction.
     RecordId                     m_recordId {0};

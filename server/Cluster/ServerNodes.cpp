@@ -15,6 +15,8 @@
 #include "ServerNodes.h"
 
 #include "Cluster.h"
+#include "server/Server.h"
+#include "storage/StorageBackend.h"
 
 #include <ranges>
 
@@ -111,15 +113,15 @@ void ServerNodes::updateNodeRecord(const SServerNode& node, const bool offline) 
 
     try
     {
-        if (!m_storage->getRedis())
+        const auto storageBackend = m_cluster->getServer()->getStorageBackend();
+        if (!storageBackend)
         {
             // Persistence is on, so this one is a real failure: the storage the configuration
             // asks for is not there.
-            throw Exception("Redis isn't available");
+            throw Exception("Storage backend isn't available");
         }
 
         const xdoc::Document nodeJson;
-        const auto           nodeKey = format("node_{}", node->getName());
         auto&                root = *nodeJson.root();
         const auto           nodeState = offline ? 1 : static_cast<int>(node->getState());
 
@@ -136,7 +138,7 @@ void ServerNodes::updateNodeRecord(const SServerNode& node, const bool offline) 
 
         Buffer nodeData;
         nodeJson.exportTo(xdoc::DataFormat::JSON, nodeData);
-        m_storage->getRedis()->setValue(nodeKey, nodeData);
+        storageBackend->put(storage::key(RecordKind::NodeRecord, {node->getName()}), nodeData);
 
         // TODO:
         // When a node goes offline, its sessions should be re-assigned to other nodes

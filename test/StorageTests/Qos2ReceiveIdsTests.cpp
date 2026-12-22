@@ -106,7 +106,7 @@ TEST_F(XMQ_StorageTests, Qos2Receive_IdsPersistAndClear)
 {
     const string clientId = "qos2_persist_client";
     const auto   session = makeSession(server().get(), clientId);
-    const auto   redis = server()->getRedisStorage()->getRedis();
+    const auto   redis = testRedisConnection(server()->getRedisStorage());
     const auto   qos2Key = format("session_{}_qos2", clientId);
 
     constexpr MessageId packetId = 43;

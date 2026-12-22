@@ -19,6 +19,8 @@
 #include "test/TestServers.h"
 #include "common/DirectoryNames.h"
 #include "server/Settings/Settings.h"
+#include "server/Cluster/ClusterRegistry.h"
+#include "storage/RedisStorage.h"
 
 #include <ranges>
 
@@ -46,9 +48,9 @@ void XMQ_ClusterTests::clearClusterState()
 {
     // The storage outlives each test's cluster: members and a coordinator left by the last one
     // would be this one's before any of its nodes started.
-    RedisConnect redis;
-    redis.connect(URL(TestServers::redisUri()));
-    cluster::Coordinator::clearClusterState(redis);
+    const auto storage = make_shared<RedisStorage>(URL(TestServers::redisUri()), nullptr, 1, false);
+    cluster::RedisClusterRegistry registry(storage, storage->dedicatedLane());
+    registry.clearClusterState();
 }
 
 void XMQ_ClusterTests::TearDown()

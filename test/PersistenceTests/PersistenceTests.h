@@ -15,6 +15,7 @@
 
 #include "TestServers.h"
 #include "test/ServerTests/ServerTests.h"
+#include "test/StorageTests/TestStorage.h"
 
 namespace xmq {
 

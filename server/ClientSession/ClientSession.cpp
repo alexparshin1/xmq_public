@@ -24,6 +24,7 @@
 #include "common/mqtt/FrameTypeTests.h"
 #include "common/mqtt/PublishMessage.h"
 #include "server/MessageDelivery.h"
+#include "storage/StorageBackend.h"
 #include <algorithm>
 #include <cstring>
 #include <format>
@@ -234,7 +235,7 @@ std::shared_ptr<ClientSession> ClientSession::factory(Server*                   
                                                       const SConnectMessageParameters& connectMessageParameters,
                                                       const SMessageProperties&        connectMessageProperties,
                                                       Variant                          sessionRecord,
-                                                      RedisConnect::KeysAndValues      messages,
+                                                      RecordFields                     messages,
                                                       std::vector<std::string>         qos2Keys)
 {
     auto session = make_shared<ClientSession>(server, connectMessageParameters, connectMessageProperties);
@@ -2496,8 +2497,8 @@ bool ClientSession::beginQos2Receive(const MessageId& messageId)
         value.append('1');
         if (!isCleanSession())
         {
-            transaction->addMember("node_" + server().getNodeName() + "_sessions", getClientId());
-            transaction->hashSet(qos2ReceiveKey(), to_string(messageId), value);
+            transaction->put(storage::key(RecordKind::NodeSession, {server().getNodeName(), getClientId()}), Buffer());
+            transaction->put(storage::key(RecordKind::SessionQos2, {getClientId(), to_string(messageId)}), value);
         }
         transaction->onRollback([self = shared(), messageId]
         {
@@ -2505,9 +2506,14 @@ bool ClientSession::beginQos2Receive(const MessageId& messageId)
             self->m_unreleasedQos2Ids.erase(messageId);
         });
     }
-    else if (const auto redis = getRedisConnection())
+    else if (hasPersistentSessionStorage())
     {
-        redis->setHashValueAsync(qos2ReceiveKey(), to_string(messageId), 1);
+        if (const auto storage = server().getStorageBackend())
+        {
+            Buffer value;
+            value.append('1');
+            storage->put(storage::key(RecordKind::SessionQos2, {getClientId(), to_string(messageId)}), value);
+        }
     }
 
     return true;
@@ -2525,9 +2531,12 @@ void ClientSession::endQos2Receive(const MessageId& messageId)
         }
     }
 
-    if (const auto redis = getRedisConnection())
+    if (hasPersistentSessionStorage())
     {
-        redis->deleteHashKeysAsync(qos2ReceiveKey(), {to_string(messageId)});
+        if (const auto storage = server().getStorageBackend())
+        {
+            storage->erase(storage::key(RecordKind::SessionQos2, {getClientId(), to_string(messageId)}));
+        }
     }
 }
 
@@ -2568,11 +2577,6 @@ bool ClientSession::isRetransmittedPublish(const PublishMessage& publishMessage)
     return false;
 }
 
-string ClientSession::qos2ReceiveKey() const
-{
-    return format("session_{}_qos2", getClientId());
-}
-
 void ClientSession::handlePublishReleaseMessage(const Message* message)
 {
     // PUBCOMP is owed for every PUBREL, including packet ids this node has no record of. After a
@@ -2581,7 +2585,7 @@ void ClientSession::handlePublishReleaseMessage(const Message* message)
     if (auto* store = server().reliableMessageStore())
     {
         ReliableMessageStore::Transaction transaction(*store);
-        transaction.hashDelete(qos2ReceiveKey(), to_string(message->getId()));
+        transaction.erase(storage::key(RecordKind::SessionQos2, {getClientId(), to_string(message->getId())}));
         transaction.commit();
         const unique_lock lock(m_mutex);
         m_unreleasedQos2Ids.erase(message->getId());

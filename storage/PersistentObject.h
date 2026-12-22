@@ -14,6 +14,7 @@
 #pragma once
 
 #include "Storage.h"
+#include "StorageBackend.h"
 #include "base/MessageProperties.h"
 #include <sptk5/Buffer.h>
 
@@ -454,10 +455,10 @@ class XMQ_EXPORT PersistentObject
 public:
     /**
      * @brief Constructor
-     * @param redis             Redis.
+     * @param backend           The storage backend, or null when persistence is off.
      */
-    explicit PersistentObject(sptk::SRedisConnect redis)
-        : m_redis(std::move(redis))
+    explicit PersistentObject(SStorageBackend backend)
+        : m_backend(std::move(backend))
     {
     }
 
@@ -492,34 +493,15 @@ public:
     virtual void storeRecordAsync(const std::function<void()>& callback) = 0;
 
     /**
-     * @brief Remove this object from the storage
+     * @brief The storage backend this object writes through, or null when persistence is off.
      */
-    virtual void removeRecordAsync(const std::function<void(const size_t&)>& callback)
+    [[nodiscard]] const SStorageBackend& backend() const
     {
-        if (m_redis)
-        {
-            m_redis->deleteKeysAsync({m_key}, callback);
-        }
-    }
-
-    [[nodiscard]] virtual sptk::SRedisConnect getRedis() const
-    {
-        return m_redis;
-    }
-
-    virtual void clearStorage()
-    {
-        m_redis = nullptr;
-    }
-
-    virtual std::string getKey() const
-    {
-        return m_key;
+        return m_backend;
     }
 
 private:
-    sptk::SRedisConnect m_redis;
-    std::string         m_key;
+    SStorageBackend m_backend;
 };
 
 } // namespace xmq

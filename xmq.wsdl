@@ -423,13 +423,20 @@
 
             <xsd:complexType name="Persistence">
                 <xsd:sequence>
-                    <xsd:element name="redis_uri" type="xsd:string"></xsd:element>
+                    <!-- The storage backend is selected by the URI scheme: redis://, sqlite3://,
+                         postgresql:// or mysql://. redis_uri is the legacy alias; naming both in a
+                         configuration is refused. -->
+                    <xsd:element name="uri" type="xsd:string" maxOccurs="1" minOccurs="0"></xsd:element>
+                    <xsd:element name="redis_uri" type="xsd:string" maxOccurs="1" minOccurs="0"></xsd:element>
                     <xsd:element name="clean_start" type="xsd:boolean"
                                  maxOccurs="1" minOccurs="0">
                     </xsd:element>
                     <xsd:element name="enabled" type="xsd:boolean"
                                  maxOccurs="1" minOccurs="0">
                     </xsd:element>
+                    <!-- Connections the write path spreads over. max_redis_connections is the
+                         legacy alias for max_storage_connections. -->
+                    <xsd:element name="max_storage_connections" type="xsd:int" maxOccurs="1" minOccurs="0"></xsd:element>
                     <xsd:element name="max_redis_connections" type="xsd:int" maxOccurs="1" minOccurs="0"></xsd:element>
                     <!-- Messages whose Redis record may still be in flight while they are delivered.
                          0 waits for every Redis record response before its message is sent.

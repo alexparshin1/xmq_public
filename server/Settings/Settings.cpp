@@ -205,10 +205,10 @@ const char* defaultConfigurationText()
     "allow_anonymous": false
   },
   "persistence": {
-    "redis_uri": "redis://localhost:6379",
+    "uri": "redis://localhost:6379",
     "clean_start": true,
     "enabled": false,
-    "max_redis_connections": 2,
+    "max_storage_connections": 2,
     "max_queued_writes": 1000
   },
   "logging": {
@@ -516,6 +516,57 @@ void validateRawListenerSocketDomains(const xdoc::SNode& root)
 }
 
 /**
+ * Refuses a configuration naming both persistence.uri and its legacy alias persistence.redis_uri.
+ * Checked on the raw document: after CPersistence::load() both fields would be present and the
+ * distinction between "written in the file" and "normalised in memory" would be lost.
+ */
+void validateRawPersistenceAliases(const xdoc::SNode& root)
+{
+    const auto persistence = root->findFirst("persistence", xdoc::SearchMode::ImmediateChild);
+    if (!persistence || persistence->type() != xdoc::Node::Type::Object)
+    {
+        return;
+    }
+    const auto uri = persistence->findFirst("uri", xdoc::SearchMode::ImmediateChild);
+    const auto redisUri = persistence->findFirst("redis_uri", xdoc::SearchMode::ImmediateChild);
+    if (uri && redisUri)
+    {
+        throw invalid_argument("The configuration names both 'persistence.uri' and 'persistence.redis_uri'; "
+                               "they are aliases, keep only one storage URI.");
+    }
+}
+
+/// Keeps the canonical fields and the legacy aliases in CServerConfiguration in step. The rest of
+/// the broker reads m_redis_uri/m_max_redis_connections (the pre-1.2.4 names), while configuration
+/// and the interface name persistence.uri and max_storage_connections.
+void normalizePersistenceAliases(CPersistence& persistence)
+{
+    String uri;
+    if (!persistence.m_uri.isNull())
+    {
+        uri = persistence.m_uri.asString();
+    }
+    else if (!persistence.m_redis_uri.isNull())
+    {
+        uri = persistence.m_redis_uri.asString();
+    }
+    if (!persistence.m_uri.isNull() || !persistence.m_redis_uri.isNull())
+    {
+        persistence.m_uri = uri;
+        persistence.m_redis_uri = uri;
+    }
+
+    if (!persistence.m_max_storage_connections.isNull())
+    {
+        persistence.m_max_redis_connections = persistence.m_max_storage_connections.asInteger();
+    }
+    else if (!persistence.m_max_redis_connections.isNull())
+    {
+        persistence.m_max_storage_connections = persistence.m_max_redis_connections.asInteger();
+    }
+}
+
+/**
  * Loads a configuration file of either shape.
  *
  * The whole configuration, or the StartupSettings form a node writes once its row in a shared
@@ -526,6 +577,7 @@ void validateRawListenerSocketDomains(const xdoc::SNode& root)
 void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
 {
     validateRawListenerSocketDomains(root);
+    validateRawPersistenceAliases(root);
     if (root->findFirst("queue_limits") || root->findFirst("server_limits") || root->findFirst("logging"))
     {
         target.load(root);
@@ -766,6 +818,7 @@ void Settings::loadConfigurationUnlocked(const Buffer& config)
     const bool fileHasListeners = connectionsNode && connectionsNode->findFirst("listener");
 
     loadEitherShape(*this, document.root());
+    normalizePersistenceAliases(m_persistence);
 
     // Values the field types cannot bound, and keys nothing reads. The first stops a start with
     // the key's name; the second is a warning, because a configuration carrying an old or
@@ -968,8 +1021,27 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
 
 void Settings::saveFullConfigurationUnlocked(Buffer& config) const
 {
+    // Write the canonical spelling only: both keys in one file are refused on the next load.
+    CServerConfiguration snapshot(*this);
+    if (!snapshot.m_persistence.m_redis_uri.isNull() || !snapshot.m_persistence.m_uri.isNull())
+    {
+        const String uri = !snapshot.m_persistence.m_redis_uri.isNull()
+                               ? snapshot.m_persistence.m_redis_uri.asString()
+                               : snapshot.m_persistence.m_uri.asString();
+        snapshot.m_persistence.m_uri = uri;
+        snapshot.m_persistence.m_redis_uri.setNull();
+    }
+    if (!snapshot.m_persistence.m_max_redis_connections.isNull() ||
+        !snapshot.m_persistence.m_max_storage_connections.isNull())
+    {
+        const auto connections = !snapshot.m_persistence.m_max_redis_connections.isNull()
+                                     ? snapshot.m_persistence.m_max_redis_connections
+                                     : snapshot.m_persistence.m_max_storage_connections;
+        snapshot.m_persistence.m_max_storage_connections = connections;
+        snapshot.m_persistence.m_max_redis_connections.setNull();
+    }
     xdoc::Document document;
-    WSComplexType::unload(document.root());
+    snapshot.unload(document.root());
     // The cluster's database belongs at the root: it is what a start needs before it can read
     // anything else. A file written before that still has it inside the cluster section, which
     // the type above reads so such a file loads.
@@ -1369,6 +1441,41 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         }
     }
 
+    // The persistence URI selects the backend by scheme. An unknown or unsupported scheme is
+    // refused here, where --check-config and the first start both report the key by name.
+    {
+        const auto configured = !configuration.m_persistence.m_uri.isNull()
+                                    ? configuration.m_persistence.m_uri.asString()
+                                    : configuration.m_persistence.m_redis_uri.asString();
+        if (!configured.empty())
+        {
+            const auto        text = String(configured);
+            const auto        separator = text.find("://");
+            const String      rawScheme = separator == String::npos ? text : String(text.substr(0, separator));
+            const String      scheme = rawScheme.toLowerCase();
+            const bool        supported = scheme == "redis" || scheme == "rediss" || scheme == "sqlite" ||
+                                          scheme == "sqlite3" || scheme == "postgres" || scheme == "postgresql" ||
+                                          scheme == "mysql" || scheme == "mariadb";
+            if (separator == String::npos || !supported)
+            {
+                const String key = !configuration.m_persistence.m_uri.isNull() ? "persistence.uri"
+                                                                               : "persistence.redis_uri";
+                throw invalid_argument("The configuration key '" + key + "' has an unsupported storage scheme '" +
+                                       scheme + "'; use redis://, sqlite3://, postgresql:// or mysql://.");
+            }
+        }
+        const auto& connections = configuration.m_persistence.m_max_storage_connections.isNull()
+                                      ? configuration.m_persistence.m_max_redis_connections
+                                      : configuration.m_persistence.m_max_storage_connections;
+        if (!connections.isNull() && connections.asInteger() < 0)
+        {
+            const String key = !configuration.m_persistence.m_max_storage_connections.isNull()
+                                   ? "persistence.max_storage_connections"
+                                   : "persistence.max_redis_connections";
+            throw invalid_argument("The configuration key '" + key + "' should not be negative.");
+        }
+    }
+
     // A version floor the broker does not recognise is not "no floor": reading it as one would
     // admit clients at versions the operator meant to refuse.
     if (!configuration.m_connections.m_ssl_keys.m_tls_version.isNull())
@@ -1641,6 +1748,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             // The database is the configuration from here on. The accounts URI is not taken from the
             // row: it is the address this node reached the database by, and a different one there
             // says nothing about where this node is.
+            m_persistence.m_uri = row->m_redisUri;
             m_persistence.m_redis_uri = row->m_redisUri;
             if (isClusterDatabase) m_cluster.m_database_uri = row->m_databaseUri;
             m_cluster.m_enabled = row->m_clusterEnabled;
@@ -1743,7 +1851,11 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (row->m_persistEnabled.has_value()) m_persistence.m_enabled = *row->m_persistEnabled;
             if (row->m_persistAckAfterStore.has_value()) m_persistence.m_ack_after_store = *row->m_persistAckAfterStore;
             if (row->m_persistCleanStart.has_value()) m_persistence.m_clean_start = *row->m_persistCleanStart;
-            if (row->m_persistMaxRedisConnections.has_value()) m_persistence.m_max_redis_connections = *row->m_persistMaxRedisConnections;
+            if (row->m_persistMaxRedisConnections.has_value())
+            {
+                m_persistence.m_max_storage_connections = *row->m_persistMaxRedisConnections;
+                m_persistence.m_max_redis_connections = *row->m_persistMaxRedisConnections;
+            }
             if (row->m_persistMaxQueuedWrites.has_value()) m_persistence.m_max_queued_writes = *row->m_persistMaxQueuedWrites;
             if (row->m_bridges) applyBridgesJson(*row->m_bridges, m_bridges);
             if (!row->m_persistEnabled.has_value() || !row->m_persistAckAfterStore.has_value() || !row->m_persistCleanStart.has_value() ||
@@ -1753,7 +1865,8 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                 if (!updated.m_persistEnabled.has_value()) updated.m_persistEnabled = m_persistence.m_enabled.asBool();
                 if (!updated.m_persistAckAfterStore.has_value()) updated.m_persistAckAfterStore = m_persistence.m_ack_after_store.asBool();
                 if (!updated.m_persistCleanStart.has_value()) updated.m_persistCleanStart = m_persistence.m_clean_start.asBool();
-                if (!updated.m_persistMaxRedisConnections.has_value()) updated.m_persistMaxRedisConnections = static_cast<int>(m_persistence.m_max_redis_connections.asInteger());
+                if (!updated.m_persistMaxRedisConnections.has_value())
+                    updated.m_persistMaxRedisConnections = static_cast<int>(m_persistence.m_max_redis_connections.asInteger());
                 if (!updated.m_persistMaxQueuedWrites.has_value()) updated.m_persistMaxQueuedWrites = static_cast<int>(m_persistence.m_max_queued_writes.asInteger());
                 if (!updated.m_bridges) updated.m_bridges = bridgesJson(*this);
                 changed = true;
@@ -1863,6 +1976,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             reloadListenerRows(store, nodeId, m_connections);
 
             // Populate in-memory state from the re-keyed row.
+            m_persistence.m_uri = updated.m_redisUri;
             m_persistence.m_redis_uri = updated.m_redisUri;
             m_cluster.m_database_uri = updated.m_databaseUri;
             m_cluster.m_enabled = updated.m_clusterEnabled;
@@ -2050,6 +2164,8 @@ String Settings::applyClusterJoin(const String& redisUri, const String& database
             return String("Cannot keep the previous configuration: ") + kept;
         }
 
+        m_persistence.m_uri = redisUri;
+        m_persistence.m_uri = redisUri;
         m_persistence.m_redis_uri = redisUri;
         m_persistence.m_enabled = true;
         m_authentication.m_database_uri = databaseUri;
@@ -2132,6 +2248,7 @@ String Settings::rollbackPendingAccept(const String& reason)
         document.load(String(previous));
         CServerConfiguration previousSettings;
         loadEitherShape(previousSettings, document.root());
+        normalizePersistenceAliases(previousSettings.m_persistence);
         const auto wasClustered = !previousSettings.m_cluster.m_enabled.isNull() &&
                                   previousSettings.m_cluster.m_enabled.asBool();
 
@@ -2721,14 +2838,96 @@ CPersistence Settings::persistenceControl(const string& action, const CPersisten
 
     if (action == "set")
     {
+        const String storedUri(m_persistence.m_redis_uri.asString());
+        // The interface may send the canonical field, the legacy alias, or a copy carrying both
+        // (a get followed by set). Prefer the field that differs from what is stored, so an edit
+        // through either spelling wins over the unchanged copy of the other one.
+        const String storedNewUri(m_persistence.m_uri.isNull() ? String() : m_persistence.m_uri.asString());
+        const bool inputHasNewUri = !persistence.m_uri.isNull() && !persistence.m_uri.asString().empty();
+        const bool inputHasOldUri = !persistence.m_redis_uri.isNull() && !persistence.m_redis_uri.asString().empty();
+        const String inputNewUri(inputHasNewUri ? persistence.m_uri.asString() : String());
+        const String inputOldUri(inputHasOldUri ? persistence.m_redis_uri.asString() : String());
+        if (inputHasNewUri && inputHasOldUri && inputNewUri != inputOldUri &&
+            inputNewUri != storedNewUri && inputOldUri != storedUri)
+        {
+            throw invalid_argument("The request names both 'persistence.uri' and 'persistence.redis_uri' "
+                                   "with different values; keep only one storage URI.");
+        }
+        String desiredUri;
+        if (inputHasNewUri && !inputHasOldUri)
+        {
+            desiredUri = inputNewUri;
+        }
+        else if (inputHasOldUri && !inputHasNewUri)
+        {
+            desiredUri = inputOldUri;
+        }
+        else if (inputHasNewUri && inputNewUri != storedNewUri && inputOldUri == storedUri)
+        {
+            desiredUri = inputNewUri;
+        }
+        else if (inputHasOldUri && inputOldUri != storedUri)
+        {
+            desiredUri = inputOldUri;
+        }
+        else if (inputHasNewUri)
+        {
+            desiredUri = inputNewUri;
+        }
+        else if (inputHasOldUri)
+        {
+            desiredUri = inputOldUri;
+        }
+        else
+        {
+            desiredUri = String();
+        }
+
+        const bool inputHasNewConnections = !persistence.m_max_storage_connections.isNull();
+        const bool inputHasOldConnections = !persistence.m_max_redis_connections.isNull();
+        const int storedNewConnections = !m_persistence.m_max_storage_connections.isNull()
+                                             ? static_cast<int>(m_persistence.m_max_storage_connections.asInteger())
+                                             : 2;
+        const int storedOldConnections = !m_persistence.m_max_redis_connections.isNull()
+                                             ? static_cast<int>(m_persistence.m_max_redis_connections.asInteger())
+                                             : storedNewConnections;
+        const bool newConnectionsChanged = inputHasNewConnections &&
+                                           static_cast<int>(persistence.m_max_storage_connections.asInteger()) != storedNewConnections;
+        const bool oldConnectionsChanged = inputHasOldConnections &&
+                                           static_cast<int>(persistence.m_max_redis_connections.asInteger()) != storedOldConnections;
+        int desiredConnections = storedOldConnections;
+        if (newConnectionsChanged && oldConnectionsChanged &&
+            persistence.m_max_storage_connections.asInteger() != persistence.m_max_redis_connections.asInteger())
+        {
+            throw invalid_argument("The request names both 'persistence.max_storage_connections' and "
+                                   "'persistence.max_redis_connections' with different values; keep only one.");
+        }
+        if (newConnectionsChanged)
+        {
+            desiredConnections = static_cast<int>(persistence.m_max_storage_connections.asInteger());
+        }
+        else if (oldConnectionsChanged)
+        {
+            desiredConnections = static_cast<int>(persistence.m_max_redis_connections.asInteger());
+        }
+        else if (inputHasNewConnections)
+        {
+            desiredConnections = static_cast<int>(persistence.m_max_storage_connections.asInteger());
+        }
+        else if (inputHasOldConnections)
+        {
+            desiredConnections = static_cast<int>(persistence.m_max_redis_connections.asInteger());
+        }
+
         // Read before anything is assigned. What came back may still carry the mask this method
         // sent out, meaning "the password is unchanged", and the password to put back is the one
         // on record - which the assignment below is about to overwrite.
-        const String storedUri(m_persistence.m_redis_uri.asString());
-
         m_persistence = persistence;
-        m_persistence.m_redis_uri = UriSecret::restored(String(persistence.m_redis_uri.asString()),
-                                                        storedUri);
+        const String restoredUri = UriSecret::restored(String(desiredUri), storedUri);
+        m_persistence.m_uri = restoredUri;
+        m_persistence.m_redis_uri = restoredUri;
+        m_persistence.m_max_storage_connections = desiredConnections;
+        m_persistence.m_max_redis_connections = desiredConnections;
         savePersistenceToNodeRow();
         saveConfigurationUnlocked();
     }
@@ -2736,7 +2935,17 @@ CPersistence Settings::persistenceControl(const string& action, const CPersisten
     // The password goes no further than this process. Bridge passwords have always been sent out
     // masked; a URI carrying one was sent out whole, which is the same secret with none of the care.
     CPersistence answer(m_persistence);
-    answer.m_redis_uri = UriSecret::hidden(String(m_persistence.m_redis_uri.asString()));
+    const String hidden = UriSecret::hidden(String(m_persistence.m_redis_uri.asString()));
+    answer.m_uri = hidden;
+    answer.m_redis_uri = hidden;
+    if (answer.m_max_storage_connections.isNull() && !answer.m_max_redis_connections.isNull())
+    {
+        answer.m_max_storage_connections = answer.m_max_redis_connections;
+    }
+    if (answer.m_max_redis_connections.isNull() && !answer.m_max_storage_connections.isNull())
+    {
+        answer.m_max_redis_connections = answer.m_max_storage_connections;
+    }
     return answer;
 }
 
@@ -3993,6 +4202,19 @@ void Settings::loadBootstrapTemplate(const filesystem::path& templateFile, xdoc:
             {
                 continue;
             }
+            // A template spelling the storage key with the legacy alias still wins over the
+            // canonical spelling in the running configuration; merging both would create the one
+            // configuration that is refused (both persistence.uri and persistence.redis_uri).
+            const auto& name = child->getName();
+            if ((name == "uri" && into->findFirst("redis_uri", xdoc::SearchMode::ImmediateChild)) ||
+                (name == "redis_uri" && into->findFirst("uri", xdoc::SearchMode::ImmediateChild)) ||
+                (name == "max_storage_connections" &&
+                 into->findFirst("max_redis_connections", xdoc::SearchMode::ImmediateChild)) ||
+                (name == "max_redis_connections" &&
+                 into->findFirst("max_storage_connections", xdoc::SearchMode::ImmediateChild)))
+            {
+                continue;
+            }
             into->pushNode(child);
         }
     };
@@ -4026,7 +4248,15 @@ CInitialSetup Settings::initialSetup(const filesystem::path& templateFile) const
     String     redisHost;
     int        redisPort = defaultRedisPort;
     int        redisDatabase = 0;
-    splitRedisUri(persistence->getString("redis_uri"), redisHost, redisPort, redisDatabase);
+    const auto configuredUri = [&persistence]() -> String
+    {
+        if (const auto uri = persistence->findFirst("uri", xdoc::SearchMode::ImmediateChild); uri)
+        {
+            return uri->getString();
+        }
+        return persistence->getString("redis_uri");
+    };
+    splitRedisUri(configuredUri(), redisHost, redisPort, redisDatabase);
     if (!persistence->getBoolean("enabled"))
     {
         redisHost.clear();
@@ -4044,7 +4274,7 @@ CInitialSetup Settings::initialSetup(const filesystem::path& templateFile) const
     setup.m_redis_database = redisDatabase;
     if (!redisHost.empty())
     {
-        setup.m_redis_username = decodeRedisCredential(redisConfiguredUrl(persistence->getString("redis_uri")).username());
+        setup.m_redis_username = decodeRedisCredential(redisConfiguredUrl(configuredUri()).username());
     }
     setup.m_redis_password.clear();
     setup.m_database_uri = section(root, "authentication")->getString("database_uri");
@@ -4117,9 +4347,10 @@ void Settings::applyInitialSetup(const CInitialSetup& setup, const filesystem::p
         if (username.empty() && !password.empty()) username = "default";
         const String credentials = username.empty() && password.empty() ? String() :
             String(encodeRedisCredential(username)) + ":" + encodeRedisCredential(password) + "@";
-        persistence->set("redis_uri", "redis://" + credentials + redisHost + ":" +
-                                      to_string(setup.m_redis_port.asInteger()) + "/" +
-                                      to_string(setup.m_redis_database.asInteger()));
+        persistence->remove("redis_uri");
+        persistence->set("uri", "redis://" + credentials + redisHost + ":" +
+                                   to_string(setup.m_redis_port.asInteger()) + "/" +
+                                   to_string(setup.m_redis_database.asInteger()));
         persistence->set("enabled", true);
     }
 
@@ -4195,8 +4426,12 @@ void Settings::applyInitialSetup(const CInitialSetup& setup, const filesystem::p
     m_cluster.m_enabled = false;
     m_cluster.m_this_node.m_node_name = setup.m_node_name.asString();
     m_cluster.m_this_node.m_host_port = nodeHost + ":" + to_string(setup.m_mqtt_ssl_port.asInteger());
+    const String configuredUri = persistence->findFirst("uri", xdoc::SearchMode::ImmediateChild)
+                                     ? persistence->getString("uri")
+                                     : persistence->getString("redis_uri");
     m_persistence.m_enabled = persistence->getBoolean("enabled");
-    m_persistence.m_redis_uri = persistence->getString("redis_uri");
+    m_persistence.m_uri = configuredUri;
+    m_persistence.m_redis_uri = configuredUri;
     if (m_accountsPool && !m_configurationPath.empty())
     {
         ClusterStore store(m_accountsPool);
@@ -4400,13 +4635,16 @@ std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)
         // Persistence is the row's now, and the file does not carry it: the screen's storage and
         // clean-start are set where they live, and written to the row below.
         m_persistence.m_enabled = !values.m_redis_uri.asString().empty();
+        m_persistence.m_uri = values.m_redis_uri.asString();
         m_persistence.m_redis_uri = values.m_redis_uri.asString();
         m_persistence.m_clean_start = values.m_clean_start.asBool();
     }
     else
     {
-        section(root, "persistence")->set("enabled", !values.m_redis_uri.asString().empty());
-        section(root, "persistence")->set("redis_uri", values.m_redis_uri.asString());
+        const auto persistenceSection = section(root, "persistence");
+        persistenceSection->set("enabled", !values.m_redis_uri.asString().empty());
+        persistenceSection->remove("redis_uri");
+        persistenceSection->set("uri", values.m_redis_uri.asString());
         // The Settings screen offers it beside the storage it applies to: a clean start is about what
         // that storage holds, and a person looking for it there should not have to find another page.
         section(root, "persistence")->set("clean_start", values.m_clean_start.asBool());
@@ -4581,6 +4819,7 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
         // settings themselves live in the node's row - and validating that file as though it were
         // the whole configuration refused every installation the broker had ever written.
         loadEitherShape(parsed, document.root());
+        normalizePersistenceAliases(parsed.m_persistence);
 
         validateConfigurationValues(parsed, warnings);
         collectUnknownKeys(parsed, document.root(), "", warnings);
@@ -4715,6 +4954,7 @@ void Settings::loadConfigurationShape(CServerConfiguration& target, const String
     xdoc::Document document;
     document.load(text);
     loadEitherShape(target, document.root());
+    normalizePersistenceAliases(target.m_persistence);
 }
 
 String Settings::resetConfiguration(const filesystem::path& configurationFile, const filesystem::path& fallbackTemplate)
