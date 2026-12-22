@@ -8,9 +8,9 @@
  * INTERVAL lines xmq_scn emits under --output runner), the presence of its .block, and the
  * client host's /proc. Nothing here polls the broker, and nothing here is on the run's path.
  *
- * Given the run file, it also subscribes to the broker's $SYS topics through a child xmq_sub,
- * which is how the broker's own CPU and memory appear next to the client's. Watching a bare run
- * directory contacts nothing outside this machine.
+ * Given the run file, it also reads the broker process's own CPU and RSS from /proc on the
+ * broker's host over ssh, which is how the broker's figures appear next to the client's. Watching
+ * a bare run directory contacts nothing outside this machine.
  *
  *   xmq_runner --edit [run-file]                      fill in a run and write it
  *   xmq_runner --view <run-dir>                       live, full screen
@@ -23,6 +23,7 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,16 +35,12 @@
 #include <limits>
 #include <map>
 #include <optional>
-#include <random>
 #include <regex>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <poll.h>
-#include <fcntl.h>
-#include <spawn.h>
-#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -390,31 +387,71 @@ string humanDuration(long seconds)
     return to_string(seconds / 3600) + "h" + to_string(seconds % 3600 / 60) + "m";
 }
 
-/// What the broker says about itself on $SYS, as of the last line read.
+/// The broker process's own cost, as of the last sample.
 struct BrokerLoad
 {
     string state {"off"};   ///< off, waiting, live, exited - what the watcher is doing, in a word.
     int    cpuPct {0};      ///< Broker process, percent of one core; may exceed 100.
     long   rssMb {0};       ///< Broker process, resident memory.
-    bool   haveCpu {false};
-    bool   haveRss {false};
-    int    ageSec {0};      ///< Seconds since the last line, so a silent broker is not shown as live.
+    int    ageSec {0};      ///< Seconds since the last sample, so a stopped broker is not shown as live.
 };
 
+/// One remote reading of /proc/<pid>/stat and /proc/<pid>/status.
+struct ProcSample
+{
+    int pid {0};
+    long long ticks {0};
+    long rssKb {0};
+};
+
+string shellQuote(const string& text)
+{
+    string quoted = "'";
+    for (const char character: text)
+    {
+        quoted += character == '\'' ? "'\\''" : string(1, character);
+    }
+    return quoted + "'";
+}
+
+/// The broker process under each broker name, matched the same way the managed run's sampler
+/// matches it: EMQX is beam.smp, Mosquitto is mosquitto, FlashMQ is flashmq, HiveMQ is a JVM
+/// started with its hivemq.jar, and anything else keeps the xmq_server default.
+string brokerPgrep(const string& broker)
+{
+    string lower = broker;
+    transform(lower.begin(), lower.end(), lower.begin(),
+              [](unsigned char c) { return static_cast<char>(tolower(c)); });
+    if (lower == "flashmq")
+    {
+        return "pgrep -x flashmq";
+    }
+    if (lower == "mosquitto")
+    {
+        return "pgrep -x mosquitto";
+    }
+    if (lower.starts_with("emqx"))
+    {
+        return "pgrep -x beam.smp";
+    }
+    if (lower.starts_with("hivemq"))
+    {
+        return "pgrep -f \"^java .*hivemq.jar\"";
+    }
+    return "pgrep -x xmq_server";
+}
+
 /**
- * Watches the broker's own CPU and memory through its $SYS topics.
+ * Watches the broker process's own CPU and resident memory, read from /proc on the broker's host
+ * over ssh - the same figures and the same process selection the managed run's record sampler uses
+ * (managed_run.cpp), so the live line and the record cannot disagree.
  *
- * The subscription is a child `xmq_sub`, not a linked client: the runner is a watcher of a run and
- * nothing else on the stand, and pulling the MQTT client library into it for two numbers would put
- * a second copy of that library on the machine generating the load. A child process also dies with
- * its parent, so a killed runner leaves no subscriber holding a session open on the broker.
+ * CPU is differenced between samples rather than asked of ps: ps reports an average over the whole
+ * life of the process, and a broker started before the run is not the run.
  *
- * Both topics are retained and published once a second, so the first values arrive with the
- * subscription acknowledgement rather than a second later.
- *
- * If the child exits - the broker restarted under it, or the binary is missing - the state stays
- * 'exited' rather than restarting it: a subscriber that keeps failing every second is noise, and
- * one line saying so is enough for someone to look.
+ * A sample that finds no process - the broker is restarting, or its host refuses the connection -
+ * leaves the last figures and ages them, so a stopped broker reads as a stale figure and not as
+ * live numbers from the past.
  */
 class BrokerWatch final
 {
@@ -424,168 +461,73 @@ public:
         stop();
     }
 
-    /// @param target "host" or "host:port", as given on the command line.
-    void start(const string& target)
+    void start(const string& server, const string& broker)
     {
-        m_target = target;
-        const auto colon = target.rfind(':');
-        const auto host = colon == string::npos ? target : target.substr(0, colon);
-        const auto port = colon == string::npos ? string("1883") : target.substr(colon + 1);
-        if (host.empty() || port.empty())
-        {
-            m_load.state = "bad broker in the run file";
-            return;
-        }
-
-        int fds[2] {};
-        if (pipe(fds) != 0)
-        {
-            m_load.state = "pipe failed";
-            return;
-        }
-
-        // posix_spawn rather than fork + exec, so a missing xmq_sub is reported here as a failed
-        // spawn instead of an exit code from a child that never became anything.
-        posix_spawn_file_actions_t actions;
-        posix_spawn_file_actions_init(&actions);
-        posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO);
-        // stdin comes from nowhere: xmq_sub does not read it, and inheriting the terminal would put
-        // a second process on the keyboard the runner is polling for 'q'.
-        posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-        // stderr goes nowhere: xmq_sub's complaints are not the runner's, and one of them would
-        // land in the middle of the screen.
-        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-        posix_spawn_file_actions_addclose(&actions, fds[0]);
-        posix_spawn_file_actions_addclose(&actions, fds[1]);
-
-        // The utility's default client id, "test-client", is shared by every xmq_sub on the stand.
-        // Two runners watching the same broker then took turns disconnecting each other - the
-        // broker drops the older session of a client id - and each kept reconnecting: the broker
-        // line showed "xmq_sub exited" every few seconds until the second runner was closed.
-        // One id per process, with random bits for a second machine running a runner too.
-        char suffix[8] {};
-        snprintf(suffix, sizeof suffix, "%04x", static_cast<unsigned>(random_device {}()) & 0xFFFF);
-        const auto clientId = "xmqrun-" + to_string(getpid()) + "-" + suffix;
-
-        array<string, 14> storage {"xmq_sub", "-h", host, "-p", port, "-u", m_username,
-                                   "-P", m_password, "-t", "$SYS/broker/system/#", "-v",
-                                   "-i", clientId};
-        array<char*, 15>  arguments {};
-        for (size_t i = 0; i < storage.size(); ++i)
-        {
-            arguments[i] = storage[i].data();
-        }
-
-        const auto spawned = posix_spawnp(&m_pid, "xmq_sub", &actions, nullptr, arguments.data(), environ);
-        posix_spawn_file_actions_destroy(&actions);
-        if (spawned != 0)
-        {
-            m_pid = -1;
-            close(fds[0]);
-            close(fds[1]);
-            m_load.state = string("xmq_sub: ") + strerror(spawned);
-            m_retryAt = chrono::steady_clock::now() + chrono::seconds(2);
-            return;
-        }
-
-        close(fds[1]);
-        m_fd = fds[0];
-        // Read on each screen tick without blocking on it: the child may be quiet for a second.
-        const auto flags = fcntl(m_fd, F_GETFL, 0);
-        fcntl(m_fd, F_SETFL, flags | O_NONBLOCK);
+        m_server = server;
+        m_broker = broker;
         m_load.state = "waiting";
-        m_sinceLine = chrono::steady_clock::now();
-    }
-
-    void setCredentials(const string& username, const string& password)
-    {
-        m_username = username;
-        m_password = password;
+        m_lastAt = chrono::steady_clock::now();
     }
 
     void stop()
     {
-        if (m_pid > 0)
-        {
-            kill(m_pid, SIGTERM);
-            int status = 0;
-            waitpid(m_pid, &status, 0);
-            m_pid = -1;
-        }
-        if (m_fd >= 0)
-        {
-            close(m_fd);
-            m_fd = -1;
-        }
+        m_server.clear();
+        m_load.state = "off";
     }
 
-    /// Drain whatever the subscriber has printed since the last call.
+    /// One ssh round per call; the screen calls this at most once per tick.
     void refresh()
     {
-        if (m_fd < 0)
+        if (m_server.empty())
         {
-            if (!m_target.empty() && chrono::steady_clock::now() >= m_retryAt)
-            {
-                start(m_target);
-            }
             return;
         }
-
-        char  chunk[4096];
-        bool  ended = false;
-        while (true)
+        // ConnectTimeout and stdin from nowhere: the screen calls this synchronously once per tick,
+        // and an unreachable broker host must not freeze the keyboard for ssh's default two minutes.
+        const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(m_server) +
+                             " 'pid=$(" + brokerPgrep(m_broker) + " | head -1);"
+                             " [ -n \"$pid\" ] || exit 0;"
+                             " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
+                             " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
+                             " getconf CLK_TCK' </dev/null 2>/dev/null";
+        int pid = 0;
+        long long ticks = 0;
+        long rssKb = 0;
+        int hz = 0;
+        if (FILE* pipe = popen(command.c_str(), "r"); pipe != nullptr)
         {
-            const auto received = read(m_fd, chunk, sizeof(chunk));
-            if (received > 0)
+            if (fscanf(pipe, "%d %lld %ld %d", &pid, &ticks, &rssKb, &hz) == 4 && hz > 0)
             {
-                m_buffer.append(chunk, static_cast<size_t>(received));
-                continue;
+                const auto now = chrono::steady_clock::now();
+                if (m_last.pid != pid)
+                {
+                    // A restarted broker has no history yet; the next sample starts the rate.
+                    m_last = {pid, ticks, rssKb};
+                    m_lastAt = now;
+                    m_load.cpuPct = 0;
+                    m_load.rssMb = rssKb / 1024;
+                }
+                else if (now > m_lastAt)
+                {
+                    const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(now - m_lastAt).count();
+                    const auto cpuPct = static_cast<double>(ticks - m_last.ticks) * 100.0 /
+                                        (static_cast<double>(hz) * static_cast<double>(elapsedMs) / 1000.0);
+                    m_load.cpuPct = static_cast<int>(cpuPct + 0.5);
+                    m_load.rssMb = rssKb / 1024;
+                    m_last = {pid, ticks, rssKb};
+                    m_lastAt = now;
+                }
+                m_load.state = "live";
+                m_load.ageSec = 0;
+                return;
             }
-            if (received == 0)
-            {
-                ended = true;
-            }
-            break; // EAGAIN, or the pipe closed.
+            pclose(pipe);
         }
-
-        for (size_t at = 0; (at = m_buffer.find('\n')) != string::npos;)
+        // No process this tick: keep the last figures and let them age.
+        if (m_load.state == "live")
         {
-            parseLine(m_buffer.substr(0, at));
-            m_buffer.erase(0, at + 1);
-        }
-
-        if (ended && m_pid > 0)
-        {
-            int status = 0;
-            const auto waited = waitpid(m_pid, &status, WNOHANG);
-            const bool childExited = waited == m_pid;
-            if (childExited)
-            {
-                m_pid = -1;
-            }
-            close(m_fd);
-            m_fd = -1;
-            if (childExited)
-            {
-                m_load.state = WIFEXITED(status) ? "xmq_sub exited (" + to_string(WEXITSTATUS(status)) + ")"
-                                                 : "xmq_sub stopped";
-            }
-            else
-            {
-                m_load.state = "broker connection lost; reconnecting";
-                kill(m_pid, SIGTERM);
-                waitpid(m_pid, nullptr, 0);
-                m_pid = -1;
-            }
-            m_retryAt = chrono::steady_clock::now() + chrono::seconds(2);
-            return;
-        }
-
-        if (m_load.haveCpu || m_load.haveRss)
-        {
-            const auto now = chrono::steady_clock::now();
-            m_load.ageSec = static_cast<int>(chrono::duration_cast<chrono::seconds>(now - m_sinceLine).count());
-            m_load.state = "live";
+            const auto ageSec = chrono::duration_cast<chrono::seconds>(chrono::steady_clock::now() - m_lastAt).count();
+            m_load.ageSec = static_cast<int>(ageSec);
         }
     }
 
@@ -595,67 +537,11 @@ public:
     }
 
 private:
-    /// One `xmq_sub -v` line looks like
-    ///   Publish id=0 sender=test-client qos=0, payload=1 bytes, topic='$SYS/.../cpu/percent' [128]
-    /// The payload is the text between the last "[" and "]"; anything else on the line is ignored,
-    /// which is what keeps the counter header and footer lines harmless.
-    void parseLine(const string& line)
-    {
-        const auto topicAt = line.find("topic='");
-        if (topicAt == string::npos)
-        {
-            return;
-        }
-        const auto topicEnd = line.find('\'', topicAt + 7);
-        if (topicEnd == string::npos)
-        {
-            return;
-        }
-        const auto topic = line.substr(topicAt + 7, topicEnd - topicAt - 7);
-
-        const auto valueAt = line.rfind('[');
-        if (valueAt == string::npos || valueAt < topicEnd)
-        {
-            return;
-        }
-        auto value = line.substr(valueAt + 1);
-        if (const auto end = value.rfind(']'); end != string::npos)
-        {
-            value.erase(end);
-        }
-        char*        parsed = nullptr;
-        const double number = strtod(value.c_str(), &parsed);
-        if (parsed == nullptr || parsed == value.c_str())
-        {
-            return;
-        }
-
-        if (topic == "$SYS/broker/system/cpu/percent")
-        {
-            m_load.cpuPct = static_cast<int>(number);
-            m_load.haveCpu = true;
-        }
-        else if (topic == "$SYS/broker/system/memory/rss_bytes")
-        {
-            m_load.rssMb = static_cast<long>(number / (1024.0 * 1024.0));
-            m_load.haveRss = true;
-        }
-        else
-        {
-            return;
-        }
-        m_sinceLine = chrono::steady_clock::now();
-    }
-
     BrokerLoad m_load;
-    string     m_buffer;
-    pid_t      m_pid {-1};
-    int        m_fd {-1};
-    chrono::steady_clock::time_point m_sinceLine {chrono::steady_clock::now()};
-    string m_username {"user"};
-    string m_password {"Secret#123"};
-    string m_target;
-    chrono::steady_clock::time_point m_retryAt {};
+    ProcSample m_last;
+    string     m_server;
+    string     m_broker;
+    chrono::steady_clock::time_point m_lastAt {chrono::steady_clock::now()};
 };
 
 struct Report
@@ -669,8 +555,9 @@ struct Report
     size_t           plannedTests {0};
     long             elapsedSec {0};
     long             etaSec {0};
-    // The broker's own cost as the run samples it, for a broker whose $SYS topics do not exist:
-    // run_scenario_set.py writes cpu, RSS and time every two seconds wherever they came from.
+    // The broker's own cost as the run samples it, for a run whose watcher has no live sample
+    // (no ssh to the broker host): run_scenario_set.py writes cpu, RSS and time every two seconds
+    // wherever they came from.
     bool             sampled {false};
     int              sampledCpuPct {0};
     long             sampledRssMb {0};
@@ -840,7 +727,7 @@ Report buildReport(const filesystem::path& dir,
         }
     }
     // The figures the record will carry, live: the set script's sampler writes one line per two
-    // seconds as "cpu rss_kb epoch", from /proc over ssh or from XMQ's $SYS. Newest scenario wins.
+    // seconds as "cpu rss_kb epoch", from /proc over ssh. Newest scenario wins.
     {
         auto newest = chrono::system_clock::time_point {};
         for (const auto& scenario: report.scenarios)
@@ -955,7 +842,7 @@ void printBroker(const BrokerLoad& broker)
     }
     if (broker.state == "live" && broker.ageSec <= 5)
     {
-        printf("broker: CPU %d%%, RSS %ldMb   (its own $SYS figures)\n",
+        printf("broker: CPU %d%%, RSS %ldMb   (read from /proc on its host)\n",
                broker.cpuPct, broker.rssMb);
         return;
     }
@@ -967,7 +854,7 @@ void printBroker(const BrokerLoad& broker)
     }
     if (broker.state == "waiting")
     {
-        printf("broker: subscribed, no figures yet\n");
+        printf("broker: sampling, no figures yet\n");
         return;
     }
     printf("broker: %s\n", broker.state.c_str());
@@ -1084,6 +971,10 @@ void printOperator(const stand::RunControl* control, const Pending& pending)
     if (!state.failure.empty())
     {
         printf("        %s\n        log: %s\n", state.failure.c_str(), state.log.c_str());
+    }
+    if (!state.warning.empty())
+    {
+        printf(" !      %s\n", state.warning.c_str());
     }
 
     if (pending.kind != Pending::Kind::None)
@@ -1695,10 +1586,10 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     const auto brokerLive = report.broker.state == "live" && report.broker.ageSec <= 5;
     if (!brokerLive && report.sampled)
     {
-        // A broker without $SYS of our shape - FlashMQ, Mosquitto - leaves the watcher "waiting"
-        // forever, while the run's own sampler records its CPU and RSS every two seconds. The line
-        // says the same thing the record carries, in the same colour as the rest of the text: an
-        // old sample is still a figure, not a fault.
+        // The watcher has no live sample - the broker host is unreachable from here, or the
+        // broker is restarting - while the run's own sampler records its CPU and RSS every two
+        // seconds. The line says the same thing the record carries, in the same colour as the rest
+        // of the text: an old sample is still a figure, not a fault.
         ostringstream broker;
         broker << "broker: CPU " << report.sampledCpuPct << "%, RSS " << report.sampledRssMb << "Mb";
         lines.push_back({broker.str(), theme::desktop});
@@ -1708,7 +1599,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
         case 0:
         {
             ostringstream broker;
-            broker << "broker: CPU " << report.broker.cpuPct << "%, RSS " << report.broker.rssMb << "Mb   (its own $SYS figures)";
+            broker << "broker: CPU " << report.broker.cpuPct << "%, RSS " << report.broker.rssMb << "Mb   (read from /proc on its host)";
             lines.push_back({broker.str(), theme::desktop});
             break;
         }
@@ -1765,6 +1656,10 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     else if (!state.lastAction.empty() && !state.lastAction.starts_with("started, logging to "))
     {
         lines.push_back({state.lastAction, theme::desktop});
+    }
+    if (!state.warning.empty())
+    {
+        lines.push_back({" ! " + state.warning, theme::warningDesktop});
     }
     return lines;
 }
@@ -2587,8 +2482,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
     BrokerWatch watch;
     if (runSpec && !runSpec->server.empty())
     {
-        watch.setCredentials(runSpec->brokerUser, runSpec->brokerPassword);
-        watch.start(runSpec->server);
+        watch.start(runSpec->server, runSpec->broker);
     }
 
     optional<stand::RunControl> control;
@@ -2630,19 +2524,10 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
     if (once)
     {
         // Two samples, so the CPU figure is a rate rather than a zero from having no previous one.
-        // The broker's figures are retained, so they come with the subscription itself; a second
-        // of waiting is what it costs for them to be there rather than a 'waiting' line.
         sampleHostLoad();
-        this_thread::sleep_for(chrono::milliseconds(200));
-        for (int tick = 0; tick < 10 && watch.load().state == "waiting"; ++tick)
-        {
-            watch.refresh();
-            if (watch.load().state != "waiting")
-            {
-                break;
-            }
-            this_thread::sleep_for(chrono::milliseconds(100));
-        }
+        watch.refresh();
+        this_thread::sleep_for(chrono::milliseconds(600));
+        watch.refresh();
         const auto logDir = control && !control->state().monitorDir.empty()
                                 ? filesystem::path(control->state().monitorDir)
                                 : dir;

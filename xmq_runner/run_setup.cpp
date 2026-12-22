@@ -128,12 +128,6 @@ bool sshReachable(const string& server)
     return system(command.c_str()) == 0;
 }
 
-string& setupPassword()
-{
-    static string password;
-    return password;
-}
-
 namespace {
 
 /// Addresses this process created, as "<address>/24 <interface>". Only these are removed at
@@ -245,9 +239,6 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     auto broker = string {};
     auto version = string {};
 
-    string password;
-    bool   needingPassword = false;
-
     while (!done)
     {
         const auto nic = interfaces[interfaceIndex];
@@ -266,10 +257,6 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
             sshCheckedAt = chrono::steady_clock::now();
         }
         const auto sshWorks = sshOk;
-        if (!sshWorks)
-        {
-            needingPassword = true;
-        }
 
         string problem;
         if (broker.empty())
@@ -292,11 +279,6 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         {
             problem = "the interface has no cable: pick another one";
         }
-        else if (spec.restartBroker && !sshWorks)
-        {
-            problem = "restarting the broker needs a passwordless ssh to " + spec.server +
-                      " (ssh-copy-id " + spec.server + "), or turn the restart off";
-        }
 
         const auto width = terminal.width();
         const auto height = terminal.height();
@@ -310,15 +292,30 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         // form uses: a framed window with a label and an input line per field, and [Ok]/[Cancel]
         // where a hand expects them. The broker and its version are asked here rather than in a
         // separate prompt, so starting a run is one screen and not two.
-        const bool passwordField = needingPassword;
-        const int  fieldCount = passwordField ? 7 : 6;
-        const int  buttonRow = fieldCount;
+        // Without passwordless ssh the run still starts, but it cannot restart the broker, switch
+        // its persistence mode or read its CPU and RSS; say so before [Ok] rather than after the
+        // first scenario has already run without them.
+        vector<string> notes;
+        if (!problem.empty())
+        {
+            notes.push_back(" ! " + problem);
+        }
+        if (!sshWorks)
+        {
+            notes.push_back(" ! ssh to " + spec.server + " is unavailable without a password");
+            notes.push_back(" ! consequences: no broker restart before tests");
+            notes.push_back(" !               no persistence mode switch");
+            notes.push_back(" !               no broker RSS or CPU (recorded as 0)");
+        }
+        const int fieldCount = 6;
+        const int buttonRow = fieldCount;
+        const int extraRows = max(0, static_cast<int>(notes.size()) - 1);
         const auto active = [row](const int index)
         {
             return row == index;
         };
         tui::Dialog dialog(frame, width, height, min(max(46, width - 20), 64),
-                           min(height - 1, 2 + 2 * fieldCount + 4), " Run setup ",
+                           min(height - 1, 2 + 2 * fieldCount + 4 + extraRows), " Run setup ",
                            {"~O~k", "Cancel"});
         dialog.field(0, "Broker", broker.empty() ? "(none)" : broker, active(0));
         dialog.field(2, "Version", version.empty() ? "(none)" : version, active(1));
@@ -329,13 +326,9 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
                      active(4));
         dialog.field(10, "Restart broker", "< " + string(spec.restartBroker ? "yes" : "no") + " >",
                      active(5));
-        if (passwordField)
+        for (size_t index = 0; index < notes.size(); ++index)
         {
-            dialog.field(12, "SSH password", string(password.size(), '*'), active(6));
-        }
-        if (!problem.empty())
-        {
-            dialog.line(2 * fieldCount, " ! " + problem, theme::warning);
+            dialog.line(2 * fieldCount + static_cast<int>(index), notes[index], theme::warning);
         }
         dialog.drawButtons(okSelected ? 0 : 1);
 
@@ -434,19 +427,17 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
                 accept();
             }
         }
-        else if ((row == 0 || row == 1 || (passwordField && row == 6)) &&
-                 press.key == tui::Key::Backspace)
+        else if ((row == 0 || row == 1) && press.key == tui::Key::Backspace)
         {
-            auto& text = row == 0 ? broker : row == 1 ? version : password;
+            auto& text = row == 0 ? broker : version;
             if (!text.empty())
             {
                 text.erase(text.size() - tui::Terminal::lastCodePointBytes(text));
             }
         }
-        else if ((row == 0 || row == 1 || (passwordField && row == 6)) &&
-                 press.key == tui::Key::Character)
+        else if ((row == 0 || row == 1) && press.key == tui::Key::Character)
         {
-            auto& text = row == 0 ? broker : row == 1 ? version : password;
+            auto& text = row == 0 ? broker : version;
             text += press.text;
         }
         else if ((row == 3 || row == 4) && (digit() >= 0 || press.key == tui::Key::Backspace))
@@ -505,7 +496,6 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     spec.count = to_string(count);
     spec.broker = broker;
     spec.version = version;
-    setupPassword() = password;
     return true;
 }
 

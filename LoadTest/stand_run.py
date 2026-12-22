@@ -295,6 +295,13 @@ def resolve_set():
     return None
 
 
+def process_pgrep(process):
+    """pgrep command for a --stats-process name: java is HiveMQ, not any JVM."""
+    if process == "java":
+        return "pgrep -f '^java .*hivemq\\.jar'"
+    return "pgrep -x '{0}'".format(process)
+
+
 def main():
     global version, broker, systemd_unit, existing_broker, set_file
     global server, nic, subnet, first_octet, count, user, password, tls_port, stats_process
@@ -458,8 +465,7 @@ def main():
         if not server_note:
             server_note = server + ":1883"
         # The broker is not ours to restart, but its host may still be ours to log into: /proc over ssh
-        # gives the same CPU and RSS a managed run reads, whatever the broker is. Without that, XMQ
-        # publishes its own figures on $SYS and run_scenario_set.py subscribes there instead.
+        # gives the same CPU and RSS a managed run reads, whatever the broker is.
         if not stats_process:
             key = broker.lower()
             if key == "xmq":
@@ -475,12 +481,10 @@ def main():
         # Reachable is not the same as sampled: the process must be there, or the record would promise
         # figures it never gets - a run labelled XMQ against a FlashMQ host looked for xmq_server and
         # said "read from /proc" while every column stayed empty.
-        if stats_process and ssh_ok(SSH_TIMEOUT_OPTIONS, "pgrep -x '{0}' >/dev/null".format(stats_process)):
+        if stats_process and ssh_ok(SSH_TIMEOUT_OPTIONS, process_pgrep(stats_process) + " >/dev/null"):
             ssh_stats = True
         if ssh_stats:
             notes.append("Existing broker; no restart between scenarios. CPU and RSS read from /proc of {0} on {1} over ssh.".format(stats_process, server))
-        elif broker.lower() == "xmq":
-            notes.append("Existing broker; no restart between scenarios. CPU and RSS read from its $SYS topics.")
         else:
             notes.append("Existing broker; no restart between scenarios and no CPU/RSS sampling.")
     else:

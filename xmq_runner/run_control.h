@@ -36,6 +36,7 @@ struct RunState
     std::string monitorDir;  ///< Persistent per-attempt output under the configured --out.
     std::string lastAction;  ///< What the screen should say about the last start, stop or filing.
     std::string failure;     ///< Diagnostic taken from this attempt's console log.
+    std::string warning;     ///< What the run cannot do, e.g. no ssh to the broker host.
 };
 
 class RunControl final

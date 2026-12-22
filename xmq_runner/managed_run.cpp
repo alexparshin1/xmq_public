@@ -136,7 +136,7 @@ string timeStamp(const chrono::system_clock::time_point& at, const char* format)
 
 void writeRecord(const filesystem::path& path, const RunSpec& spec,
                  const vector<ScenarioResult>& results, long elapsedSec,
-                 const chrono::system_clock::time_point& startedAt)
+                 const chrono::system_clock::time_point& startedAt, const bool sshToBroker)
 {
     ofstream out(path, ios::trunc);
     out << "Server:   " << spec.broker << '\n'
@@ -147,9 +147,18 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
         << "Started:  " << timeStamp(startedAt, "%Y-%m-%d %H:%M:%S %Z") << '\n'
         << "Total execution time: " << timeText(elapsedSec) << '\n'
         << "Campaign status: passed\n\n";
-    if (spec.restartBroker)
+    if (spec.restartBroker && sshToBroker)
     {
         out << "Broker restarted before each scenario.\n\n";
+    }
+    else if (spec.restartBroker)
+    {
+        out << "Broker not restarted: no passwordless ssh to " << spec.server << ".\n\n";
+    }
+    if (!sshToBroker)
+    {
+        out << "No passwordless ssh to " << spec.server
+            << ": broker persistence mode not switched and broker CPU/RSS not sampled (recorded as 0).\n\n";
     }
     for (const auto& result: results)
     {
@@ -242,7 +251,8 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
 
 int executeRun(const RunSpec& spec, const string& outOverride, const string& logFile, const Sink& sink,
                const ScenarioBegin& beginScenario, const function<void(bool)>& setWarmingUp,
-               const function<void(size_t)>& setAckLimit, const atomic<bool>& stop, mutex& stopMutex,
+               const function<void(size_t)>& setAckLimit, const function<void(const string&)>& setWarning,
+               const atomic<bool>& stop, mutex& stopMutex,
                function<void()>& stopRunner, ostream& out, string& failureOut)
 {
     // When the campaign started, for the record's Date and Started lines.
@@ -402,6 +412,27 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         ~SamplerGuard() { flag = false; if (worker.joinable()) { worker.join(); } }
     } samplerGuard {sampling, sampler};
 
+    // One ssh round to the broker host, done once before the first scenario instead of once per
+    // scenario. BatchMode is the difference between "ssh refused, the host is unreachable" and
+    // "ssh is waiting for a password": in the second case the command never runs, and the exit
+    // status says nothing about the broker. With no ssh the run still measures everything it can -
+    // scenarios, record, filing - and the broker's CPU and RSS stay at 0, the same way the sampler
+    // above reports them when it gets nothing back.
+    bool sshToBroker = true;
+    {
+        const auto probeCommand = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(spec.server) +
+                                  " true </dev/null";
+        if (call(probeCommand, out, logFile) != 0)
+        {
+            sshToBroker = false;
+            const auto warning = "no passwordless ssh to " + spec.server +
+                                 "; continuing without broker restart before tests, persistence mode switch, "
+                                 "or broker CPU/RSS (recorded as 0)";
+            out << "xmq_runner: WARNING: " << warning << endl;
+            setWarning(warning);
+        }
+    }
+
     sptk::Strings addresses;
     const auto first = stoi(spec.firstOctet);
     for (int index = 0; index < stoi(spec.count); ++index)
@@ -455,19 +486,23 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         }
         // Switch persistence for every scenario to the mode its parameters name. The helper
         // restarts the broker when the mode changes, and with --force-restart also when the run
-        // asks for a restart before every scenario. A failed switch aborts the scenario.
+        // asks for a restart before every scenario. A failed switch aborts the scenario. Without
+        // passwordless ssh there is nothing to switch: the run measures the broker as it is
+        // configured, and its CPU and RSS stay at 0 (see the probe above).
         const auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
                                         shellQuote(spec.broker) + " " + persistenceMode +
                                         (spec.restartBroker ? " --force-restart" : "");
         // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
         const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
-        const auto persistenceRc = call(persistence, out, logFile);
+        const auto persistenceRc = sshToBroker ? call(persistence, out, logFile) : 0;
         if (persistenceRc != 0)
         {
             // The helper writes the specific refusal (for example an unsupported broker name) to
             // the run log, while the screen only shows failureOut. Carry the last non-empty line
-            // into failureOut so the screen says what failed instead of only which host.
+            // into failureOut so the screen says what failed instead of only which host. Only the
+            // command's own output is read, not the echoed ssh line: with `ssh host 'cmd'` both go
+            // to the log, and a detail taken from the echo would name the command as the refusal.
             string detail;
             if (!logFile.empty())
             {
@@ -475,10 +510,19 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 for (string line; getline(logInput, line);)
                 {
                     const auto first = line.find_first_not_of(" \t\r");
-                    if (first != string::npos)
+                    if (first == string::npos)
                     {
-                        detail = line.substr(first);
+                        continue;
                     }
+                    const auto trimmed = line.substr(first);
+                    // The echoed command is not the helper's output: "ssh -o ..." or "bash -lc ..."
+                    // is the call() log line, and taking it as the refusal would print the whole
+                    // command line as the diagnostic.
+                    if (trimmed.starts_with("ssh ") || trimmed.starts_with("bash -lc "))
+                    {
+                        continue;
+                    }
+                    detail = trimmed;
                 }
             }
             failureOut = "broker persistence switch failed on " + spec.server;
@@ -500,6 +544,20 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 out << "xmq_runner: WARNING: " << detail
                     << "; continuing without persistence switch" << (spec.restartBroker ? " or broker restart" : "")
                     << endl;
+                failureOut.clear();
+            }
+            else if (exited && exitStatus == 255)
+            {
+                // The probe said the host answers ssh; it stopped answering between the probe and
+                // this scenario (OpenSSH exits 255 on its own connection failures). The run keeps
+                // going: the persistence switch is a convenience, and the record's CPU and RSS
+                // columns carry 0 for the scenario without it.
+                sshToBroker = false;
+                const auto warning = "ssh to " + spec.server +
+                                     " stopped answering; continuing without broker restart before tests, "
+                                     "persistence mode switch, or broker CPU/RSS (recorded as 0)";
+                out << "xmq_runner: WARNING: " << warning << endl;
+                setWarning(warning);
                 failureOut.clear();
             }
             else
@@ -639,7 +697,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     }
 
     const auto elapsed = duration_cast<seconds>(steady_clock::now() - started).count();
-    writeRecord(record, spec, results, static_cast<long>(elapsed), startedAt);
+    writeRecord(record, spec, results, static_cast<long>(elapsed), startedAt, sshToBroker);
     out << "xmq_runner: record " << record << endl;
     if (spec.fileResults)
     {
@@ -678,6 +736,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
     m_finished = false;
     m_exitCode = 0;
     m_error.clear();
+    m_warning.clear();
     m_scenarios.clear();
     m_scenario.clear();
     m_warmingUp = false;
@@ -728,8 +787,13 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
                 m_scenarios.back().ackLimit = limit;
             }
         };
+        const auto setWarning = [this](const string& warning)
+        {
+            lock_guard<mutex> lock(m_mutex);
+            m_warning = warning;
+        };
         ostream& out = log.is_open() ? static_cast<ostream&>(log) : cout;
-        const auto code = executeRun(spec, outDir, logFile, sink, begin, warmingUp, ackLimit, m_stop, m_runnerMutex, m_stopRunner, out, failure);
+        const auto code = executeRun(spec, outDir, logFile, sink, begin, warmingUp, ackLimit, setWarning, m_stop, m_runnerMutex, m_stopRunner, out, failure);
         lock_guard<mutex> lock(m_mutex);
         if (!m_scenarios.empty())
         {
@@ -775,6 +839,7 @@ ManagedRun::Snapshot ManagedRun::snapshot() const
     result.scenarios = m_scenarios;
     result.record = m_record;
     result.error = m_error;
+    result.warning = m_warning;
     return result;
 }
 
@@ -785,7 +850,7 @@ int runHeadless(const RunSpec& spec)
     function<void()> stopRunner;
     string failure;
     return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](const string&, long) {},
-                      [](bool) {}, [](size_t) {}, stop, stopMutex, stopRunner, cout, failure);
+                      [](bool) {}, [](size_t) {}, [](const string&) {}, stop, stopMutex, stopRunner, cout, failure);
 }
 
 } // namespace stand

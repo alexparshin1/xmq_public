@@ -260,6 +260,7 @@ void RunControl::start()
     }
 
     m_state.failure.clear();
+    m_state.warning.clear();
     // The directory names the run as it is started: results/raw/<broker>/<version>/<run file>/<time>.
     // A run file that names one keeps it; one that does not gets a directory of its own now.
     if (m_spec.out.empty())
@@ -434,6 +435,7 @@ void RunControl::poll()
         const auto live = m_managed->snapshot();
         m_state.elapsedSec = live.elapsedSec;
         m_state.warmingUp = live.warmingUp;
+        m_state.warning = live.warning;
         if (live.finished)
         {
             m_state.warmingUp = false;
