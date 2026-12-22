@@ -45,8 +45,8 @@ xmq_sub -h broker.example.com -t events -V 5 -v \\
                 <li><code>-p</code>, <code>--port</code>: Server port number. (Default: 1883)</li>
                 <li><code>-v</code>, <code>--print-messages</code>: Print received messages.</li>
                 <li><code>-D</code>, <code>--property</code>: Command properties. See <a href="#connect-properties">Connect Properties</a> section below. This parameter can be specified multiple times.</li>
-                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {3,4,5}. (Default: 3)</li>
-                <li><code>-q</code>, <code>--qos</code>: Message QOS: {0,1,2}. (Default: 0)</li>
+                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {'{3,4,5}'}. (Default: 3)</li>
+                <li><code>-q</code>, <code>--qos</code>: Message QOS: {'{0,1,2}'}. (Default: 0)</li>
                 <li><code>--quiet</code>: Don't print messages to stdout.</li>
                 <li><code>-C</code>, <code>--receive-count</code>: Disconnect and exit after receiving the 'msg_count' messages. (Default: 0)</li>
                 <li><code>--result-interval</code>: How much time each reported result row covers, e.g. <code>30s</code> or <code>1m</code>. Omit to divide the run into ten intervals.</li>

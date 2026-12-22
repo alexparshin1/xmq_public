@@ -54,10 +54,10 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn -r 1000 -C 500000 -d 60
                 <li><code>-p</code>, <code>--port</code>: Server port number. (Default: 1883)</li>
                 <li><code>--progress</code>: Show a live, in-place progress bar for the connect and publish phases. Off by default; leave off when redirecting output to a file or log.</li>
                 <li><code>-D</code>, <code>--property</code>: Command properties. See <a href="#connect-properties">Connect Properties</a> section below. This parameter can be specified multiple times.</li>
-                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {3,4,5}. (Default: 3)</li>
+                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {'{3,4,5}'}. (Default: 3)</li>
                 <li><code>-C</code>, <code>--publish-count</code>: Number of messages to publish. (Default: 0)</li>
                 <li><code>-r</code>, <code>--publish-rate</code>: Messages send rate per publisher, messages per second. Total scenario throughput is this rate multiplied by the publisher count. 0 means unpaced: publish as fast as possible. (Default: 0)</li>
-                <li><code>-q</code>, <code>--qos</code>: Message QOS: {0,1,2}. (Default: 0)</li>
+                <li><code>-q</code>, <code>--qos</code>: Message QOS: {'{0,1,2}'}. (Default: 0)</li>
                 <li><code>--result-interval</code>: How much time each reported result row covers, e.g. <code>30s</code> or <code>1m</code>. Omit to divide the run into ten intervals.</li>
                 <li><code>-s</code>, <code>--scenario</code>: Scenario .scn file. An absolute path is used as is. A relative path is looked up in the current directory first, then in the installed scenario directory (<code>share/xmq</code> next to this utility's executable); that directory is not searched recursively, so name the sub-directory too, e.g. <code>Enterprise/1M-Connections-5K-rate.scn</code>. <code>--list-scenarios</code> prints the names with their sub-directories.</li>
                 <li><code>-n</code>, <code>--sessions</code>: Number of sessions to connect. (Default: 1)</li>

@@ -1,5 +1,4 @@
 import React from "react";
-import {Link} from "react-router-dom";
 import DocumentationPage from "./DocumentationPage";
 
 export default function XmqConDocumentation() {
@@ -48,7 +47,7 @@ xmq_con -h broker.example.com -n 50 -A 192.168.1.1,192.168.1.2`}</pre>
                 <li><code>-P</code>, <code>--password</code>: Password.</li>
                 <li><code>-p</code>, <code>--port</code>: Server port number. (Default: 1883)</li>
                 <li><code>-D</code>, <code>--property</code>: Command properties. See <a href="#connect-properties">Connect Properties</a> section below. This parameter can be specified multiple times.</li>
-                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {3,4,5}. (Default: 3)</li>
+                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {'{3,4,5}'}. (Default: 3)</li>
                 <li><code>--quiet</code>: Don't print to stdout.</li>
                 <li><code>--result-interval</code>: How much time each reported result row covers, e.g. <code>30s</code> or <code>1m</code>. Omit to divide the run into ten intervals.</li>
                 <li><code>-n</code>, <code>--sessions</code>: Number of sessions to connect. (Default: 1)</li>

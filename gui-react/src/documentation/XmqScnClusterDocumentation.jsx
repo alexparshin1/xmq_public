@@ -61,7 +61,7 @@ xmq_scn_cluster --redis redis://farm-host:6379/4 --redis-command 'KEYS cluster:*
                 <li><code>-P</code>, <code>--password</code>: Password.</li>
                 <li><code>-p</code>, <code>--port</code>: Server port number. (Default: 1883)</li>
                 <li><code>-D</code>, <code>--property</code>: Command properties. See <a href="#connect-properties">Connect Properties</a> section below. This parameter can be specified multiple times.</li>
-                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {3,4,5}. (Default: 3)</li>
+                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {'{3,4,5}'}. (Default: 3)</li>
                 <li><code>--redis</code>: Run one Redis command against this storage, print the reply - one element per line - and exit: the same reads the checks of kind <code>redis</code> make, from a shell. An error goes to stderr with exit status 1.</li>
                 <li><code>--redis-command</code>: The command for <code>--redis</code>, as it would be typed: words separated by spaces.</li>
                 <li><code>--repeat</code>: Run each test this many times. A race shows in some runs and not in others, and a single pass says little about it. (Default: 1)</li>

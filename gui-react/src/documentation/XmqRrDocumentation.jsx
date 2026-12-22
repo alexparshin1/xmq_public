@@ -55,8 +55,8 @@ xmq_rr -h broker.example.com -t sensors/calibrate -e replies/calibrate -V 5 \\
                 <li><code>-P</code>, <code>--password</code>: Password.</li>
                 <li><code>-p</code>, <code>--port</code>: Server port number. (Default: 1883)</li>
                 <li><code>-D</code>, <code>--property</code>: Command properties. See <a href="#connect-properties">Connect Properties</a> section below. This parameter can be specified multiple times.</li>
-                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {3,4,5}. (Default: 3)</li>
-                <li><code>-q</code>, <code>--qos</code>: Message QOS: {0,1,2}. (Default: 0)</li>
+                <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {'{3,4,5}'}. (Default: 3)</li>
+                <li><code>-q</code>, <code>--qos</code>: Message QOS: {'{0,1,2}'}. (Default: 0)</li>
                 <li><code>--quiet</code>: Don't print the response payloads to stdout, only use the exit code.</li>
                 <li><code>-e</code>, <code>--response-topic</code>: Response topic to subscribe to for the reply. Required.</li>
                 <li><code>--result-interval</code>: How much time each reported result row covers, e.g. <code>30s</code> or <code>1m</code>. Omit to divide the run into ten intervals.</li>
