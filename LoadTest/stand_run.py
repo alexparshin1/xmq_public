@@ -295,6 +295,13 @@ def resolve_set():
     return None
 
 
+def process_pgrep(process):
+    """pgrep command for a --stats-process name: java is HiveMQ, not any JVM."""
+    if process == "java":
+        return "pgrep -f '^java .*hivemq\\.jar'"
+    return "pgrep -x '{0}'".format(process)
+
+
 def main():
     global version, broker, systemd_unit, existing_broker, set_file
     global server, nic, subnet, first_octet, count, user, password, tls_port, stats_process
@@ -474,7 +481,7 @@ def main():
         # Reachable is not the same as sampled: the process must be there, or the record would promise
         # figures it never gets - a run labelled XMQ against a FlashMQ host looked for xmq_server and
         # said "read from /proc" while every column stayed empty.
-        if stats_process and ssh_ok(SSH_TIMEOUT_OPTIONS, "pgrep -x '{0}' >/dev/null".format(stats_process)):
+        if stats_process and ssh_ok(SSH_TIMEOUT_OPTIONS, process_pgrep(stats_process) + " >/dev/null"):
             ssh_stats = True
         if ssh_stats:
             notes.append("Existing broker; no restart between scenarios. CPU and RSS read from /proc of {0} on {1} over ssh.".format(stats_process, server))

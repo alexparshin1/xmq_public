@@ -590,8 +590,11 @@ def write_record():
 SAMPLER = """    # Whatever the last scenario left behind goes first, or two samplers write one file.
     [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
     rm -rf "$DIR"; mkdir -p "$DIR"
-    pid=$(pgrep -x "$PROCESS" | head -1)
-    [ -n "$pid" ] || { echo "no process named $PROCESS" > "$DIR/error"; exit 0; }
+    case "$PROCESS" in
+      java) pid=$(pgrep -f '^java .*hivemq\\.jar' | head -1) ;;
+      *)    pid=$(pgrep -x "$PROCESS" | head -1) ;;
+    esac
+    [ -n "$pid" ] || { echo "no process matching $PROCESS" > "$DIR/error"; exit 0; }
     hz=$(getconf CLK_TCK)
     setsid bash -c '
       pid=$1; hz=$2; dir=$3
