@@ -462,6 +462,12 @@ public:
     [[nodiscard]] SSocketWriteBuffer socketWriteBuffer() const;
 
     /**
+     * @brief Drop the session's write buffer, so the next write builds one for the current
+     * connection. Called when a connection is replaced or cleared.
+     */
+    void resetSocketWriteBuffer();
+
+    /**
      * @brief Take over bytes that arrived on this session's new connection before it owned it.
      *
      * A connection is accepted with a throwaway session, and the CONNECT it carries may hand it to

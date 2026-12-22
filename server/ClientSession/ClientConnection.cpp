@@ -136,6 +136,10 @@ void ClientConnection::clearConnection()
     // No lock of its own: ClientSession::closeSession() already holds m_mutex when it calls this,
     // and that mutex is not recursive. What the lock cannot do is keep the readers out - they take
     // none - so the connection is released with an atomic store rather than a bare reset().
+    if (const auto clientSession = dynamic_pointer_cast<ClientSession>(shared_from_this()))
+    {
+        clientSession->resetSocketWriteBuffer();
+    }
     clearProtocol();
     setSocket(nullptr);
     m_connection.store(nullptr, std::memory_order_release);
@@ -175,6 +179,15 @@ void ClientConnection::setConnection(const shared_ptr<ServerConnectionExt>& conn
         // which is exactly the case here, since a client that vanished rather than disconnecting is
         // why it is being replaced.
         supersededConnection = m_connection.exchange(connection, std::memory_order_acq_rel);
+
+        if (clientSession)
+        {
+            // Anything still queued in the old connection's buffer belongs to the old stream and
+            // must not be flushed ahead of the new connection's CONNACK. In-flight flushes keep
+            // their own buffer, which is bound to the superseded connection and can only write
+            // to its socket.
+            clientSession->resetSocketWriteBuffer();
+        }
     }
 
     connection->setClientSession(clientSession);

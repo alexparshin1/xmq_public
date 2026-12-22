@@ -114,11 +114,29 @@ void reportSendWait()
 } // namespace sendpathdiagnostics
 } // namespace xmq
 
-SocketWriteBuffer::SocketWriteBuffer(ClientSession* clientSession, const MessageWriter* writer, size_t size)
+SocketWriteBuffer::SocketWriteBuffer(ClientSession* clientSession, const shared_ptr<ServerConnectionExt>& connection,
+                                     const STCPSocket& socket, const MessageWriter* writer, size_t size)
     : m_writer(writer)
       , m_buffer(make_unique<Buffer>(size))
       , m_clientSession(clientSession)
+      , m_connection(connection)
+      , m_bound(connection != nullptr)
+      , m_socket(socket)
 {
+}
+
+bool SocketWriteBuffer::isFor(const shared_ptr<ServerConnectionExt>& connection) const
+{
+    if (!connection)
+    {
+        return !m_bound;
+    }
+    return m_connection.lock() == connection;
+}
+
+shared_ptr<ServerConnectionExt> SocketWriteBuffer::connection() const
+{
+    return m_connection.lock();
 }
 
 bool SocketWriteBuffer::appendMessageToBuffer(const Message& message, const MessageFlags                          messageFlags, const MessageId& deliveryId,
@@ -257,11 +275,14 @@ SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchan
         return {};
     }
 
-    if (const auto& socket = m_clientSession->getSocket())
+    // The connection this buffer was built for, not the session's current one: a takeover may
+    // have replaced the connection while this flush was queued, and bytes from the old stream
+    // (an UNSUBACK, a PUBLISH) must never be written ahead of the replacement's CONNACK.
+    const auto connection = m_connection.lock();
+    if (m_socket && (!m_bound || connection))
     {
         // A WebSocket connection sends the same MQTT bytes as a TCP one, one frame per write, so a
         // frame is never split across two send workers and two frames never interleave.
-        const auto connection = m_clientSession->getConnection();
         const auto webSocket = connection ? connection->getWebSocket() : nullptr;
         if (webSocket)
         {
@@ -269,12 +290,12 @@ SocketWriteMetrics SocketWriteBuffer::send(std::unique_ptr<sptk::Buffer>& exchan
             webSocket->send(exchangeBuffer->data(), exchangeBuffer->bytes(), wire);
             if (!wire.empty())
             {
-                socket->write(wire);
+                m_socket->write(wire);
             }
         }
         else
         {
-            socket->write(*exchangeBuffer);
+            m_socket->write(*exchangeBuffer);
         }
     }
 

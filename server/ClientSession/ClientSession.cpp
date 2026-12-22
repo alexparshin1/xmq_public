@@ -2762,19 +2762,27 @@ void ClientSession::setProtocol(const GenericProtocol& protocol)
 
 SSocketWriteBuffer ClientSession::socketWriteBuffer() const
 {
-    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_acquire))
+    const auto connection = getConnection();
+    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_acquire); buffer && buffer->isFor(connection))
     {
         return buffer;
     }
     const std::scoped_lock lock(m_socketWriteBufferMutex);
-    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_relaxed))
+    if (auto buffer = m_socketWriteBuffer.load(std::memory_order_relaxed); buffer && buffer->isFor(connection))
     {
         return buffer;
     }
-    auto buffer = make_shared<SocketWriteBuffer>(const_cast<ClientSession*>(this), m_messageWriter, initialWriteBufferSize);
+    const auto socket = connection ? connection->getSocket() : sptk::STCPSocket {};
+    auto buffer = make_shared<SocketWriteBuffer>(const_cast<ClientSession*>(this), connection, socket, m_messageWriter, initialWriteBufferSize);
     buffer->setTopicAliasMaximum(m_brokerTopicAliasMaximum.load(std::memory_order_acquire));
     m_socketWriteBuffer.store(buffer, std::memory_order_release);
     return buffer;
+}
+
+void ClientSession::resetSocketWriteBuffer()
+{
+    const std::scoped_lock lock(m_socketWriteBufferMutex);
+    m_socketWriteBuffer.store(SSocketWriteBuffer {}, std::memory_order_release);
 }
 
 bool ClientSession::queueSendMessage(const MessageDispatch& messageDispatch)

@@ -85,17 +85,16 @@ void ClientSessionSendThread::processBatch(span<SClientSession> sessions)
         totals.m_messages += detached.m_messages;
         totals.m_publishes += detached.m_publishes;
 
-        // The connection and the socket it carries, taken as one answer. Reading them separately -
-        // the socket now, the connection a few lines later - let a takeover land in between, and
-        // the batch then held the old socket with the new connection: a write that failed on the
-        // old one closed the connection that replaced it, and the client was left with a socket the
-        // broker read nothing more from. The failing cycle names close site 5, this batch.
-        const auto connection = clientSession->getConnection();
+        // The connection and the socket this buffer was built for, not the session's current one.
+        // A takeover between the detach and the write replaces the session's connection; bytes
+        // from the old stream must go to the old socket (and fail there if it is closed), never
+        // ahead of the replacement's CONNACK.
+        const auto connection = socketWriteBuffer->connection();
         if (!connection)
         {
             continue;
         }
-        const auto socket = connection->getSocket();
+        const auto& socket = socketWriteBuffer->socket();
         if (!socket || exchangeBuffer->empty())
         {
             continue;

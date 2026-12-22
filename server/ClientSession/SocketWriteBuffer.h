@@ -15,11 +15,16 @@
 
 #include "common/MessageWriter.h"
 
+#include <sptk5/net/TCPSocket.h>
+
 #include <atomic>
 #include <map>
+#include <memory>
 #include <string>
 
 namespace xmq {
+
+class ServerConnectionExt;
 
 namespace sendpathdiagnostics {
 // TEMPORARY 2026-11-08: where a queued send waits from the queue to its write. Exposed for the
@@ -57,8 +62,31 @@ class SocketWriteBuffer final
 public:
     /**
      * @brief Constructor.
+     *
+     * The buffer is bound to the connection it was created for. A takeover replaces the session's
+     * buffer; an in-flight flush still holds this one and can only write to the socket it was
+     * created for, never to the connection that replaced it.
      */
-    SocketWriteBuffer(ClientSession* clientSession, const MessageWriter* writer, size_t size);
+    SocketWriteBuffer(ClientSession* clientSession, const std::shared_ptr<ServerConnectionExt>& connection,
+                      const sptk::STCPSocket& socket, const MessageWriter* writer, size_t size);
+
+    /**
+     * @brief Whether this buffer belongs to @p connection.
+     */
+    [[nodiscard]] bool isFor(const std::shared_ptr<ServerConnectionExt>& connection) const;
+
+    /**
+     * @brief The connection this buffer writes to, locked for the duration of a flush.
+     */
+    [[nodiscard]] std::shared_ptr<ServerConnectionExt> connection() const;
+
+    /**
+     * @brief The socket this buffer writes to.
+     */
+    [[nodiscard]] const sptk::STCPSocket& socket() const
+    {
+        return m_socket;
+    }
 
     /**
      * @brief Write the message into the buffer.
@@ -146,6 +174,9 @@ private:
     const MessageWriter*          m_writer;
     std::unique_ptr<sptk::Buffer> m_buffer;
     ClientSession*                m_clientSession;
+    std::weak_ptr<ServerConnectionExt> m_connection;
+    bool                          m_bound {false};
+    sptk::STCPSocket              m_socket;
     size_t                        m_messageCount {0};
     size_t                        m_publishCount {0};
     /// Outbound broker-created topic aliases for this connection. Guarded by m_mutex: allocation
