@@ -10,7 +10,7 @@ are not upgrading anything, and most releases do not get one.
 
 ## 1.2.4 — unreleased
 
-Requires SPTK 5.6.25.
+Requires SPTK 5.6.26.
 
 ### Added
 
