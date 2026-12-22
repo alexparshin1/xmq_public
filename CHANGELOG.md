@@ -8,7 +8,11 @@ This file starts at 0.9.14. Earlier releases are not described here; their histo
 Announcements published on the website live in `doc/news/` and are a different thing: they are written for readers who
 are not upgrading anything, and most releases do not get one.
 
-## 1.2.3 — unreleased
+## 1.2.4 — unreleased
+
+Requires SPTK 5.6.25.
+
+## 1.2.3 — 2026-12-22
 
 Requires SPTK 5.6.25.
 
