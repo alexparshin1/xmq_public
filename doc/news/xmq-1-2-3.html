@@ -1,0 +1,129 @@
+<!--
+  News item for the website. The body below is what goes in the "News" field; the title and date
+  are the other two fields on the form.
+
+  Title: XMQ 1.2.3: faster connections, bounded in-flight bytes, and a load generator that listens
+  Date:  2026-12-22 (the date of the release - change it if the release moves)
+
+  Kept here as the record of what was published, and when. It is not the changelog: CHANGELOG.md is
+  written for someone upgrading and lists every change with its measurement, while this is written
+  for a reader who is not upgrading anything.
+-->
+
+<p>
+    XMQ 1.2.3 is out. It makes connection setup follow the machine it runs on, adds a byte limit
+    beside the in-flight message count, rounds out the bridge options Mosquitto 2.1 has, and fixes
+    the stored-message counter. <a href='/downloads'>Download XMQ 1.2.3</a>.
+</p>
+
+<h3>Connections and limits</h3>
+<ul>
+    <li>
+        <b>Receive workers follow the machine.</b> <code>server_limits.receive_threads: auto</code>
+        now runs one receive worker per logical CPU core (up to 256) instead of six. Unencrypted
+        connections rotate across the first half of the workers; TLS and WSS connections may use
+        all of them, preferring the least loaded one. On an eight-core host the startup line reads
+        <code>8 receive (4 plaintext/encrypted, 4 encrypted)</code>: the first four serve plain and
+        encrypted connections, the other four encrypted-only.
+    </li>
+    <li>
+        <b>A byte limit beside the message count.</b> <code>queue_limits.max_inflight_bytes</code>
+        caps the payload and topic bytes of outgoing QoS 1 and 2 messages in flight on one session,
+        so a large message window cannot hold megabytes per session. Messages over the byte window
+        wait in the queue instead of being dropped, and a single message larger than the limit is
+        still allowed through an empty window. Zero, the default, means no limit. The value is
+        stored in the node row and exposed on the Server Limits screen and the Control API.
+    </li>
+    <li>
+        <b>Bridge TLS and TCP options.</b> Bridges gain the Mosquitto 2.1 options
+        <code>bridge_insecure</code>, <code>bridge_alpn</code>, <code>bridge_require_ocsp</code>,
+        <code>bridge_max_topic_alias</code>, <code>bridge_outgoing_retain</code>,
+        <code>bridge_tcp_keepalive</code> and <code>bridge_tcp_user_timeout</code>, all exposed in
+        the Bridges dialog. Host name verification is on by default for TLS bridges.
+    </li>
+</ul>
+
+<h3>Fixed and removed</h3>
+<ul>
+    <li>
+        <b><code>$SYS/broker/messages/stored</code> is now published.</b> The counter was declared
+        but never updated, so it stayed at zero and the topic never reached the wire. It now reports
+        retained messages plus messages held in session queues (in flight and waiting), and matches
+        the Dashboard's "Stored messages" and Prometheus's <code>xmq_broker_stored_messages</code>.
+    </li>
+    <li>
+        <b>Oracle Linux 9 is no longer supported.</b> The farm no longer builds an EL9 image or
+        publishes an EL9 package; Oracle Linux 10 remains supported.
+    </li>
+</ul>
+
+<h3>Testing: the adaptive ACK window</h3>
+<p>
+    The load generator now has an adaptive ACK window for QoS 1/2 runs. Instead of pacing publishes
+    open-loop regardless of how the broker answers, it caps the total number of unacknowledged
+    PUBLISHes across all publishers. During the 30-second warm-up it sweeps a ladder of powers of
+    two from 1024 down to 16; while it is still warming up it doubles the window when more than 5%
+    of scheduled slots are skipped and latency is flat, and halves it (with a ceiling, so a window
+    that raised latency is not tried again) when delivery latency rises. The chosen window is then
+    held for the measured run. <code>xmq_runner</code> enables the mode by default for publish
+    scenarios and <code>xmq_scn --ack-window auto</code> selects it explicitly; every run reports
+    the final window, the path it took and how many slots it skipped.
+</p>
+<p>
+    This changed what the benchmark measures on a broker that cannot absorb the offered rate at
+    once. Re-running the affected AWS scenarios from 22 December with <code>--ack-window auto</code>
+    turned queue build-up into backpressure at the generator:
+</p>
+<table>
+    <thead>
+    <tr>
+        <th>Scenario</th>
+        <th>Broker</th>
+        <th>Open loop</th>
+        <th>Adaptive ACK window</th>
+    </tr>
+    </thead>
+    <tbody>
+    <tr>
+        <td>Point-To-Point 100K</td>
+        <td>EMQX 6.3.3</td>
+        <td>401 ms p50</td>
+        <td>398 µs p50, 99.6K msg/s</td>
+    </tr>
+    <tr>
+        <td>Fan-In 50K</td>
+        <td>HiveMQ CE 2026.6</td>
+        <td>no intervals, teardown hung</td>
+        <td>360 µs p50, 49,133 skipped slots</td>
+    </tr>
+    <tr>
+        <td>Fan-Out 250K</td>
+        <td>Mosquitto 2.1.2</td>
+        <td>58.98 s p50</td>
+        <td>85.5 ms p50, 176K msg/s</td>
+    </tr>
+    <tr>
+        <td>Point-To-Point 100K</td>
+        <td>Mosquitto 2.1.2</td>
+        <td>10.09 s p50</td>
+        <td>608 µs p50, 50.9K msg/s</td>
+    </tr>
+    <tr>
+        <td>Point-To-Point TLS 50K</td>
+        <td>Mosquitto 2.1.2</td>
+        <td>171.97 s p50</td>
+        <td>1.12 ms p50, 27.9K msg/s</td>
+    </tr>
+    </tbody>
+</table>
+<p>
+    The full five-broker comparison is on the <a href='/xmq_tests_connections'>Connections</a>,
+    <a href='/xmq_tests_fanin'>Fan-In</a>, <a href='/xmq_tests_fanout'>Fan-Out</a> and
+    <a href='/xmq_tests_p2p'>Point-To-Point</a> pages; each run's settings line records whether
+    <code>--ack-window auto</code> was used.
+</p>
+
+<p>
+    XMQ 1.2.3 requires SPTK 5.6.25. See the <a href='/changelog'>changelog</a> for the full list
+    of changes.
+</p>
