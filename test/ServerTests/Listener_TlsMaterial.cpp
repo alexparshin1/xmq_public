@@ -82,7 +82,7 @@ protected:
         // CA certificate uses CA's public key; client certificates use client's public key
         X509_set_pubkey(result.get(), authority ? caKey.get() : clientKey.get());
 
-        X509_NAME* name = X509_get_subject_name(result.get());
+        auto* name = const_cast<X509_NAME*>(X509_get_subject_name(result.get()));
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (const unsigned char*) cn, -1, -1, 0);
         if (san)
         {
@@ -229,7 +229,7 @@ std::string extractCN(const std::string& pemCertificate)
         return {};
     }
 
-    X509_NAME* name = X509_get_subject_name(cert.get());
+    auto* name = const_cast<X509_NAME*>(X509_get_subject_name(cert.get()));
     char buffer[256];
     const int length = X509_NAME_get_text_by_NID(name, NID_commonName, buffer, sizeof(buffer));
     if (length <= 0)

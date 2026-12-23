@@ -92,7 +92,7 @@ protected:
         X509_gmtime_adj(X509_getm_notBefore(result.get()), notBefore);
         X509_gmtime_adj(X509_getm_notAfter(result.get()), notAfter);
         X509_set_pubkey(result.get(), key);
-        X509_NAME* name = X509_get_subject_name(result.get());
+        auto* name = const_cast<X509_NAME*>(X509_get_subject_name(result.get()));
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                    reinterpret_cast<const unsigned char*>(cn), -1, -1, 0);
         X509_set_issuer_name(result.get(), authority ? name : X509_get_subject_name(issuer));

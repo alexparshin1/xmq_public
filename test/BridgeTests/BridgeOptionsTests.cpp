@@ -122,7 +122,7 @@ void writeSelfSignedCertificate(const filesystem::path& certificateFile,
     X509_gmtime_adj(X509_getm_notAfter(certificate.get()), 24 * 3600);
     X509_set_pubkey(certificate.get(), key.get());
 
-    const auto subject = X509_get_subject_name(certificate.get());
+    auto* subject = const_cast<X509_NAME*>(X509_get_subject_name(certificate.get()));
     X509_NAME_add_entry_by_txt(subject, "O", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>("XMQ test"),
                                -1, -1, 0);
@@ -250,7 +250,7 @@ void writeTestCertificateAuthority(const filesystem::path& certificateFile, cons
     X509_gmtime_adj(X509_getm_notBefore(certificate.get()), -3600);
     X509_gmtime_adj(X509_getm_notAfter(certificate.get()), 7 * 24 * 3600);
     X509_set_pubkey(certificate.get(), key.get());
-    const auto subject = X509_get_subject_name(certificate.get());
+    auto* subject = const_cast<X509_NAME*>(X509_get_subject_name(certificate.get()));
     X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>("XMQ test CA"), -1, -1, 0);
     X509_set_issuer_name(certificate.get(), subject);
@@ -285,7 +285,7 @@ void writeTestSignedCertificate(const filesystem::path& caCertificateFile, const
     X509_gmtime_adj(X509_getm_notBefore(certificate.get()), -3600);
     X509_gmtime_adj(X509_getm_notAfter(certificate.get()), 7 * 24 * 3600);
     X509_set_pubkey(certificate.get(), key.get());
-    const auto subject = X509_get_subject_name(certificate.get());
+    auto* subject = const_cast<X509_NAME*>(X509_get_subject_name(certificate.get()));
     X509_NAME_add_entry_by_txt(subject, "O", MBSTRING_ASC,
                                reinterpret_cast<const unsigned char*>("XMQ test"), -1, -1, 0);
     X509_NAME_add_entry_by_txt(subject, "CN", MBSTRING_ASC,

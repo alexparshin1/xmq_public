@@ -115,6 +115,9 @@ Strings subjectAlternativeNames(const String& hostName)
 
 /**
  * @brief Add a name component to the certificate's subject.
+ *
+ * OpenSSL 4.0 makes X509_get_subject_name() return a const pointer; the entry helpers still take a
+ * mutable X509_NAME*, so the constness is cast away here rather than propagated through the callers.
  */
 void addSubjectEntry(X509_NAME* subject, const char* field, const String& value)
 {
@@ -201,7 +204,7 @@ CertificateHandle makeCertificate(EVP_PKEY* key, const String& hostName)
     X509_gmtime_adj(X509_getm_notAfter(certificate.get()),
                     static_cast<long>(validYears) * 365 * 24 * 60 * 60);
 
-    auto* subject = X509_get_subject_name(certificate.get());
+    auto* subject = const_cast<X509_NAME*>(X509_get_subject_name(certificate.get()));
     addSubjectEntry(subject, "O", "XMQ");
     // The node rather than the interface: one pair now identifies this server to browsers on the
     // configuration port and to clients and peers on the MQTT+SSL ones.

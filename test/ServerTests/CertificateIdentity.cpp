@@ -60,7 +60,7 @@ protected:
         X509_gmtime_adj(X509_getm_notBefore(result.get()), -7200);
         X509_gmtime_adj(X509_getm_notAfter(result.get()), expires);
         X509_set_pubkey(result.get(), key.get());
-        const auto name = X509_get_subject_name(result.get());
+        auto* name = const_cast<X509_NAME*>(X509_get_subject_name(result.get()));
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
                                    reinterpret_cast<const unsigned char*>(cn), -1, -1, 0);
         X509_set_issuer_name(result.get(), authority ? name : X509_get_subject_name(ca.get()));
@@ -304,7 +304,7 @@ TEST_F(CertificateIdentityTests, RejectsCrlWithInvalidIssuerSignature)
 TEST_F(CertificateIdentityTests, RejectsDuplicateCommonNamesAndServerOnlyPurpose)
 {
     const auto leaf = certificate("device", 2);
-    ASSERT_EQ(1, X509_NAME_add_entry_by_txt(X509_get_subject_name(leaf.get()), "CN", MBSTRING_ASC,
+    ASSERT_EQ(1, X509_NAME_add_entry_by_txt(const_cast<X509_NAME*>(X509_get_subject_name(leaf.get())), "CN", MBSTRING_ASC,
                                           reinterpret_cast<const unsigned char*>("other"), -1, -1, 0));
     ASSERT_GT(X509_sign(leaf.get(), key.get(), EVP_sha256()), 0);
     EXPECT_THROW(verify(leaf.get()), std::runtime_error);

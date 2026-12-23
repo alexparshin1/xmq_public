@@ -25,8 +25,24 @@
 #include <string>
 #include <vector>
 
+/// OpenSSL 4.0 deprecated X509_cmp_current_time(); use ASN1_TIME_cmp_time_t() when available.
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+#define XMQ_ASN1_TIME_CMP_TIME_T_AVAILABLE 1
+#endif
+
 namespace xmq {
 namespace {
+
+/// Compare an ASN1_TIME against the current time: returns <0 if before, 0 if equal, >0 if after.
+inline int compareTimeToNow(const ASN1_TIME* time)
+{
+    const auto now = std::time(nullptr);
+#ifdef XMQ_ASN1_TIME_CMP_TIME_T_AVAILABLE
+    return ASN1_TIME_cmp_time_t(time, now);
+#else
+    return X509_cmp_current_time(time);
+#endif
+}
 
 /// What one TLS file yielded: the parsed material, or the problem that stopped the parse.
 struct ParsedFile
@@ -203,11 +219,11 @@ void checkCertificateDates(const std::string& path, const X509* certificate,
 {
     const auto* notBefore = X509_get0_notBefore(certificate);
     const auto* notAfter = X509_get0_notAfter(certificate);
-    if (notAfter && X509_cmp_current_time(notAfter) < 0)
+    if (notAfter && compareTimeToNow(notAfter) < 0)
     {
         problems.emplace_back(path + ": certificate expired; " + timeDetail(notAfter, "not after"));
     }
-    if (notBefore && X509_cmp_current_time(notBefore) > 0)
+    if (notBefore && compareTimeToNow(notBefore) > 0)
     {
         problems.emplace_back(path + ": certificate not valid yet; " + timeDetail(notBefore, "not before"));
     }
@@ -223,12 +239,12 @@ void checkCrlDates(const std::string& path, const X509_CRL* crl, std::vector<Tls
         problems.emplace_back(path + ": certificate revocation list update time missing");
         return;
     }
-    if (X509_cmp_current_time(nextUpdate) < 0)
+    if (compareTimeToNow(nextUpdate) < 0)
     {
         problems.emplace_back(path + ": certificate revocation list expired; " +
                               timeDetail(nextUpdate, "next update"));
     }
-    if (X509_cmp_current_time(lastUpdate) > 0)
+    if (compareTimeToNow(lastUpdate) > 0)
     {
         problems.emplace_back(path + ": certificate revocation list not current yet; " +
                               timeDetail(lastUpdate, "last update"));
