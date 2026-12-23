@@ -1,7 +1,8 @@
 # XMQ Kubernetes operator (MVP)
 
 The step-by-step guide for creating an `XMQCluster` in kind, with verification after every step,
-is `doc/OperatorPilot-1.2.1.md`. The Helm chart under `chart/` installs the operator as one
+is `doc/OperatorPilot-1.2.1.md`; for a lab on three Ubuntu VMs with k3s see
+`doc/OperatorPilot-VMs.md`. The Helm chart under `chart/` installs the operator as one
 release instead of applying the manifests by hand.
 
 This directory contains the first half of the operator discussed in
