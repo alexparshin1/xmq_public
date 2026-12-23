@@ -507,13 +507,12 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
         // One transaction (one commit) even when the batch is larger than one statement's limit.
         // DELETE first gives BulkQuery's plain multi-row INSERT the upsert semantics of putRow.
         // New session-message records skip that DELETE: the durable path is almost all of them.
-        for (size_t base = 0; base < deleteKeys.size(); base += groupSize)
+        // 50 keys per statement is the group size SPTK's own bulk delete uses: a huge IN list is
+        // planned and executed far more slowly than several short statements in the transaction.
+        if (!deleteKeys.empty())
         {
-            const auto count = min(groupSize, deleteKeys.size() - base);
-            VariantVector group(deleteKeys.begin() + static_cast<ptrdiff_t>(base),
-                                deleteKeys.begin() + static_cast<ptrdiff_t>(base + count));
-            BulkQuery deleteQuery(connection.connection(), String(Table), "", Strings({"key_hash"}), count);
-            deleteQuery.deleteRows(group);
+            BulkQuery deleteQuery(connection.connection(), String(Table), "", Strings({"key_hash"}), 50);
+            deleteQuery.deleteRows(deleteKeys);
         }
         for (size_t base = 0; base < rows.size(); base += groupSize)
         {
