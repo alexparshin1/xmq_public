@@ -12,6 +12,7 @@ import (
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -97,8 +98,8 @@ func certManagerCRDDir() (string, error) {
 var testScheme = func() *runtime.Scheme {
 	s := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		xmqv1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme, policyv1.AddToScheme,
-		certmanagerv1.AddToScheme,
+		xmqv1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme,
+		policyv1.AddToScheme, certmanagerv1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			panic(err)
@@ -185,6 +186,22 @@ func findCondition(conditions []metav1.Condition, kind string) *metav1.Condition
 
 func contains(haystack, needle string) bool {
 	return strings.Contains(haystack, needle)
+}
+
+func TestSupportedVersion(t *testing.T) {
+	for version, want := range map[string]bool{
+		"1.2.1":  true,
+		"1.2.4":  true,
+		"1.2.10": true,
+		"1.2.0":  false,
+		"1.3.0":  false,
+		"2.0.0":  false,
+		"1.2":    false,
+	} {
+		if got := supportedVersion(version); got != want {
+			t.Errorf("supportedVersion(%q) = %v; want %v", version, got, want)
+		}
+	}
 }
 
 func TestUnsupportedVersionIsRefused(t *testing.T) {
@@ -539,6 +556,102 @@ func TestCertificateSecretChangeRollsStatefulSet(t *testing.T) {
 	getOrFail(t, c, key, sts)
 	if got := sts.Spec.Template.Annotations[certHashAnnotation]; got != hash {
 		t.Errorf("StatefulSet xmq-rot certificate hash = %s after unrelated Secret change; want %s", got, hash)
+	}
+}
+
+// TestVersionUpgradeStopsAllPodsFirst checks that changing spec.version stops
+// every broker before the StatefulSet template adopts the new image: XMQ refuses
+// cluster links between different versions, so a mixed-version rolling update
+// would never let the new pod join. After the old pods are gone the new image
+// starts at the desired replica count, and an image change in the same version
+// remains an ordinary rolling update.
+func TestVersionUpgradeStopsAllPodsFirst(t *testing.T) {
+	c := newTestClient(t)
+	cluster := createCluster(t, c, testCluster("xmq-up", "1.2.1", 2))
+	key := types.NamespacedName{Name: "xmq-up", Namespace: "default"}
+
+	reconcileOnce(t, c, cluster)
+	sts := &appsv1.StatefulSet{}
+	getOrFail(t, c, key, sts)
+	if got := findContainer(t, sts.Spec.Template.Spec.Containers, "xmq").Image; got != "alexeyparshin/xmq:1.2.1" {
+		t.Fatalf("StatefulSet xmq-up xmq image = %s; want alexeyparshin/xmq:1.2.1", got)
+	}
+	if got := sts.Annotations[versionAnnotation]; got != "1.2.1" {
+		t.Fatalf("StatefulSet xmq-up version annotation = %q; want 1.2.1", got)
+	}
+
+	getOrFail(t, c, key, cluster)
+	cluster.Spec.Version = "1.2.4"
+	if err := c.Update(context.Background(), cluster); err != nil {
+		t.Fatalf("cannot update XMQCluster xmq-up: %v", err)
+	}
+
+	// First pass scales the old StatefulSet to zero and keeps its old image.
+	reconcileOnce(t, c, cluster)
+	getOrFail(t, c, key, sts)
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas != 0 {
+		t.Fatalf("StatefulSet xmq-up replicas = %v; want 0 while upgrading", sts.Spec.Replicas)
+	}
+	if got := findContainer(t, sts.Spec.Template.Spec.Containers, "xmq").Image; got != "alexeyparshin/xmq:1.2.1" {
+		t.Errorf("StatefulSet xmq-up image changed to %s before old pods were gone; want alexeyparshin/xmq:1.2.1", got)
+	}
+	upgrading := &xmqv1.XMQCluster{}
+	getOrFail(t, c, key, upgrading)
+	if cond := findCondition(upgrading.Status.Conditions, "UpgradeComplete"); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Errorf("XMQCluster xmq-up UpgradeComplete condition = %v; want False while stopping old pods", cond)
+	}
+	if cond := findCondition(upgrading.Status.Conditions, "Ready"); cond == nil || cond.Status != metav1.ConditionFalse {
+		t.Errorf("XMQCluster xmq-up Ready condition = %v; want False while upgrading", cond)
+	}
+
+	// The StatefulSet controller reports all old pods gone.
+	sts.Status.Replicas = 0
+	sts.Status.ObservedGeneration = sts.Generation
+	if err := c.Status().Update(context.Background(), sts); err != nil {
+		t.Fatalf("cannot update StatefulSet xmq-up status: %v", err)
+	}
+
+	// Second pass applies the new image and restores the replica count.
+	reconcileOnce(t, c, cluster)
+	getOrFail(t, c, key, sts)
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas != 2 {
+		t.Errorf("StatefulSet xmq-up replicas = %v after upgrade; want 2", sts.Spec.Replicas)
+	}
+	if got := findContainer(t, sts.Spec.Template.Spec.Containers, "xmq").Image; got != "alexeyparshin/xmq:1.2.4" {
+		t.Errorf("StatefulSet xmq-up image = %s after upgrade; want alexeyparshin/xmq:1.2.4", got)
+	}
+	if got := sts.Annotations[versionAnnotation]; got != "1.2.4" {
+		t.Errorf("StatefulSet xmq-up version annotation = %q after upgrade; want 1.2.4", got)
+	}
+
+	// New pods are ready at the update revision.
+	sts.Status.Replicas = 2
+	sts.Status.ReadyReplicas = 2
+	sts.Status.UpdatedReplicas = 2
+	sts.Status.ObservedGeneration = sts.Generation
+	if err := c.Status().Update(context.Background(), sts); err != nil {
+		t.Fatalf("cannot update StatefulSet xmq-up ready status: %v", err)
+	}
+	reconcileOnce(t, c, cluster)
+	upgraded := &xmqv1.XMQCluster{}
+	getOrFail(t, c, key, upgraded)
+	if cond := findCondition(upgraded.Status.Conditions, "UpgradeComplete"); cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Errorf("XMQCluster xmq-up UpgradeComplete condition = %v; want True after all pods run 1.2.4", cond)
+	}
+
+	// An image change in the same version is a normal rolling update, not a stop.
+	getOrFail(t, c, key, cluster)
+	cluster.Spec.Image = "registry.example/xmq:custom"
+	if err := c.Update(context.Background(), cluster); err != nil {
+		t.Fatalf("cannot update XMQCluster xmq-up image: %v", err)
+	}
+	reconcileOnce(t, c, cluster)
+	getOrFail(t, c, key, sts)
+	if sts.Spec.Replicas == nil || *sts.Spec.Replicas != 2 {
+		t.Errorf("StatefulSet xmq-up replicas = %v after same-version image change; want 2", sts.Spec.Replicas)
+	}
+	if got := findContainer(t, sts.Spec.Template.Spec.Containers, "xmq").Image; got != "registry.example/xmq:custom" {
+		t.Errorf("StatefulSet xmq-up image = %s after same-version image change; want registry.example/xmq:custom", got)
 	}
 }
 

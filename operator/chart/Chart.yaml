@@ -6,7 +6,8 @@ description: |
   PostgreSQL stay external and are never created by the chart.
 type: application
 # version is the chart version; it is bumped on every chart change.
-# appVersion is the XMQ version the operator supports.
+# appVersion is the default operator image tag; the operator supports XMQ
+# 1.2.x from 1.2.1 onward.
 version: 0.1.0
 appVersion: "1.2.1"
 keywords:
@@ -15,4 +16,4 @@ keywords:
   - operator
 annotations:
   # Single source for the supported-version note in values.yaml and the README.
-  xmq.sptk.net/supported-versions: "1.2.1"
+  xmq.sptk.net/supported-versions: "1.2.x >= 1.2.1"

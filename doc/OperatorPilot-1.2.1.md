@@ -274,11 +274,14 @@ shows the rejoin.
 ## Scope
 
 This operator automates CRD, workloads, a PodDisruptionBudget, graceful drain, static certificates
-and initial setup for XMQ 1.2.1, and ships as a Helm chart. When `spec.certManager` is set, it
-delegates certificate issuance and renewal to cert-manager: the operator creates a CA Certificate
-in `caSecret`, a namespace Issuer backed by that CA and one Certificate per broker pod, and the
-init container waits for cert-manager to write the key pairs. The operator also rolls the
-StatefulSet automatically whenever a certificate Secret changes, including manually replaced
-Secrets without cert-manager. It does not issue certificates without cert-manager, manage
-Redis/PostgreSQL HA, or perform mixed-version upgrades. The manual guide
-`doc/KubernetesPilot-1.2.1.md` remains the description of what happens underneath.
+and initial setup for XMQ 1.2.x from 1.2.1 onward, and ships as a Helm chart. When
+`spec.certManager` is set, it delegates certificate issuance and renewal to cert-manager: the
+operator creates a CA Certificate in `caSecret`, a namespace Issuer backed by that CA and one
+Certificate per broker pod, and the init container waits for cert-manager to write the key pairs.
+The operator also rolls the StatefulSet automatically whenever a certificate Secret changes,
+including manually replaced Secrets without cert-manager. A change of `spec.version` within the
+1.2 line is a full-stop upgrade: the operator scales the StatefulSet to 0, waits for the old pods
+to disappear, then starts the new version, because XMQ refuses cluster links between different
+versions. It does not issue certificates without cert-manager, manage Redis/PostgreSQL HA, or
+upgrade across minor XMQ lines. The manual guide `doc/KubernetesPilot-1.2.1.md` remains the
+description of what happens underneath.

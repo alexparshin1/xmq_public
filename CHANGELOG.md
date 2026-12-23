@@ -54,6 +54,19 @@ Requires SPTK 5.6.26.
   Kubernetes rolls the pods in order; each init container copies the new key pairs into the
   pod's PVC. cert-manager performs the renewal in `spec.certManager` mode; without it, replacing
   the certificate Secrets triggers the same automatic rollout.
+- **Version upgrades in the 1.2 line.** The operator accepts every XMQ 1.2.x version from 1.2.1
+  onward instead of only 1.2.1. Changing `spec.version` does not roll pods one at a time: XMQ
+  refuses cluster links between different versions, so the operator scales the StatefulSet to 0,
+  waits until the old pods are gone, then applies the new image and restores the replica count.
+  `UpgradeComplete` and `Ready` are False during the stop and start; an image-only change in the
+  same version remains an ordinary rolling update. Upgrading to a new minor line still requires
+  an operator update that emits its configuration.
+
+### Fixed
+
+- **The setup Job applied a manual selector.** The Job set `spec.selector` without
+  `manualSelector: true`, which the API server rejects when the Job is created; the selector is
+  now left to Kubernetes. This surfaced once a cluster reached running pods in the envtest suite.
 
 ## 1.2.3 — 2026-12-22
 

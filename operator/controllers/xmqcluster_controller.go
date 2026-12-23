@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,10 +36,18 @@ import (
 	xmqv1 "xmq.sptk.net/operator/api/v1"
 )
 
-// The operator generates the broker configuration for a known xmq.wsdl schema. A version outside
-// this list may require new fields; refusing it is safer than starting a broker that cannot read
-// the generated file.
-var supportedVersions = map[string]bool{"1.2.1": true}
+// supportedVersion reports whether the operator generates a configuration the
+// broker can read. The generated configuration matches the 1.2 schema, which
+// stays backward-compatible across 1.2 patch releases; 1.2.0 predates this
+// operator and a new minor line may require fields the operator does not emit.
+func supportedVersion(version string) bool {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 || parts[0] != "1" || parts[1] != "2" {
+		return false
+	}
+	patch, err := strconv.Atoi(parts[2])
+	return err == nil && patch >= 1
+}
 
 // XMQClusterReconciler owns the Kubernetes-side part of an XMQ cluster.
 // Redis and PostgreSQL are external and are never created here.
@@ -74,9 +83,9 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	if !supportedVersions[cluster.Spec.Version] {
+	if !supportedVersion(cluster.Spec.Version) {
 		setCondition(&cluster, "Ready", false,
-			fmt.Sprintf("XMQ %q is not supported by this operator; supported versions: 1.2.1", cluster.Spec.Version))
+			fmt.Sprintf("XMQ %q is not supported by this operator; supported versions: 1.2.x from 1.2.1 onward", cluster.Spec.Version))
 		if err := r.Status().Update(ctx, &cluster); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -100,7 +109,8 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.ensurePodDisruptionBudget(ctx, &cluster, replicas); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureStatefulSet(ctx, &cluster, replicas); err != nil {
+	upgrading, err := r.ensureStatefulSet(ctx, &cluster, replicas)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -113,8 +123,36 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	setCondition(&cluster, "StatefulSetReady", cluster.Status.ReadyReplicas >= replicas,
 		fmt.Sprintf("%d of %d brokers ready", cluster.Status.ReadyReplicas, replicas))
 
+	// XMQ refuses cluster links between different versions, so a version change
+	// stops every pod first and only then applies the new image to the
+	// StatefulSet. Report the outage instead of starting the setup Job.
+	if upgrading {
+		from := appliedVersion(&sts, &cluster)
+		if from == "" {
+			from = "an unknown version"
+		}
+		setCondition(&cluster, "UpgradeComplete", false,
+			fmt.Sprintf("stopping all XMQ %s brokers before starting %s", from, cluster.Spec.Version))
+		setCondition(&cluster, "Ready", false, "cluster upgrade in progress")
+		if err := r.Status().Update(ctx, &cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+	}
+	upgradeComplete := sts.Annotations[versionAnnotation] == cluster.Spec.Version &&
+		sts.Status.UpdatedReplicas >= replicas
+	if upgradeComplete {
+		setCondition(&cluster, "UpgradeComplete", true,
+			fmt.Sprintf("all brokers run XMQ %s", cluster.Spec.Version))
+	} else {
+		setCondition(&cluster, "UpgradeComplete", false,
+			fmt.Sprintf("waiting for all brokers to run XMQ %s", cluster.Spec.Version))
+	}
+
 	// Initial Setup needs a running broker, so wait for at least one pod before starting the Job.
 	if cluster.Status.ReadyReplicas == 0 {
+		setCondition(&cluster, "Ready", false,
+			fmt.Sprintf("%d of %d brokers ready", cluster.Status.ReadyReplicas, replicas))
 		if err := r.Status().Update(ctx, &cluster); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -146,7 +184,7 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	ready := cluster.Status.ReadyReplicas >= replicas && setupDone &&
+	ready := cluster.Status.ReadyReplicas >= replicas && upgradeComplete && setupDone &&
 		meta.IsStatusConditionTrue(cluster.Status.Conditions, "ClusterCredentialReady")
 	setCondition(&cluster, "Ready", ready, "cluster is serving clients with working cluster links")
 	if err := r.Status().Update(ctx, &cluster); err != nil {
@@ -434,10 +472,17 @@ func servicePorts() []corev1.ServicePort {
 	}
 }
 
-// certHashAnnotation carries a hash of the certificate Secrets the pods mount.
-// Changing it changes the StatefulSet pod template, so Kubernetes rolls the
-// pods in order and each init container copies the new key pairs into its PVC.
-const certHashAnnotation = "xmq.sptk.net/certificate-hash"
+const (
+	// certHashAnnotation carries a hash of the certificate Secrets the pods
+	// mount. Changing it changes the StatefulSet pod template, so Kubernetes
+	// rolls the pods in order and each init container copies the new key pairs
+	// into its PVC.
+	certHashAnnotation = "xmq.sptk.net/certificate-hash"
+	// versionAnnotation records the XMQ version the StatefulSet pod template
+	// currently runs, on the StatefulSet metadata so updating it does not roll
+	// pods by itself. A change of spec.version is staged as a full stop first.
+	versionAnnotation = "xmq.sptk.net/version"
+)
 
 // certificateSecretsHash hashes the CA Secret and every per-pod certificate
 // Secret. A missing Secret hashes distinctly from an existing one, so the
@@ -479,17 +524,86 @@ func (r *XMQClusterReconciler) certificateSecretsHash(ctx context.Context, clust
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32) error {
-	image := cluster.Spec.Image
-	if image == "" {
-		image = "alexeyparshin/xmq:" + cluster.Spec.Version
+func desiredImage(cluster *xmqv1.XMQCluster) string {
+	if cluster.Spec.Image != "" {
+		return cluster.Spec.Image
 	}
+	return "alexeyparshin/xmq:" + cluster.Spec.Version
+}
+
+func statefulSetImage(sts *appsv1.StatefulSet) string {
+	for _, container := range sts.Spec.Template.Spec.Containers {
+		if container.Name == "xmq" {
+			return container.Image
+		}
+	}
+	return ""
+}
+
+// appliedVersion is the version the StatefulSet template runs. The annotation on
+// the StatefulSet metadata is authoritative; a StatefulSet created before that
+// annotation existed falls back to the default image tag, and an unknown custom
+// image that differs from the desired image is treated as another version so
+// the upgrade takes the safe full-stop path.
+func appliedVersion(sts *appsv1.StatefulSet, cluster *xmqv1.XMQCluster) string {
+	if version := sts.Annotations[versionAnnotation]; version != "" {
+		return version
+	}
+	image := statefulSetImage(sts)
+	if tag, ok := strings.CutPrefix(image, "alexeyparshin/xmq:"); ok {
+		return tag
+	}
+	if image == desiredImage(cluster) {
+		return cluster.Spec.Version
+	}
+	return ""
+}
+
+// ensureStatefulSet reconciles the StatefulSet. It returns upgrading=true while
+// a version change has stopped the old pods and is waiting for them to be gone
+// before applying the new image. XMQ refuses cluster links between different
+// versions, so a mixed-version rolling update cannot converge: the old version
+// is scaled to zero first, then the new version starts with one configuration.
+func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32) (bool, error) {
+	image := desiredImage(cluster)
 	certHash, err := r.certificateSecretsHash(ctx, cluster, replicas)
 	if err != nil {
-		return err
+		return false, err
 	}
+
+	key := types.NamespacedName{Name: cluster.Name, Namespace: cluster.Namespace}
+	var current appsv1.StatefulSet
+	if err := r.Get(ctx, key, &current); err == nil {
+		currentVersion := appliedVersion(&current, cluster)
+		versionChange := currentVersion != cluster.Spec.Version
+		if currentVersion == "" {
+			versionChange = statefulSetImage(&current) != image
+		}
+		if versionChange {
+			if current.Spec.Replicas == nil || *current.Spec.Replicas != 0 {
+				zero := int32(0)
+				current.Spec.Replicas = &zero
+				if err := r.Update(ctx, &current); err != nil {
+					return false, err
+				}
+				return true, nil
+			}
+			// Wait until the StatefulSet controller has observed replicas=0 and
+			// all old pods are gone, or the new version would meet them.
+			if current.Status.Replicas != 0 || current.Status.ObservedGeneration < current.Generation {
+				return true, nil
+			}
+		}
+	} else if !apierrors.IsNotFound(err) {
+		return false, err
+	}
+
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace}}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+		if sts.Annotations == nil {
+			sts.Annotations = map[string]string{}
+		}
+		sts.Annotations[versionAnnotation] = cluster.Spec.Version
 		sts.Spec.ServiceName = cluster.Name
 		sts.Spec.Replicas = &replicas
 		// Ordered start avoids several nodes creating the SQL schema at once.
@@ -620,7 +734,7 @@ if [ ! -f /etc/xmq/xmq_node.id ]; then cat /proc/sys/kernel/random/uuid > /etc/x
 		}}
 		return ctrl.SetControllerReference(cluster, sts, r.Scheme)
 	})
-	return err
+	return false, err
 }
 
 func (r *XMQClusterReconciler) ensureSetupJob(ctx context.Context, cluster *xmqv1.XMQCluster) error {
@@ -641,7 +755,6 @@ func (r *XMQClusterReconciler) ensureSetupJob(ctx context.Context, cluster *xmqv
 	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + "-setup", Namespace: cluster.Namespace}}
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, job, func() error {
 		job.Spec.BackoffLimit = ptr(int32(3))
-		job.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 		container := corev1.Container{
 			Name: "setup", Image: image, ImagePullPolicy: corev1.PullIfNotPresent,
 			Command: []string{"/bin/sh", "-c"},

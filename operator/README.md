@@ -28,14 +28,17 @@ The chart under `chart/` installs the operator itself — CRD, RBAC and the mana
 Deployment — as one `helm install`. `helm.sh/resource-policy: keep` on the CRD keeps
 `XMQCluster` resources alive across `helm uninstall`.
 
-`status.conditions` reports `StatefulSetReady`, `SetupComplete`, `ClusterCredentialReady` and
-`Ready`. `Ready` becomes true only when all brokers are ready and cluster links can authenticate.
+`status.conditions` reports `StatefulSetReady`, `UpgradeComplete`, `SetupComplete`,
+`ClusterCredentialReady` and `Ready`. `Ready` becomes true only when all brokers are ready on the
+desired version, the upgrade is complete, and cluster links can authenticate.
 
 ## Supported versions and platforms
 
-- Supported XMQ version: **1.2.1** only. The operator generates a configuration from the 1.2.1
-  schema; a version with new required fields needs an operator update. `spec.version` is validated
-  and an unsupported value sets `Ready=False` with an explanation.
+- Supported XMQ versions: **1.2.x from 1.2.1 onward** (`1.2.1` through `1.2.4` are the
+  releases it is written for). The operator generates the configuration from the 1.2 schema,
+  which stays backward-compatible across 1.2 patch releases; a new minor line needs an operator
+  update. `spec.version` is validated and an unsupported value sets `Ready=False` with an
+  explanation.
 - Target cluster: Kubernetes 1.37 and close minor versions (controller-runtime v0.25 / k8s.io v0.37).
 - Image platform: Linux/amd64, matching the published XMQ image. arm64 needs a separate image.
 - Go is needed **only to build the operator image**. Kubernetes nodes and the load-test farm do not
@@ -102,6 +105,17 @@ per-pod certificate Secrets and puts a hash of them in the StatefulSet pod templ
 `xmq.sptk.net/certificate-hash`; a renewal changes the hash and Kubernetes rolls the pods in
 order, their init containers copying the new key pairs.
 
+## Version upgrades
+
+Changing `spec.version` changes the StatefulSet image. XMQ refuses cluster links between nodes of
+different versions, so a mixed-version rolling update could never let the new pod join. The
+operator instead stops the cluster first: it scales the StatefulSet to 0, waits until the old
+pods are gone, then applies the new image and restores the replica count. `UpgradeComplete` is
+False and `Ready` is False while the upgrade runs; traffic stops for the duration of the stop
+and the ordered start of the new version. A direct jump between 1.2.x versions works because the
+new brokers migrate the schema on start. Changing `spec.image` without changing `spec.version`
+is an ordinary rolling StatefulSet update.
+
 ## Tests
 
 The controller tests run against a real API server through envtest. Install the assets once and
@@ -121,9 +135,11 @@ Issuer backed by that CA and one Certificate per broker pod, and the init contai
 cert-manager to write the key pairs. cert-manager renews the Certificates automatically and the
 operator rolls the StatefulSet whenever a certificate Secret changes; without cert-manager a
 manually replaced Secret triggers the same rollout, but issuing the new certificates stays
-manual. It has no mixed-version upgrade logic. The Helm chart is installed with the operator; it
-does not deploy Redis or PostgreSQL either. Those are the next steps toward a commercial
-operator. The manual runbook remains the specification and the fallback.
+manual. Version changes inside the 1.2 line upgrade by stopping all brokers first, because XMQ
+refuses cluster links between different versions; a new minor line still needs an operator
+update. The Helm chart is installed with the operator; it does not deploy Redis or PostgreSQL
+either. Those are the next steps toward a commercial operator. The manual runbook remains the
+specification and the fallback.
 
 ## Layout
 

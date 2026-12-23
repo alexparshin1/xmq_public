@@ -10,7 +10,7 @@ crdName: xmqclusters.xmq.sptk.net
 image:
   # Image built by `make image` in operator/.
   repository: xmq-operator
-  # Defaults to Chart.appVersion (the XMQ version the operator supports).
+  # Defaults to Chart.appVersion (the operator image tag).
   tag: ""
   pullPolicy: IfNotPresent
 
