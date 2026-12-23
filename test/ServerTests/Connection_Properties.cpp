@@ -15,6 +15,7 @@
 #include "ExternalClient/ExternalClient.h"
 #include "common/ConnectAckMessage.h"
 #include "test/ServerTests/ServerTests.h"
+#include "test/TestTimeout.h"
 
 using namespace std;
 using namespace sptk;
@@ -50,15 +51,19 @@ TEST_P(XMQ_ServerTests, Connection_Properties_MQTT5)
                                              ExternalClient::SessionMode::Clean,
                                              properties,
                                              ExternalClient::OutputMode::Quiet, 1s);
-#ifdef _WIN32
-    // Allow mosquitto_sub to start and subscribe
-    this_thread::sleep_for(2500ms);
-#else
-    // Allow subscriber utility to start and subscribe
-    this_thread::sleep_for(500ms);
-#endif
+    // Wait until mosquitto_sub has connected and the broker has stored the CONNECT properties.
+    // A fixed sleep is a guess at how fast the machine is: on the Windows VM mosquitto_sub
+    // occasionally takes longer than 2.5 s to start and connect under load.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(2));
+    auto       clientSession = server()->getClientSession(subscriberClientId);
+    while ((!clientSession || !clientSession->getConnectProperties()) &&
+           chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(10ms);
+        clientSession = server()->getClientSession(subscriberClientId);
+    }
 
-    if (auto clientSession = server()->getClientSession(subscriberClientId))
+    if (clientSession)
     {
         if (const auto connectProperties = clientSession->getConnectProperties())
         {
@@ -66,6 +71,10 @@ TEST_P(XMQ_ServerTests, Connection_Properties_MQTT5)
             EXPECT_TRUE(connectProperties->getProperty(Property::AuthenticationMethod, stringValue));
             // Not .data(): a view into the wire bytes has no terminator behind it.
             EXPECT_EQ("method", stringValue);
+        }
+        else
+        {
+            FAIL() << "Client " << subscriberClientId << " has no CONNECT properties";
         }
     }
     else
