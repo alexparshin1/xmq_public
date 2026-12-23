@@ -61,6 +61,11 @@ Requires SPTK 5.6.26.
   `UpgradeComplete` and `Ready` are False during the stop and start; an image-only change in the
   same version remains an ordinary rolling update. Upgrading to a new minor line still requires
   an operator update that emits its configuration.
+- **Managed Redis and PostgreSQL.** Setting `spec.redis` and/or `spec.postgres` makes the operator
+  create a single-instance StatefulSet with a PersistentVolumeClaim and a Service for the
+  dependency and point the brokers at it; `credentialsSecret` gains a `database` key for the
+  managed PostgreSQL password. `redisURI` and `databaseURI` remain the path to external HA
+  services; the managed form has persistent storage but no HA.
 
 ### Fixed
 

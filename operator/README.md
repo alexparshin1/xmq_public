@@ -6,20 +6,23 @@ release instead of applying the manifests by hand.
 
 This directory contains the first half of the operator discussed in
 `doc/KubernetesPilot-1.2.1.md`. It automates the steps that the runbook performs by hand:
-CRD, workloads, certificates and initial setup. Redis and PostgreSQL stay **external** — the
-operator connects to them through URIs and never creates them.
+CRD, workloads, certificates and initial setup. Redis and PostgreSQL are **external by
+default**; setting `spec.redis` or `spec.postgres` lets the operator deploy single-instance
+StatefulSets with PersistentVolumeClaims for them.
 
 ## What it does
 
 Given an `XMQCluster`, the controller creates or updates:
 
-- a ConfigMap with one broker configuration per pod, generated for XMQ 1.2.1;
+- a ConfigMap with one broker configuration per pod, generated from the 1.2 schema;
 - a ConfigMap with the `user-database` authenticator fragment;
 - a headless Service and a NodePort Service;
 - a StatefulSet with `OrderedReady` pod management (so only one node creates the SQL schema),
   a PVC per pod for `/etc/xmq`, certificate/CA mounts from Secrets, and a hash of the certificate
   Secrets on the pod template so a renewal rolls the pods;
-- a one-shot Job that sets the administrator and cluster account passwords through the broker CLI.
+- a one-shot Job that sets the administrator and cluster account passwords through the broker CLI;
+- when `spec.redis` or `spec.postgres` is set, a single-instance Redis and/or PostgreSQL
+  StatefulSet with a PersistentVolumeClaim and a Service.
 
 After the Job succeeds, the operator writes the plain cluster secret into
 `xmq_cluster_credential` in PostgreSQL, which is required by outgoing cluster links.
@@ -52,10 +55,12 @@ control-plane binaries (`etcd`, `kube-apiserver`).
 Before applying an `XMQCluster`, create:
 
 - a Secret with a common CA (`ca.crt`) and one Secret per pod (`node.crt`, `node.key`) — see
-  `doc/k8s-pilot/gen-certs.sh`;
-- a Secret with keys `admin` and `cluster` for the passwords;
+  `doc/k8s-pilot/gen-certs.sh`, or set `spec.certManager`;
+- a Secret with keys `admin` and `cluster` for the passwords, plus `database` when
+  `spec.postgres` is set;
 - externally reachable Redis and PostgreSQL, and the `postgres` Go driver can connect via
-  `spec.databaseURI`.
+  `spec.databaseURI` and `spec.redisURI` — unless `spec.redis`/`spec.postgres` ask the
+  operator to create them.
 
 ## Build and install
 
@@ -105,6 +110,31 @@ per-pod certificate Secrets and puts a hash of them in the StatefulSet pod templ
 `xmq.sptk.net/certificate-hash`; a renewal changes the hash and Kubernetes rolls the pods in
 order, their init containers copying the new key pairs.
 
+## Managed Redis and PostgreSQL
+
+By default `redisURI` and `databaseURI` point at external services. Setting `spec.redis` and/or
+`spec.postgres` makes the operator create a single-instance StatefulSet with a
+PersistentVolumeClaim and a Service in the cluster namespace:
+
+```yaml
+spec:
+  credentialsSecret: xmq-credentials   # must also contain the "database" key
+  redis:
+    storageSize: 2Gi
+  postgres:
+    storageSize: 5Gi
+    user: xmq
+    database: xmq
+```
+
+The operator points the brokers at `redis://<name>-redis.<namespace>.svc.cluster.local:6379/0`
+and at `<name>-postgres` on port 5432. The PostgreSQL password is read from the `database` key
+of `credentialsSecret`. `redisURI` and `databaseURI` must stay empty when the corresponding
+managed field is set. The managed workloads are single instances with persistent storage, not
+an HA setup: for HA point the URIs at an external Redis/PostgreSQL service or operator.
+Removing `spec.redis`/`spec.postgres` deletes the StatefulSet and Service but keeps the
+PersistentVolumeClaim with the data.
+
 ## Version upgrades
 
 Changing `spec.version` changes the StatefulSet image. XMQ refuses cluster links between nodes of
@@ -129,17 +159,18 @@ make test
 
 ## Scope / not included
 
-This MVP does not manage Redis or PostgreSQL, but it does integrate with cert-manager: when
-`spec.certManager` is set, the operator creates a CA Certificate in `caSecret`, a namespace
-Issuer backed by that CA and one Certificate per broker pod, and the init container waits for
-cert-manager to write the key pairs. cert-manager renews the Certificates automatically and the
-operator rolls the StatefulSet whenever a certificate Secret changes; without cert-manager a
-manually replaced Secret triggers the same rollout, but issuing the new certificates stays
-manual. Version changes inside the 1.2 line upgrade by stopping all brokers first, because XMQ
-refuses cluster links between different versions; a new minor line still needs an operator
-update. The Helm chart is installed with the operator; it does not deploy Redis or PostgreSQL
-either. Those are the next steps toward a commercial operator. The manual runbook remains the
-specification and the fallback.
+This MVP manages optional single-instance Redis and PostgreSQL StatefulSets with persistent
+storage, but not their HA: for HA use external services through `redisURI` and `databaseURI`.
+It integrates with cert-manager: when `spec.certManager` is set, the operator creates a CA
+Certificate in `caSecret`, a namespace Issuer backed by that CA and one Certificate per broker
+pod, and the init container waits for cert-manager to write the key pairs. cert-manager renews
+the Certificates automatically and the operator rolls the StatefulSet whenever a certificate
+Secret changes; without cert-manager a manually replaced Secret triggers the same rollout, but
+issuing the new certificates stays manual. Version changes inside the 1.2 line upgrade by
+stopping all brokers first, because XMQ refuses cluster links between different versions; a new
+minor line still needs an operator update. The Helm chart is installed with the operator; it
+does not deploy Redis or PostgreSQL itself, the reconciler does when requested. The manual
+runbook remains the specification and the fallback.
 
 ## Layout
 

@@ -655,6 +655,142 @@ func TestVersionUpgradeStopsAllPodsFirst(t *testing.T) {
 	}
 }
 
+// TestManagedDependencies checks that spec.redis and spec.postgres make the
+// operator deploy single-instance StatefulSets with persistent storage and
+// derive the broker URIs from their Services. It also checks that a conflict
+// between managed and external URIs, and a missing database key, set Ready=False
+// with an explanatory message.
+func TestManagedDependencies(t *testing.T) {
+	c := newTestClient(t)
+	cluster := testCluster("xmq-mgd", "1.2.1", 1)
+	cluster.Spec.RedisURI = ""
+	cluster.Spec.DatabaseURI = ""
+	cluster.Spec.Redis = &xmqv1.ManagedRedis{StorageSize: "2Gi"}
+	cluster.Spec.Postgres = &xmqv1.ManagedPostgres{
+		StorageSize: "3Gi", User: "xmquser", Database: "xmqdb",
+	}
+	credentials := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Spec.CredentialsSecret, Namespace: "default"},
+		Data: map[string][]byte{
+			"admin":    []byte("admin-pass"),
+			"cluster":  []byte("cluster-pass"),
+			"database": []byte("db-pass"),
+		},
+	}
+	if err := c.Create(context.Background(), credentials); err != nil {
+		t.Fatalf("cannot create credentials Secret: %v", err)
+	}
+	cluster = createCluster(t, c, cluster)
+
+	reconcileOnce(t, c, cluster)
+
+	redisKey := types.NamespacedName{Name: "xmq-mgd-redis", Namespace: "default"}
+	redisSvc := &corev1.Service{}
+	getOrFail(t, c, redisKey, redisSvc)
+	if len(redisSvc.Spec.Ports) != 1 || redisSvc.Spec.Ports[0].Port != 6379 {
+		t.Errorf("Service xmq-mgd-redis ports = %+v; want one port 6379", redisSvc.Spec.Ports)
+	}
+	redisSts := &appsv1.StatefulSet{}
+	getOrFail(t, c, redisKey, redisSts)
+	if redisSts.Spec.Replicas == nil || *redisSts.Spec.Replicas != 1 {
+		t.Errorf("StatefulSet xmq-mgd-redis replicas = %v; want 1", redisSts.Spec.Replicas)
+	}
+	redisContainer := findContainer(t, redisSts.Spec.Template.Spec.Containers, "redis")
+	if redisContainer.Image != "redis:8-alpine" {
+		t.Errorf("StatefulSet xmq-mgd-redis image = %s; want redis:8-alpine", redisContainer.Image)
+	}
+	if got := redisSts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]; got.String() != "2Gi" {
+		t.Errorf("StatefulSet xmq-mgd-redis storage = %s; want 2Gi", got.String())
+	}
+
+	pgKey := types.NamespacedName{Name: "xmq-mgd-postgres", Namespace: "default"}
+	pgSvc := &corev1.Service{}
+	getOrFail(t, c, pgKey, pgSvc)
+	if len(pgSvc.Spec.Ports) != 1 || pgSvc.Spec.Ports[0].Port != 5432 {
+		t.Errorf("Service xmq-mgd-postgres ports = %+v; want one port 5432", pgSvc.Spec.Ports)
+	}
+	pgSts := &appsv1.StatefulSet{}
+	getOrFail(t, c, pgKey, pgSts)
+	pgContainer := findContainer(t, pgSts.Spec.Template.Spec.Containers, "postgres")
+	if pgContainer.Image != "postgres:16-alpine" {
+		t.Errorf("StatefulSet xmq-mgd-postgres image = %s; want postgres:16-alpine", pgContainer.Image)
+	}
+	if got := pgSts.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage]; got.String() != "3Gi" {
+		t.Errorf("StatefulSet xmq-mgd-postgres storage = %s; want 3Gi", got.String())
+	}
+	env := map[string]corev1.EnvVar{}
+	for _, e := range pgContainer.Env {
+		env[e.Name] = e
+	}
+	if env["POSTGRES_USER"].Value != "xmquser" || env["POSTGRES_DB"].Value != "xmqdb" {
+		t.Errorf("managed PostgreSQL env user/database = %q/%q; want xmquser/xmqdb",
+			env["POSTGRES_USER"].Value, env["POSTGRES_DB"].Value)
+	}
+	if env["POSTGRES_PASSWORD"].ValueFrom == nil ||
+		env["POSTGRES_PASSWORD"].ValueFrom.SecretKeyRef.Name != "xmq-mgd-credentials" ||
+		env["POSTGRES_PASSWORD"].ValueFrom.SecretKeyRef.Key != "database" {
+		t.Errorf("managed PostgreSQL POSTGRES_PASSWORD source = %+v; want xmq-mgd-credentials/database",
+			env["POSTGRES_PASSWORD"].ValueFrom)
+	}
+
+	cm := &corev1.ConfigMap{}
+	getOrFail(t, c, types.NamespacedName{Name: "xmq-mgd-configs", Namespace: "default"}, cm)
+	var config map[string]any
+	if err := json.Unmarshal([]byte(cm.Data["xmq-0.conf"]), &config); err != nil {
+		t.Fatalf("config xmq-0.conf is not valid JSON: %v", err)
+	}
+	if got := config["persistence"].(map[string]any)["redis_uri"]; got != "redis://xmq-mgd-redis.default.svc.cluster.local:6379/0" {
+		t.Errorf("config persistence.redis_uri = %v; want the managed Redis Service", got)
+	}
+	wantDB := "postgresql://xmquser:db-pass@xmq-mgd-postgres.default.svc.cluster.local:5432/xmqdb"
+	if got := config["authentication"].(map[string]any)["database_uri"]; got != wantDB {
+		t.Errorf("config authentication.database_uri = %v; want %s", got, wantDB)
+	}
+	brokerSts := &appsv1.StatefulSet{}
+	getOrFail(t, c, types.NamespacedName{Name: "xmq-mgd", Namespace: "default"}, brokerSts)
+	brokerContainer := findContainer(t, brokerSts.Spec.Template.Spec.Containers, "xmq")
+	var brokerRedisURI string
+	for _, e := range brokerContainer.Env {
+		if e.Name == "XMQ_REDIS_URI" {
+			brokerRedisURI = e.Value
+		}
+	}
+	if brokerRedisURI != "redis://xmq-mgd-redis.default.svc.cluster.local:6379/0" {
+		t.Errorf("broker XMQ_REDIS_URI = %q; want the managed Redis Service", brokerRedisURI)
+	}
+
+	// A managed Redis and an explicit redisURI cannot both be set.
+	bad := testCluster("xmq-bad-dep", "1.2.1", 1)
+	bad.Spec.Redis = &xmqv1.ManagedRedis{}
+	bad = createCluster(t, c, bad)
+	reconcileOnce(t, c, bad)
+	stored := &xmqv1.XMQCluster{}
+	getOrFail(t, c, types.NamespacedName{Name: "xmq-bad-dep", Namespace: "default"}, stored)
+	if cond := findCondition(stored.Status.Conditions, "Ready"); cond == nil || cond.Status != metav1.ConditionFalse ||
+		!contains(cond.Message, "spec.redis") || !contains(cond.Message, "spec.redisURI") {
+		t.Errorf("XMQCluster xmq-bad-dep Ready condition = %v; want False naming spec.redis and spec.redisURI", cond)
+	}
+
+	// A managed PostgreSQL needs the database key in the credentials Secret.
+	nopass := testCluster("xmq-nopass", "1.2.1", 1)
+	nopass.Spec.DatabaseURI = ""
+	nopass.Spec.Postgres = &xmqv1.ManagedPostgres{}
+	emptySecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: nopass.Spec.CredentialsSecret, Namespace: "default"},
+		Data:       map[string][]byte{"admin": []byte("a"), "cluster": []byte("c")},
+	}
+	if err := c.Create(context.Background(), emptySecret); err != nil {
+		t.Fatalf("cannot create credentials Secret for xmq-nopass: %v", err)
+	}
+	nopass = createCluster(t, c, nopass)
+	reconcileOnce(t, c, nopass)
+	getOrFail(t, c, types.NamespacedName{Name: "xmq-nopass", Namespace: "default"}, stored)
+	if cond := findCondition(stored.Status.Conditions, "Ready"); cond == nil || cond.Status != metav1.ConditionFalse ||
+		!contains(cond.Message, "database") || !contains(cond.Message, "xmq-nopass-credentials") {
+		t.Errorf("XMQCluster xmq-nopass Ready condition = %v; want False naming the database key and Secret", cond)
+	}
+}
+
 // assertStatefulSet checks the documented pod policy, probe numbers, preStop, grace
 // period, volumeClaimTemplates size and one tls volume per replica.
 func assertStatefulSet(t *testing.T, c client.Client, key types.NamespacedName, replicas int32) {

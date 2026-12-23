@@ -1,7 +1,8 @@
 # Default values for the xmq-operator chart.
 # The chart installs the CRD, the RBAC and the manager Deployment into the
 # release namespace (`helm install --namespace ... --create-namespace`). It
-# does not create Redis or PostgreSQL: the operator only connects to them.
+# does not create Redis or PostgreSQL; the operator can create optional
+# single-instance workloads when spec.redis/spec.postgres are set.
 
 # Name of the CRD. Kept as a value so a fork can rename it without editing
 # the manifests.

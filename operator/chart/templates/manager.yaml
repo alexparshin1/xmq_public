@@ -94,7 +94,7 @@ spec:
           properties:
             spec:
               type: object
-              required: [version, redisURI, databaseURI, caSecret, tlsSecretPrefix, credentialsSecret]
+              required: [version, caSecret, tlsSecretPrefix, credentialsSecret]
               properties:
                 replicas:
                   type: integer
@@ -109,6 +109,29 @@ spec:
                   type: string
                 databaseURI:
                   type: string
+                redis:
+                  # With redis set the operator deploys a single-instance Redis
+                  # StatefulSet with a PVC and derives redisURI from its Service.
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    storageSize:
+                      type: string
+                postgres:
+                  # With postgres set the operator deploys a single-instance
+                  # PostgreSQL StatefulSet with a PVC and derives databaseURI
+                  # from its Service and the "database" key of credentialsSecret.
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    user:
+                      type: string
+                    database:
+                      type: string
+                    storageSize:
+                      type: string
                 caSecret:
                   type: string
                 tlsSecretPrefix:

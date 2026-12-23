@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -97,7 +98,19 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		replicas = 3
 	}
 
-	if err := r.ensureConfigMaps(ctx, &cluster); err != nil {
+	redisURI, databaseURI, err := r.effectiveURIs(ctx, &cluster)
+	if err != nil {
+		setCondition(&cluster, "Ready", false, err.Error())
+		if statusErr := r.Status().Update(ctx, &cluster); statusErr != nil {
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, nil
+	}
+	if err := r.ensureManagedDependencies(ctx, &cluster); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	if err := r.ensureConfigMaps(ctx, &cluster, redisURI, databaseURI); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensureCerts(ctx, &cluster); err != nil {
@@ -109,7 +122,7 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err := r.ensurePodDisruptionBudget(ctx, &cluster, replicas); err != nil {
 		return ctrl.Result{}, err
 	}
-	upgrading, err := r.ensureStatefulSet(ctx, &cluster, replicas)
+	upgrading, err := r.ensureStatefulSet(ctx, &cluster, replicas, redisURI)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -176,7 +189,7 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	setCondition(&cluster, "SetupComplete", setupDone, "initial accounts password setup")
 
 	if setupDone {
-		if err := r.syncClusterCredential(ctx, &cluster); err != nil {
+		if err := r.syncClusterCredential(ctx, &cluster, databaseURI); err != nil {
 			logger.Error(err, "cannot sync the cluster credential")
 			setCondition(&cluster, "ClusterCredentialReady", false, err.Error())
 		} else {
@@ -206,14 +219,260 @@ func setCondition(cluster *xmqv1.XMQCluster, kind string, ok bool, message strin
 	})
 }
 
-func (r *XMQClusterReconciler) ensureConfigMaps(ctx context.Context, cluster *xmqv1.XMQCluster) error {
+func managedPostgresUser(cluster *xmqv1.XMQCluster) string {
+	if cluster.Spec.Postgres != nil && cluster.Spec.Postgres.User != "" {
+		return cluster.Spec.Postgres.User
+	}
+	return "xmq"
+}
+
+func managedPostgresDatabase(cluster *xmqv1.XMQCluster) string {
+	if cluster.Spec.Postgres != nil && cluster.Spec.Postgres.Database != "" {
+		return cluster.Spec.Postgres.Database
+	}
+	return "xmq"
+}
+
+func managedRedisImage(opts *xmqv1.ManagedRedis) string {
+	if opts != nil && opts.Image != "" {
+		return opts.Image
+	}
+	return "redis:8-alpine"
+}
+
+func managedPostgresImage(opts *xmqv1.ManagedPostgres) string {
+	if opts != nil && opts.Image != "" {
+		return opts.Image
+	}
+	return "postgres:16-alpine"
+}
+
+func managedStorageSize(value, field string) (resource.Quantity, error) {
+	if value == "" {
+		value = "1Gi"
+	}
+	size, err := resource.ParseQuantity(value)
+	if err != nil {
+		return resource.Quantity{}, fmt.Errorf("%s: %q is not a storage quantity: %v", field, value, err)
+	}
+	return size, nil
+}
+
+// effectiveURIs resolves the Redis and PostgreSQL URIs the brokers use. With
+// spec.redis/spec.postgres set, the operator points at the Services it creates
+// and builds the PostgreSQL URI from the "database" key of CredentialsSecret.
+func (r *XMQClusterReconciler) effectiveURIs(ctx context.Context, cluster *xmqv1.XMQCluster) (string, string, error) {
+	redisURI := cluster.Spec.RedisURI
+	if cluster.Spec.Redis != nil {
+		if redisURI != "" {
+			return "", "", fmt.Errorf("spec.redis is set, so spec.redisURI must be empty; remove %q", redisURI)
+		}
+		redisURI = fmt.Sprintf("redis://%s-redis.%s.svc.cluster.local:6379/0", cluster.Name, cluster.Namespace)
+	} else if redisURI == "" {
+		return "", "", fmt.Errorf("spec.redisURI is required when spec.redis is not set")
+	}
+
+	databaseURI := cluster.Spec.DatabaseURI
+	if cluster.Spec.Postgres != nil {
+		if databaseURI != "" {
+			return "", "", fmt.Errorf("spec.postgres is set, so spec.databaseURI must be empty")
+		}
+		var secret corev1.Secret
+		key := types.NamespacedName{Name: cluster.Spec.CredentialsSecret, Namespace: cluster.Namespace}
+		if err := r.Get(ctx, key, &secret); err != nil {
+			return "", "", fmt.Errorf("cannot read credentials Secret %s for managed PostgreSQL: %w", key.Name, err)
+		}
+		password := string(secret.Data["database"])
+		if password == "" {
+			return "", "", fmt.Errorf("credentials Secret %s has no \"database\" key for managed PostgreSQL", key.Name)
+		}
+		u := url.URL{
+			Scheme: "postgresql",
+			User:   url.UserPassword(managedPostgresUser(cluster), password),
+			Host:   fmt.Sprintf("%s-postgres.%s.svc.cluster.local:5432", cluster.Name, cluster.Namespace),
+			Path:   "/" + managedPostgresDatabase(cluster),
+		}
+		databaseURI = u.String()
+	} else if databaseURI == "" {
+		return "", "", fmt.Errorf("spec.databaseURI is required when spec.postgres is not set")
+	}
+	return redisURI, databaseURI, nil
+}
+
+func (r *XMQClusterReconciler) ensureManagedDependencies(ctx context.Context, cluster *xmqv1.XMQCluster) error {
+	if cluster.Spec.Redis == nil {
+		if err := r.deleteManaged(ctx, cluster.Namespace, cluster.Name+"-redis"); err != nil {
+			return err
+		}
+	} else if err := r.ensureManagedRedis(ctx, cluster); err != nil {
+		return err
+	}
+	if cluster.Spec.Postgres == nil {
+		if err := r.deleteManaged(ctx, cluster.Namespace, cluster.Name+"-postgres"); err != nil {
+			return err
+		}
+	} else {
+		if err := r.ensureManagedPostgres(ctx, cluster); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteManaged removes the operator-created StatefulSet and Service when a
+// managed dependency is switched off. The PersistentVolumeClaim is left in
+// place so the data is not lost by a configuration change.
+func (r *XMQClusterReconciler) deleteManaged(ctx context.Context, namespace, name string) error {
+	for _, obj := range []client.Object{
+		&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}},
+	} {
+		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, obj); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if err := r.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *XMQClusterReconciler) ensureManagedRedis(ctx context.Context, cluster *xmqv1.XMQCluster) error {
+	opts := cluster.Spec.Redis
+	if opts == nil {
+		return nil
+	}
+	name := cluster.Name + "-redis"
+	storage, err := managedStorageSize(opts.StorageSize, "spec.redis.storageSize")
+	if err != nil {
+		return err
+	}
+	labels := map[string]string{"app": name}
+
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		svc.Spec.Selector = labels
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "redis", Port: 6379, TargetPort: intstr.FromInt32(6379)}}
+		return ctrl.SetControllerReference(cluster, svc, r.Scheme)
+	})
+	if err != nil {
+		return err
+	}
+
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+		sts.Spec.ServiceName = name
+		sts.Spec.Replicas = ptr(int32(1))
+		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+		sts.Spec.Template = corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "redis", Image: managedRedisImage(opts), ImagePullPolicy: corev1.PullIfNotPresent,
+					Args:  []string{"redis-server", "--appendonly", "yes"},
+					Ports: []corev1.ContainerPort{{Name: "redis", ContainerPort: 6379}},
+					ReadinessProbe: &corev1.Probe{
+						ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"redis-cli", "ping"}}},
+						PeriodSeconds: 5, TimeoutSeconds: 2, FailureThreshold: 2},
+					LivenessProbe: &corev1.Probe{
+						ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"redis-cli", "ping"}}},
+						PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3},
+					VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/data"}},
+				}},
+			},
+		}
+		sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{
+			ObjectMeta: metav1.ObjectMeta{Name: "data"},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: storage},
+				},
+			},
+		}}
+		return ctrl.SetControllerReference(cluster, sts, r.Scheme)
+	})
+	return err
+}
+
+func (r *XMQClusterReconciler) ensureManagedPostgres(ctx context.Context, cluster *xmqv1.XMQCluster) error {
+	opts := cluster.Spec.Postgres
+	if opts == nil {
+		return nil
+	}
+	name := cluster.Name + "-postgres"
+	storage, err := managedStorageSize(opts.StorageSize, "spec.postgres.storageSize")
+	if err != nil {
+		return err
+	}
+	user := managedPostgresUser(cluster)
+	database := managedPostgresDatabase(cluster)
+	labels := map[string]string{"app": name}
+
+	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, svc, func() error {
+		svc.Spec.Selector = labels
+		svc.Spec.Ports = []corev1.ServicePort{{Name: "postgres", Port: 5432, TargetPort: intstr.FromInt32(5432)}}
+		return ctrl.SetControllerReference(cluster, svc, r.Scheme)
+	})
+	if err != nil {
+		return err
+	}
+
+	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cluster.Namespace}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+		sts.Spec.ServiceName = name
+		sts.Spec.Replicas = ptr(int32(1))
+		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+		sts.Spec.Template = corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: labels},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{
+					Name: "postgres", Image: managedPostgresImage(opts), ImagePullPolicy: corev1.PullIfNotPresent,
+					Ports: []corev1.ContainerPort{{Name: "postgres", ContainerPort: 5432}},
+					Env: []corev1.EnvVar{
+						{Name: "POSTGRES_USER", Value: user},
+						{Name: "POSTGRES_DB", Value: database},
+						{Name: "POSTGRES_PASSWORD", ValueFrom: secretKey(cluster.Spec.CredentialsSecret, "database")},
+						{Name: "PGDATA", Value: "/var/lib/postgresql/data/pgdata"},
+					},
+					ReadinessProbe: &corev1.Probe{
+						ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+							Command: []string{"pg_isready", "-U", user, "-d", database}}},
+						PeriodSeconds: 5, TimeoutSeconds: 2, FailureThreshold: 2},
+					LivenessProbe: &corev1.Probe{
+						ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+							Command: []string{"pg_isready", "-U", user, "-d", database}}},
+						PeriodSeconds: 10, TimeoutSeconds: 2, FailureThreshold: 3},
+					VolumeMounts: []corev1.VolumeMount{{Name: "data", MountPath: "/var/lib/postgresql/data"}},
+				}},
+			},
+		}
+		sts.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{
+			ObjectMeta: metav1.ObjectMeta{Name: "data"},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources: corev1.VolumeResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceStorage: storage},
+				},
+			},
+		}}
+		return ctrl.SetControllerReference(cluster, sts, r.Scheme)
+	})
+	return err
+}
+
+func (r *XMQClusterReconciler) ensureConfigMaps(ctx context.Context, cluster *xmqv1.XMQCluster, redisURI, databaseURI string) error {
 	configs := map[string]string{}
 	replicas := cluster.Spec.Replicas
 	if replicas == 0 {
 		replicas = 3
 	}
 	for i := int32(0); i < replicas; i++ {
-		config, err := brokerConfig(cluster, i)
+		config, err := brokerConfig(cluster, i, redisURI, databaseURI)
 		if err != nil {
 			return err
 		}
@@ -237,7 +496,7 @@ func (r *XMQClusterReconciler) ensureConfigMaps(ctx context.Context, cluster *xm
 	return err
 }
 
-func brokerConfig(cluster *xmqv1.XMQCluster, i int32) (string, error) {
+func brokerConfig(cluster *xmqv1.XMQCluster, i int32, redisURI, databaseURI string) (string, error) {
 	persistence := true
 	if cluster.Spec.EnablePersistence != nil {
 		persistence = *cluster.Spec.EnablePersistence
@@ -255,9 +514,9 @@ func brokerConfig(cluster *xmqv1.XMQCluster, i int32) (string, error) {
 		},
 		"queue_limits":   map[string]any{"max_size": 0, "max_inflight_messages": 0, "max_bytes": 0},
 		"server_limits":  map[string]any{"send_threads": "auto", "receive_threads": "auto", "delivery_threads": "auto", "max_topic_alias": 128},
-		"authentication": map[string]any{"allow_anonymous": true, "database_uri": cluster.Spec.DatabaseURI},
+		"authentication": map[string]any{"allow_anonymous": true, "database_uri": databaseURI},
 		"persistence": map[string]any{
-			"redis_uri": cluster.Spec.RedisURI, "clean_start": false,
+			"redis_uri": redisURI, "clean_start": false,
 			"enabled": persistence, "max_redis_connections": 4, "max_queued_writes": 0,
 		},
 		"logging": map[string]any{
@@ -564,7 +823,7 @@ func appliedVersion(sts *appsv1.StatefulSet, cluster *xmqv1.XMQCluster) string {
 // before applying the new image. XMQ refuses cluster links between different
 // versions, so a mixed-version rolling update cannot converge: the old version
 // is scaled to zero first, then the new version starts with one configuration.
-func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32) (bool, error) {
+func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32, redisURI string) (bool, error) {
 	image := desiredImage(cluster)
 	certHash, err := r.certificateSecretsHash(ctx, cluster, replicas)
 	if err != nil {
@@ -667,7 +926,7 @@ if [ ! -f /etc/xmq/xmq_node.id ]; then cat /proc/sys/kernel/random/uuid > /etc/x
 			Env: []corev1.EnvVar{
 				{Name: "XMQ_ALLOW_ANONYMOUS", Value: "true"},
 				{Name: "XMQ_PERSISTENCE", Value: "true"},
-				{Name: "XMQ_REDIS_URI", Value: cluster.Spec.RedisURI},
+				{Name: "XMQ_REDIS_URI", Value: redisURI},
 				{Name: "XMQ_PROMETHEUS", Value: "true"},
 				{Name: "XMQ_LOG_FORMAT", Value: "json"},
 			},
@@ -796,7 +1055,7 @@ printf '%s\n' "$XMQ_CLUSTER_PASSWORD" | xmq_server -c /etc/xmq/xmq_server.conf -
 
 // syncClusterCredential stores the plain cluster secret used by outgoing links. The broker's
 // CLI updates the account hash; this SQL row must contain the same password in plain text.
-func (r *XMQClusterReconciler) syncClusterCredential(ctx context.Context, cluster *xmqv1.XMQCluster) error {
+func (r *XMQClusterReconciler) syncClusterCredential(ctx context.Context, cluster *xmqv1.XMQCluster, databaseURI string) error {
 	var secret corev1.Secret
 	if err := r.Get(ctx, types.NamespacedName{Name: cluster.Spec.CredentialsSecret, Namespace: cluster.Namespace}, &secret); err != nil {
 		return err
@@ -806,7 +1065,7 @@ func (r *XMQClusterReconciler) syncClusterCredential(ctx context.Context, cluste
 		return fmt.Errorf("credentials secret %s has no cluster key", cluster.Spec.CredentialsSecret)
 	}
 	// lib/pq requires SSL by default; an external database may be plain HTTP-local.
-	dsn := cluster.Spec.DatabaseURI
+	dsn := databaseURI
 	if !strings.Contains(dsn, "sslmode=") {
 		separator := "?"
 		if strings.Contains(dsn, "?") {

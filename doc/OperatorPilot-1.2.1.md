@@ -1,10 +1,11 @@
 # XMQ 1.2.1 operator — creating an XMQCluster in kind
 
 This guide builds the operator image once, installs it into a local kind cluster, and creates an
-`XMQCluster`. Redis and PostgreSQL are external to the operator: this guide deploys them as simple
-single-instance workloads inside the same kind cluster, but the operator only connects to their
-URIs. No Go is needed on the Kubernetes nodes or on the broker hosts — Go is used only to build the
-operator image.
+`XMQCluster`. Redis and PostgreSQL are external at first, so this guide deploys them as simple
+single-instance workloads inside the same kind cluster; alternatively `spec.redis` and
+`spec.postgres` let the operator create single-instance StatefulSets with persistent storage
+(see `operator/README.md`). No Go is needed on the Kubernetes nodes or on the broker hosts — Go
+is used only to build the operator image.
 
 The operator and the broker image are both version-pinned. This guide supports **XMQ 1.2.1**.
 
@@ -144,6 +145,10 @@ kubectl -n "$XMQ_NAMESPACE" exec deploy/redis -- redis-cli ping
 kubectl -n "$XMQ_NAMESPACE" exec deploy/postgres -- psql -U "$XMQ_DB_USER" -d "$XMQ_DB_NAME" -c 'select 1;'
 ```
 
+If you prefer the operator to own single-instance dependencies, skip these two Deployments and
+set `spec.redis` and `spec.postgres` on the `XMQCluster` instead (with `redisURI` and
+`databaseURI` empty and the `database` key in `xmq-credentials`). Neither form provides HA.
+
 ## 6. Create the CA, broker certificates and credentials
 
 ```bash
@@ -282,6 +287,8 @@ The operator also rolls the StatefulSet automatically whenever a certificate Sec
 including manually replaced Secrets without cert-manager. A change of `spec.version` within the
 1.2 line is a full-stop upgrade: the operator scales the StatefulSet to 0, waits for the old pods
 to disappear, then starts the new version, because XMQ refuses cluster links between different
-versions. It does not issue certificates without cert-manager, manage Redis/PostgreSQL HA, or
+versions. It can optionally deploy single-instance Redis and PostgreSQL StatefulSets with
+persistent storage (`spec.redis`, `spec.postgres`), but it does not provide HA for them: for HA
+point the URIs at external services. It does not issue certificates without cert-manager or
 upgrade across minor XMQ lines. The manual guide `doc/KubernetesPilot-1.2.1.md` remains the
 description of what happens underneath.
