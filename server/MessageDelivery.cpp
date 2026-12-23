@@ -372,11 +372,19 @@ void MessageDelivery::storeRecordBehind()
     m_persisted = true;
     ++m_queuedOperations;
     ++m_queuedWrites;
+    bool notify = false;
     {
         const scoped_lock lock(m_pendingWritesMutex);
+        notify = m_pendingWrites.empty() && m_pendingErases.empty();
         m_pendingWrites.emplace(m_recordId, std::move(write));
     }
-    m_pendingWritesAdded.notify_one();
+    // A worker already awake waits for the earliest queued record to reach WriteBehindDelay;
+    // notifying it for every new record makes it rescan the whole pending map at message rate,
+    // holding the map lock long enough for deliveries to become older than the delay.
+    if (notify)
+    {
+        m_pendingWritesAdded.notify_one();
+    }
 }
 
 void MessageDelivery::ensureSqlWriteWorkers()
@@ -962,11 +970,16 @@ void MessageDelivery::removeRecordAsync(const std::function<void(const size_t&)>
         pending->storage = storage;
         pending->key = key;
         pending->callback = callback;
+        bool notify = false;
         {
             const scoped_lock lock(m_pendingWritesMutex);
+            notify = m_pendingErases.empty();
             m_pendingErases.push_back(std::move(pending));
         }
-        m_pendingWritesAdded.notify_one();
+        if (notify)
+        {
+            m_pendingWritesAdded.notify_one();
+        }
         return;
     }
     try
