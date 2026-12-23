@@ -253,16 +253,21 @@ private:
         RecordKey               key;     ///< Logical SessionMessage key.
         sptk::Buffer            record;
         std::chrono::steady_clock::time_point queuedAt; ///< Written once it is WriteBehindDelay old.
+        RecordId                recordId {0};
+        std::atomic<bool>       writing {false};  ///< The flusher has taken it; destructor must not drop it.
+        std::atomic<bool>       canceled {false}; ///< Destroyed while being written; erase after put().
     };
 
     static void runWriteFlusher();
-    static void flushPendingWritesLocked(std::chrono::steady_clock::time_point queuedBefore);
+    /// Move ready entries to writing and issue put() outside m_pendingWritesMutex.
+    static void flushPendingWritesUntil(std::chrono::steady_clock::time_point queuedBefore);
+    static void finishPendingWrite(const std::shared_ptr<PendingWrite>& write);
 
     // References to objects that are never destroyed: the flusher thread waits on them until the
     // process ends, and destroying a condition variable something still waits on blocks exit.
     static std::mutex&                                  m_pendingWritesMutex;
     static std::condition_variable&                     m_pendingWritesAdded;
-    static std::unordered_map<RecordId, PendingWrite>&  m_pendingWrites; ///< Records waiting out WriteBehindDelay; see storeRecordBehind().
+    static std::unordered_map<RecordId, std::shared_ptr<PendingWrite>>& m_pendingWrites; ///< Records waiting out WriteBehindDelay or being written; see storeRecordBehind().
 
     static std::mutex              m_writeCapacityMutex;
     static std::condition_variable m_writeCapacityAvailable;

@@ -41,7 +41,8 @@ atomic_size_t                   MessageDelivery::m_writeCapacityPauses;
 
 mutex&                                                  MessageDelivery::m_pendingWritesMutex = *new mutex;
 condition_variable&                                     MessageDelivery::m_pendingWritesAdded = *new condition_variable;
-unordered_map<RecordId, MessageDelivery::PendingWrite>& MessageDelivery::m_pendingWrites = *new unordered_map<RecordId, MessageDelivery::PendingWrite>;
+unordered_map<RecordId, shared_ptr<MessageDelivery::PendingWrite>>& MessageDelivery::m_pendingWrites =
+    *new unordered_map<RecordId, shared_ptr<MessageDelivery::PendingWrite>>;
 STimerEvent                                             MessageDelivery::m_pauseTimeout;
 
 namespace {
@@ -291,12 +292,31 @@ MessageDelivery::~MessageDelivery()
     if (m_persisted)
     {
         // Still waiting to be written: then it never will be, and there is nothing to delete.
-        // Decided under the lock the flusher sends under, so a record is either dropped here
-        // or already queued on this connection ahead of the HDEL below - never neither.
-        bool dropped = false;
+        // If the flusher is already writing it, it cannot be dropped: mark it canceled so the
+        // flusher erases it after its put() completes. Decided under the map lock, so there is
+        // no window in which neither the destructor nor the flusher owns the entry.
+        bool            dropped = false;
+        bool            writing = false;
         {
             const scoped_lock lock(m_pendingWritesMutex);
-            dropped = m_pendingWrites.erase(m_recordId) != 0;
+            if (const auto iterator = m_pendingWrites.find(m_recordId); iterator != m_pendingWrites.end())
+            {
+                const auto& write = iterator->second;
+                if (write->writing.load(memory_order_relaxed))
+                {
+                    write->canceled.store(true, memory_order_relaxed);
+                    writing = true;
+                }
+                else
+                {
+                    m_pendingWrites.erase(iterator);
+                    dropped = true;
+                }
+            }
+        }
+        if (writing)
+        {
+            return;
         }
         if (dropped)
         {
@@ -326,13 +346,18 @@ void MessageDelivery::storeRecordBehind()
     Buffer record;
     pack(record);
     const auto key = storage::key(RecordKind::SessionMessage, {m_clientId, to_string(m_recordId)});
+    auto       write = make_shared<PendingWrite>();
+    write->storage = storage;
+    write->key = key;
+    write->record = std::move(record);
+    write->queuedAt = chrono::steady_clock::now();
+    write->recordId = m_recordId;
     m_persisted = true;
     ++m_queuedOperations;
     ++m_queuedWrites;
     {
         const scoped_lock lock(m_pendingWritesMutex);
-        m_pendingWrites.emplace(m_recordId, PendingWrite{storage, key, std::move(record),
-                                                         std::chrono::steady_clock::now()});
+        m_pendingWrites.emplace(m_recordId, std::move(write));
     }
     m_pendingWritesAdded.notify_one();
 }
@@ -351,47 +376,71 @@ void MessageDelivery::runWriteFlusher()
         // Only what has waited the whole delay: a record queued a moment before the flush gets its
         // full chance to be acknowledged, and dropped, like any other.
         this_thread::sleep_for(WriteBehindTick);
-        const scoped_lock lock(m_pendingWritesMutex);
-        flushPendingWritesLocked(std::chrono::steady_clock::now() - WriteBehindDelay);
+        flushPendingWritesUntil(chrono::steady_clock::now() - WriteBehindDelay);
     }
 }
 
 void MessageDelivery::flushPendingWrites()
 {
-    const scoped_lock lock(m_pendingWritesMutex);
-    flushPendingWritesLocked(std::chrono::steady_clock::time_point::max());
+    flushPendingWritesUntil(chrono::steady_clock::time_point::max());
 }
 
-void MessageDelivery::flushPendingWritesLocked(const std::chrono::steady_clock::time_point queuedBefore)
+void MessageDelivery::finishPendingWrite(const shared_ptr<PendingWrite>&)
 {
-    for (auto it = m_pendingWrites.begin(); it != m_pendingWrites.end();)
+    --m_queuedOperations;
+    --m_queuedWrites;
+    releaseWriteCapacity();
+}
+
+void MessageDelivery::flushPendingWritesUntil(const chrono::steady_clock::time_point queuedBefore)
+{
+    vector<shared_ptr<PendingWrite>> ready;
     {
-        auto& write = it->second;
-        if (write.queuedAt > queuedBefore)
+        const scoped_lock lock(m_pendingWritesMutex);
+        for (const auto& [recordId, write]: m_pendingWrites)
         {
-            ++it;
-            continue;
+            if (write->queuedAt <= queuedBefore && !write->writing.exchange(true, memory_order_relaxed))
+            {
+                ready.push_back(write);
+            }
         }
-        // The put goes through the backend with the delivery's key; the later erase for the same
-        // key carries the same ordering, so the delete can never overtake the write it removes.
-        // The counters fall when the backend answers, as before.
+    }
+
+    for (const auto& write: ready)
+    {
+        // The put runs outside the map lock: a slow SQL commit must not hold up delivery or
+        // cancellation of every other queued record. The entry stays in the map until put()
+        // returns (or its completion callback runs), so the destructor either drops it before
+        // this point, marks it canceled above, or removes it after put() has been issued.
         try
         {
-            write.storage->put(write.key, write.record,
-                               []
-                               {
-                                   --m_queuedOperations;
-                                   --m_queuedWrites;
-                                   releaseWriteCapacity();
-                               });
+            write->storage->put(write->key, write->record,
+                                [write]
+                                {
+                                    finishPendingWrite(write);
+                                });
         }
         catch (const Exception&)
         {
-            --m_queuedOperations;
-            --m_queuedWrites;
-            releaseWriteCapacity();
+            finishPendingWrite(write);
         }
-        it = m_pendingWrites.erase(it);
+
+        bool canceled = false;
+        {
+            const scoped_lock lock(m_pendingWritesMutex);
+            canceled = write->canceled.load(memory_order_relaxed);
+            m_pendingWrites.erase(write->recordId);
+        }
+        if (canceled)
+        {
+            try
+            {
+                write->storage->erase(write->key, {});
+            }
+            catch (const Exception&)
+            {
+            }
+        }
     }
 }
 
