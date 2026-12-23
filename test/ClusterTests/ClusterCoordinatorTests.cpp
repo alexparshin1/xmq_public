@@ -120,6 +120,8 @@ TEST_F(XMQ_ClusterTests, invalidStoredIdentityIsRefused)
     redis.executeCommand(command, ignored);
     RedisStorage storage(URL(TestServers::redisUri()), nullptr, 1, false);
     EXPECT_THROW((void) storage.storageIdentity(), Exception);
+    RedisCommand cleanup("DEL", "storage:id");
+    redis.executeCommand(cleanup, ignored);
 }
 
 TEST_F(XMQ_ClusterTests, forceRemovalRequiresExpiredLeaseAndPreservesRecovery)

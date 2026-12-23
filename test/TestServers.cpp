@@ -115,7 +115,17 @@ void TestServers::resetStorage() noexcept
 {
     try
     {
-        const auto backend = createStorageBackend(storageUri(), nullptr, 1, false);
+        const string uri = storageUri().c_str();
+        const auto   backend = createStorageBackend(uri, nullptr, 1, false);
+        if (uri.starts_with("redis://") || uri.starts_with("rediss://"))
+        {
+            // RedisStorage::connect validates the stored identity, and invalidStoredIdentityIsRefused
+            // deliberately leaves an invalid value. Clear the database without connecting first so
+            // this reset cannot throw and leave the invalid value for every later Redis test.
+            backend->clearAll();
+            backend->disconnect();
+            return;
+        }
         backend->connect();
         backend->clearAll();
         backend->disconnect();
