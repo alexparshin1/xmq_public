@@ -478,7 +478,13 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
     for (const auto* operation: finalOperations)
     {
         const auto sqlKey = splitKey(operation->key);
-        deleteKeys.emplace_back(String(sqlKey.hash));
+        // Session messages and inbound QoS2 ids are created once under a unique record id and are
+        // never rewritten. Other records (sessions, subscriptions, retained values) are upserts.
+        const bool immutable = sqlKey.kind == RecordKind::SessionMessage || sqlKey.kind == RecordKind::SessionQos2;
+        if (operation->kind != BatchOperation::Kind::Put || !immutable)
+        {
+            deleteKeys.emplace_back(String(sqlKey.hash));
+        }
         if (operation->kind != BatchOperation::Kind::Put)
         {
             continue;
@@ -500,6 +506,7 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
     {
         // One transaction (one commit) even when the batch is larger than one statement's limit.
         // DELETE first gives BulkQuery's plain multi-row INSERT the upsert semantics of putRow.
+        // New session-message records skip that DELETE: the durable path is almost all of them.
         for (size_t base = 0; base < deleteKeys.size(); base += groupSize)
         {
             const auto count = min(groupSize, deleteKeys.size() - base);
