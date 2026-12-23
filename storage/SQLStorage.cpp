@@ -499,7 +499,7 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
         rows.emplace_back(std::move(row));
     }
 
-    const auto groupSize = max<size_t>(1, capabilities().maxBatchRecords);
+    const auto maxBatchRecords = max<size_t>(1, capabilities().maxBatchRecords);
     const Strings columns{"kind", "owner", "field", "key_hash", "record"};
     connection.beginTransaction();
     try
@@ -507,24 +507,20 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
         // One transaction (one commit) even when the batch is larger than one statement's limit.
         // DELETE first gives BulkQuery's plain multi-row INSERT the upsert semantics of putRow.
         // New session-message records skip that DELETE: the durable path is almost all of them.
-        // 50 keys per statement is the group size SPTK's own bulk delete uses: a huge IN list is
-        // planned and executed far more slowly than several short statements in the transaction.
+        // Fixed small groups keep the prepared SQL identical across batches and avoid the slow
+        // planning/execution of one statement with thousands of placeholders; the remainder of a
+        // batch is the only query whose SQL changes with its size.
         if (!deleteKeys.empty())
         {
-            BulkQuery deleteQuery(connection.connection(), String(Table), "", Strings({"key_hash"}), 50);
+            const auto groupSize = min({maxBatchRecords, size_t{256}, deleteKeys.size()});
+            BulkQuery  deleteQuery(connection.connection(), String(Table), "", Strings({"key_hash"}), groupSize);
             deleteQuery.deleteRows(deleteKeys);
         }
-        for (size_t base = 0; base < rows.size(); base += groupSize)
+        if (!rows.empty())
         {
-            const auto count = min(groupSize, rows.size() - base);
-            vector<VariantVector> group;
-            group.reserve(count);
-            for (size_t index = 0; index < count; ++index)
-            {
-                group.push_back(rows[base + index]);
-            }
-            BulkQuery insertQuery(connection.connection(), String(Table), "", columns, count);
-            insertQuery.insertRows(group);
+            const auto groupSize = min({maxBatchRecords, size_t{100}, rows.size()});
+            BulkQuery  insertQuery(connection.connection(), String(Table), "", columns, groupSize);
+            insertQuery.insertRows(rows);
         }
         connection.commitTransaction();
     }
