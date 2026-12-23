@@ -2,9 +2,12 @@ package controllers
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -25,7 +28,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	xmqv1 "xmq.sptk.net/operator/api/v1"
 )
@@ -429,20 +434,72 @@ func servicePorts() []corev1.ServicePort {
 	}
 }
 
+// certHashAnnotation carries a hash of the certificate Secrets the pods mount.
+// Changing it changes the StatefulSet pod template, so Kubernetes rolls the
+// pods in order and each init container copies the new key pairs into its PVC.
+const certHashAnnotation = "xmq.sptk.net/certificate-hash"
+
+// certificateSecretsHash hashes the CA Secret and every per-pod certificate
+// Secret. A missing Secret hashes distinctly from an existing one, so the
+// annotation changes when cert-manager creates the Secret or renews its contents.
+func (r *XMQClusterReconciler) certificateSecretsHash(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32) (string, error) {
+	h := sha256.New()
+	hashSecret := func(name string) error {
+		h.Write([]byte(name + "\n"))
+		var secret corev1.Secret
+		err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: cluster.Namespace}, &secret)
+		if apierrors.IsNotFound(err) {
+			h.Write([]byte("missing\n"))
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		keys := make([]string, 0, len(secret.Data))
+		for key := range secret.Data {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			h.Write([]byte(key + "="))
+			h.Write(secret.Data[key])
+			h.Write([]byte("\n"))
+		}
+		return nil
+	}
+
+	if err := hashSecret(cluster.Spec.CASecret); err != nil {
+		return "", err
+	}
+	for i := int32(0); i < replicas; i++ {
+		if err := hashSecret(fmt.Sprintf("%s-%d", cluster.Spec.TLSSecretPrefix, i)); err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32) error {
 	image := cluster.Spec.Image
 	if image == "" {
 		image = "alexeyparshin/xmq:" + cluster.Spec.Version
 	}
+	certHash, err := r.certificateSecretsHash(ctx, cluster, replicas)
+	if err != nil {
+		return err
+	}
 	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: cluster.Name, Namespace: cluster.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, sts, func() error {
 		sts.Spec.ServiceName = cluster.Name
 		sts.Spec.Replicas = &replicas
 		// Ordered start avoids several nodes creating the SQL schema at once.
 		sts.Spec.PodManagementPolicy = appsv1.OrderedReadyPodManagement
 		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": cluster.Name}}
 		pod := corev1.PodTemplateSpec{
-			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": cluster.Name}},
+			ObjectMeta: metav1.ObjectMeta{
+				Labels:      map[string]string{"app": cluster.Name},
+				Annotations: map[string]string{certHashAnnotation: certHash},
+			},
 		}
 		// cert-manager writes tls.crt/tls.key into the Secrets; the pod waits for
 		// them before copying. Without cert-manager the Secrets come from
@@ -668,10 +725,38 @@ func intstrFromInt(v int32) intstr.IntOrString { return intstr.FromInt32(v) }
 
 func resourceMustParse(value string) resource.Quantity { return resource.MustParse(value) }
 
+// mapCertificateSecret enqueues every XMQCluster in the Secret's namespace that
+// consumes the Secret as its CA Secret or as one of its per-pod certificate
+// Secrets. cert-manager renewals and manual Secret replacements then reach the
+// reconcile loop, which updates the cert hash annotation and rolls the pods.
+func (r *XMQClusterReconciler) mapCertificateSecret(ctx context.Context, obj client.Object) []reconcile.Request {
+	secret, ok := obj.(*corev1.Secret)
+	if !ok {
+		return nil
+	}
+	var clusters xmqv1.XMQClusterList
+	if err := r.Client.List(ctx, &clusters, client.InNamespace(secret.Namespace)); err != nil {
+		log.FromContext(ctx).Error(err, "cannot list XMQClusters for Secret", "secret", secret.Name)
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range clusters.Items {
+		cluster := &clusters.Items[i]
+		if secret.Name == cluster.Spec.CASecret ||
+			strings.HasPrefix(secret.Name, cluster.Spec.TLSSecretPrefix+"-") {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: types.NamespacedName{Namespace: cluster.Namespace, Name: cluster.Name},
+			})
+		}
+	}
+	return requests
+}
+
 func (r *XMQClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&xmqv1.XMQCluster{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&batchv1.Job{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.mapCertificateSecret)).
 		Complete(r)
 }

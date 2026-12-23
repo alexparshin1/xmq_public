@@ -48,6 +48,12 @@ Requires SPTK 5.6.26.
   Secret to exist beforehand. The init container waits for cert-manager to write
   `tls.crt`/`tls.key` instead of copying `gen-certs.sh`'s `node.crt`/`node.key`, and the pods
   mount only `tls.crt` of the CA Secret, never its private key.
+- **Automatic certificate rotation.** The operator watches the CA and per-pod certificate Secrets
+  and records their hash on the StatefulSet pod template (`xmq.sptk.net/certificate-hash`). When
+  cert-manager renews a Certificate, or a Secret is replaced by hand, the hash changes and
+  Kubernetes rolls the pods in order; each init container copies the new key pairs into the
+  pod's PVC. cert-manager performs the renewal in `spec.certManager` mode; without it, replacing
+  the certificate Secrets triggers the same automatic rollout.
 
 ## 1.2.3 — 2026-12-22
 

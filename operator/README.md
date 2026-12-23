@@ -17,7 +17,8 @@ Given an `XMQCluster`, the controller creates or updates:
 - a ConfigMap with the `user-database` authenticator fragment;
 - a headless Service and a NodePort Service;
 - a StatefulSet with `OrderedReady` pod management (so only one node creates the SQL schema),
-  a PVC per pod for `/etc/xmq`, and certificate/CA mounts from Secrets;
+  a PVC per pod for `/etc/xmq`, certificate/CA mounts from Secrets, and a hash of the certificate
+  Secrets on the pod template so a renewal rolls the pods;
 - a one-shot Job that sets the administrator and cluster account passwords through the broker CLI.
 
 After the Job succeeds, the operator writes the plain cluster secret into
@@ -96,6 +97,11 @@ The operator creates the CA Certificate `<name>-ca` into `caSecret`, a namespace
 The configured issuer only signs the CA Certificate: a `selfSigned` issuer bootstraps the chain,
 while a `ca` issuer needs its own CA Secret to exist beforehand.
 
+cert-manager renews the Certificates before `renewBefore`. The operator watches the CA and
+per-pod certificate Secrets and puts a hash of them in the StatefulSet pod template annotation
+`xmq.sptk.net/certificate-hash`; a renewal changes the hash and Kubernetes rolls the pods in
+order, their init containers copying the new key pairs.
+
 ## Tests
 
 The controller tests run against a real API server through envtest. Install the assets once and
@@ -112,10 +118,12 @@ make test
 This MVP does not manage Redis or PostgreSQL, but it does integrate with cert-manager: when
 `spec.certManager` is set, the operator creates a CA Certificate in `caSecret`, a namespace
 Issuer backed by that CA and one Certificate per broker pod, and the init container waits for
-cert-manager to write the key pairs. It does not rotate certificates automatically and has no
-mixed-version upgrade logic. The Helm chart is installed with the operator; it does not deploy
-Redis or PostgreSQL either. Those are the next steps toward a commercial operator. The manual
-runbook remains the specification and the fallback.
+cert-manager to write the key pairs. cert-manager renews the Certificates automatically and the
+operator rolls the StatefulSet whenever a certificate Secret changes; without cert-manager a
+manually replaced Secret triggers the same rollout, but issuing the new certificates stays
+manual. It has no mixed-version upgrade logic. The Helm chart is installed with the operator; it
+does not deploy Redis or PostgreSQL either. Those are the next steps toward a commercial
+operator. The manual runbook remains the specification and the fallback.
 
 ## Layout
 

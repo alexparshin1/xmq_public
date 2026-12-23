@@ -275,8 +275,10 @@ shows the rejoin.
 
 This operator automates CRD, workloads, a PodDisruptionBudget, graceful drain, static certificates
 and initial setup for XMQ 1.2.1, and ships as a Helm chart. When `spec.certManager` is set, it
-delegates certificate issuance to cert-manager: the operator creates a CA Certificate in
-`caSecret`, a namespace Issuer backed by that CA and one Certificate per broker pod, and the init
-container waits for cert-manager to write the key pairs. It does not manage Redis/PostgreSQL HA,
-rotate certificates automatically, or perform mixed-version upgrades. The manual guide
+delegates certificate issuance and renewal to cert-manager: the operator creates a CA Certificate
+in `caSecret`, a namespace Issuer backed by that CA and one Certificate per broker pod, and the
+init container waits for cert-manager to write the key pairs. The operator also rolls the
+StatefulSet automatically whenever a certificate Secret changes, including manually replaced
+Secrets without cert-manager. It does not issue certificates without cert-manager, manage
+Redis/PostgreSQL HA, or perform mixed-version upgrades. The manual guide
 `doc/KubernetesPilot-1.2.1.md` remains the description of what happens underneath.

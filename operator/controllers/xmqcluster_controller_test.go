@@ -446,6 +446,102 @@ func TestCertManagerCertificatesAndInitGate(t *testing.T) {
 	}
 }
 
+// TestCertificateSecretChangeRollsStatefulSet checks that the StatefulSet pod
+// template tracks a hash of the certificate Secrets: when cert-manager renews
+// a Secret or an operator replaces it by hand, the annotation changes and the
+// StatefulSet controller rolls the pods in order to pick up the new files. An
+// unrelated Secret change must not roll the cluster.
+func TestCertificateSecretChangeRollsStatefulSet(t *testing.T) {
+	c := newTestClient(t)
+	cluster := testCluster("xmq-rot", "1.2.1", 2)
+	cluster.Spec.CASecret = "xmq-rot-ca"
+	cluster = createCluster(t, c, cluster)
+
+	makeSecret := func(name string, data map[string][]byte) *corev1.Secret {
+		t.Helper()
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+			Data:       data,
+		}
+		if err := c.Create(context.Background(), secret); err != nil {
+			t.Fatalf("cannot create Secret %s: %v", name, err)
+		}
+		return secret
+	}
+	caSecret := makeSecret("xmq-rot-ca", map[string][]byte{
+		"ca.crt": []byte("old-ca"),
+	})
+	podSecret := makeSecret("xmq-rot-tls-0", map[string][]byte{
+		"node.crt": []byte("old-node"),
+		"node.key": []byte("old-key"),
+	})
+	makeSecret("xmq-rot-tls-1", map[string][]byte{
+		"node.crt": []byte("old-node-1"),
+		"node.key": []byte("old-key-1"),
+	})
+	otherSecret := makeSecret("unrelated-secret", map[string][]byte{"value": []byte("one")})
+
+	reconcileOnce(t, c, cluster)
+
+	sts := &appsv1.StatefulSet{}
+	key := types.NamespacedName{Name: "xmq-rot", Namespace: "default"}
+	getOrFail(t, c, key, sts)
+	hash := sts.Spec.Template.Annotations[certHashAnnotation]
+	if hash == "" {
+		t.Fatalf("StatefulSet xmq-rot pod template has no %s annotation", certHashAnnotation)
+	}
+
+	// A Secret consumed by the cluster maps to the cluster's reconcile request;
+	// an unrelated Secret does not.
+	r := &XMQClusterReconciler{Client: c, Scheme: testScheme, Direct: c}
+	for _, secret := range []*corev1.Secret{podSecret, caSecret} {
+		requests := r.mapCertificateSecret(context.Background(), secret)
+		if len(requests) != 1 || requests[0].NamespacedName != key {
+			t.Errorf("mapCertificateSecret(%s) = %v; want one request for %s", secret.Name, requests, key)
+		}
+	}
+	if requests := r.mapCertificateSecret(context.Background(), otherSecret); len(requests) != 0 {
+		t.Errorf("mapCertificateSecret(%s) = %v; want no requests", otherSecret.Name, requests)
+	}
+
+	// A renewed pod certificate changes the annotation and therefore the pods.
+	podSecret.Data["node.crt"] = []byte("new-node")
+	if err := c.Update(context.Background(), podSecret); err != nil {
+		t.Fatalf("cannot update Secret %s: %v", podSecret.Name, err)
+	}
+	reconcileOnce(t, c, cluster)
+	getOrFail(t, c, key, sts)
+	if got := sts.Spec.Template.Annotations[certHashAnnotation]; got == hash {
+		t.Errorf("StatefulSet xmq-rot certificate hash = %s after pod Secret change; want a new hash", got)
+	} else {
+		hash = got
+	}
+
+	// A new CA certificate changes it too.
+	caSecret.Data["ca.crt"] = []byte("new-ca")
+	if err := c.Update(context.Background(), caSecret); err != nil {
+		t.Fatalf("cannot update Secret %s: %v", caSecret.Name, err)
+	}
+	reconcileOnce(t, c, cluster)
+	getOrFail(t, c, key, sts)
+	if got := sts.Spec.Template.Annotations[certHashAnnotation]; got == hash {
+		t.Errorf("StatefulSet xmq-rot certificate hash = %s after CA Secret change; want a new hash", got)
+	} else {
+		hash = got
+	}
+
+	// A change to an unrelated Secret must leave the annotation alone.
+	otherSecret.Data["value"] = []byte("two")
+	if err := c.Update(context.Background(), otherSecret); err != nil {
+		t.Fatalf("cannot update Secret %s: %v", otherSecret.Name, err)
+	}
+	reconcileOnce(t, c, cluster)
+	getOrFail(t, c, key, sts)
+	if got := sts.Spec.Template.Annotations[certHashAnnotation]; got != hash {
+		t.Errorf("StatefulSet xmq-rot certificate hash = %s after unrelated Secret change; want %s", got, hash)
+	}
+}
+
 // assertStatefulSet checks the documented pod policy, probe numbers, preStop, grace
 // period, volumeClaimTemplates size and one tls volume per replica.
 func assertStatefulSet(t *testing.T, c client.Client, key types.NamespacedName, replicas int32) {
