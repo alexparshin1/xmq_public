@@ -44,6 +44,21 @@ spec:
                 enablePersistence:
                   type: boolean
                   default: true
+                certManager:
+                  # With certManager set, the operator creates the Certificates and
+                  # the pods wait for cert-manager; caSecret and tlsSecretPrefix
+                  # then name the Secrets cert-manager fills.
+                  type: object
+                  required: [issuerName]
+                  properties:
+                    issuerKind:
+                      type: string
+                      enum: [Issuer, ClusterIssuer]
+                      default: Issuer
+                    issuerName:
+                      type: string
+                    issuerGroup:
+                      type: string
             status:
               type: object
               properties:

@@ -1,7 +1,8 @@
 # XMQ Kubernetes operator (MVP)
 
 The step-by-step guide for creating an `XMQCluster` in kind, with verification after every step,
-is `doc/OperatorPilot-1.2.1.md`.
+is `doc/OperatorPilot-1.2.1.md`. The Helm chart under `chart/` installs the operator as one
+release instead of applying the manifests by hand.
 
 This directory contains the first half of the operator discussed in
 `doc/KubernetesPilot-1.2.1.md`. It automates the steps that the runbook performs by hand:
@@ -22,6 +23,10 @@ Given an `XMQCluster`, the controller creates or updates:
 After the Job succeeds, the operator writes the plain cluster secret into
 `xmq_cluster_credential` in PostgreSQL, which is required by outgoing cluster links.
 
+The chart under `chart/` installs the operator itself — CRD, RBAC and the manager
+Deployment — as one `helm install`. `helm.sh/resource-policy: keep` on the CRD keeps
+`XMQCluster` resources alive across `helm uninstall`.
+
 `status.conditions` reports `StatefulSetReady`, `SetupComplete`, `ClusterCredentialReady` and
 `Ready`. `Ready` becomes true only when all brokers are ready and cluster links can authenticate.
 
@@ -36,6 +41,9 @@ After the Job succeeds, the operator writes the plain cluster secret into
   need Go. The operator container is built `CGO_ENABLED=0` on a distroless base.
 
 ## Prerequisites
+
+Helm 3 (3.19 verified) for the chart; `make` for the build. The controller tests need the envtest
+control-plane binaries (`etcd`, `kube-apiserver`).
 
 Before applying an `XMQCluster`, create:
 
@@ -56,11 +64,58 @@ kubectl -n xmq apply -f config/samples/xmq_v1_xmqcluster.yaml
 kubectl -n xmq get xmqcluster xmq -o yaml
 ```
 
+The chart under `chart/` installs the same CRD, RBAC and manager as one release:
+
+```bash
+cd operator
+make image
+helm lint chart
+helm install xmq-operator chart/ --namespace xmq-operator-system --create-namespace
+helm status xmq-operator -n xmq-operator-system
+```
+
+`helm.sh/resource-policy: keep` on the CRD means `helm uninstall` leaves every
+`XMQCluster` alone; delete the CRD by hand only when the operator is truly gone.
+
+## cert-manager
+
+With `spec.certManager` set, cert-manager issues the certificates instead of pre-created Secrets:
+
+```yaml
+spec:
+  caSecret: xmq-ca-bundle
+  tlsSecretPrefix: xmq-node-tls
+  certManager:
+    issuerKind: ClusterIssuer
+    issuerName: xmq-selfsigned   # a selfSigned issuer bootstraps the CA
+```
+
+The operator creates the CA Certificate `<name>-ca` into `caSecret`, a namespace `Issuer`
+`<name>-ca` backed by that Secret, and one Certificate per broker pod `<name>-tls-<i>` into
+`<tlsSecretPrefix>-<i>`. The pods mount only `tls.crt` of the CA Secret, never its private key.
+The configured issuer only signs the CA Certificate: a `selfSigned` issuer bootstraps the chain,
+while a `ca` issuer needs its own CA Secret to exist beforehand.
+
+## Tests
+
+The controller tests run against a real API server through envtest. Install the assets once and
+point `KUBEBUILDER_ASSETS` at them, then run the suite:
+
+```bash
+go install sigs.k8s.io/controller-runtime/tools/setup-envtest@latest
+export KUBEBUILDER_ASSETS="$(setup-envtest use -p path)"
+make test
+```
+
 ## Scope / not included
 
-This MVP does not manage Redis or PostgreSQL, does not integrate with cert-manager, does not
-rotate certificates automatically, and has no mixed-version upgrade logic. Those are the next
-steps toward a commercial operator. The manual runbook remains the specification and the fallback.
+This MVP does not manage Redis or PostgreSQL, but it does integrate with cert-manager: when
+`spec.certManager` is set, the operator creates a CA Certificate in `caSecret`, a namespace
+Issuer backed by that CA and one Certificate per broker pod, and the init container waits for
+cert-manager to write the key pairs. It does not rotate certificates automatically and has no
+mixed-version upgrade logic. The Helm chart is installed with the operator; it does not deploy
+Redis or PostgreSQL either. Those are the next steps toward a commercial operator. The manual
+runbook remains the specification and the fallback.
 
 ## Layout
 
@@ -69,4 +124,5 @@ steps toward a commercial operator. The manual runbook remains the specification
 | `api/v1/` | `XMQCluster` CRD types and generated deep-copy methods |
 | `controllers/` | reconcile loop: ConfigMaps, Services, StatefulSet, setup Job, SQL credential sync |
 | `config/crd/`, `config/rbac/`, `config/manager/`, `config/samples/` | deployment manifests |
+| `chart/` | Helm chart: CRD, RBAC and manager Deployment as one release |
 | `main.go`, `Dockerfile`, `Makefile` | manager entrypoint and build |

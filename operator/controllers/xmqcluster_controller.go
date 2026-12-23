@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	_ "github.com/lib/pq"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -38,6 +40,14 @@ var supportedVersions = map[string]bool{"1.2.1": true}
 type XMQClusterReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
+	// Direct reads the XMQCluster itself straight from the API server instead
+	// of the manager's informer cache. During development a spec.certManager
+	// stored in the API server was observed to come back with empty fields
+	// through the cached client while a direct Get returned it intact; the
+	// cause was not isolated. The cluster object is small and read once per
+	// reconcile, so reading it directly avoids that failure mode. Everything
+	// else keeps using the cached client.
+	Direct client.Client
 }
 
 // +kubebuilder:rbac:groups=xmq.sptk.net,resources=xmqclusters,verbs=get;list;watch;create;update;patch;delete
@@ -45,12 +55,17 @@ type XMQClusterReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=configmaps;services;secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;update;patch;delete
 
 func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	// Read the cluster through the direct client, not the informer cache; see
+	// the Direct field comment on XMQClusterReconciler for why.
 	var cluster xmqv1.XMQCluster
-	if err := r.Get(ctx, req.NamespacedName, &cluster); err != nil {
+	if err := r.Direct.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
@@ -69,6 +84,9 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	if err := r.ensureConfigMaps(ctx, &cluster); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureCerts(ctx, &cluster); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensureServices(ctx, &cluster); err != nil {
@@ -244,6 +262,103 @@ func userDatabaseExtension() string {
 `
 }
 
+// certManagerIssuerGroup is the API group every cert-manager.io object lives in.
+const certManagerIssuerGroup = "cert-manager.io"
+
+// ensureCerts creates the cert-manager objects for spec.certManager. A CA
+// Certificate (<name>-ca, isCA: true) is issued through the configured issuer
+// and its key pair lands in cluster.Spec.CASecret; the operator then creates a
+// namespace Issuer (<name>-ca) backed by that CA Secret, because the pod
+// Certificates must be signed by this CA to chain to the CA certificate the
+// pods trust. One Certificate per broker pod uses the DNS names the broker
+// actually presents: the StatefulSet pod DNS plus the headless service names.
+//
+// The configured issuer only signs the CA Certificate. A selfSigned issuer
+// bootstraps the whole chain; with a cert-manager "ca" issuer its own CA
+// Secret must exist beforehand (the issuer never creates it).
+func (r *XMQClusterReconciler) ensureCerts(ctx context.Context, cluster *xmqv1.XMQCluster) error {
+	opts := cluster.Spec.CertManager
+	if opts == nil {
+		return nil
+	}
+	group := certManagerIssuerGroup
+	if opts.IssuerGroup != "" {
+		group = opts.IssuerGroup
+	}
+
+	ca := &certmanagerv1.Certificate{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + "-ca", Namespace: cluster.Namespace},
+	}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, ca, func() error {
+		ca.Spec = certmanagerv1.CertificateSpec{
+			CommonName:  cluster.Name + "-ca",
+			IsCA:        true,
+			SecretName:  cluster.Spec.CASecret,
+			PrivateKey:  &certmanagerv1.CertificatePrivateKey{Algorithm: certmanagerv1.RSAKeyAlgorithm, Size: 2048},
+			IssuerRef:   cmmeta.IssuerReference{Name: opts.IssuerName, Kind: opts.IssuerKind, Group: group},
+			Duration:    &metav1.Duration{Duration: 10 * 365 * 24 * time.Hour},
+			RenewBefore: &metav1.Duration{Duration: 30 * 24 * time.Hour},
+			Usages: []certmanagerv1.KeyUsage{
+				certmanagerv1.UsageCertSign, certmanagerv1.UsageCRLSign,
+			},
+		}
+		return ctrl.SetControllerReference(cluster, ca, r.Scheme)
+	})
+	if err != nil {
+		return err
+	}
+
+	// The CA Certificate's own issuer signs the CA Certificate; the pod
+	// Certificates need an issuer whose CA is that new Certificate, or they
+	// would be signed by the configured issuer directly and fail to chain to
+	// the CA certificate the pods mount.
+	caIssuer := &certmanagerv1.Issuer{
+		ObjectMeta: metav1.ObjectMeta{Name: cluster.Name + "-ca", Namespace: cluster.Namespace},
+	}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, caIssuer, func() error {
+		caIssuer.Spec = certmanagerv1.IssuerSpec{IssuerConfig: certmanagerv1.IssuerConfig{
+			CA: &certmanagerv1.CAIssuer{SecretName: cluster.Spec.CASecret},
+		}}
+		return ctrl.SetControllerReference(cluster, caIssuer, r.Scheme)
+	})
+	if err != nil {
+		return err
+	}
+
+	replicas := cluster.Spec.Replicas
+	if replicas == 0 {
+		replicas = 3
+	}
+	for i := int32(0); i < replicas; i++ {
+		cert := &certmanagerv1.Certificate{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-tls-%d", cluster.Name, i), Namespace: cluster.Namespace},
+		}
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, cert, func() error {
+			cert.Spec = certmanagerv1.CertificateSpec{
+				CommonName: fmt.Sprintf("%s-%d", cluster.Name, i),
+				// The Secret name is the one the pod mounts: <tlsSecretPrefix>-<i>.
+				SecretName: fmt.Sprintf("%s-%d", cluster.Spec.TLSSecretPrefix, i),
+				DNSNames: []string{
+					fmt.Sprintf("%s-%d.%s.%s.svc.cluster.local", cluster.Name, i, cluster.Name, cluster.Namespace),
+					fmt.Sprintf("%s-%d.%s.%s.svc", cluster.Name, i, cluster.Name, cluster.Namespace),
+				},
+				PrivateKey:  &certmanagerv1.CertificatePrivateKey{Algorithm: certmanagerv1.RSAKeyAlgorithm, Size: 2048},
+				IssuerRef:   cmmeta.IssuerReference{Name: cluster.Name + "-ca", Kind: "Issuer", Group: certManagerIssuerGroup},
+				Duration:    &metav1.Duration{Duration: 90 * 24 * time.Hour},
+				RenewBefore: &metav1.Duration{Duration: 60 * 24 * time.Hour},
+				Usages: []certmanagerv1.KeyUsage{
+					certmanagerv1.UsageServerAuth, certmanagerv1.UsageClientAuth,
+				},
+			}
+			return ctrl.SetControllerReference(cluster, cert, r.Scheme)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *XMQClusterReconciler) ensureServices(ctx context.Context, cluster *xmqv1.XMQCluster) error {
 	selector := map[string]string{"app": cluster.Name}
 	for _, svc := range []*corev1.Service{
@@ -329,6 +444,25 @@ func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *x
 		pod := corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": cluster.Name}},
 		}
+		// cert-manager writes tls.crt/tls.key into the Secrets; the pod waits for
+		// them before copying. Without cert-manager the Secrets come from
+		// gen-certs.sh with node.crt/node.key, so one script covers both.
+		certsReady := `
+set -eu
+if [ -n "${XMQ_CERT_MANAGER:-}" ]; then
+  echo "waiting for cert-manager to write the CA and node certificates"
+  until [ -f /ca/tls.crt ] && [ -f /tls/$ordinal/tls.key ]; do sleep 2; done
+  mkdir -p /etc/xmq/certs
+  cp /ca/tls.crt /etc/xmq/certs/ca.crt
+  cp /tls/$ordinal/tls.crt /etc/xmq/certs/node.crt
+  cp /tls/$ordinal/tls.key /etc/xmq/certs/node.key
+else
+  mkdir -p /etc/xmq/certs
+  cp /ca/ca.crt /etc/xmq/certs/ca.crt
+  cp /tls/$ordinal/node.crt /etc/xmq/certs/node.crt
+  cp /tls/$ordinal/node.key /etc/xmq/certs/node.key
+fi
+`
 		init := corev1.Container{
 			Name: "init", Image: "alpine:3.20",
 			Command: []string{"/bin/sh", "-c"},
@@ -337,13 +471,12 @@ set -eu
 ordinal=${POD_NAME##*-}
 cp /config/$POD_NAME.conf /etc/xmq/xmq_server.conf
 if [ ! -f /etc/xmq/xmq_node.id ]; then cat /proc/sys/kernel/random/uuid > /etc/xmq/xmq_node.id; fi
-mkdir -p /etc/xmq/certs
-cp /ca/ca.crt /etc/xmq/certs/ca.crt
-cp /tls/$ordinal/node.crt /etc/xmq/certs/node.crt
-cp /tls/$ordinal/node.key /etc/xmq/certs/node.key
-`},
+` + certsReady},
 			Env: []corev1.EnvVar{{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}}},
+		}
+		if cluster.Spec.CertManager != nil {
+			init.Env = append(init.Env, corev1.EnvVar{Name: "XMQ_CERT_MANAGER", Value: "true"})
 		}
 		init.VolumeMounts = append(init.VolumeMounts, corev1.VolumeMount{Name: "config", MountPath: "/etc/xmq"})
 		init.VolumeMounts = append(init.VolumeMounts, corev1.VolumeMount{Name: "configs", MountPath: "/config"})
@@ -389,6 +522,13 @@ cp /tls/$ordinal/node.key /etc/xmq/certs/node.key
 			// preStop gives kube-proxy time to remove the pod from rules while it still accepts connections.
 			Lifecycle: &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{Command: []string{"sleep", "10"}}}},
 		}
+		// The CA Secret holds only ca.crt without cert-manager. With cert-manager
+		// it also holds the CA private key (tls.key), which no pod may see: project
+		// just tls.crt, which the init container copies as the trust anchor.
+		caSource := &corev1.SecretVolumeSource{SecretName: cluster.Spec.CASecret}
+		if cluster.Spec.CertManager != nil {
+			caSource.Items = []corev1.KeyToPath{{Key: "tls.crt", Path: "tls.crt"}}
+		}
 		pod.Spec = corev1.PodSpec{
 			InitContainers: []corev1.Container{init},
 			Containers:     []corev1.Container{main},
@@ -397,8 +537,7 @@ cp /tls/$ordinal/node.key /etc/xmq/certs/node.key
 					LocalObjectReference: corev1.LocalObjectReference{Name: cluster.Name + "-configs"}}}},
 				{Name: "extensions", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{Name: cluster.Name + "-extensions"}}}},
-				{Name: "ca", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName: cluster.Spec.CASecret}}},
+				{Name: "ca", VolumeSource: corev1.VolumeSource{Secret: caSource}},
 			},
 		}
 		// Ten of these 45 seconds are preStop's wait for kube-proxy to withdraw the pod; the

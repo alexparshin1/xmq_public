@@ -35,6 +35,19 @@ Requires SPTK 5.6.26.
   show live figures too. A managed run on a broker host without passwordless SSH still runs and
   files its scenarios, warning before it starts and recording that broker restart, persistence
   switching and CPU/RSS sampling were skipped.
+- **The operator installs as a Helm chart.** `operator/chart/` packages the CRD, the RBAC and the
+  manager Deployment as one release; `helm install xmq-operator chart/` replaces the three
+  `kubectl apply` steps of the guide. The CRD carries `helm.sh/resource-policy: keep`, so
+  `helm uninstall` leaves every `XMQCluster` alive, and `make deploy` still applies the same
+  objects by hand.
+- **The operator integrates with cert-manager.** When `spec.certManager` is set, the operator
+  creates a CA Certificate (`<name>-ca`, isCA) in `caSecret`, a namespace Issuer backed by that
+  CA and one Certificate per broker pod signed by that Issuer, so the pod certificates chain to
+  the CA certificate the pods mount. The configured Issuer or ClusterIssuer only signs the CA
+  Certificate: a `selfSigned` issuer bootstraps the chain, while a `ca` issuer needs its own CA
+  Secret to exist beforehand. The init container waits for cert-manager to write
+  `tls.crt`/`tls.key` instead of copying `gen-certs.sh`'s `node.crt`/`node.key`, and the pods
+  mount only `tls.crt` of the CA Secret, never its private key.
 
 ## 1.2.3 — 2026-12-22
 

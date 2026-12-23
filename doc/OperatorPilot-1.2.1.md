@@ -34,8 +34,8 @@ echo "$XMQ_VERSION $XMQ_NAMESPACE $XMQ_OPERATOR_NS"
 
 ## 1. Tools on the build machine
 
-Ubuntu VM with 4 vCPU, 8 GB RAM, 60 GB free disk. Install Docker, kubectl, kind, openssl, jq and
-Go 1.27 (Go is needed only here, for the operator image):
+Ubuntu VM with 4 vCPU, 8 GB RAM, 60 GB free disk. Install Docker, kubectl, kind, Helm, openssl, jq
+and Go 1.27 (Go is needed only here, for the operator image):
 
 ```bash
 sudo apt update
@@ -45,6 +45,8 @@ mkdir -p ~/.local/bin
 curl -fsSL -o ~/.local/bin/kubectl \
   "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
 curl -fsSL -o ~/.local/bin/kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-linux-amd64
+curl -fsSL -o /tmp/helm.tgz https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz
+tar -C ~/.local -xzf /tmp/helm.tgz && mv ~/.local/linux-amd64/helm ~/.local/bin/helm
 curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1).linux-amd64.tar.gz"
 mkdir -p ~/.local/go-root && tar -C ~/.local/go-root -xzf /tmp/go.tgz
 export PATH="$HOME/.local/bin:$HOME/.local/go-root/go/bin:$PATH"
@@ -56,6 +58,7 @@ export PATH="$HOME/.local/bin:$HOME/.local/go-root/go/bin:$PATH"
 docker info | grep 'Server Version'
 kubectl version --client
 kind version
+helm version
 go version
 ```
 
@@ -78,6 +81,8 @@ make image IMG="xmq-operator:$XMQ_VERSION"
 ```bash
 docker run --rm --entrypoint xmq_server "alexeyparshin/xmq:$XMQ_VERSION" --version
 docker image inspect "xmq-operator:$XMQ_VERSION" >/dev/null && echo operator-image-ok
+helm lint chart
+helm template xmq-operator chart --namespace "$XMQ_OPERATOR_NS" | grep -c '^kind:'   # 5
 ```
 
 ## 3. Create the kind cluster
@@ -160,11 +165,19 @@ openssl x509 -in ~/k8s-certs/ca.crt -noout -subject -fingerprint -sha256
 
 ## 7. Install the operator
 
+The chart installs the CRD, the RBAC and the manager as one release:
+
 ```bash
 cd ~/workspace/xmq_public/operator
-make install                             # applies the CRD
-kubectl apply -f config/rbac/rbac.yaml
-kubectl apply -f config/manager/manager.yaml
+helm lint chart
+helm install xmq-operator chart/ --namespace "$XMQ_OPERATOR_NS" --create-namespace
+```
+
+Or apply the same three objects by hand:
+
+```bash
+cd ~/workspace/xmq_public/operator
+make deploy                             # CRD + RBAC + manager
 ```
 
 **Check.** The manager pod must be `Running` without restarts:
@@ -261,7 +274,9 @@ shows the rejoin.
 ## Scope
 
 This operator automates CRD, workloads, a PodDisruptionBudget, graceful drain, static certificates
-and initial setup for XMQ 1.2.1.
-It does not manage Redis/PostgreSQL HA, integrate with cert-manager, rotate certificates
-automatically, or perform mixed-version upgrades. The manual guide
+and initial setup for XMQ 1.2.1, and ships as a Helm chart. When `spec.certManager` is set, it
+delegates certificate issuance to cert-manager: the operator creates a CA Certificate in
+`caSecret`, a namespace Issuer backed by that CA and one Certificate per broker pod, and the init
+container waits for cert-manager to write the key pairs. It does not manage Redis/PostgreSQL HA,
+rotate certificates automatically, or perform mixed-version upgrades. The manual guide
 `doc/KubernetesPilot-1.2.1.md` remains the description of what happens underneath.

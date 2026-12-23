@@ -55,6 +55,22 @@ func (in *XMQClusterSpec) DeepCopyInto(out *XMQClusterSpec) {
 		v := *in.EnablePersistence
 		out.EnablePersistence = &v
 	}
+	if in.CertManager != nil {
+		out.CertManager = in.CertManager.DeepCopy()
+	}
+}
+
+func (in *CertManagerOptions) DeepCopyInto(out *CertManagerOptions) {
+	*out = *in
+}
+
+func (in *CertManagerOptions) DeepCopy() *CertManagerOptions {
+	if in == nil {
+		return nil
+	}
+	out := new(CertManagerOptions)
+	out.DeepCopyInto(out)
+	return out
 }
 
 func (in *XMQClusterStatus) DeepCopyInto(out *XMQClusterStatus) {

@@ -1,0 +1,42 @@
+# Default values for the xmq-operator chart.
+# The chart installs the CRD, the RBAC and the manager Deployment into the
+# release namespace (`helm install --namespace ... --create-namespace`). It
+# does not create Redis or PostgreSQL: the operator only connects to them.
+
+# Name of the CRD. Kept as a value so a fork can rename it without editing
+# the manifests.
+crdName: xmqclusters.xmq.sptk.net
+
+image:
+  # Image built by `make image` in operator/.
+  repository: xmq-operator
+  # Defaults to Chart.appVersion (the XMQ version the operator supports).
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Number of manager replicas. Leader election must be on for more than one.
+replicaCount: 1
+
+# Runs the manager with --leader-elect. Required for replicaCount > 1;
+# harmless for 1. The manager takes its Lease in the release namespace.
+leaderElect: true
+
+# Name of the manager Deployment and of its ServiceAccount.
+managerName: xmq-operator-controller-manager
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# Install the XMQCluster CRD with the chart. Keep it true unless the CRD is
+# managed elsewhere; uninstalling the chart with the CRD owned by it deletes
+# every XMQCluster with it.
+installCRD: true
+
+# The manager listens on :8080 (metrics) and :8081 (probes) by default;
+# override here only if the manager flags change.
+metricsBindAddress: ":8080"
+healthProbeBindAddress: ":8081"
