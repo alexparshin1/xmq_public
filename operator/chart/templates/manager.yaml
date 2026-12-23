@@ -1,0 +1,222 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.managerName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "xmq-operator.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Values.managerName }}
+  labels:
+    {{- include "xmq-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [xmq.sptk.net]
+    resources: [xmqclusters]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [xmq.sptk.net]
+    resources: [xmqclusters/status]
+    verbs: [get, update, patch]
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [""]
+    resources: [configmaps, services, secrets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # controller-runtime posts an Event for leader election and for reconcile
+  # failures; without this the manager logs events is forbidden on every start.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # --leader-elect takes a Lease in the manager's namespace; without this the
+  # manager exits immediately with "leases.coordination.k8s.io is forbidden".
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+  # spec.certManager makes the operator create cert-manager Certificates and
+  # the namespace Issuer backed by the CA; this rule is granted even when the
+  # cluster has no cert-manager installed, so a cluster that adopts certManager
+  # later does not need a chart upgrade first.
+  - apiGroups: [cert-manager.io]
+    resources: [certificates, issuers]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Values.managerName }}
+  labels:
+    {{- include "xmq-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Values.managerName }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.managerName }}
+    namespace: {{ .Release.Namespace }}
+---
+{{- if .Values.installCRD }}
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: {{ .Values.crdName }}
+  annotations:
+    # Keep the CRD when the release is uninstalled: a `helm uninstall` must
+    # not take every XMQCluster with it. Delete the CRD by hand when the
+    # operator is truly gone.
+    helm.sh/resource-policy: keep
+  labels:
+    {{- include "xmq-operator.labels" . | nindent 4 }}
+spec:
+  group: xmq.sptk.net
+  scope: Namespaced
+  names:
+    plural: xmqclusters
+    singular: xmqcluster
+    kind: XMQCluster
+    shortNames: [xmq]
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [version, caSecret, tlsSecretPrefix, credentialsSecret]
+              properties:
+                replicas:
+                  type: integer
+                  minimum: 1
+                  default: 3
+                version:
+                  type: string
+                  description: XMQ version. The operator supports 1.2.x from 1.2.1 onward.
+                image:
+                  type: string
+                redisURI:
+                  type: string
+                databaseURI:
+                  type: string
+                redis:
+                  # With redis set the operator deploys a single-instance Redis
+                  # StatefulSet with a PVC and derives redisURI from its Service.
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    storageSize:
+                      type: string
+                postgres:
+                  # With postgres set the operator deploys a single-instance
+                  # PostgreSQL StatefulSet with a PVC and derives databaseURI
+                  # from its Service and the "database" key of credentialsSecret.
+                  type: object
+                  properties:
+                    image:
+                      type: string
+                    user:
+                      type: string
+                    database:
+                      type: string
+                    storageSize:
+                      type: string
+                caSecret:
+                  type: string
+                tlsSecretPrefix:
+                  type: string
+                credentialsSecret:
+                  type: string
+                enablePersistence:
+                  type: boolean
+                  default: true
+                certManager:
+                  # With certManager set, the operator creates the Certificates and
+                  # the pods wait for cert-manager; caSecret and tlsSecretPrefix
+                  # then name the Secrets cert-manager fills.
+                  type: object
+                  required: [issuerName]
+                  properties:
+                    issuerKind:
+                      type: string
+                      enum: [Issuer, ClusterIssuer]
+                      default: Issuer
+                    issuerName:
+                      type: string
+                    issuerGroup:
+                      type: string
+            status:
+              type: object
+              properties:
+                readyReplicas:
+                  type: integer
+                observedGeneration:
+                  type: integer
+                  format: int64
+                conditions:
+                  type: array
+                  items:
+                    type: object
+                    required: [type, status, reason, lastTransitionTime]
+                    properties:
+                      type: {type: string}
+                      status: {type: string, enum: ["True", "False", "Unknown"]}
+                      reason: {type: string}
+                      message: {type: string}
+                      lastTransitionTime: {type: string, format: date-time}
+                      observedGeneration: {type: integer, format: int64}
+      subresources:
+        status: {}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.managerName }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "xmq-operator.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+  template:
+    metadata:
+      labels:
+        control-plane: controller-manager
+      {{- include "xmq-operator.podLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.managerName }}
+      containers:
+        - name: manager
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --metrics-bind-address={{ .Values.metricsBindAddress }}
+            - --health-probe-bind-address={{ .Values.healthProbeBindAddress }}
+            {{- if .Values.leaderElect }}
+            - --leader-elect
+            {{- end }}
+          ports:
+            - {name: metrics, containerPort: 8080}
+            - {name: probes, containerPort: 8081}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8081}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8081}
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

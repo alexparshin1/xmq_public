@@ -35,6 +35,43 @@ Requires SPTK 5.6.26.
   show live figures too. A managed run on a broker host without passwordless SSH still runs and
   files its scenarios, warning before it starts and recording that broker restart, persistence
   switching and CPU/RSS sampling were skipped.
+- **The operator installs as a Helm chart.** `operator/chart/` packages the CRD, the RBAC and the
+  manager Deployment as one release; `helm install xmq-operator chart/` replaces the three
+  `kubectl apply` steps of the guide. The CRD carries `helm.sh/resource-policy: keep`, so
+  `helm uninstall` leaves every `XMQCluster` alive, and `make deploy` still applies the same
+  objects by hand.
+- **The operator integrates with cert-manager.** When `spec.certManager` is set, the operator
+  creates a CA Certificate (`<name>-ca`, isCA) in `caSecret`, a namespace Issuer backed by that
+  CA and one Certificate per broker pod signed by that Issuer, so the pod certificates chain to
+  the CA certificate the pods mount. The configured Issuer or ClusterIssuer only signs the CA
+  Certificate: a `selfSigned` issuer bootstraps the chain, while a `ca` issuer needs its own CA
+  Secret to exist beforehand. The init container waits for cert-manager to write
+  `tls.crt`/`tls.key` instead of copying `gen-certs.sh`'s `node.crt`/`node.key`, and the pods
+  mount only `tls.crt` of the CA Secret, never its private key.
+- **Automatic certificate rotation.** The operator watches the CA and per-pod certificate Secrets
+  and records their hash on the StatefulSet pod template (`xmq.sptk.net/certificate-hash`). When
+  cert-manager renews a Certificate, or a Secret is replaced by hand, the hash changes and
+  Kubernetes rolls the pods in order; each init container copies the new key pairs into the
+  pod's PVC. cert-manager performs the renewal in `spec.certManager` mode; without it, replacing
+  the certificate Secrets triggers the same automatic rollout.
+- **Version upgrades in the 1.2 line.** The operator accepts every XMQ 1.2.x version from 1.2.1
+  onward instead of only 1.2.1. Changing `spec.version` does not roll pods one at a time: XMQ
+  refuses cluster links between different versions, so the operator scales the StatefulSet to 0,
+  waits until the old pods are gone, then applies the new image and restores the replica count.
+  `UpgradeComplete` and `Ready` are False during the stop and start; an image-only change in the
+  same version remains an ordinary rolling update. Upgrading to a new minor line still requires
+  an operator update that emits its configuration.
+- **Managed Redis and PostgreSQL.** Setting `spec.redis` and/or `spec.postgres` makes the operator
+  create a single-instance StatefulSet with a PersistentVolumeClaim and a Service for the
+  dependency and point the brokers at it; `credentialsSecret` gains a `database` key for the
+  managed PostgreSQL password. `redisURI` and `databaseURI` remain the path to external HA
+  services; the managed form has persistent storage but no HA.
+
+### Fixed
+
+- **The setup Job applied a manual selector.** The Job set `spec.selector` without
+  `manualSelector: true`, which the API server rejects when the Job is created; the selector is
+  now left to Kubernetes. This surfaced once a cluster reached running pods in the envtest suite.
 
 ## 1.2.3 — 2026-12-22
 

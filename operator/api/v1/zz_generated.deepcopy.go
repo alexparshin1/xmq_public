@@ -55,6 +55,54 @@ func (in *XMQClusterSpec) DeepCopyInto(out *XMQClusterSpec) {
 		v := *in.EnablePersistence
 		out.EnablePersistence = &v
 	}
+	if in.CertManager != nil {
+		out.CertManager = in.CertManager.DeepCopy()
+	}
+	if in.Redis != nil {
+		out.Redis = in.Redis.DeepCopy()
+	}
+	if in.Postgres != nil {
+		out.Postgres = in.Postgres.DeepCopy()
+	}
+}
+
+func (in *CertManagerOptions) DeepCopyInto(out *CertManagerOptions) {
+	*out = *in
+}
+
+func (in *CertManagerOptions) DeepCopy() *CertManagerOptions {
+	if in == nil {
+		return nil
+	}
+	out := new(CertManagerOptions)
+	out.DeepCopyInto(out)
+	return out
+}
+
+func (in *ManagedRedis) DeepCopyInto(out *ManagedRedis) {
+	*out = *in
+}
+
+func (in *ManagedRedis) DeepCopy() *ManagedRedis {
+	if in == nil {
+		return nil
+	}
+	out := new(ManagedRedis)
+	out.DeepCopyInto(out)
+	return out
+}
+
+func (in *ManagedPostgres) DeepCopyInto(out *ManagedPostgres) {
+	*out = *in
+}
+
+func (in *ManagedPostgres) DeepCopy() *ManagedPostgres {
+	if in == nil {
+		return nil
+	}
+	out := new(ManagedPostgres)
+	out.DeepCopyInto(out)
+	return out
 }
 
 func (in *XMQClusterStatus) DeepCopyInto(out *XMQClusterStatus) {
