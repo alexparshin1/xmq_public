@@ -43,6 +43,9 @@ mutex&                                                  MessageDelivery::m_pendi
 condition_variable&                                     MessageDelivery::m_pendingWritesAdded = *new condition_variable;
 unordered_map<RecordId, shared_ptr<MessageDelivery::PendingWrite>>& MessageDelivery::m_pendingWrites =
     *new unordered_map<RecordId, shared_ptr<MessageDelivery::PendingWrite>>;
+deque<shared_ptr<MessageDelivery::PendingErase>>&       MessageDelivery::m_pendingErases =
+    *new deque<shared_ptr<MessageDelivery::PendingErase>>;
+atomic_bool                                             MessageDelivery::m_sqlWriteWorkersStarted;
 STimerEvent                                             MessageDelivery::m_pauseTimeout;
 
 namespace {
@@ -61,6 +64,13 @@ constexpr auto WriteBehindDelay = std::chrono::milliseconds(10);
 
 // How often the flusher looks for records that have waited long enough.
 constexpr auto WriteBehindTick = std::chrono::milliseconds(1);
+
+// SQL commits are round-trips to the database: a single sequential writer caps persistent
+// delivery at a few hundred records a second. Several workers on independent pool connections
+// write disjoint batches, and each batch commits many records in one transaction. Eight fits
+// PostgreSQL's best range of 4-10 concurrent writers without oversubscribing the machine.
+constexpr size_t SqlWriteWorkers = 8;
+constexpr size_t SqlWriteBatchSize = 128;
 
 // 0 (or absent) means every delivery waits for its own record - the fully durable default.
 size_t maxQueuedWritesSetting(const std::shared_ptr<ClientSession>& clientSession)
@@ -337,11 +347,18 @@ void MessageDelivery::storeRecordBehind()
         return;
     }
 
-    static once_flag flusherStarted;
-    call_once(flusherStarted, []
+    if (storage->capabilities().maxBatchRecords > 0)
     {
-        thread(runWriteFlusher).detach();
-    });
+        ensureSqlWriteWorkers();
+    }
+    else
+    {
+        static once_flag flusherStarted;
+        call_once(flusherStarted, []
+        {
+            thread(runWriteFlusher).detach();
+        });
+    }
 
     Buffer record;
     pack(record);
@@ -362,6 +379,19 @@ void MessageDelivery::storeRecordBehind()
     m_pendingWritesAdded.notify_one();
 }
 
+void MessageDelivery::ensureSqlWriteWorkers()
+{
+    static once_flag workersStarted;
+    call_once(workersStarted, []
+    {
+        for (size_t i = 0; i < SqlWriteWorkers; ++i)
+        {
+            thread(runSqlWriteWorker).detach();
+        }
+        m_sqlWriteWorkersStarted.store(true, memory_order_release);
+    });
+}
+
 void MessageDelivery::runWriteFlusher()
 {
     while (true)
@@ -380,8 +410,267 @@ void MessageDelivery::runWriteFlusher()
     }
 }
 
+void MessageDelivery::runSqlWriteWorker()
+{
+    // Prefer the other queue on the next round when both have work: a steady stream of
+    // acknowledgements must not starve the records they belong to, and vice versa.
+    thread_local bool preferErase = false;
+
+    while (true)
+    {
+        vector<shared_ptr<PendingErase>> erases;
+        SStorageBackend                  eraseStorage;
+        vector<shared_ptr<PendingWrite>> writes;
+
+        {
+            unique_lock lock(m_pendingWritesMutex);
+            for (;;)
+            {
+                const auto now = chrono::steady_clock::now();
+                const auto cutoff = now - WriteBehindDelay;
+
+                bool                       hasReadyWrite = false;
+                chrono::steady_clock::time_point earliestWrite = chrono::steady_clock::time_point::max();
+                for (const auto& [recordId, write]: m_pendingWrites)
+                {
+                    if (write->storage->capabilities().maxBatchRecords == 0 ||
+                        write->writing.load(memory_order_relaxed))
+                    {
+                        continue;
+                    }
+                    if (write->queuedAt <= cutoff)
+                    {
+                        hasReadyWrite = true;
+                        break;
+                    }
+                    earliestWrite = min(earliestWrite, write->queuedAt);
+                }
+
+                const bool hasErases = !m_pendingErases.empty();
+                if (hasErases && (preferErase || !hasReadyWrite))
+                {
+                    eraseStorage = m_pendingErases.front()->storage;
+                    while (!m_pendingErases.empty() && erases.size() < SqlWriteBatchSize &&
+                           m_pendingErases.front()->storage.get() == eraseStorage.get())
+                    {
+                        erases.push_back(std::move(m_pendingErases.front()));
+                        m_pendingErases.pop_front();
+                    }
+                    preferErase = false;
+                    break;
+                }
+                if (hasReadyWrite)
+                {
+                    for (const auto& [recordId, write]: m_pendingWrites)
+                    {
+                        if (write->storage->capabilities().maxBatchRecords == 0)
+                        {
+                            continue;
+                        }
+                        if (write->queuedAt <= cutoff &&
+                            !write->writing.exchange(true, memory_order_relaxed))
+                        {
+                            writes.push_back(write);
+                            if (writes.size() >= SqlWriteBatchSize)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    preferErase = true;
+                    break;
+                }
+
+                if (earliestWrite != chrono::steady_clock::time_point::max())
+                {
+                    m_pendingWritesAdded.wait_until(lock, earliestWrite + WriteBehindDelay);
+                }
+                else
+                {
+                    m_pendingWritesAdded.wait_for(lock, WriteBehindTick);
+                }
+            }
+        }
+
+        if (!erases.empty())
+        {
+            eraseSqlBatch(eraseStorage, erases);
+        }
+        else if (!writes.empty())
+        {
+            writeSqlBatch(writes);
+        }
+    }
+}
+
+void MessageDelivery::writeSqlBatch(const vector<shared_ptr<PendingWrite>>& batch)
+{
+    if (batch.empty())
+    {
+        return;
+    }
+
+    const auto storage = batch.front()->storage;
+    vector<BatchItem> items;
+    items.reserve(batch.size());
+    for (const auto& write: batch)
+    {
+        items.push_back(BatchItem{write->key, write->record});
+    }
+    try
+    {
+        storage->writeBatch(items);
+    }
+    catch (const Exception&)
+    {
+        // Same best-effort handling as the single put path: the counts still fall so a backend
+        // error cannot leave every publisher paused forever.
+    }
+
+    vector<RecordKey> canceledKeys;
+    vector<shared_ptr<PendingWrite>> completed;
+    completed.reserve(batch.size());
+    {
+        const scoped_lock lock(m_pendingWritesMutex);
+        for (const auto& write: batch)
+        {
+            if (write->canceled.load(memory_order_relaxed))
+            {
+                canceledKeys.push_back(write->key);
+            }
+            m_pendingWrites.erase(write->recordId);
+            completed.push_back(write);
+        }
+    }
+    for (const auto& write: completed)
+    {
+        finishPendingWrite(write);
+    }
+    if (!canceledKeys.empty())
+    {
+        try
+        {
+            storage->eraseBatch(canceledKeys);
+        }
+        catch (const Exception&)
+        {
+        }
+    }
+}
+
+void MessageDelivery::eraseSqlBatch(const SStorageBackend& storage, const vector<shared_ptr<PendingErase>>& batch)
+{
+    if (batch.empty())
+    {
+        return;
+    }
+    vector<RecordKey> keys;
+    keys.reserve(batch.size());
+    for (const auto& erase: batch)
+    {
+        keys.push_back(erase->key);
+    }
+
+    bool succeeded = true;
+    try
+    {
+        storage->eraseBatch(keys);
+    }
+    catch (const Exception&)
+    {
+        succeeded = false;
+    }
+    for (const auto& erase: batch)
+    {
+        --m_queuedOperations;
+        if (erase->callback)
+        {
+            erase->callback(succeeded ? 1 : 0);
+        }
+    }
+}
+
+void MessageDelivery::flushSqlPendingWrites()
+{
+    while (true)
+    {
+        vector<shared_ptr<PendingErase>> erases;
+        SStorageBackend                  eraseStorage;
+        vector<shared_ptr<PendingWrite>> batch;
+
+        {
+            const scoped_lock lock(m_pendingWritesMutex);
+            if (!m_pendingErases.empty())
+            {
+                eraseStorage = m_pendingErases.front()->storage;
+                while (!m_pendingErases.empty() && erases.size() < SqlWriteBatchSize &&
+                       m_pendingErases.front()->storage.get() == eraseStorage.get())
+                {
+                    erases.push_back(std::move(m_pendingErases.front()));
+                    m_pendingErases.pop_front();
+                }
+            }
+            else
+            {
+                SStorageBackend batchStorage;
+                bool            anySqlWrite = false;
+                for (const auto& [recordId, write]: m_pendingWrites)
+                {
+                    if (write->storage->capabilities().maxBatchRecords == 0)
+                    {
+                        continue;
+                    }
+                    anySqlWrite = true;
+                    if (write->writing.load(memory_order_relaxed))
+                    {
+                        continue;
+                    }
+                    if (!batchStorage)
+                    {
+                        batchStorage = write->storage;
+                    }
+                    if (write->storage.get() != batchStorage.get())
+                    {
+                        continue;
+                    }
+                    if (!write->writing.exchange(true, memory_order_relaxed))
+                    {
+                        batch.push_back(write);
+                        if (batch.size() >= SqlWriteBatchSize)
+                        {
+                            break;
+                        }
+                    }
+                }
+                if (batch.empty() && !anySqlWrite)
+                {
+                    return;
+                }
+            }
+        }
+
+        if (!erases.empty())
+        {
+            eraseSqlBatch(eraseStorage, erases);
+        }
+        else if (!batch.empty())
+        {
+            writeSqlBatch(batch);
+        }
+        else
+        {
+            // Every remaining SQL write is already with a worker; wait until it removes itself.
+            this_thread::sleep_for(WriteBehindTick);
+        }
+    }
+}
+
 void MessageDelivery::flushPendingWrites()
 {
+    if (m_sqlWriteWorkersStarted.load(memory_order_acquire))
+    {
+        flushSqlPendingWrites();
+    }
     flushPendingWritesUntil(chrono::steady_clock::time_point::max());
 }
 
@@ -399,7 +688,8 @@ void MessageDelivery::flushPendingWritesUntil(const chrono::steady_clock::time_p
         const scoped_lock lock(m_pendingWritesMutex);
         for (const auto& [recordId, write]: m_pendingWrites)
         {
-            if (write->queuedAt <= queuedBefore && !write->writing.exchange(true, memory_order_relaxed))
+            if (write->storage->capabilities().maxBatchRecords == 0 &&
+                write->queuedAt <= queuedBefore && !write->writing.exchange(true, memory_order_relaxed))
             {
                 ready.push_back(write);
             }
@@ -665,6 +955,20 @@ void MessageDelivery::removeRecordAsync(const std::function<void(const size_t&)>
         return;
     }
     const auto key = storage::key(RecordKind::SessionMessage, {m_clientId, to_string(m_recordId)});
+    if (storage->capabilities().maxBatchRecords > 0)
+    {
+        ensureSqlWriteWorkers();
+        auto pending = make_shared<PendingErase>();
+        pending->storage = storage;
+        pending->key = key;
+        pending->callback = callback;
+        {
+            const scoped_lock lock(m_pendingWritesMutex);
+            m_pendingErases.push_back(std::move(pending));
+        }
+        m_pendingWritesAdded.notify_one();
+        return;
+    }
     try
     {
         storage->erase(key,

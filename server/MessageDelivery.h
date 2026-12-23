@@ -20,6 +20,7 @@
 #include <sptk5/threads/TimerEvent.h>
 
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -258,7 +259,19 @@ private:
         std::atomic<bool>       canceled {false}; ///< Destroyed while being written; erase after put().
     };
 
+    struct PendingErase
+    {
+        SStorageBackend                      storage;
+        RecordKey                            key;
+        std::function<void(const size_t&)>   callback;
+    };
+
     static void runWriteFlusher();
+    static void ensureSqlWriteWorkers();
+    static void runSqlWriteWorker();
+    static void writeSqlBatch(const std::vector<std::shared_ptr<PendingWrite>>& batch);
+    static void eraseSqlBatch(const SStorageBackend& storage, const std::vector<std::shared_ptr<PendingErase>>& batch);
+    static void flushSqlPendingWrites();
     /// Move ready entries to writing and issue put() outside m_pendingWritesMutex.
     static void flushPendingWritesUntil(std::chrono::steady_clock::time_point queuedBefore);
     static void finishPendingWrite(const std::shared_ptr<PendingWrite>& write);
@@ -268,6 +281,8 @@ private:
     static std::mutex&                                  m_pendingWritesMutex;
     static std::condition_variable&                     m_pendingWritesAdded;
     static std::unordered_map<RecordId, std::shared_ptr<PendingWrite>>& m_pendingWrites; ///< Records waiting out WriteBehindDelay or being written; see storeRecordBehind().
+    static std::deque<std::shared_ptr<PendingErase>>&   m_pendingErases; ///< Message records acknowledged before SQL could delete them.
+    static std::atomic_bool                             m_sqlWriteWorkersStarted;
 
     static std::mutex              m_writeCapacityMutex;
     static std::condition_variable m_writeCapacityAvailable;
