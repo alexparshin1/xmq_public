@@ -17,6 +17,7 @@
 #include "server/Server.h"
 
 #include <sptk5/db/AutoDatabaseConnection.h>
+#include <sptk5/db/BulkQuery.h>
 #include <sptk5/db/Query.h>
 #include <sptk5/db/Transaction.h>
 
@@ -452,27 +453,72 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
         }
     }
 
-    const auto groupSize = capabilities().maxBatchRecords;
+    // Coalesce repeated keys to their final operation: the bulk path deletes every affected
+    // key first and then inserts the final puts, so each key must appear at most once.
+    unordered_map<RecordKey, size_t> position;
+    vector<const BatchOperation*> finalOperations;
+    finalOperations.reserve(operations.size());
+    for (const auto& operation: operations)
+    {
+        const auto [it, inserted] = position.emplace(operation.key, finalOperations.size());
+        if (inserted)
+        {
+            finalOperations.push_back(&operation);
+        }
+        else
+        {
+            finalOperations[it->second] = &operation;
+        }
+    }
+
+    VariantVector              deleteKeys;
+    vector<VariantVector>      rows;
+    deleteKeys.reserve(finalOperations.size());
+    rows.reserve(finalOperations.size());
+    for (const auto* operation: finalOperations)
+    {
+        const auto sqlKey = splitKey(operation->key);
+        deleteKeys.emplace_back(String(sqlKey.hash));
+        if (operation->kind != BatchOperation::Kind::Put)
+        {
+            continue;
+        }
+        VariantVector row;
+        row.reserve(5);
+        row.emplace_back(static_cast<int32_t>(static_cast<uint8_t>(sqlKey.kind)));
+        row.emplace_back(RecordData(sqlKey.owner.data(), sqlKey.owner.size()));
+        row.emplace_back(RecordData(sqlKey.field.data(), sqlKey.field.size()));
+        row.emplace_back(String(sqlKey.hash));
+        row.emplace_back(operation->record);
+        rows.emplace_back(std::move(row));
+    }
+
+    const auto groupSize = max<size_t>(1, capabilities().maxBatchRecords);
+    const Strings columns{"kind", "owner", "field", "key_hash", "record"};
     connection.beginTransaction();
     try
     {
-        // One transaction (one commit) even when the batch is larger than one statement's limit;
-        // the driver's limit is expressed by capabilities().maxBatchRecords.
-        for (size_t base = 0; base < operations.size(); base += groupSize)
+        // One transaction (one commit) even when the batch is larger than one statement's limit.
+        // DELETE first gives BulkQuery's plain multi-row INSERT the upsert semantics of putRow.
+        for (size_t base = 0; base < deleteKeys.size(); base += groupSize)
         {
-            const auto end = min(operations.size(), base + groupSize);
-            for (size_t index = base; index < end; ++index)
+            const auto count = min(groupSize, deleteKeys.size() - base);
+            VariantVector group(deleteKeys.begin() + static_cast<ptrdiff_t>(base),
+                                deleteKeys.begin() + static_cast<ptrdiff_t>(base + count));
+            BulkQuery deleteQuery(connection.connection(), String(Table), "", Strings({"key_hash"}), count);
+            deleteQuery.deleteRows(group);
+        }
+        for (size_t base = 0; base < rows.size(); base += groupSize)
+        {
+            const auto count = min(groupSize, rows.size() - base);
+            vector<VariantVector> group;
+            group.reserve(count);
+            for (size_t index = 0; index < count; ++index)
             {
-                const auto& operation = operations[index];
-                if (operation.kind == BatchOperation::Kind::Put)
-                {
-                    putRow(connection, operation.key, operation.record);
-                }
-                else
-                {
-                    eraseRow(connection, operation.key);
-                }
+                group.push_back(rows[base + index]);
             }
+            BulkQuery insertQuery(connection.connection(), String(Table), "", columns, count);
+            insertQuery.insertRows(group);
         }
         connection.commitTransaction();
     }
