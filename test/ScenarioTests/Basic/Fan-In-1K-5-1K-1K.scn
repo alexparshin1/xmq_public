@@ -10,7 +10,7 @@
     "QoS 1, payload 16B"
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX:-test-publisher-}",
     "protocol_version": 3,
     "client_count": 1000,
     "qos": 1,
@@ -18,7 +18,7 @@
     "topics": "test/$clientid"
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX:-test-subscriber-}",
     "protocol_version": 3,
     "client_count": 5,
     "qos": 1,
@@ -26,10 +26,10 @@
     "topics": "$share/perf/test/#"
   },
   "server": {
-    "hostname": "localhost",
-    "port": 1880,
-    "username": "user",
-    "password": "secret"
+    "hostname": "${BROKER_HOST:-localhost}",
+    "port": "${BROKER_PORT:-1880}",
+    "username": "${BROKER_USERNAME:-user}",
+    "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
     "duration_sec": 1,

@@ -12,7 +12,7 @@
     "measurement, which starts when publishing does."
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX:-test-publisher-}",
     "protocol_version": 3,
     "client_count": 50000,
     "qos": 1,
@@ -20,7 +20,7 @@
     "topics": "test/topic$clientindex"
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX:-test-subscriber-}",
     "protocol_version": 3,
     "client_count": 50000,
     "qos": 1,
@@ -28,10 +28,10 @@
     "topics": "test/topic$clientindex"
   },
   "server": {
-    "hostname": "127.0.0.1",
-    "port": 1883,
-    "username": "user",
-    "password": "secret"
+    "hostname": "${BROKER_HOST:-127.0.0.1}",
+    "port": "${BROKER_PORT:-1883}",
+    "username": "${BROKER_USERNAME:-user}",
+    "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
     "connection_rate": 5000,

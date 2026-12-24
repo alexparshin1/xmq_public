@@ -8,7 +8,7 @@
     "QoS 1, payload 16B"
   ],
   "publishers": {
-    "id_prefix": "bridge-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX:-bridge-publisher-}",
     "protocol_version": 5,
     "client_count": 1,
     "qos": 1,
@@ -16,24 +16,24 @@
     "topics": "bridged/1"
   },
   "subscribers": {
-    "id_prefix": "bridge-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX:-bridge-subscriber-}",
     "protocol_version": 5,
     "client_count": 1000,
     "qos": 1,
     "clean_session": true,
     "topics": "bridged/1",
     "server": {
-      "hostname": "localhost",
-      "port": 1983,
-      "username": "user",
-      "password": "secret"
+      "hostname": "${BRIDGE_BROKER_HOST:-localhost}",
+      "port": "${BRIDGE_BROKER_PORT:-1983}",
+      "username": "${BRIDGE_BROKER_USERNAME:-user}",
+      "password": "${BRIDGE_BROKER_PASSWORD:-secret}"
     }
   },
   "server": {
-    "hostname": "localhost",
-    "port": 1883,
-    "username": "user",
-    "password": "secret"
+    "hostname": "${BROKER_HOST:-localhost}",
+    "port": "${BROKER_PORT:-1883}",
+    "username": "${BROKER_USERNAME:-user}",
+    "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
     "duration_sec": 30,
