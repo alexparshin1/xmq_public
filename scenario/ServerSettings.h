@@ -97,7 +97,7 @@ public:
      * in the host part. Username and password are everything before the '@', split at its first
      * ':'. '#' and '/' are literal in the password - this is not RFC 3986 parsing.
      *
-     * @throws std::invalid_argument naming the value and the expected form.
+     * @throws sptk::Exception naming the value and the expected form.
      */
     [[nodiscard]] static Server parseServerUri(const std::string& uri);
 

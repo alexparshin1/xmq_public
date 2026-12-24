@@ -70,13 +70,16 @@ const sptk::xdoc::Node::Nodes& arrayItems(const sptk::xdoc::SNode& array)
     return empty;
 }
 
-/// Resolve a reference and rewrite `node` to its value, keeping the node's type: a numeric
-/// field that names a variable becomes a number, a string field stays a string.
-/// @throws invalid_argument naming the path, the variable and where to set it.
+/// Resolve a reference and rewrite `node` to its value. A JSON number is never a reference and
+/// is never reached here; a JSON string is substituted as a string, and when the field is a
+/// known numeric one (port, client_count, ...) the substituted value is re-parsed so the node
+/// becomes a number again, per the brief.
+/// @throws sptk::Exception naming the path, the variable and where to set it.
 void substituteNode(const sptk::xdoc::SNode& node,
                     const string& fileLabel,
                     const string& path,
-                    const map<string, string>& settings)
+                    const map<string, string>& settings,
+                    bool numeric = false)
 {
     if (node->type() != sptk::xdoc::Node::Type::Text && node->type() != sptk::xdoc::Node::Type::Number)
     {
@@ -105,17 +108,15 @@ void substituteNode(const sptk::xdoc::SNode& node,
     }
 
     node->set(value->c_str());
-    // A field that was a JSON number stays a number; a field that was a string stays a string.
-    if (node->type() == sptk::xdoc::Node::Type::Number)
+    // A JSON string at a numeric field is substituted, then re-parsed: the node becomes a
+    // number, or the variable's value is rejected as a number.
+    if (numeric)
     {
-        if (sptk::xdoc::isInteger(sptk::String(*value)))
-        {
-            node->set(static_cast<int32_t>(stoll(*value)));
-        }
-        else
+        if (!sptk::xdoc::isInteger(sptk::String(*value)))
         {
             throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": ${" + name + "} must be a number.");
         }
+        node->set(static_cast<int32_t>(stoll(*value)));
     }
 }
 
@@ -154,7 +155,7 @@ void substituteServer(const sptk::xdoc::SNode& server, const string& fileLabel, 
     }
     if (const auto port = findChild(server, "port"); port != nullptr)
     {
-        substituteNode(port, fileLabel, path + ".port", settings);
+        substituteNode(port, fileLabel, path + ".port", settings, true);
     }
     if (const auto username = findChild(server, "username"); username != nullptr)
     {
@@ -184,14 +185,24 @@ void substituteParameters(const sptk::xdoc::SNode& parameters, const string& fil
     {
         return;
     }
-    for (const char* field: {"message_count", "duration_sec", "payload_size", "connection_rate",
-                             "keep_alive_sec", "publish_rate", "expected_connect_latency",
-                             "expected_message_latency", "max_inflight_messages", "persistence",
-                             "persistence_database_uri"})
+    // Numeric fields are re-parsed after substitution; the persistence fields are strings
+    // (mode enum, database URI) and expected_message_latency is xsd:string too.
+    for (const auto& [field, numeric]: {
+             pair {string {"message_count"}, true},
+             pair {string {"duration_sec"}, true},
+             pair {string {"payload_size"}, true},
+             pair {string {"connection_rate"}, true},
+             pair {string {"keep_alive_sec"}, true},
+             pair {string {"publish_rate"}, true},
+             pair {string {"max_inflight_messages"}, true},
+             pair {string {"expected_connect_latency"}, false},
+             pair {string {"expected_message_latency"}, false},
+             pair {string {"persistence"}, false},
+             pair {string {"persistence_database_uri"}, false}})
     {
-        if (const auto value = findChild(parameters, field); value != nullptr)
+        if (const auto value = findChild(parameters, field.c_str()); value != nullptr)
         {
-            substituteNode(value, fileLabel, path + "." + field, settings);
+            substituteNode(value, fileLabel, path + "." + field, settings, numeric);
         }
     }
 }
@@ -207,7 +218,10 @@ void substituteClientGroup(const sptk::xdoc::SNode& group, const string& fileLab
     {
         if (const auto value = findChild(group, field); value != nullptr)
         {
-            substituteNode(value, fileLabel, path + "." + field, settings);
+            const bool numeric = sptk::String(field) == "protocol_version" ||
+                                 sptk::String(field) == "client_count" ||
+                                 sptk::String(field) == "qos";
+            substituteNode(value, fileLabel, path + "." + field, settings, numeric);
         }
     }
     if (const auto server = findChild(group, "server"); server != nullptr)
@@ -306,14 +320,11 @@ ServerSettings::Server ServerSettings::parseServerUri(const string& uri)
 {
     Server server;
 
+    // Split at the last '@' before the final ':'-port; when there is no '@', the whole value is
+    // the host part (no credentials at all).
     const auto lastAt = uri.rfind('@');
-    if (lastAt == string::npos)
-    {
-        throw sptk::Exception("cannot parse \"" + uri + "\"; expected [user:password@]host:port.");
-    }
-
-    const auto credentials = uri.substr(0, lastAt);
-    const auto hostPart = uri.substr(lastAt + 1);
+    const auto credentials = lastAt == string::npos ? string {} : uri.substr(0, lastAt);
+    const auto hostPart = lastAt == string::npos ? uri : uri.substr(lastAt + 1);
 
     const auto lastColon = hostPart.rfind(':');
     if (lastColon == string::npos || lastColon + 1 == hostPart.size())
