@@ -25,6 +25,7 @@
 #include "base/CpuAffinity.h"
 #include "scenario/ScenarioEngine.h"
 #include "scenario/ScenarioApi.h"
+#include "scenario/ServerSettings.h"
 
 #ifdef _WIN32
 // Keep these four in separate blocks: the include sorter only sorts within a contiguous run, and
@@ -246,6 +247,16 @@ filesystem::path Scenario::resolveScenarioFile(const filesystem::path& scenarioF
         return scenarioFile;
     }
 
+    // The user scenario directory, beside the settings file: a copy of a shipped scenario with
+    // everything spelled out, for exotic conditions (multi-node servers arrays, non-standard
+    // shapes) the shipped file cannot express.
+    const auto userScenarioDirectory = scn::ServerSettings::userScenarioDirectory();
+    if (error_code userError;
+        filesystem::exists(userScenarioDirectory / scenarioFile, userError))
+    {
+        return userScenarioDirectory / scenarioFile;
+    }
+
     const auto installedScenarioDirectory = executableDirectory / ".." / "share" / "xmq";
     error_code installedError;
     if (const auto installedScenarioFile = installedScenarioDirectory / scenarioFile;
@@ -254,13 +265,35 @@ filesystem::path Scenario::resolveScenarioFile(const filesystem::path& scenarioF
         return installedScenarioFile;
     }
 
-    throw Exception("Scenario file '" + scenarioFile.string() + "' is not found in the current directory or in '" +
+    throw Exception("Scenario file '" + scenarioFile.string() + "' is not found in the current directory, in '" +
+                    userScenarioDirectory.string() + "', or in '" +
                     installedScenarioDirectory.lexically_normal().string() + "'.");
 }
 
 map<string, vector<string>, less<>> Scenario::listScenarios(const filesystem::path& executableDirectory)
 {
     map<string, vector<string>, less<>> groups;
+
+    // The user scenario directory, beside the settings file, listed as its own group so a
+    // hand-written copy of a shipped scenario is visible without the person remembering where
+    // they put it.
+    const auto userScenarioDirectory = scn::ServerSettings::userScenarioDirectory();
+    if (error_code userError; filesystem::is_directory(userScenarioDirectory, userError))
+    {
+        vector<string> userScenarioFiles;
+        for (const auto& fileEntry: filesystem::directory_iterator(userScenarioDirectory, userError))
+        {
+            if (fileEntry.is_regular_file() && fileEntry.path().extension() == ".scn")
+            {
+                userScenarioFiles.push_back(fileEntry.path().filename().string());
+            }
+        }
+        ranges::sort(userScenarioFiles);
+        if (!userScenarioFiles.empty())
+        {
+            groups.try_emplace("user", std::move(userScenarioFiles));
+        }
+    }
 
     const auto installedScenarioDirectory = executableDirectory / ".." / "share" / "xmq";
     if (error_code errorCode;

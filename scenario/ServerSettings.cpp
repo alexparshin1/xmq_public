@@ -1,0 +1,435 @@
+/*
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                       XMQ Message Queue                                      ║
+║  copyright            © 1999-2026 by Alexey Parshin                          ║
+║  email                alexeyp@gmail.com                                      ║
+╟──────────────────────────────────────────────────────────────────────────────╢
+║  This Source Code Form is subject to the terms of the Mozilla Public         ║
+║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
+║  file, You can obtain one at https://mozilla.org/MPL/2.0/.                   ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+*/
+
+#include "ServerSettings.h"
+
+#include <sptk5/Buffer.h>
+#include <sptk5/Exception.h>
+#include <sptk5/xdoc/Document.h>
+
+#include <cstdlib>
+#include <sstream>
+
+using namespace std;
+namespace fs = filesystem;
+
+namespace xmq {
+namespace scn {
+
+namespace {
+
+/// True when the text is written as a ${VAR} or ${VAR:-default} reference.
+bool looksLikeReference(const string& value)
+{
+    return value.size() >= 5 && value.starts_with("${") && value.ends_with('}');
+}
+
+/// Split a ${...} reference into its name and the :-default text, if it has one.
+/// @return false when the text is not a well-formed reference.
+bool splitReference(const string& value, string& name, string& defaultValue)
+{
+    if (value.size() < 5 || !value.starts_with("${") || value.back() != '}')
+    {
+        return false;
+    }
+    const auto body = value.substr(2, value.size() - 3);
+    const auto separator = body.find(":-");
+    if (separator == string::npos)
+    {
+        name = body;
+        return true;
+    }
+    name = body.substr(0, separator);
+    defaultValue = body.substr(separator + 2);
+    return true;
+}
+
+/// The child of `parent` named `name`, or nullptr.
+sptk::xdoc::SNode findChild(const sptk::xdoc::SNode& parent, const char* name)
+{
+    return parent->findFirst(name);
+}
+
+/// The children of the array node `array` (an empty vector when it is not an array).
+const sptk::xdoc::Node::Nodes& arrayItems(const sptk::xdoc::SNode& array)
+{
+    static const sptk::xdoc::Node::Nodes empty;
+    if (array && array->type() == sptk::xdoc::Node::Type::Array)
+    {
+        return array->nodes();
+    }
+    return empty;
+}
+
+/// Resolve a reference and rewrite `node` to its value, keeping the node's type: a numeric
+/// field that names a variable becomes a number, a string field stays a string.
+/// @throws invalid_argument naming the path, the variable and where to set it.
+void substituteNode(const sptk::xdoc::SNode& node,
+                    const string& fileLabel,
+                    const string& path,
+                    const map<string, string>& settings)
+{
+    if (node->type() != sptk::xdoc::Node::Type::Text && node->type() != sptk::xdoc::Node::Type::Number)
+    {
+        return; // Objects, arrays, booleans and nulls have nothing to substitute.
+    }
+
+    const auto text = string(node->getString());
+    if (!looksLikeReference(text))
+    {
+        return;
+    }
+
+    string name;
+    string defaultValue;
+    if (!splitReference(text, name, defaultValue))
+    {
+        throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": '" + text + "' is not a valid ${VAR} reference.");
+    }
+
+    const auto value = ServerSettings::resolve(name, settings, defaultValue.empty() ? nullopt : optional {defaultValue});
+    if (!value.has_value())
+    {
+        throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
+                               "} is not defined; set it in ~/.config/xmq/xmq_scn.settings "
+                               "(xmq_runner, F6 Settings) or in the environment.");
+    }
+
+    node->set(value->c_str());
+    // A field that was a JSON number stays a number; a field that was a string stays a string.
+    if (node->type() == sptk::xdoc::Node::Type::Number)
+    {
+        if (sptk::xdoc::isInteger(sptk::String(*value)))
+        {
+            node->set(static_cast<int32_t>(stoll(*value)));
+        }
+        else
+        {
+            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": ${" + name + "} must be a number.");
+        }
+    }
+}
+
+/// Rewrite the server object `server` in place: its four fields are substituted individually
+/// (field-level variables and ${VAR:-default} defaults), and a whole-server URI reference is
+/// expanded into the four fields with field-level overrides applied on top.
+void substituteServer(const sptk::xdoc::SNode& server, const string& fileLabel, const string& path, const map<string, string>& settings)
+{
+    if (server == nullptr)
+    {
+        return;
+    }
+
+    // A whole-server URI: the server node itself is a ${VAR} naming a URI, so the node becomes
+    // the object the URI expands to. clear() drops the reference value; the type is set to
+    // Object so the four fields land in a real object.
+    if (server->type() == sptk::xdoc::Node::Type::Text)
+    {
+        const auto text = string(server->getString());
+        if (looksLikeReference(text))
+        {
+            const auto expanded = ServerSettings::expandServerUri(text, settings, fileLabel, path);
+            server->clear();
+            server->type(sptk::xdoc::Node::Type::Object);
+            for (const auto& field: expanded->nodes())
+            {
+                server->pushNode(field);
+            }
+            return;
+        }
+    }
+
+    if (const auto hostname = findChild(server, "hostname"); hostname != nullptr)
+    {
+        substituteNode(hostname, fileLabel, path + ".hostname", settings);
+    }
+    if (const auto port = findChild(server, "port"); port != nullptr)
+    {
+        substituteNode(port, fileLabel, path + ".port", settings);
+    }
+    if (const auto username = findChild(server, "username"); username != nullptr)
+    {
+        substituteNode(username, fileLabel, path + ".username", settings);
+    }
+    if (const auto password = findChild(server, "password"); password != nullptr)
+    {
+        substituteNode(password, fileLabel, path + ".password", settings);
+    }
+}
+
+/// Substitute in one element of a servers array.
+void substituteServerArray(const sptk::xdoc::SNode& servers, const string& fileLabel, const string& path, const map<string, string>& settings)
+{
+    auto index = 0;
+    for (const auto& server: arrayItems(servers))
+    {
+        substituteServer(server, fileLabel, path + "[" + to_string(index) + "]", settings);
+        ++index;
+    }
+}
+
+/// Substitute in the parameters object: the numeric load-test knobs and the persistence URI.
+void substituteParameters(const sptk::xdoc::SNode& parameters, const string& fileLabel, const string& path, const map<string, string>& settings)
+{
+    if (parameters == nullptr)
+    {
+        return;
+    }
+    for (const char* field: {"message_count", "duration_sec", "payload_size", "connection_rate",
+                             "keep_alive_sec", "publish_rate", "expected_connect_latency",
+                             "expected_message_latency", "max_inflight_messages", "persistence",
+                             "persistence_database_uri"})
+    {
+        if (const auto value = findChild(parameters, field); value != nullptr)
+        {
+            substituteNode(value, fileLabel, path + "." + field, settings);
+        }
+    }
+}
+
+/// Substitute in one client group: id_prefix, protocol_version, client_count, qos and servers.
+void substituteClientGroup(const sptk::xdoc::SNode& group, const string& fileLabel, const string& path, const map<string, string>& settings)
+{
+    if (group == nullptr)
+    {
+        return;
+    }
+    for (const char* field: {"id_prefix", "protocol_version", "client_count", "qos"})
+    {
+        if (const auto value = findChild(group, field); value != nullptr)
+        {
+            substituteNode(value, fileLabel, path + "." + field, settings);
+        }
+    }
+    if (const auto server = findChild(group, "server"); server != nullptr)
+    {
+        substituteServer(server, fileLabel, path + ".server", settings);
+    }
+    if (const auto servers = findChild(group, "servers"); servers != nullptr)
+    {
+        substituteServerArray(servers, fileLabel, path + ".servers", settings);
+    }
+}
+
+} // namespace
+
+fs::path ServerSettings::settingsFile()
+{
+    if (const char* xdgConfig = getenv("XDG_CONFIG_HOME"); xdgConfig != nullptr && *xdgConfig != '\0')
+    {
+        return fs::path(xdgConfig) / "xmq" / "xmq_scn.settings";
+    }
+    return fs::path(getenv("HOME") ? getenv("HOME") : "") / ".config" / "xmq" / "xmq_scn.settings";
+}
+
+fs::path ServerSettings::userScenarioDirectory()
+{
+    if (const char* xdgConfig = getenv("XDG_CONFIG_HOME"); xdgConfig != nullptr && *xdgConfig != '\0')
+    {
+        return fs::path(xdgConfig) / "xmq" / "xmq_runner";
+    }
+    return fs::path(getenv("HOME") ? getenv("HOME") : "") / ".config" / "xmq" / "xmq_runner";
+}
+
+map<string, string> ServerSettings::load(const fs::path& file)
+{
+    map<string, string> settings;
+
+    error_code ec;
+    if (!fs::exists(file, ec))
+    {
+        return settings; // Missing file: the scenario may name no variable at all.
+    }
+
+    sptk::Buffer buffer;
+    buffer.loadFromFile(file);
+
+    sptk::xdoc::Document doc;
+    try
+    {
+        doc.load(buffer);
+    }
+    catch (const exception& e)
+    {
+        throw sptk::Exception(file.string() + ": " + e.what());
+    }
+
+    const auto& root = doc.root();
+    if (root->type() != sptk::xdoc::Node::Type::Object)
+    {
+        throw sptk::Exception(file.string() + ": expected a JSON object of variable names to values.");
+    }
+
+    for (const auto& node: root->nodes())
+    {
+        const auto name = string(node->getName());
+        if (node->type() != sptk::xdoc::Node::Type::Text)
+        {
+            throw sptk::Exception(file.string() + ": " + name + " is not a string.");
+        }
+        settings.emplace(name, string(node->getString()));
+    }
+
+    return settings;
+}
+
+map<string, string> ServerSettings::loadDefault()
+{
+    return load(settingsFile());
+}
+
+optional<string> ServerSettings::resolve(const string& name,
+                                         const map<string, string>& settings,
+                                         const optional<string>& defaultValue)
+{
+    if (const char* env = getenv(name.c_str()); env != nullptr && *env != '\0')
+    {
+        return string(env);
+    }
+    if (const auto it = settings.find(name); it != settings.end())
+    {
+        return it->second;
+    }
+    return defaultValue;
+}
+
+ServerSettings::Server ServerSettings::parseServerUri(const string& uri)
+{
+    Server server;
+
+    const auto lastAt = uri.rfind('@');
+    if (lastAt == string::npos)
+    {
+        throw sptk::Exception("cannot parse \"" + uri + "\"; expected [user:password@]host:port.");
+    }
+
+    const auto credentials = uri.substr(0, lastAt);
+    const auto hostPart = uri.substr(lastAt + 1);
+
+    const auto lastColon = hostPart.rfind(':');
+    if (lastColon == string::npos || lastColon + 1 == hostPart.size())
+    {
+        throw sptk::Exception("cannot parse \"" + uri + "\"; expected [user:password@]host:port.");
+    }
+    const auto portText = hostPart.substr(lastColon + 1);
+    if (!sptk::xdoc::isInteger(sptk::String(portText)))
+    {
+        throw sptk::Exception("cannot parse \"" + uri + "\"; port '" + portText + "' is not a number.");
+    }
+    server.port = stoi(portText);
+    server.hostname = hostPart.substr(0, lastColon);
+
+    const auto firstColon = credentials.find(':');
+    if (firstColon == string::npos)
+    {
+        server.username = credentials;
+    }
+    else
+    {
+        server.username = credentials.substr(0, firstColon);
+        server.password = credentials.substr(firstColon + 1);
+    }
+
+    return server;
+}
+
+sptk::xdoc::SNode ServerSettings::expandServerUri(const string& uri,
+                                                  const map<string, string>& settings,
+                                                  const string& fileLabel,
+                                                  const string& path)
+{
+    string name;
+    string defaultValue;
+    if (!splitReference(uri, name, defaultValue))
+    {
+        throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": '" + uri + "' is not a valid ${VAR} reference.");
+    }
+
+    const auto value = resolve(name, settings, defaultValue.empty() ? nullopt : optional {defaultValue});
+    if (!value.has_value())
+    {
+        throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
+                               "} is not defined; set it in ~/.config/xmq/xmq_scn.settings "
+                               "(xmq_runner, F6 Settings) or in the environment.");
+    }
+
+    const auto server = parseServerUri(*value);
+
+    // Field-level variables override the URI's corresponding part; the rest of the URI stands.
+    auto host = resolve(name + "_HOST", settings, nullopt).value_or(server.hostname);
+    auto port = server.port;
+    if (const auto portValue = resolve(name + "_PORT", settings, nullopt); portValue.has_value())
+    {
+        if (!sptk::xdoc::isInteger(sptk::String(*portValue)))
+        {
+            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": ${" + name +
+                                   "_PORT} must be a number.");
+        }
+        port = stoi(*portValue);
+    }
+    auto username = resolve(name + "_USERNAME", settings, nullopt).value_or(server.username);
+    auto password = resolve(name + "_PASSWORD", settings, nullopt).value_or(server.password);
+
+    auto node = sptk::xdoc::Node::createNode("", sptk::xdoc::Node::Type::Object);
+    node->pushValue("hostname", sptk::String(host));
+    node->pushValue("port", sptk::Variant(static_cast<int32_t>(port)));
+    if (!username.empty())
+    {
+        node->pushValue("username", sptk::String(username));
+    }
+    if (!password.empty())
+    {
+        node->pushValue("password", sptk::String(password));
+    }
+    return node;
+}
+
+void ServerSettings::apply(sptk::xdoc::SNode& doc, const string& fileLabel)
+{
+    apply(doc, loadDefault(), fileLabel);
+}
+
+void ServerSettings::apply(sptk::xdoc::SNode& doc,
+                           const map<string, string>& settings,
+                           const string& fileLabel)
+{
+    if (doc == nullptr)
+    {
+        return;
+    }
+
+    // The scenario's own name, type and comments are never substituted: a topic or a comment
+    // that legitimately contains ${...} is left alone, and the engine validates the type after.
+    // The substitution paths are enumerated, not walked blindly, for exactly that reason.
+
+    if (const auto server = findChild(doc, "server"); server != nullptr)
+    {
+        substituteServer(server, fileLabel, "server", settings);
+    }
+
+    if (const auto publishers = findChild(doc, "publishers"); publishers != nullptr)
+    {
+        substituteClientGroup(publishers, fileLabel, "publishers", settings);
+    }
+    if (const auto subscribers = findChild(doc, "subscribers"); subscribers != nullptr)
+    {
+        substituteClientGroup(subscribers, fileLabel, "subscribers", settings);
+    }
+
+    if (const auto parameters = findChild(doc, "parameters"); parameters != nullptr)
+    {
+        substituteParameters(parameters, fileLabel, "parameters", settings);
+    }
+}
+
+} // namespace scn
+} // namespace xmq

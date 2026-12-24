@@ -29,7 +29,8 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
     const Visibility alwaysVisible("");
     defineParameter("scenario", "s", "file", "", alwaysVisible, "",
                     "Scenario file. An absolute path is used as is. A relative path is looked up "
-                    "in the current directory first, then in the installed scenario directory "
+                    "in the current directory first, then in the user scenario directory "
+                    "(~/.config/xmq/xmq_runner), then in the installed scenario directory "
                     "(share/xmq next to this utility's executable), e.g. '1M-Connections-5K-rate.scn'.");
     defineParameter("subscriber-host", "", "host", "", alwaysVisible, "",
                     "Broker the subscribers connect to, when it differs from the publishers'. "
