@@ -16,6 +16,7 @@
 #include <sptk5/Exception.h>
 #include <sptk5/xdoc/Document.h>
 
+#include <charconv>
 #include <cstdlib>
 #include <sstream>
 
@@ -53,10 +54,43 @@ bool splitReference(const string& value, string& name, string& defaultValue)
     return true;
 }
 
-/// The child of `parent` named `name`, or nullptr.
+/// The immediate child of `parent` named `name`, or nullptr. Never recursive: a recursive
+/// findFirst("server") on the document root would pick up publishers.server and label it "server".
 sptk::xdoc::SNode findChild(const sptk::xdoc::SNode& parent, const char* name)
 {
-    return parent->findFirst(name);
+    return parent ? parent->findFirst(name, sptk::xdoc::SearchMode::ImmediateChild) : nullptr;
+}
+
+/// Parse a decimal int32 with full range check; never throws std::out_of_range (which the
+/// scenario CLI would not catch).
+bool parseInt32(const string& text, int32_t& value)
+{
+    if (text.empty())
+    {
+        return false;
+    }
+    const auto* begin = text.data();
+    const auto* end = begin + text.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    return ec == std::errc() && ptr == end;
+}
+
+/// The 1-based line on which JSON key `name` appears, for settings-file diagnostics.
+size_t findKeyLine(const string& text, const string& name)
+{
+    const auto needle = "\"" + name + "\"";
+    istringstream stream(text);
+    string line;
+    size_t number = 0;
+    while (getline(stream, line))
+    {
+        ++number;
+        if (line.find(needle) != string::npos)
+        {
+            return number;
+        }
+    }
+    return number == 0 ? 1 : number;
 }
 
 /// The children of the array node `array` (an empty vector when it is not an array).
@@ -107,16 +141,27 @@ void substituteNode(const sptk::xdoc::SNode& node,
                                "(xmq_runner, F6 Settings) or in the environment.");
     }
 
-    node->set(value->c_str());
     // A JSON string at a numeric field is substituted, then re-parsed: the node becomes a
-    // number, or the variable's value is rejected as a number.
+    // number, or the variable's value is rejected with one clean error line.
     if (numeric)
     {
-        if (!sptk::xdoc::isInteger(sptk::String(*value)))
+        int32_t number = 0;
+        if (!parseInt32(*value, number))
         {
-            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": ${" + name + "} must be a number.");
+            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
+                                   "} value '" + *value + "' is not a valid integer.");
         }
-        node->set(static_cast<int32_t>(stoll(*value)));
+        const bool isPort = path.size() >= 5 && path.compare(path.size() - 5, 5, ".port") == 0;
+        if (isPort && (number < 1 || number > 65535))
+        {
+            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
+                                   "} port " + to_string(number) + " is outside 1..65535.");
+        }
+        node->set(number);
+    }
+    else
+    {
+        node->set(value->c_str());
     }
 }
 
@@ -283,14 +328,16 @@ map<string, string> ServerSettings::load(const fs::path& file)
         throw sptk::Exception(file.string() + ": expected a JSON object of variable names to values.");
     }
 
+    const string rawText(buffer.c_str(), buffer.bytes());
     for (const auto& node: root->nodes())
     {
         const auto name = string(node->getName());
         if (node->type() != sptk::xdoc::Node::Type::Text)
         {
-            throw sptk::Exception(file.string() + ": " + name + " is not a string.");
+            throw sptk::Exception(file.string() + ": line " + to_string(findKeyLine(rawText, name)) + ": " +
+                                   name + " is not a string.");
         }
-        settings.emplace(name, string(node->getString()));
+        settings.insert_or_assign(name, string(node->getString()));
     }
 
     return settings;
@@ -305,7 +352,8 @@ optional<string> ServerSettings::resolve(const string& name,
                                          const map<string, string>& settings,
                                          const optional<string>& defaultValue)
 {
-    if (const char* env = getenv(name.c_str()); env != nullptr && *env != '\0')
+    // A variable that is set in the environment wins, even when its value is the empty string.
+    if (const char* env = getenv(name.c_str()); env != nullptr)
     {
         return string(env);
     }
@@ -327,17 +375,18 @@ ServerSettings::Server ServerSettings::parseServerUri(const string& uri)
     const auto hostPart = lastAt == string::npos ? uri : uri.substr(lastAt + 1);
 
     const auto lastColon = hostPart.rfind(':');
-    if (lastColon == string::npos || lastColon + 1 == hostPart.size())
+    int32_t port = 0;
+    if (lastColon == string::npos || lastColon + 1 == hostPart.size() ||
+        !parseInt32(hostPart.substr(lastColon + 1), port) || port < 1 || port > 65535)
     {
         throw sptk::Exception("cannot parse \"" + uri + "\"; expected [user:password@]host:port.");
     }
-    const auto portText = hostPart.substr(lastColon + 1);
-    if (!sptk::xdoc::isInteger(sptk::String(portText)))
-    {
-        throw sptk::Exception("cannot parse \"" + uri + "\"; port '" + portText + "' is not a number.");
-    }
-    server.port = stoi(portText);
+    server.port = port;
     server.hostname = hostPart.substr(0, lastColon);
+    if (server.hostname.empty())
+    {
+        throw sptk::Exception("cannot parse \"" + uri + "\"; expected [user:password@]host:port.");
+    }
 
     const auto firstColon = credentials.find(':');
     if (firstColon == string::npos)
@@ -373,19 +422,43 @@ sptk::xdoc::SNode ServerSettings::expandServerUri(const string& uri,
                                "(xmq_runner, F6 Settings) or in the environment.");
     }
 
-    const auto server = parseServerUri(*value);
+    Server server;
+    try
+    {
+        server = parseServerUri(*value);
+    }
+    catch (const sptk::Exception& e)
+    {
+        // Name where the bad value came from: the settings file (and variable) when it lives
+        // there, otherwise the environment or the scenario reference.
+        string origin;
+        if (getenv(name.c_str()) != nullptr)
+        {
+            origin = "environment variable ${" + name + "}";
+        }
+        else if (settings.find(name) != settings.end())
+        {
+            origin = settingsFile().string() + ": " + name;
+        }
+        else
+        {
+            origin = "Scenario file '" + fileLabel + "': " + path + " (${" + name + "})";
+        }
+        throw sptk::Exception(origin + ": " + e.message());
+    }
 
     // Field-level variables override the URI's corresponding part; the rest of the URI stands.
     auto host = resolve(name + "_HOST", settings, nullopt).value_or(server.hostname);
     auto port = server.port;
     if (const auto portValue = resolve(name + "_PORT", settings, nullopt); portValue.has_value())
     {
-        if (!sptk::xdoc::isInteger(sptk::String(*portValue)))
+        int32_t overridePort = 0;
+        if (!parseInt32(*portValue, overridePort) || overridePort < 1 || overridePort > 65535)
         {
-            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": ${" + name +
-                                   "_PORT} must be a number.");
+            throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
+                                   "_PORT} value '" + *portValue + "' is not a port in 1..65535.");
         }
-        port = stoi(*portValue);
+        port = overridePort;
     }
     auto username = resolve(name + "_USERNAME", settings, nullopt).value_or(server.username);
     auto password = resolve(name + "_PASSWORD", settings, nullopt).value_or(server.password);

@@ -49,6 +49,39 @@ private:
     filesystem::path m_previousDirectory = filesystem::current_path();
 };
 
+// Restores an environment variable on scope exit, even when an ASSERT_* returns early.
+class EnvironmentVariableGuard
+{
+public:
+    explicit EnvironmentVariableGuard(const char* name)
+        : m_name(name)
+    {
+        if (const char* value = getenv(name))
+        {
+            m_saved = string(value);
+        }
+    }
+
+    ~EnvironmentVariableGuard()
+    {
+        if (m_saved.has_value())
+        {
+            setenv(m_name.c_str(), m_saved->c_str(), 1);
+        }
+        else
+        {
+            unsetenv(m_name.c_str());
+        }
+    }
+
+    EnvironmentVariableGuard(const EnvironmentVariableGuard&) = delete;
+    EnvironmentVariableGuard& operator=(const EnvironmentVariableGuard&) = delete;
+
+private:
+    string m_name;
+    optional<string> m_saved;
+};
+
 filesystem::path makeEmptyTempDirectory(const string& name)
 {
     auto dir = filesystem::temp_directory_path() / ("xmq_scenario_utility_tests_" + name);
@@ -709,20 +742,12 @@ TEST(ScenarioUtilityTests, LoadsTwelveNode500KConnections)
 TEST(ServerSettingsTests, SettingsFileRespectsXDG_CONFIG_HOME)
 {
     const auto tempDir = makeEmptyTempDirectory("xdg-settings");
-    const auto saved = getenv("XDG_CONFIG_HOME");
+    EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
     setenv("XDG_CONFIG_HOME", tempDir.c_str(), 1);
 
     EXPECT_EQ(ServerSettings::settingsFile(), (tempDir / "xmq" / "xmq_scn.settings"));
     EXPECT_EQ(ServerSettings::userScenarioDirectory(), (tempDir / "xmq" / "xmq_runner"));
 
-    if (saved)
-    {
-        setenv("XDG_CONFIG_HOME", saved, 1);
-    }
-    else
-    {
-        unsetenv("XDG_CONFIG_HOME");
-    }
     filesystem::remove_all(tempDir);
 }
 
@@ -786,9 +811,12 @@ TEST(ServerSettingsTests, ResolvePrefersEnvironmentThenSettingsThenDefault)
 {
     const map<string, string> settings {{"FROM_FILE", "file-value"}};
 
-    // Environment wins over the file.
+    // Environment wins over the file - including an empty environment value.
+    EnvironmentVariableGuard envGuard("FROM_FILE");
     setenv("FROM_FILE", "env-value", 1);
     EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or(""), "env-value");
+    setenv("FROM_FILE", "", 1);
+    EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or("fallback"), "");
     unsetenv("FROM_FILE");
 
     // Without the environment the file value stands.
@@ -1051,13 +1079,98 @@ TEST(ServerSettingsTests, ApplyUsesScenarioDefaultWhenNothingElseDefines)
     filesystem::remove_all(tempDir);
 }
 
+
+TEST(ServerSettingsTests, UndefinedVariableInPublisherServerNamesFullPath)
+{
+    const auto tempDir = makeEmptyTempDirectory("apply-publisher-path");
+    const auto scenarioFile = tempDir / "t.scn";
+    {
+        ofstream out(scenarioFile);
+        out << R"({
+  "name": "nested-server",
+  "type": "Point-To-Point",
+  "publishers": {"id_prefix": "p-", "protocol_version": 5, "client_count": 1, "qos": 1,
+                 "clean_session": true, "topics": "t",
+                 "server": {"hostname": "${SERVER1_HOST}", "port": 1883}},
+  "parameters": {"duration_sec": 1, "message_count": 1, "payload_size": 16}
+})";
+    }
+
+    EnvironmentVariableGuard hostGuard("SERVER1_HOST");
+    unsetenv("SERVER1_HOST");
+    sptk::Buffer buffer;
+    buffer.loadFromFile(scenarioFile);
+    sptk::xdoc::Document doc;
+    doc.load(buffer);
+    auto docRoot = doc.root();
+    try
+    {
+        ServerSettings::apply(docRoot, {}, "t.scn");
+        FAIL() << "expected an exception for undefined SERVER1_HOST";
+    }
+    catch (const sptk::Exception& e)
+    {
+        EXPECT_NE(e.message().find("publishers.server.hostname"), string::npos) << e.message();
+        EXPECT_EQ(e.message().find("': server.hostname"), string::npos) << e.message();
+    }
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, NumericOverflowAndBadPortThrowSptkException)
+{
+    const auto tempDir = makeEmptyTempDirectory("apply-overflow");
+    const auto scenarioFile = tempDir / "t.scn";
+    {
+        ofstream out(scenarioFile);
+        out << R"({
+  "name": "overflow-port",
+  "type": "Point-To-Point",
+  "publishers": {"id_prefix": "p-", "protocol_version": 5, "client_count": 1, "qos": 1,
+                 "clean_session": true, "topics": "t",
+                 "server": {"hostname": "localhost", "port": "${PORT_X}"}},
+  "parameters": {"duration_sec": 1, "message_count": 1, "payload_size": 16}
+})";
+    }
+
+    for (const char* bad: {"99999999999999999999999", "4294971879", "-1", "0", "70000", "abc"})
+    {
+        sptk::Buffer buffer;
+        buffer.loadFromFile(scenarioFile);
+        sptk::xdoc::Document doc;
+        doc.load(buffer);
+        auto docRoot = doc.root();
+        EXPECT_THROW(ServerSettings::apply(docRoot, {{"PORT_X", bad}}, "t.scn"), sptk::Exception) << bad;
+    }
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, BadServerUriErrorNamesSettingsFileAndVariable)
+{
+    EnvironmentVariableGuard serverGuard("SERVER1");
+    unsetenv("SERVER1");
+    const map<string, string> settings {{"SERVER1", "user@host"}};
+    try
+    {
+        ServerSettings::expandServerUri("${SERVER1}", settings, "t.scn", "publishers.server");
+        FAIL() << "expected an exception for malformed URI user@host";
+    }
+    catch (const sptk::Exception& e)
+    {
+        const auto message = e.message();
+        EXPECT_NE(message.find("SERVER1: cannot parse \"user@host\""), string::npos) << message;
+        EXPECT_NE(message.find(ServerSettings::settingsFile().string()), string::npos) << message;
+    }
+}
+
 TEST(ScenarioUtilityTests, ResolveScenarioFileFindsFileInUserScenarioDirectory)
 {
     const auto tempDir = makeEmptyTempDirectory("user-scenario-dir");
     const auto executableDirectory = tempDir / "bin";
     filesystem::create_directories(executableDirectory);
     const auto emptyCwd = makeEmptyTempDirectory("user-scenario-cwd");
-    const auto saved = getenv("XDG_CONFIG_HOME");
+    EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
     setenv("XDG_CONFIG_HOME", tempDir.c_str(), 1);
 
     const auto userDirectory = tempDir / "xmq" / "xmq_runner";
@@ -1072,14 +1185,6 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileFindsFileInUserScenarioDirectory)
         EXPECT_TRUE(filesystem::equivalent(resolved, userDirectory / "My" / "custom.scn"));
     }
 
-    if (saved)
-    {
-        setenv("XDG_CONFIG_HOME", saved, 1);
-    }
-    else
-    {
-        unsetenv("XDG_CONFIG_HOME");
-    }
     filesystem::remove_all(tempDir);
     filesystem::remove_all(emptyCwd);
 }
@@ -1090,7 +1195,7 @@ TEST(ScenarioUtilityTests, ListScenariosAddsUserGroup)
     const auto executableDirectory = tempDir / "bin";
     filesystem::create_directories(executableDirectory);
     const auto emptyCwd = makeEmptyTempDirectory("list-user-group-cwd");
-    const auto saved = getenv("XDG_CONFIG_HOME");
+    EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
     setenv("XDG_CONFIG_HOME", tempDir.c_str(), 1);
 
     const auto userDirectory = tempDir / "xmq" / "xmq_runner";
@@ -1110,14 +1215,6 @@ TEST(ScenarioUtilityTests, ListScenariosAddsUserGroup)
         EXPECT_NE(groups.find("Basic"), groups.end());
     }
 
-    if (saved)
-    {
-        setenv("XDG_CONFIG_HOME", saved, 1);
-    }
-    else
-    {
-        unsetenv("XDG_CONFIG_HOME");
-    }
     filesystem::remove_all(tempDir);
     filesystem::remove_all(emptyCwd);
 }

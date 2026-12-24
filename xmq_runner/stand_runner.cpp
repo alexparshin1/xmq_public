@@ -2300,8 +2300,8 @@ int main(int argc, char** argv)
                    "  xmq_runner --results [--once]                      browse all filed results\n"
                    "\n"
                    "  No arguments:          Up/Down selects a file; F3 creates, F4 edits, F5 asks for\n"
-                   "                         the broker and version, then runs; F6 opens Settings;\n"
-                   "                         F7 opens Results (F6 compares two runs); F8 deletes, F10 exits.\n"
+                   "                         the broker and version, then runs; F6 opens Settings,\n"
+                   "                         F7 opens Results (where F6 compares two runs); F8 deletes, F10 exits.\n"
                    "  --edit [run-file]      A form over the settings a bench run needs. F2 writes the\n"
                    "                         file; it is a Python script that execs stand_run.py, so it\n"
                    "                         runs as it stands and can be edited by hand afterwards.\n"
@@ -4108,7 +4108,10 @@ int browseRuns()
         {
             // Settings are reachable only from the main browse screen, never from a run screen;
             // the settings editor owns its own terminal, so this one is released first.
-            stand::editServerSettings(false);
+            if (stand::editServerSettings(false) == stand::SettingsAction::Saved)
+            {
+                message = "Saved " + stand::settingsPathText();
+            }
         }
         else if (action == tui::Key::F3)
         {
