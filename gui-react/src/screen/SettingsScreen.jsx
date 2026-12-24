@@ -15,13 +15,30 @@ export default class SettingsScreen extends React.Component {
     componentWillUnmount() { this.unmounted = true; clearInterval(this.poll); }
 
     valuesFrom(settings) {
-        const redis = settings.redis_uri ? new URL(settings.redis_uri) : null;
+        const schemeOf = uri => {
+            const separator = (uri || "").indexOf("://");
+            return separator > 0 ? uri.slice(0, separator).toLowerCase() : "";
+        };
+        const scheme = schemeOf(settings.redis_uri);
+        const persistenceType = scheme === "rediss" || scheme === "redis" ? "redis"
+            : scheme === "postgresql" || scheme === "postgres" ? "postgresql"
+            : scheme === "mysql" || scheme === "mariadb" ? "mysql"
+            : scheme === "sqlite3" || scheme === "sqlite" ? "sqlite3" : "redis";
+        const persistence = settings.redis_uri ? new URL(settings.redis_uri) : null;
+        const persistencePortDefault = persistenceType === "mysql" ? 3306 : persistenceType === "postgresql" ? 5432 : 6379;
+        const persistenceDatabase = persistenceType === "redis"
+            ? (persistence?.pathname && /^\/[0-9]+$/.test(persistence.pathname) ? persistence.pathname.slice(1) : "0")
+            : decode((persistence?.pathname || "").replace(/^\/+/, ""));
         const shared = settings.database_uri && !settings.database_uri.startsWith("sqlite");
         const database = shared ? new URL(settings.database_uri) : null;
+        const persistedMode = settings.persistence_mode ||
+            (settings.redis_uri ? "persistent" : "none");
         return {...settings,
-            redis_host: redis?.hostname || "", redis_port: redis?.port || 6379,
-            redis_database: redis?.pathname && /^\/[0-9]+$/.test(redis.pathname) ? Number(redis.pathname.slice(1)) : 0,
-            redis_user: decode(redis?.username), redis_password: decode(redis?.password),
+            persistence_mode: ["none", "persistent", "durable"].includes(persistedMode) ? persistedMode : "persistent",
+            persistence_type: persistenceType,
+            redis_host: persistence?.hostname || "", redis_port: persistence?.port || persistencePortDefault,
+            redis_database: persistenceDatabase,
+            redis_user: decode(persistence?.username), redis_password: decode(persistence?.password),
             database_type: database ? database.protocol.slice(0, -1) : "sqlite",
             database_host: database?.hostname || "", database_port: database?.port || (database?.protocol === "mysql:" ? 3306 : 5432),
             database_name: database ? decode(database.pathname.slice(1)) : "",
@@ -54,14 +71,78 @@ export default class SettingsScreen extends React.Component {
 
     change = (field, value) => this.setState(state => ({values: {...state.values, [field]: value}, message: "", error: ""}));
 
+    changePersistenceMode(mode) {
+        const v = this.state.values;
+        const next = {persistence_mode: mode, message: "", error: ""};
+        if (mode === "none") {
+            next.clean_start = false;
+        } else if (mode === "durable") {
+            next.clean_start = false;
+            if ((v.persistence_type || "redis") !== "redis") {
+                Object.assign(next, {
+                    persistence_type: "redis",
+                    redis_host: v.redis_host || "localhost",
+                    redis_port: 6379,
+                    redis_database: "0"
+                });
+            }
+        }
+        this.setState({values: {...v, ...next}});
+    }
+
+    changePersistenceType(type) {
+        const v = this.state.values;
+        if ((v.persistence_mode || "none") === "durable" && type !== "redis") return;
+        const next = {persistence_type: type, message: "", error: ""};
+        if (type === "redis") {
+            next.redis_host = v.redis_host || "localhost";
+            next.redis_port = 6379;
+            next.redis_database = /^(?:[0-9]|1[0-5])$/.test(String(v.redis_database || "")) ? String(v.redis_database) : "0";
+            next.redis_user = v.redis_user || "";
+            next.redis_password = v.redis_password || "";
+        } else if (type === "postgresql" || type === "mysql") {
+            next.redis_host = v.redis_host || "localhost";
+            next.redis_port = type === "mysql" ? 3306 : 5432;
+            next.redis_database = (v.persistence_type || "redis") === "redis" || !/^\w+$/.test(String(v.redis_database || "")) ? "xmq" : String(v.redis_database);
+            next.redis_user = v.redis_user || "xmq";
+            next.redis_password = v.redis_password || "";
+        } else {
+            next.redis_host = "";
+            next.redis_port = "";
+            next.redis_database = "";
+            next.redis_user = "";
+            next.redis_password = "";
+        }
+        this.setState({values: {...v, ...next}});
+    }
+
     payload() {
         const v = this.state.values;
-        if (v.redis_host.trim() && v.redis_user && !v.redis_password)
-            throw new Error("Enter a Redis password with the username, or leave both credentials empty.");
-        if (v.redis_host.trim() && (!Number.isInteger(Number(v.redis_database)) || Number(v.redis_database) < 0 || Number(v.redis_database) > 16))
-            throw new Error("Choose a Redis database number between 0 and 16.");
+        const persistenceMode = v.persistence_mode || "none";
+        const persistenceType = v.persistence_type || "redis";
+        const persistenceHost = String(v.redis_host || "").trim();
+        const persistenceDatabase = String(v.redis_database || "").trim();
+        const persistenceEnabled = persistenceMode !== "none";
+        const persistenceNetwork = persistenceEnabled && persistenceType !== "sqlite3" && !!persistenceHost;
+        if (persistenceMode === "durable" && persistenceType !== "redis")
+            throw new Error("Durable persistence requires Redis; select Redis as the database type or use persistent mode.");
+        if (persistenceMode === "durable") {
+            if (!persistenceHost) throw new Error("Enter the database host.");
+            if (!/^(?:[0-9]|1[0-5])$/.test(persistenceDatabase))
+                throw new Error("Choose a Redis database number between 0 and 15.");
+            if (v.redis_user && !v.redis_password)
+                throw new Error("Enter a Redis password with the username, or leave both credentials empty.");
+        }
+        if (persistenceEnabled && persistenceType === "redis" && !/^(?:[0-9]|1[0-5])$/.test(persistenceDatabase))
+            throw new Error("Choose a Redis database number between 0 and 15.");
+        if (persistenceEnabled && persistenceType !== "redis" && persistenceDatabase && !/^\w+$/.test(persistenceDatabase))
+            throw new Error("Database name must contain only letters, digits and underscores.");
+        if (persistenceEnabled && !persistenceDatabase)
+            throw new Error("Enter the database name.");
+        if (persistenceEnabled && persistenceType !== "sqlite3" && !persistenceHost)
+            throw new Error("Enter the database host.");
         for (const port of [v.mqtt_port, v.mqtt_ssl_port, v.web_service_port,
-            ...(v.redis_host.trim() ? [v.redis_port] : []), ...(v.database_type !== "sqlite" ? [v.database_port] : [])]) {
+            ...(persistenceNetwork ? [v.redis_port] : []), ...(v.database_type !== "sqlite" ? [v.database_port] : [])]) {
             if (!Number.isInteger(Number(port)) || Number(port) < 1 || Number(port) > 65535)
                 throw new Error("Ports must be whole numbers between 1 and 65535.");
         }
@@ -69,11 +150,20 @@ export default class SettingsScreen extends React.Component {
             `${encodeURIComponent(user)}:${password === "*****" ? "*****" : encodeURIComponent(password)}@` : "";
         if (v.database_type !== "sqlite" && (!v.database_host.trim() || !v.database_name.trim()))
             throw new Error("Enter the user database host and database name.");
+        let persistenceUri = "";
+        if (persistenceEnabled && persistenceType === "redis") {
+            persistenceUri = `redis://${credentials(v.redis_user || (v.redis_password ? "default" : ""), v.redis_password)}${persistenceHost}:${v.redis_port}/${Number(persistenceDatabase)}`;
+        } else if (persistenceEnabled && (persistenceType === "postgresql" || persistenceType === "mysql")) {
+            persistenceUri = `${persistenceType}://${credentials(v.redis_user, v.redis_password)}${persistenceHost}:${v.redis_port}/${encodeURIComponent(persistenceDatabase)}`;
+        } else if (persistenceEnabled && persistenceType === "sqlite3") {
+            persistenceUri = `sqlite3://localhost/${encodeURIComponent(persistenceDatabase)}`;
+        }
         return {
             node_name: v.node_name, node_host: v.node_host,
             mqtt_port: Number(v.mqtt_port), mqtt_ssl_port: Number(v.mqtt_ssl_port), web_service_port: Number(v.web_service_port),
-            clean_start: v.clean_start === true,
-            redis_uri: v.redis_host.trim() ? `redis://${credentials(v.redis_user || (v.redis_password ? "default" : ""), v.redis_password)}${v.redis_host.trim()}:${v.redis_port}/${Number(v.redis_database)}` : "",
+            persistence_mode: persistenceMode,
+            clean_start: persistenceMode === "durable" ? false : v.clean_start === true,
+            redis_uri: persistenceUri,
             database_uri: v.database_type === "sqlite" ? (v.database_uri?.startsWith("sqlite") ? v.database_uri : "")
                 : `${v.database_type}://${credentials(v.database_user, v.database_password)}${v.database_host.trim()}:${v.database_port}/${encodeURIComponent(v.database_name.trim())}`
         };
@@ -134,24 +224,6 @@ export default class SettingsScreen extends React.Component {
                     {this.field("MQTT+SSL port", "mqtt_ssl_port", "number")}
                     {this.field("Web interface port", "web_service_port", "number")}
                 </fieldset>
-                <fieldset><legend>Redis</legend>
-                    {this.field("Redis host", "redis_host")}{this.field("Redis port", "redis_port", "number")}
-                    <div className="inputScreenRow"><label className="inputScreenLabel" htmlFor="redis_database">Redis database:</label>
-                        <select id="redis_database" name="redis_database" value={v.redis_database}
-                            disabled={busy || pending} onChange={e => this.change("redis_database", e.target.value)}>
-                            {Array.from({length: 17}, (_, index) => <option key={index} value={index}>{index}</option>)}
-                        </select></div>
-                    {this.field("Redis user", "redis_user")}{this.field("Redis password", "redis_password", "password")}
-                    <div className="inputScreenRow">
-                        <label className="inputScreenLabel" htmlFor="clean_start">Clean start:</label>
-                        <input id="clean_start" name="clean_start" type="checkbox" checked={v.clean_start === true}
-                               disabled={busy || pending} onChange={e => this.change("clean_start", e.target.checked)}/>
-                    </div>
-                    <p className="inputScreenHint">Leave host empty to disable persistence. Changing storage does not migrate sessions or queues.
-                        A clustered node must keep its current membership; leave the cluster before moving to different storage.</p>
-                    <p className="inputScreenHint">Clean start discards this node's stored sessions and queued messages when the server starts.
-                        The Dashboard's start window offers the same choice for one start without changing this setting.</p>
-                </fieldset>
                 <fieldset><legend>User Database</legend>
                     <div className="inputScreenRow"><label className="inputScreenLabel" htmlFor="database_type">Database type:</label>
                         <select id="database_type" value={v.database_type} disabled={busy || pending}
@@ -165,6 +237,48 @@ export default class SettingsScreen extends React.Component {
                     </>}
                     <p className="inputScreenHint">The target database must already contain your administrator account with the same password.
                         Accounts are not copied or reset. Use Initial Setup to initialize an empty database.</p>
+                </fieldset>
+                <fieldset><legend>Persistence Database</legend>
+                    <div className="inputScreenRow"><label className="inputScreenLabel" htmlFor="persistence_mode">Persistence mode:</label>
+                        <select id="persistence_mode" name="persistence_mode" value={v.persistence_mode || "none"} disabled={busy || pending}
+                            onChange={e => this.changePersistenceMode(e.target.value)}>
+                            <option value="none">None</option>
+                            <option value="persistent">Persistent</option>
+                            <option value="durable">Durable (Redis only)</option>
+                        </select></div>
+                    {(v.persistence_mode || "none") !== "none" && <>
+                        <div className="inputScreenRow"><label className="inputScreenLabel" htmlFor="persistence_type">Database Type:</label>
+                            <select id="persistence_type" name="persistence_type" value={v.persistence_type || "redis"} disabled={busy || pending}
+                                onChange={e => this.changePersistenceType(e.target.value)}>
+                                {(v.persistence_mode || "none") === "durable"
+                                    ? <option value="redis">Redis</option>
+                                    : <>
+                                        <option value="redis">Redis</option>
+                                        <option value="postgresql">PostgreSQL</option>
+                                        <option value="mysql">MySQL</option>
+                                        <option value="sqlite3">SQLite (local)</option>
+                                    </>}
+                            </select></div>
+                        {(v.persistence_type || "redis") !== "sqlite3" && <>
+                            {this.field("Database host", "redis_host")}{this.field("Database port", "redis_port", "number")}
+                        </>}
+                        {this.field("Database name", "redis_database")}
+                        {(v.persistence_type || "redis") !== "sqlite3" && <>
+                            {this.field("Database user", "redis_user")}{this.field("Database password", "redis_password", "password")}
+                        </>}
+                        <div className="inputScreenRow">
+                            <label className="inputScreenLabel" htmlFor="clean_start">Clean start:</label>
+                            <input id="clean_start" name="clean_start" type="checkbox" checked={v.clean_start === true}
+                                   disabled={busy || pending || (v.persistence_mode || "none") === "durable"}
+                                   onChange={e => this.change("clean_start", e.target.checked)}/>
+                        </div>
+                        <p className="inputScreenHint">Changing storage does not migrate sessions or queues.
+                            A clustered node must keep Redis storage and its current membership; leave the cluster before moving to different storage.</p>
+                        <p className="inputScreenHint">Clean start discards this node's stored sessions and queued messages when the server starts.
+                            The Dashboard's start window offers the same choice for one start without changing this setting.</p>
+                    </>}
+                    {(v.persistence_mode || "none") === "none" &&
+                        <p className="inputScreenHint">Persistence is disabled; sessions and queued messages are kept in memory only.</p>}
                 </fieldset>
                 <button type="button" className="inputScreenSaveButton" disabled={busy || pending} onClick={() => this.request("test")}>Test connections</button>
                 {" "}<button type="submit" className="inputScreenSaveButton" disabled={busy || pending}>

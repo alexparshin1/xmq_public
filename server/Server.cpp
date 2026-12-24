@@ -493,7 +493,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
         if (!settings->m_persistence.m_enabled.asBool() || !m_storage->isPersistent() ||
             !m_storageBackend || !storageCapabilities.durable)
         {
-            throw Exception("ack_after_store requires persistent storage with the durable capability; "
+            throw Exception("Durable persistence (ack_after_store) requires Redis storage; "
                             "the configured backend reports durable=false.");
         }
         if (cleanStartFor(*settings, cleanStart) || settings->m_persistence.m_max_queued_writes.asInteger() != 0)
@@ -681,7 +681,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     {
         if (settings->m_persistence.m_ack_after_store.asBool())
         {
-            throw Exception("ack_after_store requires persistent storage with the durable capability; "
+            throw Exception("Durable persistence (ack_after_store) requires Redis storage; "
                             "the configured backend is unavailable.");
         }
         logMessage(LogSubject::ServerEvents, LogPriority::Warning,

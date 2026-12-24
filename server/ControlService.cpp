@@ -37,6 +37,7 @@
 #include <array>
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <climits>
 #include <ctime>
 #include <regex>
@@ -101,6 +102,17 @@ Server& ControlService::requireServer() const
 
 void ControlService::requireReachableRedis(const CInitialSetup& setup)
 {
+    if (!setup.m_persistence_mode.isNull() &&
+        String(setup.m_persistence_mode.asString()).trim().toLowerCase() == "none")
+    {
+        return;
+    }
+    if (!setup.m_persistence_database_type.isNull() &&
+        !String(setup.m_persistence_database_type.asString()).trim().empty() &&
+        String(setup.m_persistence_database_type.asString()).trim().toLowerCase() != "redis")
+    {
+        return;
+    }
     const auto redisHost = String(setup.m_redis_host.asString()).trim();
     if (redisHost.empty())
     {
@@ -133,9 +145,9 @@ void ControlService::requireReachableRedis(const CInitialSetup& setup)
         }
         if (username.empty() && !password.empty()) username = "default";
         const auto database = setup.m_redis_database.asInteger();
-        if (database < 0 || database > 16)
+        if (database < 0 || database > 15)
         {
-            throw Exception("Choose a Redis database number between 0 and 16.");
+            throw Exception("Choose a Redis database number between 0 and 15.");
         }
         RedisStorage::probeReachable(redisHost.c_str(), static_cast<uint16_t>(redisPort),
                                      username, password, database);
@@ -1793,22 +1805,76 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
         {
             if (pending) throw Exception("Another configuration update is already pending.");
             CPersistence desired(input.m_persistence);
-            desired.m_redis_uri = UriSecret::restored(desired.m_redis_uri.asString(),
-                                                      settings->m_persistence.m_redis_uri.asString());
+            const auto effectiveUri = [](const CPersistence& persistence) -> String
+            {
+                if (!persistence.m_uri.isNull() && !persistence.m_uri.asString().empty())
+                    return persistence.m_uri.asString();
+                if (!persistence.m_redis_uri.isNull())
+                    return persistence.m_redis_uri.asString();
+                return {};
+            };
+            const String storedUri = effectiveUri(settings->m_persistence);
+            const bool inputHasNewUri = !desired.m_uri.isNull() && !desired.m_uri.asString().empty();
+            const bool inputHasOldUri = !desired.m_redis_uri.isNull() && !desired.m_redis_uri.asString().empty();
+            const String inputNewUri(inputHasNewUri ? desired.m_uri.asString() : String());
+            const String inputOldUri(inputHasOldUri ? desired.m_redis_uri.asString() : String());
+            if (inputHasNewUri && inputHasOldUri && inputNewUri != inputOldUri &&
+                inputNewUri != storedUri && inputOldUri != storedUri)
+            {
+                throw invalid_argument("The request names both 'persistence.uri' and 'persistence.redis_uri' "
+                                       "with different values; keep only one storage URI.");
+            }
+            String requestedUri;
+            if (inputHasNewUri && !inputHasOldUri)
+            {
+                requestedUri = inputNewUri;
+            }
+            else if (inputHasOldUri && !inputHasNewUri)
+            {
+                requestedUri = inputOldUri;
+            }
+            else if (inputHasNewUri && inputNewUri != storedUri)
+            {
+                requestedUri = inputNewUri;
+            }
+            else if (inputHasOldUri)
+            {
+                requestedUri = inputOldUri;
+            }
+            else
+            {
+                requestedUri = inputNewUri;
+            }
+            const String restoredUri = UriSecret::restored(String(requestedUri), String(storedUri));
+            desired.m_uri = restoredUri;
+            desired.m_redis_uri = restoredUri;
+            Settings::validateDurablePersistence(desired);
             const auto facade = redisStorage();
+            const String desiredUri(desired.m_redis_uri.asString());
+            string scheme;
+            if (const auto separator = desiredUri.find("://"); separator != String::npos)
+            {
+                scheme = desiredUri.substr(0, separator);
+                transform(scheme.begin(), scheme.end(), scheme.begin(),
+                          [](const unsigned char c) { return static_cast<char>(tolower(c)); });
+            }
+            const bool redisStorage = scheme == "redis" || scheme == "rediss";
             if (desired.m_enabled.asBool())
             {
-                if (desired.m_redis_uri.asString().empty())
+                if (desiredUri.empty())
                 {
-                    throw Exception("Redis address is required while persistence is enabled.");
+                    throw Exception("Persistence database URI is required while persistence is enabled.");
                 }
-                const auto currentRedis = facade->readAofSettings(URL(desired.m_redis_uri.asString()));
-                facade->validateAofWritable(URL(desired.m_redis_uri.asString()), currentRedis);
                 if (!desired.m_ack_after_store.asBool() && desired.m_max_queued_writes.asInteger() <= 0)
                     throw Exception("Persistent mode requires max_queued_writes above zero for the 10 ms write-behind path.");
                 if (desired.m_ack_after_store.asBool() &&
                     (desired.m_clean_start.asBool() || desired.m_max_queued_writes.asInteger() != 0))
                     throw Exception("Durable mode requires clean_start=false and max_queued_writes=0.");
+                if (redisStorage)
+                {
+                    const auto currentRedis = facade->readAofSettings(URL(desiredUri));
+                    facade->validateAofWritable(URL(desiredUri), currentRedis);
+                }
             }
             if (desired.m_ack_after_store.asBool())
             {
@@ -1825,14 +1891,14 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
                 try
                 {
                     OSService::queueNodeTask(settings->nodeIdentity(), settings->userDatabaseUri(),
-                        [settings, desired, previous, facade](IServerController& controller)
+                        [settings, desired, previous, facade, redisStorage](IServerController& controller)
                         {
                             RedisStorage::AofSettings previousRedis;
                             bool redisModeChanged = false;
                             try
                             {
                                 controller.stopServing();
-                                if (desired.m_enabled.asBool())
+                                if (desired.m_enabled.asBool() && redisStorage)
                                 {
                                     previousRedis = facade->configureAof(URL(desired.m_redis_uri.asString()), desired.m_ack_after_store.asBool());
                                     redisModeChanged = true;
@@ -1898,7 +1964,7 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
                 bool redisModeChanged = false;
                 try
                 {
-                    if (desired.m_enabled.asBool())
+                    if (desired.m_enabled.asBool() && redisStorage)
                     {
                         previousRedis = facade->configureAof(URL(desired.m_redis_uri.asString()), desired.m_ack_after_store.asBool());
                         redisModeChanged = true;
@@ -1923,13 +1989,20 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
                 }
                 output.m_persistence = settings->persistenceControl("get", CPersistence{});
                 output.m_pending = false;
-                output.m_message = "Persistence settings and Redis mode saved; start MQTT to apply them.";
+                output.m_message = "Persistence settings saved; start MQTT to apply them.";
             }
         }
-        else if (action == "set" && m_controller->isServing() &&
-                 (settings->m_persistence.m_ack_after_store.asBool() || input.m_persistence.m_ack_after_store.asBool()))
+        else if (action == "set")
         {
-            throw Exception("Use the apply action to change durable mode; it stops and restarts MQTT safely.");
+            Settings::validateDurablePersistence(input.m_persistence);
+            if (m_controller->isServing() &&
+                (settings->m_persistence.m_ack_after_store.asBool() || input.m_persistence.m_ack_after_store.asBool()))
+            {
+                throw Exception("Use the apply action to change durable mode; it stops and restarts MQTT safely.");
+            }
+            output.m_persistence = settings->persistenceControl("set", input.m_persistence);
+            output.m_pending = pending;
+            output.m_message = statusMessage;
         }
         else
         {
@@ -3832,17 +3905,76 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
             {
                 throw Exception("MQTT, MQTT+SSL and Web ports must be distinct numbers between 1 and 65535.");
             }
+            const auto rawMode = values.m_persistence_mode.isNull() || values.m_persistence_mode.asString().empty()
+                                     ? (values.m_redis_uri.asString().empty() ? String("none") : String("persistent"))
+                                     : String(values.m_persistence_mode.asString()).trim().toLowerCase();
+            if (rawMode != "none" && rawMode != "persistent" && rawMode != "durable")
+            {
+                throw Exception("Persistence mode '" + rawMode +
+                                "' is not supported; use none, persistent or durable.");
+            }
+            values.m_persistence_mode = rawMode;
+            if (rawMode == "none")
+            {
+                values.m_redis_uri = "";
+                values.m_clean_start = false;
+            }
+            const auto persistenceUri = rawMode == "none" ? String() : String(values.m_redis_uri.asString()).trim();
+            values.m_redis_uri = persistenceUri;
+            const auto schemeOf = [](const String& uri) -> string
+            {
+                const auto separator = uri.find("://");
+                if (separator == String::npos) return {};
+                string scheme = uri.substr(0, separator);
+                transform(scheme.begin(), scheme.end(), scheme.begin(),
+                          [](const unsigned char c) { return static_cast<char>(tolower(c)); });
+                return scheme;
+            };
+            const auto persistenceScheme = schemeOf(persistenceUri);
+            const bool redisPersistence = persistenceScheme.empty() ||
+                                          persistenceScheme == "redis" || persistenceScheme == "rediss";
+            if (!persistenceUri.empty() && !redisPersistence &&
+                persistenceScheme != "postgresql" && persistenceScheme != "postgres" &&
+                persistenceScheme != "mysql" && persistenceScheme != "mariadb" &&
+                persistenceScheme != "sqlite3" && persistenceScheme != "sqlite")
+            {
+                throw Exception("Persistence database URI scheme '" + persistenceScheme +
+                                "' is not supported; use redis://, postgresql://, mysql:// or sqlite3://.");
+            }
+            if (rawMode != "none" && persistenceUri.empty())
+            {
+                throw Exception("Enter the persistence database connection details for " + string(rawMode) + " mode.");
+            }
+            if (rawMode == "durable" && !redisPersistence)
+            {
+                throw Exception("Durable persistence requires Redis; select Redis as the database type or use persistent mode.");
+            }
+            if (rawMode == "durable" && values.m_clean_start.asBool())
+            {
+                throw Exception("Durable mode requires clean_start=false.");
+            }
             if (values.m_node_name.asString() != previous.m_node_name.asString() && values.m_redis_uri.asString() != previous.m_redis_uri.asString())
             {
-                throw Exception("Change the node name and Redis connection separately, so persisted sessions can be retained on rename.");
+                throw Exception("Change the node name and persistence database separately, so persisted sessions can be retained on rename.");
             }
             const auto id = settings->nodeIdentity();
             const bool clustered = previous.m_cluster_enabled.asBool();
             if (clustered && values.m_redis_uri.asString().empty()) throw Exception("Leave the cluster before disabling Redis.");
-            if (!values.m_redis_uri.asString().empty())
+            if (clustered && !redisPersistence)
+            {
+                throw Exception("Cluster mode requires Redis persistence; leave the cluster before selecting a SQL persistence database.");
+            }
+            if (rawMode == "durable")
+            {
+                if (clustered) throw Exception("Durable mode is available only on a standalone broker.");
+                if (ranges::any_of(settings->m_bridges, [](const auto& bridge) { return bridge.m_enabled.asBool(); }))
+                    throw Exception("Durable mode does not support enabled bridges.");
+            }
+            if (!values.m_redis_uri.asString().empty() && redisPersistence)
             {
                 const auto uri = URL(values.m_redis_uri.asString());
-                if (uri.protocol() != "redis") throw Exception("Redis connection must use a redis:// URI.");
+                if (uri.protocol() != "redis" && uri.protocol() != "rediss")
+                    throw Exception("Redis persistence connection must use a redis:// or rediss:// URI.");
                 const auto snapshot = redisStorage()->snapshotAt(uri, chrono::milliseconds(0));
                 if (clustered && ranges::none_of(snapshot.m_members, [&](const auto& member) { return member.m_nodeId == id; }))
                 {
@@ -3882,7 +4014,18 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
                 const auto facade = redisStorage();
                 try
                 {
-                    OSService::queueNodeTask(id, settings->userDatabaseUri(), [settings, values, previous, facade](IServerController& controller) {
+                    const auto previousScheme = [](const String& uri) -> string
+                    {
+                        const auto separator = uri.find("://");
+                        if (separator == String::npos) return {};
+                        string scheme = uri.substr(0, separator);
+                        transform(scheme.begin(), scheme.end(), scheme.begin(),
+                                  [](const unsigned char c) { return static_cast<char>(tolower(c)); });
+                        return scheme;
+                    };
+                    const bool previousIsRedis = previousScheme(previous.m_redis_uri.asString()) == "redis" ||
+                                                 previousScheme(previous.m_redis_uri.asString()) == "rediss";
+                    OSService::queueNodeTask(id, settings->userDatabaseUri(), [settings, values, previous, facade, previousIsRedis](IServerController& controller) {
                         std::function<void()> rollback;
                         string ns;
                         if (const auto server = controller.getServer(); server && server->getStorage()) ns = server->getStorage()->sessionNamespace();
@@ -3893,11 +4036,11 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
                             rollback = settings->saveNodeSettings(values);
                             if (previous.m_node_name.asString() != values.m_node_name.asString())
                             {
-                                if (!previous.m_redis_uri.asString().empty())
+                                if (previousIsRedis && !previous.m_redis_uri.asString().empty())
                                     facade->moveNodeSessionSet(URL(previous.m_redis_uri.asString()), ns,
                                                                previous.m_node_name.asString().c_str(),
                                                                values.m_node_name.asString().c_str());
-                                moved = true;
+                                moved = previousIsRedis && !previous.m_redis_uri.asString().empty();
                             }
                             settings->loadConfiguration(settings->configurationPath());
                             string reason;
@@ -3912,7 +4055,7 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
                             try
                             {
                                 if (rollback) rollback();
-                                if (moved && !previous.m_redis_uri.asString().empty())
+                                if (moved && previousIsRedis && !previous.m_redis_uri.asString().empty())
                                     facade->moveNodeSessionSet(URL(previous.m_redis_uri.asString()), ns,
                                                                values.m_node_name.asString().c_str(),
                                                                previous.m_node_name.asString().c_str());

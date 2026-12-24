@@ -467,6 +467,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         }
         xmq::scn::ScenarioRunner runner(scenarioFile.string());
         auto persistenceMode = string {"off"};
+        bool persistenceModeGiven = false;
         const auto& configuredPersistence = runner.scenario().m_parameters.m_persistence;
         if (!configuredPersistence.isNull())
         {
@@ -482,6 +483,51 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                     return 1;
                 }
                 persistenceMode = configured;
+                persistenceModeGiven = true;
+            }
+        }
+        string persistenceDatabaseUri;
+        const auto& configuredPersistenceDatabaseUri =
+            runner.scenario().m_parameters.m_persistence_database_uri;
+        if (!configuredPersistenceDatabaseUri.isNull())
+        {
+            persistenceDatabaseUri = string {configuredPersistenceDatabaseUri.asString().c_str()};
+            const auto first = persistenceDatabaseUri.find_first_not_of(" \t\r\n");
+            const auto last = persistenceDatabaseUri.find_last_not_of(" \t\r\n");
+            persistenceDatabaseUri = first == string::npos ? string {} :
+                                     persistenceDatabaseUri.substr(first, last - first + 1);
+        }
+        if (!persistenceDatabaseUri.empty())
+        {
+            auto lower = persistenceDatabaseUri;
+            transform(lower.begin(), lower.end(), lower.begin(),
+                      [](const unsigned char c) { return static_cast<char>(tolower(c)); });
+            const bool disable = lower == "none" || lower == "off";
+            if (!persistenceModeGiven && !disable)
+            {
+                persistenceMode = "on";
+            }
+            if (persistenceMode == "off" && !disable)
+            {
+                failureOut = "scenario " + scenarioFile.filename().string() +
+                             ": parameters.persistence_database_uri requires parameters.persistence "
+                             "on or durable; off does not select a storage backend";
+                out << "xmq_runner: " << failureOut << endl;
+                return 1;
+            }
+            if (persistenceMode == "durable")
+            {
+                const auto separator = lower.find("://");
+                const auto scheme = separator == string::npos ? lower : lower.substr(0, separator);
+                if (scheme != "redis" && scheme != "rediss")
+                {
+                    failureOut = "scenario " + scenarioFile.filename().string() +
+                                 ": parameters.persistence_database_uri scheme '" + scheme +
+                                 "' cannot be used with parameters.persistence durable; durable mode "
+                                 "requires Redis (redis:// or rediss://)";
+                    out << "xmq_runner: " << failureOut << endl;
+                    return 1;
+                }
             }
         }
         // Switch persistence for every scenario to the mode its parameters name. The helper
@@ -489,9 +535,16 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // asks for a restart before every scenario. A failed switch aborts the scenario. Without
         // passwordless ssh there is nothing to switch: the run measures the broker as it is
         // configured, and its CPU and RSS stay at 0 (see the probe above).
-        const auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
-                                        shellQuote(spec.broker) + " " + persistenceMode +
-                                        (spec.restartBroker ? " --force-restart" : "");
+        auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
+                                  shellQuote(spec.broker) + " " + persistenceMode;
+        if (!persistenceDatabaseUri.empty())
+        {
+            persistenceCommand += " --backend-uri " + shellQuote(persistenceDatabaseUri);
+        }
+        if (spec.restartBroker)
+        {
+            persistenceCommand += " --force-restart";
+        }
         // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
         const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);

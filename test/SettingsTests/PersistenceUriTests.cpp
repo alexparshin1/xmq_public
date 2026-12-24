@@ -145,3 +145,57 @@ TEST(XMQ_PersistenceUri, ControlSetAcceptsNewSpellingAndSavesCanonicalKeysOnly)
     EXPECT_EQ("sqlite3://localhost//tmp/controlled.db", reloaded.m_persistence.m_redis_uri.asString());
     EXPECT_EQ(6, reloaded.m_persistence.m_max_redis_connections.asInteger());
 }
+
+TEST(XMQ_PersistenceUri, DurableModeRequiresRedis)
+{
+    PersistentConfigFile file;
+    Buffer(configurationText(R"({
+        "uri": "postgresql://user:secret@localhost/xmq",
+        "enabled": true,
+        "clean_start": false,
+        "ack_after_store": true,
+        "max_queued_writes": 0
+    })")).saveToFile(file.path);
+
+    Strings warnings;
+    const auto error = Settings::checkConfiguration(file.path, warnings);
+    EXPECT_NE(String::npos, error.find("persistence.ack_after_store")) << error.c_str();
+    EXPECT_NE(String::npos, error.find("Redis")) << error.c_str();
+    EXPECT_NE(String::npos, error.find("postgresql")) << error.c_str();
+
+    Settings settings;
+    EXPECT_THROW(settings.loadConfiguration(file.path), invalid_argument);
+}
+
+TEST(XMQ_PersistenceUri, DurableModeIsRefusedByControlSetOnSql)
+{
+    PersistentConfigFile file;
+    Buffer(configurationText(R"({"uri": "redis://localhost:6379", "enabled": false})")).saveToFile(file.path);
+
+    Settings settings;
+    settings.loadConfiguration(file.path);
+
+    CPersistence request;
+    request.m_uri = "sqlite3://localhost//tmp/controlled.db";
+    request.m_enabled = true;
+    request.m_clean_start = false;
+    request.m_ack_after_store = true;
+    request.m_max_queued_writes = 0;
+
+    try
+    {
+        settings.persistenceControl("set", request);
+        FAIL() << "durable persistence was accepted on SQL storage";
+    }
+    catch (const invalid_argument& error)
+    {
+        const string message = error.what();
+        EXPECT_NE(string::npos, message.find("persistence.ack_after_store")) << message;
+        EXPECT_NE(string::npos, message.find("Redis")) << message;
+        EXPECT_NE(string::npos, message.find("sqlite3")) << message;
+    }
+
+    const auto unchanged = settings.persistenceControl("get", CPersistence{});
+    EXPECT_EQ("redis://localhost:6379", unchanged.m_redis_uri.asString());
+    EXPECT_FALSE(unchanged.m_ack_after_store.asBool());
+}

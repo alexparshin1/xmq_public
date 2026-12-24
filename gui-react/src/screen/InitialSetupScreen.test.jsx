@@ -1,5 +1,5 @@
 import React from "react";
-import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import InitialSetupScreen from "./InitialSetupScreen";
 import ControlAPI from "../ControlAPI";
@@ -17,6 +17,8 @@ const defaults = {
     mqtt_port: 1883,
     mqtt_ssl_port: 8883,
     web_service_port: 18883,
+    persistence_mode: "persistent",
+    redis_host: "theater",
     redis_port: 6379,
     redis_database: 0
 };
@@ -32,6 +34,8 @@ afterEach(() => {
     jest.clearAllMocks();
     ControlAPI.setupRequired = false;
 });
+
+const fieldset = legend => screen.getByText(legend).closest("fieldset");
 
 async function form() {
     const view = render(<InitialSetupScreen/>);
@@ -90,8 +94,9 @@ test("Enter runs validation and repeated submit is ignored while busy", async ()
 test.each(["redis_host", "redis_port"])("leaving %s checks the current address and database on the server", async field => {
     const view = await form();
     ControlAPI.asyncMakeAPICall.mockResolvedValue({result: {success: true}});
-    fireEvent.change(screen.getByLabelText("Redis host:"), {target: {value: "theater"}});
-    fireEvent.change(screen.getByLabelText("port:"), {target: {value: "6380"}});
+    const persistence = fieldset("Persistence Database");
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: "theater"}});
+    fireEvent.change(within(persistence).getByLabelText("Database port:"), {target: {value: "6380"}});
     fireEvent.blur(view.container.querySelector(`input[name="${field}"]`));
     // The database is part of what is checked, so the reply names it: the form has a database
     // field, and "reachable" without it would leave which database was proved open.
@@ -105,7 +110,7 @@ test("a failed Redis check is shown beside the fields and old replies are ignore
     await form();
     let resolve;
     ControlAPI.asyncMakeAPICall.mockImplementation(() => new Promise(done => { resolve = done; }));
-    const host = screen.getByLabelText("Redis host:");
+    const host = within(fieldset("Persistence Database")).getByLabelText("Database host:");
     fireEvent.change(host, {target: {value: "old-host"}});
     fireEvent.blur(host);
     fireEvent.change(host, {target: {value: "new-host"}});
@@ -119,11 +124,13 @@ test("a failed Redis check is shown beside the fields and old replies are ignore
 test("empty host skips the Redis check and an invalid port is rejected locally", async () => {
     await form();
     ControlAPI.asyncMakeAPICall.mockClear();
-    fireEvent.blur(screen.getByLabelText("Redis host:"));
+    const persistence = fieldset("Persistence Database");
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: ""}});
+    fireEvent.blur(within(persistence).getByLabelText("Database host:"));
     expect(ControlAPI.asyncMakeAPICall).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("Redis host:"), {target: {value: "theater"}});
-    fireEvent.change(screen.getByLabelText("port:"), {target: {value: "70000"}});
-    fireEvent.blur(screen.getByLabelText("port:"));
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: "theater"}});
+    fireEvent.change(within(persistence).getByLabelText("Database port:"), {target: {value: "70000"}});
+    fireEvent.blur(within(persistence).getByLabelText("Database port:"));
     expect(screen.getByRole("alert")).toHaveTextContent("between 1 and 65535");
     expect(ControlAPI.asyncMakeAPICall).not.toHaveBeenCalled();
 });
@@ -131,10 +138,11 @@ test("empty host skips the Redis check and an invalid port is rejected locally",
 test("Redis credentials are used for connection checks and included in setup", async () => {
     await form();
     ControlAPI.asyncMakeAPICall.mockResolvedValue({result: {success: true}});
-    fireEvent.change(screen.getByLabelText("Redis host:"), {target: {value: "theater"}});
-    fireEvent.change(screen.getByLabelText("Redis username:"), {target: {value: "cache-user"}});
-    fireEvent.change(screen.getByLabelText("Redis password:"), {target: {value: "Redis-Secret7!"}});
-    fireEvent.blur(screen.getByLabelText("Redis password:"));
+    const persistence = fieldset("Persistence Database");
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: "theater"}});
+    fireEvent.change(within(persistence).getByLabelText("Database user:"), {target: {value: "cache-user"}});
+    fireEvent.change(within(persistence).getByLabelText("Database password:"), {target: {value: "Redis-Secret7!"}});
+    fireEvent.blur(within(persistence).getByLabelText("Database password:"));
     await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("InitialSetupControl", {
         action: "check-redis", redis_host: "theater", redis_port: 6379, redis_database: 0, redis_username: "cache-user", redis_password: "Redis-Secret7!"
     }, true));
@@ -187,9 +195,10 @@ test.each(["postgresql", "mysql"])("builds the %s URI with escaped credentials",
     const view = await form();
     fireEvent.change(screen.getByLabelText("Database server type"), {target: {value: type}});
     fireEvent.change(screen.getByLabelText("Database hostname"), {target: {value: "theater:5433"}});
-    fireEvent.change(screen.getByLabelText("Database user:"), {target: {value: "xmq@team"}});
-    fireEvent.change(screen.getByLabelText("Database password:"), {target: {value: "s:e/cr@t"}});
-    fireEvent.change(view.container.querySelector('input[name="redis_host"]'), {target: {value: "theater"}});
+    const accounts = fieldset("Accounts Database");
+    fireEvent.change(within(accounts).getByLabelText("Database user:"), {target: {value: "xmq@team"}});
+    fireEvent.change(within(accounts).getByLabelText("Database password:"), {target: {value: "s:e/cr@t"}});
+    fireEvent.change(within(fieldset("Persistence Database")).getByLabelText("Database host:"), {target: {value: "theater"}});
     fireEvent.click(screen.getByText("Submit and restart"));
     await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("InitialSetupControl", {
         action: "set", setup: expect.objectContaining({
@@ -198,12 +207,13 @@ test.each(["postgresql", "mysql"])("builds the %s URI with escaped credentials",
     }));
 });
 
-test("a shared user database requires Redis before submitting", async () => {
+test("a shared user database requires persistence before submitting", async () => {
     await form();
     fireEvent.change(screen.getByLabelText("Database server type"), {target: {value: "postgresql"}});
     fireEvent.change(screen.getByLabelText("Database hostname"), {target: {value: "theater"}});
+    fireEvent.change(within(fieldset("Persistence Database")).getByLabelText("Database host:"), {target: {value: ""}});
     fireEvent.click(screen.getByText("Submit and restart"));
-    expect(errorWindow).toHaveBeenCalledWith(expect.stringContaining("Provide the Redis host"));
+    expect(errorWindow).toHaveBeenCalledWith(expect.stringContaining("Enter the database host"));
     expect(ControlAPI.asyncMakeAPICall).not.toHaveBeenCalledWith("InitialSetupControl",
         expect.objectContaining({action: "set"}));
 });
@@ -212,8 +222,8 @@ test.each(["postgresql", "mysql"])("%s connection failure keeps the setup form e
     await form();
     fireEvent.change(screen.getByLabelText("Database server type"), {target: {value: type}});
     fireEvent.change(screen.getByLabelText("Database hostname"), {target: {value: "db-host:5433"}});
-    fireEvent.change(screen.getByLabelText("Database password:"), {target: {value: "Db-Secret7!"}});
-    fireEvent.change(screen.getByLabelText("Redis host:"), {target: {value: "theater"}});
+    fireEvent.change(within(fieldset("Accounts Database")).getByLabelText("Database password:"), {target: {value: "Db-Secret7!"}});
+    fireEvent.change(within(fieldset("Persistence Database")).getByLabelText("Database host:"), {target: {value: "theater"}});
     let complete;
     ControlAPI.asyncMakeAPICall.mockImplementation(() => new Promise(resolve => { complete = resolve; }));
     fireEvent.click(screen.getByText("Submit and restart"));
@@ -222,7 +232,7 @@ test.each(["postgresql", "mysql"])("%s connection failure keeps the setup form e
     expect(errorWindow).toHaveBeenCalledWith("The configuration was not replaced: Database connection refused");
     expect(screen.getByRole("button", {name: "Submit and restart"})).toBeEnabled();
     expect(screen.getByLabelText("Database hostname")).toHaveValue("db-host:5433");
-    expect(screen.getByLabelText("Database password:")).toHaveValue("Db-Secret7!");
+    expect(within(fieldset("Accounts Database")).getByLabelText("Database password:")).toHaveValue("Db-Secret7!");
 });
 
 test("splits a configured template URI into the connection fields", async () => {
@@ -233,6 +243,67 @@ test("splits a configured template URI into the connection fields", async () => 
     expect(screen.getByLabelText("Database server type")).toHaveValue("postgresql");
     expect(screen.getByLabelText("Database hostname")).toHaveValue("theater:5433");
     expect(screen.getByLabelText("Database name")).toHaveValue("accounts");
-    expect(screen.getByLabelText("Database user:")).toHaveValue("xmq");
-    expect(screen.getByLabelText("Database password:")).toHaveValue("s@cret");
+    const accounts = fieldset("Accounts Database");
+    expect(within(accounts).getByLabelText("Database user:")).toHaveValue("xmq");
+    expect(within(accounts).getByLabelText("Database password:")).toHaveValue("s@cret");
+});
+
+test("Persistence Database is last, Persistence mode is first, and none hides database settings", async () => {
+    await form();
+    const persistence = fieldset("Persistence Database");
+    const legends = Array.from(document.querySelectorAll("fieldset > legend")).map(legend => legend.textContent);
+    expect(legends[legends.length - 1]).toBe("Persistence Database");
+    const labels = Array.from(persistence.querySelectorAll("label")).map(label => label.textContent);
+    expect(labels[0]).toBe("Persistence mode:");
+    fireEvent.change(within(persistence).getByLabelText("Persistence mode:"), {target: {value: "none"}});
+    expect(within(persistence).queryByLabelText("Database Type:")).not.toBeInTheDocument();
+    expect(within(persistence).queryByLabelText("Database host:")).not.toBeInTheDocument();
+    expect(within(persistence).getByLabelText("Persistence mode:")).toHaveValue("none");
+});
+
+test("Database name validates by selected type and durable restricts the type to Redis", async () => {
+    await form();
+    const persistence = fieldset("Persistence Database");
+    expect(within(persistence).getByLabelText("Database name:")).toHaveValue("0");
+
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: "theater"}});
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "16"}});
+    fireEvent.click(screen.getByText("Submit and restart"));
+    expect(errorWindow).toHaveBeenCalledWith(expect.stringContaining("between 0 and 15"));
+    expect(ControlAPI.asyncMakeAPICall).not.toHaveBeenCalledWith("InitialSetupControl",
+        expect.objectContaining({action: "set"}));
+
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "xmq_state"}});
+    fireEvent.change(within(persistence).getByLabelText("Database Type:"), {target: {value: "postgresql"}});
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "bad-name"}});
+    fireEvent.click(screen.getByText("Submit and restart"));
+    expect(errorWindow).toHaveBeenCalledWith(expect.stringContaining("letters, digits and underscores"));
+
+    fireEvent.change(within(persistence).getByLabelText("Persistence mode:"), {target: {value: "durable"}});
+    const type = within(persistence).getByLabelText("Database Type:");
+    expect(Array.from(type.options).map(option => option.value)).toEqual(["redis"]);
+});
+
+test("submits a PostgreSQL persistence URI from Initial Setup", async () => {
+    await form();
+    const persistence = fieldset("Persistence Database");
+    fireEvent.change(within(persistence).getByLabelText("Database Type:"), {target: {value: "postgresql"}});
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: "theater"}});
+    fireEvent.change(within(persistence).getByLabelText("Database port:"), {target: {value: "5433"}});
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "xmq_state"}});
+    fireEvent.change(within(persistence).getByLabelText("Database user:"), {target: {value: "xmq"}});
+    fireEvent.change(within(persistence).getByLabelText("Database password:"), {target: {value: "s:e/cret"}});
+    ControlAPI.asyncMakeAPICall.mockResolvedValue({result: {success: true}, setup: defaults, service_restart_required: true});
+    fireEvent.click(screen.getByText("Submit and restart"));
+    await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("InitialSetupControl", {
+        action: "set", setup: expect.objectContaining({
+            persistence_mode: "persistent",
+            persistence_database_type: "postgresql",
+            persistence_database: "xmq_state",
+            redis_host: "theater",
+            redis_port: 5433,
+            redis_username: "xmq",
+            redis_password: "s:e/cret"
+        })
+    }));
 });

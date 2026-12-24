@@ -104,11 +104,14 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 <code> broker_persistent_mode.py</code> on the broker host over SSH with the
                 scenario's <code>parameters.persistence</code> value: <code>off</code>,
                 <code>on</code> or <code>durable</code> (default <code>off</code> when the scenario
-                omits it). When <b>Restart broker</b> is <code>yes</code>, it also passes
-                <code> --force-restart</code>. The helper changes the broker's persistence
-                configuration and storage, and restarts the running service with
-                <code> systemctl restart</code> when the persistence mode changes or
-                <code>--force-restart</code> is given.
+                omits it). A non-empty <code>parameters.persistence_database_uri</code> is passed as
+                <code> --backend-uri</code>, selecting the broker's persistence database URI (for
+                XMQ, <code>persistence.uri</code>); a SQL or SQLite URI with <code>on</code>
+                enables persistent mode, while <code>durable</code> remains Redis-only. When
+                <b>Restart broker</b> is <code>yes</code>, it also passes <code> --force-restart</code>.
+                The helper changes the broker's persistence configuration and storage, and restarts
+                the running service with <code> systemctl restart</code> when the persistence mode
+                changes or <code>--force-restart</code> is given.
             </p>
         </section>
         <section>

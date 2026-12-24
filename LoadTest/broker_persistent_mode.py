@@ -311,7 +311,7 @@ XMQ_CONFIG = "/etc/xmq/xmq_server.conf"
 XMQ_API = "https://127.0.0.1:18883"
 XMQ_BENCH_CONNECTIONS = 2
 XMQ_BENCH_QUEUED_WRITES = 1000
-XMQ_BACKEND_SCHEMES = ("redis", "postgresql", "mysql", "sqlite3")
+XMQ_BACKEND_SCHEMES = ("redis", "rediss", "postgresql", "postgres", "mysql", "mariadb", "sqlite3", "sqlite")
 
 
 def parse_backend_uri(value: str) -> tuple[str, str]:
@@ -322,19 +322,19 @@ def parse_backend_uri(value: str) -> tuple[str, str]:
     """
     text = value.strip()
     if not text:
-        raise BrokerError("backend URI is empty; use none or a redis://, postgresql://, "
+        raise BrokerError("backend URI is empty; use none or a redis://, rediss://, postgresql://, "
                           "mysql:// or sqlite3:// URI")
     if text.lower() in ("none", "off"):
         return "none", ""
     scheme = urllib.parse.urlparse(text).scheme.lower()
     if not scheme:
-        raise BrokerError("backend URI has no scheme; use none or a redis://, postgresql://, "
+        raise BrokerError("backend URI has no scheme; use none or a redis://, rediss://, postgresql://, "
                           "mysql:// or sqlite3:// URI")
     if scheme not in XMQ_BACKEND_SCHEMES:
         raise BrokerError(f"backend URI scheme '{scheme}' is not supported; "
-                          "use none, redis, postgresql, mysql or sqlite3")
+                          "use none, redis, rediss, postgresql, mysql or sqlite3")
     parsed = urllib.parse.urlparse(text)
-    if scheme == "sqlite3":
+    if scheme in ("sqlite3", "sqlite"):
         if not (parsed.path or parsed.netloc):
             raise BrokerError("sqlite3 backend URI needs a database path")
     elif not parsed.hostname:
@@ -649,7 +649,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("mode", nargs="?", choices=("off", "on", "durable"),
                         help="Persistence mode to apply (off, on, durable)")
     parser.add_argument("--backend-uri", metavar="URI",
-                        help="XMQ storage URI: redis://, postgresql://, mysql://, sqlite3://, "
+                        help="XMQ storage URI: redis://, rediss://, postgresql://, mysql://, sqlite3://, "
                              "or none to disable persistence")
     parser.add_argument("--force-restart", action="store_true",
                         help="Restart a running broker even when the mode is unchanged")
@@ -709,7 +709,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.backend_uri is not None:
             if adapter.key != "xmq":
                 print(f"{adapter.display}: --backend-uri is only supported by XMQ", file=sys.stderr)
-                return 2
+                return 1
             backend = parse_backend_uri(args.backend_uri)
             scheme = backend[0]
             if scheme == "none":
@@ -718,7 +718,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                 requested = "off"
             else:
                 requested = args.mode or "on"
-                if requested == "durable" and scheme != "redis":
+                if requested == "durable" and scheme not in ("redis", "rediss"):
                     parser.error("durable mode is Redis-only; use on for a SQL backend")
 
         if backend is not None and backend[0] != "none":

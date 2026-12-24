@@ -1713,6 +1713,12 @@
                     <xsd:element name="redis_database" type="xsd:int" minOccurs="0"/>
                     <xsd:element name="redis_username" type="xsd:string" minOccurs="0"/>
                     <xsd:element name="redis_password" type="xsd:string" minOccurs="0"/>
+                    <!-- Generic persistence database selection: redis, postgresql, mysql or
+                         sqlite3. The host, port and credentials use the redis_* fields above;
+                         persistence_database carries the database number or database name. -->
+                    <xsd:element name="persistence_mode" type="xsd:string" minOccurs="0"/>
+                    <xsd:element name="persistence_database_type" type="xsd:string" minOccurs="0"/>
+                    <xsd:element name="persistence_database" type="xsd:string" minOccurs="0"/>
                     <xsd:element name="database_uri" type="xsd:string" maxOccurs="1" minOccurs="0">
                         <xsd:annotation>
                             <xsd:documentation>Optional. The PostgreSQL or MySQL database for shared
@@ -1731,6 +1737,7 @@
                 <xsd:element name="mqtt_ssl_port" type="xsd:int" minOccurs="0"/>
                 <xsd:element name="web_service_port" type="xsd:int" minOccurs="0"/>
                 <xsd:element name="redis_uri" type="xsd:string" minOccurs="0"/>
+                <xsd:element name="persistence_mode" type="xsd:string" minOccurs="0"/>
                 <xsd:element name="database_uri" type="xsd:string" minOccurs="0"/>
                 <xsd:element name="cluster_enabled" type="xsd:boolean" minOccurs="0"/>
                 <xsd:element name="clean_start" type="xsd:boolean" minOccurs="0"/>
@@ -2660,6 +2667,9 @@
             				</xsd:restriction>
             			</xsd:simpleType>
             		</xsd:element>
+            		<!-- Broker persistence database URI for this scenario: XMQ's persistence.uri,
+            		     passed to broker_persistent_mode.py as --backend-uri. -->
+            		<xsd:element name="persistence_database_uri" type="xsd:string" maxOccurs="1" minOccurs="0"></xsd:element>
             	</xsd:sequence>
             </xsd:complexType>
         </xsd:schema>

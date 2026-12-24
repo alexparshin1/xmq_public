@@ -1356,6 +1356,110 @@ TEST_F(XMQ_ControlServiceTests, persistenceControl)
     EXPECT_STREQ("redis://localhost:6379", output.m_persistence.m_redis_uri.getString());
 }
 
+TEST_F(XMQ_ControlServiceTests, durablePersistenceOnSqlIsRefusedByRest)
+{
+    string token;
+    EXPECT_NO_THROW({ token = Login("admin", "admin"); });
+    ASSERT_FALSE(token.empty());
+    HttpAuthentication authentication("bearer " + token);
+
+    CPersistenceControl getRequest;
+    getRequest.m_action = "get";
+    CPersistenceControlResponse before;
+    m_controlService->PersistenceControl(getRequest, before, &authentication);
+    verifyResult(before.m_result);
+
+    struct Case { const char* action; bool canonical; };
+    for (const auto& item: {Case{"apply", true}, Case{"apply", false}, Case{"set", true}})
+    {
+        const string action = item.action;
+        CPersistenceControl request;
+        request.m_action = action;
+        request.m_persistence = before.m_persistence;
+        if (item.canonical)
+        {
+            request.m_persistence.m_uri = "sqlite3://localhost//tmp/sql-durable.db";
+        }
+        else
+        {
+            request.m_persistence.m_redis_uri = "sqlite3://localhost//tmp/sql-durable.db";
+        }
+        request.m_persistence.m_enabled = true;
+        request.m_persistence.m_clean_start = false;
+        request.m_persistence.m_ack_after_store = true;
+        request.m_persistence.m_max_queued_writes = 0;
+
+        CPersistenceControlResponse refused;
+        m_controlService->PersistenceControl(request, refused, &authentication);
+        EXPECT_FALSE(refused.m_result.m_success.asBool()) << action;
+        const string description = refused.m_result.m_description.asString().c_str();
+        EXPECT_NE(string::npos, description.find("persistence.ack_after_store")) << description;
+        EXPECT_NE(string::npos, description.find("Redis")) << description;
+        EXPECT_NE(string::npos, description.find("sqlite3")) << description;
+    }
+
+    CPersistenceControlResponse after;
+    m_controlService->PersistenceControl(getRequest, after, &authentication);
+    verifyResult(after.m_result);
+    EXPECT_EQ(before.m_persistence.m_redis_uri.asString(), after.m_persistence.m_redis_uri.asString());
+    EXPECT_FALSE(after.m_persistence.m_ack_after_store.asBool());
+}
+
+TEST_F(XMQ_ControlServiceTests, persistentSqlPersistenceCanBeAppliedWithoutRedis)
+{
+    string token;
+    ASSERT_NO_THROW({ token = Login("admin", "admin"); });
+    ASSERT_FALSE(token.empty());
+    HttpAuthentication authentication("bearer " + token);
+
+    CPersistenceControl getRequest;
+    getRequest.m_action = "get";
+    CPersistenceControlResponse before;
+    m_controlService->PersistenceControl(getRequest, before, &authentication);
+    verifyResult(before.m_result);
+
+    static unsigned counter = 0;
+    const string sqliteUri = "sqlite3://localhost/" +
+        (filesystem::temp_directory_path() / format("xmq_control_sql_apply_{}_{}.db", getpid(), ++counter)).string();
+    struct RestorePersistenceAndServing
+    {
+        ControlService&      service;
+        TestServerController& controller;
+        HttpAuthentication&  authentication;
+        CPersistence         previous;
+        ~RestorePersistenceAndServing()
+        {
+            CPersistenceControl request;
+            request.m_action = "set";
+            request.m_persistence = previous;
+            CPersistenceControlResponse ignored;
+            service.PersistenceControl(request, ignored, &authentication);
+            string reason;
+            controller.startServing(reason);
+        }
+    } restore {*m_controlService, *m_controller, authentication, before.m_persistence};
+
+    m_controller->stopServing();
+    CPersistenceControl request;
+    request.m_action = "apply";
+    request.m_persistence = before.m_persistence;
+    request.m_persistence.m_uri = sqliteUri;
+    request.m_persistence.m_enabled = true;
+    request.m_persistence.m_clean_start = false;
+    request.m_persistence.m_ack_after_store = false;
+    request.m_persistence.m_max_queued_writes = 1000;
+    request.m_persistence.m_max_storage_connections = 2;
+
+    CPersistenceControlResponse applied;
+    m_controlService->PersistenceControl(request, applied, &authentication);
+    verifyResult(applied.m_result);
+    EXPECT_FALSE(applied.m_pending.asBool());
+    EXPECT_EQ(sqliteUri, applied.m_persistence.m_uri.asString().c_str());
+    EXPECT_FALSE(applied.m_persistence.m_ack_after_store.asBool());
+    const string message = applied.m_message.asString().c_str();
+    EXPECT_NE(string::npos, message.find("Persistence settings saved")) << message;
+}
+
 TEST_F(XMQ_ControlServiceTests, limitsControl)
 {
     string token;

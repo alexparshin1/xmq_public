@@ -1,5 +1,5 @@
 import React from "react";
-import {act, fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {act, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import SettingsScreen from "./SettingsScreen";
 import ControlAPI from "../ControlAPI";
 import {confirmationWindow} from "../components/MessageWindow";
@@ -17,18 +17,19 @@ beforeEach(() => {
     confirmationWindow.mockResolvedValue(true);
 });
 afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); });
+const fieldset = legend => screen.getByText(legend).closest("fieldset");
 
 test("loads existing values, retains password masks, and tests without saving", async () => {
     const view = render(<SettingsScreen/>);
     await waitFor(() => expect(screen.getByLabelText("Node name:")).toHaveValue("thinker10"));
-    expect(screen.getByLabelText("Redis password:")).toHaveValue("*****");
-    expect(screen.getByLabelText("Database password:")).toHaveValue("*****");
+    expect(within(fieldset("Persistence Database")).getByLabelText("Database password:")).toHaveValue("*****");
+    expect(within(fieldset("User Database")).getByLabelText("Database password:")).toHaveValue("*****");
     fireEvent.click(screen.getByRole("button", {name: "Test connections"}));
     await screen.findByText("Connections verified.");
     expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("SettingsControl", {action: "test", settings: expect.objectContaining({
         // The server may return a URI without a database, which means database 0; the form shows
         // the database in its own field and submits it back explicitly.
-        redis_uri: "redis://cache:*****@theater:6379/0", database_uri: settings.database_uri
+        persistence_mode: "persistent", redis_uri: "redis://cache:*****@theater:6379/0", database_uri: settings.database_uri
     })});
     expect(confirmationWindow).not.toHaveBeenCalled();
     expect(ControlAPI.asyncMakeAPICall.mock.calls.some(([, body]) => body.action === "set")).toBe(false);
@@ -51,7 +52,7 @@ test("Settings follows Initial Setup in the configuration menu", () => {
 test("a database password change is encoded and submitted without resetting users", async () => {
     const view = render(<SettingsScreen/>);
     await waitFor(() => expect(screen.getByLabelText("Node name:")).toHaveValue("thinker10"));
-    fireEvent.change(screen.getByLabelText("Database password:"), {target: {value: "New:s@cret7!"}});
+    fireEvent.change(within(fieldset("User Database")).getByLabelText("Database password:"), {target: {value: "New:s@cret7!"}});
     fireEvent.click(screen.getByRole("button", {name: "Save and restart MQTT"}));
     await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("SettingsControl", {
         action: "set", settings: expect.objectContaining({database_uri: "postgresql://xmq:New%3As%40cret7!@theater:5432/xmq"})
@@ -66,7 +67,7 @@ test("failed connection checks leave the edited form available", async () => {
     ControlAPI.asyncMakeAPICall.mockResolvedValue({result: {success: false, description: "Database connection refused"}});
     fireEvent.click(screen.getByRole("button", {name: "Save and restart MQTT"}));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Database connection refused"));
-    expect(screen.getByLabelText("Database host:")).toHaveValue("theater");
+    expect(within(fieldset("User Database")).getByLabelText("Database host:")).toHaveValue("theater");
     expect(screen.getByRole("button", {name: "Save and restart MQTT"})).toBeEnabled();
 });
 
@@ -79,4 +80,72 @@ test("cancelling a save sends no update and Clean start is named in confirmation
     await act(async () => {});
     expect(confirmationWindow).toHaveBeenCalledWith(expect.stringContaining("Clean start is enabled"));
     expect(ControlAPI.asyncMakeAPICall.mock.calls.some(([, body]) => body.action === "set")).toBe(false);
+});
+
+test("Persistence Database is the last group and Database validates by selected type", async () => {
+    render(<SettingsScreen/>);
+    await waitFor(() => expect(screen.getByLabelText("Node name:")).toHaveValue("thinker10"));
+    const legends = Array.from(document.querySelectorAll("fieldset > legend")).map(legend => legend.textContent);
+    expect(legends[legends.length - 1]).toBe("Persistence Database");
+    const persistence = fieldset("Persistence Database");
+    expect(within(persistence).getByLabelText("Database name:")).toHaveValue("0");
+
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "16"}});
+    fireEvent.click(screen.getByRole("button", {name: "Test connections"}));
+    expect(screen.getByRole("alert")).toHaveTextContent("between 0 and 15");
+    expect(ControlAPI.asyncMakeAPICall.mock.calls.some(([, body]) => body.action === "test")).toBe(false);
+
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "15"}});
+    fireEvent.change(within(persistence).getByLabelText("Database Type:"), {target: {value: "postgresql"}});
+    expect(within(persistence).getByLabelText("Database name:")).toHaveValue("xmq");
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "bad-name"}});
+    fireEvent.click(screen.getByRole("button", {name: "Test connections"}));
+    expect(screen.getByRole("alert")).toHaveTextContent("letters, digits and underscores");
+});
+
+test("submits a PostgreSQL persistence URI from the generic Persistence Database group", async () => {
+    render(<SettingsScreen/>);
+    await waitFor(() => expect(screen.getByLabelText("Node name:")).toHaveValue("thinker10"));
+    const persistence = fieldset("Persistence Database");
+    fireEvent.change(within(persistence).getByLabelText("Database Type:"), {target: {value: "postgresql"}});
+    fireEvent.change(within(persistence).getByLabelText("Database host:"), {target: {value: "theater"}});
+    fireEvent.change(within(persistence).getByLabelText("Database port:"), {target: {value: "5433"}});
+    fireEvent.change(within(persistence).getByLabelText("Database name:"), {target: {value: "xmq_state"}});
+    fireEvent.change(within(persistence).getByLabelText("Database user:"), {target: {value: "xmq"}});
+    fireEvent.change(within(persistence).getByLabelText("Database password:"), {target: {value: "s:e/cret"}});
+    fireEvent.click(screen.getByRole("button", {name: "Test connections"}));
+    await screen.findByText("Connections verified.");
+    expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("SettingsControl", {action: "test", settings: expect.objectContaining({
+        persistence_mode: "persistent",
+        redis_uri: "postgresql://xmq:s%3Ae%2Fcret@theater:5433/xmq_state"
+    })});
+});
+
+test("Persistence mode is first in the group and none hides the database settings", async () => {
+    render(<SettingsScreen/>);
+    await waitFor(() => expect(screen.getByLabelText("Node name:")).toHaveValue("thinker10"));
+    const persistence = fieldset("Persistence Database");
+    const labels = Array.from(persistence.querySelectorAll("label")).map(label => label.textContent);
+    expect(labels[0]).toBe("Persistence mode:");
+    expect(within(persistence).getByLabelText("Database Type:")).toBeInTheDocument();
+    fireEvent.change(within(persistence).getByLabelText("Persistence mode:"), {target: {value: "none"}});
+    expect(within(persistence).queryByLabelText("Database Type:")).not.toBeInTheDocument();
+    expect(within(persistence).queryByLabelText("Database host:")).not.toBeInTheDocument();
+    expect(within(persistence).getByLabelText("Persistence mode:")).toHaveValue("none");
+});
+
+test("Durable mode restricts the type to Redis and submits persistence_mode", async () => {
+    render(<SettingsScreen/>);
+    await waitFor(() => expect(screen.getByLabelText("Node name:")).toHaveValue("thinker10"));
+    const persistence = fieldset("Persistence Database");
+    fireEvent.change(within(persistence).getByLabelText("Persistence mode:"), {target: {value: "durable"}});
+    const type = within(persistence).getByLabelText("Database Type:");
+    expect(Array.from(type.options).map(option => option.value)).toEqual(["redis"]);
+    fireEvent.click(screen.getByRole("button", {name: "Test connections"}));
+    await screen.findByText("Connections verified.");
+    expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("SettingsControl", {action: "test", settings: expect.objectContaining({
+        persistence_mode: "durable",
+        clean_start: false,
+        redis_uri: "redis://cache:*****@theater:6379/0"
+    })});
 });

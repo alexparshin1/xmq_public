@@ -63,7 +63,7 @@ TEST(XMQ_SQLStorageTests, RecordContractAndLargeBatchWorkOnSqlite)
     ASSERT_TRUE(backend.persistent());
 
     const auto capabilities = backend.capabilities();
-    EXPECT_TRUE(capabilities.durable);
+    EXPECT_FALSE(capabilities.durable);
     EXPECT_FALSE(capabilities.cluster);
     EXPECT_FALSE(capabilities.backendClock);
     ASSERT_GT(capabilities.maxBatchRecords, 0U);
@@ -121,12 +121,11 @@ TEST(XMQ_SQLStorageTests, RecordContractAndLargeBatchWorkOnSqlite)
                     });
     EXPECT_EQ((map<string, string> {{"a/b", "retained"}}), retained);
 
-    backend.prepareDurable();
+    EXPECT_THROW(backend.prepareDurable(), Exception);
     vector<BatchOperation> operations;
     operations.push_back({BatchOperation::Kind::Put, storage::key(RecordKind::Session, {"durable-client"}), Buffer("durable-record")});
     operations.push_back({BatchOperation::Kind::Erase, session, Buffer()});
     backend.applyBatch(operations);
-    backend.fenceDurable();
 
     backend.get(session, [&](const optional<RecordData>& value) { EXPECT_FALSE(value.has_value()); });
     backend.get(storage::key(RecordKind::Session, {"durable-client"}),
@@ -227,7 +226,7 @@ TEST_F(XMQ_SQLServerTests, ServerStartsOnSQLiteStorageAndUsesItForState)
     ASSERT_TRUE(backend);
     EXPECT_TRUE(dynamic_pointer_cast<SQLStorage>(backend));
     EXPECT_FALSE(backend->capabilities().cluster);
-    EXPECT_TRUE(backend->capabilities().durable);
+    EXPECT_FALSE(backend->capabilities().durable);
     EXPECT_TRUE(server()->getStorage()->isPersistent());
     EXPECT_TRUE(backend->isConnected());
 
@@ -262,23 +261,31 @@ TEST_F(XMQ_SQLServerTests, ClusterModeIsRefusedOnSQLiteWithClusterCapabilityName
     }
 }
 
-TEST_F(XMQ_SQLServerTests, DurableModeStartsOnSQLiteWithTheBackendDurableCapability)
+TEST_F(XMQ_SQLServerTests, DurableModeIsRefusedOnSQLite)
 {
     stopServers();
     const string uri = "sqlite3://localhost/" + m_file.string();
-    EXPECT_NO_THROW(createServer(TestTcpPortNumber, TestSslPortNumber, TestServicePortNumber, false,
-                                 "primary", "user", "secret", LogPriority::Error, true, false,
-                                 [&uri](Settings& settings)
-                                 {
-                                     settings.m_persistence.m_uri = uri;
-                                     settings.m_persistence.m_redis_uri = uri;
-                                     settings.m_persistence.m_enabled = true;
-                                     settings.m_persistence.m_clean_start = false;
-                                     settings.m_persistence.m_ack_after_store = true;
-                                     settings.m_persistence.m_max_queued_writes = 0;
-                                 }));
-    ASSERT_TRUE(server());
-    EXPECT_TRUE(server()->reliableMessageStore());
+    try
+    {
+        createServer(TestTcpPortNumber, TestSslPortNumber, TestServicePortNumber, false,
+                     "primary", "user", "secret", LogPriority::Error, true, false,
+                     [&uri](Settings& settings)
+                     {
+                         settings.m_persistence.m_uri = uri;
+                         settings.m_persistence.m_redis_uri = uri;
+                         settings.m_persistence.m_enabled = true;
+                         settings.m_persistence.m_clean_start = false;
+                         settings.m_persistence.m_ack_after_store = true;
+                         settings.m_persistence.m_max_queued_writes = 0;
+                     });
+        FAIL() << "durable mode must be refused on SQL storage";
+    }
+    catch (const Exception& error)
+    {
+        const string message = error.message();
+        EXPECT_NE(string::npos, message.find("Redis")) << message;
+        EXPECT_NE(string::npos, message.find("durable=false")) << message;
+    }
 }
 
 TEST_F(XMQ_SQLServerTests, PersistentSessionAndQueuedMessageSurviveRestartOnSQLite)

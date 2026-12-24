@@ -99,7 +99,6 @@ private:
     size_t      m_poolSize {1};
     bool        m_cleanStart {false};
     std::atomic_bool m_connected {false};
-    std::atomic_bool m_durable {false};
     mutable std::mutex m_mutex;
     std::shared_ptr<sptk::DatabaseConnectionPool> m_pool;
 };

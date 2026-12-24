@@ -12,6 +12,7 @@
 ╚══════════════════════════════════════════════════════════════════════════════╝
 */
 
+#include <regex>
 #include "Settings.h"
 #include "AccountAdmin.h"
 #include "common/RedisCredentials.h"
@@ -37,6 +38,32 @@ using namespace sptk;
 using namespace xmq;
 
 using enum LogSubject;
+
+void Settings::validateDurablePersistence(const CPersistence& persistence)
+{
+    if (persistence.m_ack_after_store.isNull() || !persistence.m_ack_after_store.asBool())
+        return;
+
+    String configured;
+    if (!persistence.m_uri.isNull() && !persistence.m_uri.asString().empty())
+        configured = persistence.m_uri.asString();
+    else if (!persistence.m_redis_uri.isNull())
+        configured = persistence.m_redis_uri.asString();
+
+    if (configured.empty())
+        throw invalid_argument("The configuration key 'persistence.ack_after_store' requires Redis storage "
+                               "(redis:// or rediss://); persistence.uri is not set.");
+
+    const auto   text = String(configured);
+    const auto   separator = text.find("://");
+    const String rawScheme = separator == String::npos ? text : String(text.substr(0, separator));
+    const String scheme = rawScheme.toLowerCase();
+    if (scheme != "redis" && scheme != "rediss")
+    {
+        throw invalid_argument("The configuration key 'persistence.ack_after_store' requires Redis storage "
+                               "(redis:// or rediss://); persistence.uri scheme is '" + scheme + "'.");
+    }
+}
 
 namespace {
 
@@ -1464,6 +1491,7 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                                        scheme + "'; use redis://, sqlite3://, postgresql:// or mysql://.");
             }
         }
+        Settings::validateDurablePersistence(configuration.m_persistence);
         const auto& connections = configuration.m_persistence.m_max_storage_connections.isNull()
                                       ? configuration.m_persistence.m_max_redis_connections
                                       : configuration.m_persistence.m_max_storage_connections;
@@ -2922,8 +2950,12 @@ CPersistence Settings::persistenceControl(const string& action, const CPersisten
         // Read before anything is assigned. What came back may still carry the mask this method
         // sent out, meaning "the password is unchanged", and the password to put back is the one
         // on record - which the assignment below is about to overwrite.
-        m_persistence = persistence;
         const String restoredUri = UriSecret::restored(String(desiredUri), storedUri);
+        CPersistence checked(persistence);
+        checked.m_uri = restoredUri;
+        checked.m_redis_uri = restoredUri;
+        validateDurablePersistence(checked);
+        m_persistence = persistence;
         m_persistence.m_uri = restoredUri;
         m_persistence.m_redis_uri = restoredUri;
         m_persistence.m_max_storage_connections = desiredConnections;
@@ -3615,6 +3647,196 @@ void splitRedisUri(const String& redisUri, String& host, int& port, int& databas
     host = splitHostPort(address, port);
 }
 
+String decodePersistenceCredential(const String& value);
+
+struct PersistenceAddress
+{
+    String type = "redis";
+    String host;
+    int    port = defaultRedisPort;
+    String database;
+    String username;
+};
+
+/// Parses a persistence URI into the fields the setup screen edits.
+PersistenceAddress splitPersistenceUri(const String& uri)
+{
+    PersistenceAddress result;
+    String            address = uri;
+    if (const auto schemeEnd = address.find("://"); schemeEnd != String::npos)
+    {
+        string scheme = address.substr(0, schemeEnd);
+        std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                       [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (scheme == "sqlite") scheme = "sqlite3";
+        result.type = scheme;
+        address = address.substr(schemeEnd + 3);
+    }
+    if (result.type == "postgresql") result.port = 5432;
+    else if (result.type == "mysql") result.port = 3306;
+    else if (result.type == "sqlite3") result.port = 0;
+    else result.port = defaultRedisPort;
+
+    // Credentials sit before the last '@' and before the path.
+    String credentials;
+    const auto pathStart = address.find('/');
+    const auto authorityEnd = pathStart == String::npos ? address.length() : pathStart;
+    if (const auto at = address.rfind('@', authorityEnd); at != String::npos)
+    {
+        credentials = address.substr(0, at);
+        address = address.substr(at + 1);
+    }
+    if (!credentials.empty())
+    {
+        const auto colon = credentials.find(':');
+        if (colon == String::npos)
+        {
+            result.username = decodePersistenceCredential(credentials);
+        }
+        else
+        {
+            result.username = decodePersistenceCredential(credentials.substr(0, colon));
+        }
+    }
+
+    String path;
+    if (const auto slash = address.find('/'); slash != String::npos)
+    {
+        path = address.substr(slash);
+        address = address.substr(0, slash);
+    }
+    if (result.type == "sqlite3")
+    {
+        String filePath = path;
+        if (filePath.starts_with("//")) filePath = filePath.substr(1);
+        if (!address.empty() && address != "localhost") filePath = path;
+        result.database = decodePersistenceCredential(filePath);
+        return result;
+    }
+    result.host = splitHostPort(address, result.port);
+    if (result.type == "redis")
+    {
+        int database = 0;
+        const auto databaseText = path.starts_with("/") ? path.substr(1) : path;
+        if (!databaseText.empty() &&
+            all_of(databaseText.begin(), databaseText.end(), [](const unsigned char c) { return isdigit(c); }))
+        {
+            database = stoi(String(databaseText).c_str());
+        }
+        result.database = String(to_string(database).c_str());
+    }
+    else
+    {
+        result.database = decodePersistenceCredential(path.starts_with("/") ? path.substr(1) : path);
+    }
+    return result;
+}
+
+/**
+ * @brief The selected persistence database type, defaulting to Redis for older setup clients.
+ */
+String persistenceTypeOf(const CInitialSetup& setup)
+{
+    if (!setup.m_persistence_database_type.isNull())
+    {
+        const auto value = String(setup.m_persistence_database_type.asString()).trim().toLowerCase();
+        if (!value.empty())
+        {
+            if (value == "sqlite") return "sqlite3";
+            if (value == "postgres") return "postgresql";
+            if (value == "mariadb") return "mysql";
+            return value;
+        }
+    }
+    return "redis";
+}
+
+bool persistenceEnabledOf(const CInitialSetup& setup);
+
+String persistenceModeOf(const CInitialSetup& setup)
+{
+    if (!setup.m_persistence_mode.isNull())
+    {
+        const auto value = String(setup.m_persistence_mode.asString()).trim().toLowerCase();
+        if (!value.empty())
+        {
+            return value;
+        }
+    }
+    return persistenceEnabledOf(setup) ? "persistent" : "none";
+}
+
+String persistenceDatabaseOf(const CInitialSetup& setup)
+{
+    if (!setup.m_persistence_database.isNull() && !setup.m_persistence_database.asString().empty())
+    {
+        return String(setup.m_persistence_database.asString()).trim();
+    }
+    if (persistenceTypeOf(setup) == "redis")
+    {
+        return String(to_string(setup.m_redis_database.asInteger()).c_str());
+    }
+    return {};
+}
+
+bool persistenceEnabledOf(const CInitialSetup& setup)
+{
+    const auto type = persistenceTypeOf(setup);
+    if (type == "sqlite3")
+    {
+        return !persistenceDatabaseOf(setup).empty();
+    }
+    return !String(setup.m_redis_host.asString()).trim().empty();
+}
+
+String encodePersistenceCredential(const String& value)
+{
+    String encoded;
+    static const char* hex = "0123456789ABCDEF";
+    for (const auto c: string(value))
+    {
+        if (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' || c == '~')
+        {
+            encoded += c;
+        }
+        else
+        {
+            encoded += '%';
+            encoded += hex[(static_cast<unsigned char>(c) >> 4) & 0xF];
+            encoded += hex[static_cast<unsigned char>(c) & 0xF];
+        }
+    }
+    return encoded;
+}
+
+String decodePersistenceCredential(const String& value)
+{
+    std::string decoded;
+    const auto text = string(value);
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        if (text[i] == '%' && i + 2 < text.size())
+        {
+            const auto hexValue = [](const char c) -> int
+            {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hexValue(text[i + 1]), lo = hexValue(text[i + 2]);
+            if (hi >= 0 && lo >= 0)
+            {
+                decoded += static_cast<char>((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        decoded += text[i];
+    }
+    return String(decoded.c_str());
+}
+
 /**
  * @brief The address other machines reach this node at, as the setup gives it.
  *
@@ -3638,9 +3860,35 @@ String nodeHostOf(const CInitialSetup& setup)
  */
 void checkInitialSetup(const CInitialSetup& setup)
 {
-    if (!setup.m_redis_host.asString().empty() && !setup.m_redis_username.asString().empty() && setup.m_redis_password.asString().empty())
+    const auto persistenceType = persistenceTypeOf(setup);
+    const auto persistenceDatabase = persistenceDatabaseOf(setup);
+    const auto persistenceMode = persistenceModeOf(setup);
+    if (persistenceMode != "none" && persistenceMode != "persistent" && persistenceMode != "durable")
+    {
+        throw Exception("Persistence mode '" + persistenceMode +
+                        "' is not supported; use none, persistent or durable.");
+    }
+    const auto persistenceEnabled = persistenceMode != "none";
+    if (persistenceEnabled && !persistenceEnabledOf(setup))
+    {
+        throw Exception(persistenceType == "sqlite3"
+                            ? "Enter the SQLite persistence database name."
+                            : "Enter the persistence database host.");
+    }
+    if (persistenceMode == "durable" && persistenceType != "redis")
+    {
+        throw Exception("Durable persistence requires Redis; select Redis as the database type or use persistent mode.");
+    }
+    if (persistenceEnabled && persistenceType == "redis" &&
+        !setup.m_redis_username.asString().empty() && setup.m_redis_password.asString().empty())
     {
         throw Exception("Enter a Redis password with the username, or leave both credentials empty.");
+    }
+    if (persistenceEnabled && persistenceType != "redis" && persistenceType != "postgresql" &&
+        persistenceType != "mysql" && persistenceType != "sqlite3")
+    {
+        throw Exception("Persistence database type '" + persistenceType +
+                        "' is not supported; use redis, postgresql, mysql or sqlite3.");
     }
     if (setup.m_admin_password.asString().empty())
     {
@@ -3675,23 +3923,36 @@ void checkInitialSetup(const CInitialSetup& setup)
         throw Exception("The MQTT, MQTT+SSL, and web interface ports must all differ.");
     }
 
-    if (!setup.m_redis_host.asString().empty() &&
+    if (persistenceEnabled && persistenceType != "sqlite3" &&
         (setup.m_redis_port.asInteger() < 1 || setup.m_redis_port.asInteger() > highestPort))
     {
-        throw Exception("The Redis port must be between 1 and " + to_string(highestPort) + ".");
+        throw Exception("The persistence database port must be between 1 and " + to_string(highestPort) + ".");
     }
-    if (!setup.m_redis_host.asString().empty() &&
-        (setup.m_redis_database.asInteger() < 0 || setup.m_redis_database.asInteger() > 16))
+    if (persistenceEnabled && persistenceType == "redis")
     {
-        throw Exception("Choose a Redis database number between 0 and 16.");
+        const auto text = string(persistenceDatabase);
+        if (text.empty() || text.size() > 2 ||
+            !all_of(text.begin(), text.end(), [](const unsigned char c) { return isdigit(c); }) ||
+            stoi(text) > 15)
+        {
+            throw Exception("Choose a Redis database number between 0 and 15.");
+        }
+    }
+    if (persistenceEnabled && (persistenceType == "postgresql" || persistenceType == "mysql" || persistenceType == "sqlite3"))
+    {
+        static const std::regex namePattern(R"(^[\w_]+$)");
+        if (!std::regex_match(string(persistenceDatabase), namePattern))
+        {
+            throw Exception("The persistence database name must contain only letters, digits or underscores.");
+        }
     }
 
     // The accounts database, for users and cluster configuration. Empty means the default
     // SQLite, which is always reachable. A given URI means a shared database that must respond.
     const auto databaseUri = String(setup.m_database_uri.asString()).trim();
-    if (!databaseUri.empty() && setup.m_redis_host.asString().empty())
+    if (!databaseUri.empty() && persistenceMode == "none")
     {
-        throw Exception("A shared accounts database needs shared storage: provide the Redis host.");
+        throw Exception("A shared accounts database needs persistence storage: select persistent or durable persistence mode.");
     }
 
     // The ports are asked for separately and appended to this, so a host that carries one of its
@@ -4245,9 +4506,6 @@ CInitialSetup Settings::initialSetup(const filesystem::path& templateFile) const
     //
     // The port is still offered, so that typing a host is all it takes to turn persistence on.
     const auto persistence = section(root, "persistence");
-    String     redisHost;
-    int        redisPort = defaultRedisPort;
-    int        redisDatabase = 0;
     const auto configuredUri = [&persistence]() -> String
     {
         if (const auto uri = persistence->findFirst("uri", xdoc::SearchMode::ImmediateChild); uri)
@@ -4256,27 +4514,36 @@ CInitialSetup Settings::initialSetup(const filesystem::path& templateFile) const
         }
         return persistence->getString("redis_uri");
     };
-    splitRedisUri(configuredUri(), redisHost, redisPort, redisDatabase);
+    auto address = splitPersistenceUri(configuredUri());
     if (!persistence->getBoolean("enabled"))
     {
-        redisHost.clear();
+        address.host.clear();
+        address.username.clear();
+        if (address.type != "redis")
+        {
+            address.database.clear();
+        }
+        else if (address.database.empty())
+        {
+            address.database = "0";
+        }
     }
 
     CInitialSetup setup;
-    const auto thisNode = section(section(root, "cluster"), "this_node");
     setup.m_node_name = thisHostName();
-
     setup.m_mqtt_port = listeners ? templatePort(listeners, mqttProtocol) : 0;
     setup.m_mqtt_ssl_port = listeners ? templatePort(listeners, mqttSslProtocol) : 0;
     setup.m_web_service_port = static_cast<int>(section(root, "web_service")->getInteger("listener_port"));
-    setup.m_redis_host = redisHost;
-    setup.m_redis_port = redisPort;
-    setup.m_redis_database = redisDatabase;
-    if (!redisHost.empty())
-    {
-        setup.m_redis_username = decodeRedisCredential(redisConfiguredUrl(configuredUri()).username());
-    }
+    setup.m_redis_host = address.host;
+    setup.m_redis_port = address.port;
+    setup.m_redis_database = address.type == "redis" ? address.database.toInt() : 0;
+    setup.m_redis_username = address.username;
     setup.m_redis_password.clear();
+    setup.m_persistence_mode = !persistence->getBoolean("enabled")
+                                  ? "none"
+                                  : (persistence->getBoolean("ack_after_store") ? "durable" : "persistent");
+    setup.m_persistence_database_type = address.type;
+    setup.m_persistence_database = address.database;
     setup.m_database_uri = section(root, "authentication")->getString("database_uri");
 
     return setup;
@@ -4332,26 +4599,51 @@ void Settings::applyInitialSetup(const CInitialSetup& setup, const filesystem::p
     thisNode->set("host_port", nodeHost + ":" + to_string(setup.m_mqtt_ssl_port.asInteger()));
     thisNode->set("encrypted", true);
 
-    // No Redis address means no Redis: the server is set up to keep its state in memory, which
-    // is a working configuration rather than a broken one.
+    // No persistence address means memory storage, which is a working configuration rather
+    // than a broken one. An explicit mode none disables it regardless of hidden fields.
     const auto persistence = section(root, "persistence");
-    if (const auto redisHost = setup.m_redis_host.asString();
-        redisHost.empty())
+    const auto persistenceMode = persistenceModeOf(setup);
+    persistence->remove("redis_uri");
+    if (persistenceMode == "none")
     {
         persistence->set("enabled", false);
+        persistence->set("ack_after_store", false);
     }
     else
     {
+        const auto type = persistenceTypeOf(setup);
+        const auto database = persistenceDatabaseOf(setup);
         const String password = setup.m_redis_password.asString();
         String username = setup.m_redis_username.asString();
-        if (username.empty() && !password.empty()) username = "default";
-        const String credentials = username.empty() && password.empty() ? String() :
-            String(encodeRedisCredential(username)) + ":" + encodeRedisCredential(password) + "@";
-        persistence->remove("redis_uri");
-        persistence->set("uri", "redis://" + credentials + redisHost + ":" +
-                                   to_string(setup.m_redis_port.asInteger()) + "/" +
-                                   to_string(setup.m_redis_database.asInteger()));
+        String uri;
+        if (type == "redis")
+        {
+            if (username.empty() && !password.empty()) username = "default";
+            const String credentials = username.empty() && password.empty() ? String() :
+                String(encodeRedisCredential(username)) + ":" + encodeRedisCredential(password) + "@";
+            uri = "redis://" + credentials + String(setup.m_redis_host.asString()) + ":" +
+                  to_string(setup.m_redis_port.asInteger()) + "/" + database;
+        }
+        else if (type == "sqlite3")
+        {
+            uri = "sqlite3://localhost/" + database;
+        }
+        else
+        {
+            const String credentials = username.empty() && password.empty() ? String() :
+                encodePersistenceCredential(username) + ":" + encodePersistenceCredential(password) + "@";
+            uri = type + "://" + credentials + String(setup.m_redis_host.asString()) + ":" +
+                  to_string(setup.m_redis_port.asInteger()) + "/" + database;
+        }
+        persistence->set("uri", uri);
         persistence->set("enabled", true);
+        const bool durable = persistenceMode == "durable";
+        persistence->set("ack_after_store", durable);
+        if (durable)
+        {
+            persistence->set("clean_start", false);
+            persistence->set("max_queued_writes", 0);
+        }
     }
 
     // A shared accounts database registers a node for discovery, not cluster admission.
@@ -4500,6 +4792,9 @@ CNodeSettings Settings::nodeSettings(const bool hideSecrets) const
     values.m_database_uri = hideSecrets ? UriSecret::hidden(database) : database;
     values.m_cluster_enabled = m_cluster.m_enabled.asBool();
     values.m_clean_start = m_persistence.m_clean_start.asBool();
+    values.m_persistence_mode = !m_persistence.m_enabled.asBool()
+                                    ? "none"
+                                    : (m_persistence.m_ack_after_store.asBool() ? "durable" : "persistent");
     return values;
 }
 
@@ -4630,24 +4925,48 @@ std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)
     }
     section(root, "web_service")->set("listener_port", values.m_web_service_port.asInteger());
     m_web_service.m_listener_port = values.m_web_service_port.asInteger();
+    const auto persistenceMode = values.m_persistence_mode.isNull() || values.m_persistence_mode.asString().empty()
+                                     ? (values.m_redis_uri.asString().empty() ? String("none") : String("persistent"))
+                                     : String(values.m_persistence_mode.asString()).trim().toLowerCase();
+    if (persistenceMode != "none" && persistenceMode != "persistent" && persistenceMode != "durable")
+    {
+        throw invalid_argument("Persistence mode '" + persistenceMode + "' is not supported; use none, persistent or durable.");
+    }
+    const bool persistenceDurable = persistenceMode == "durable";
+    const bool persistenceEnabled = persistenceMode != "none" && !values.m_redis_uri.asString().empty();
+    const bool cleanStart = persistenceDurable ? false : values.m_clean_start.asBool();
     if (m_configurationInDatabase)
     {
         // Persistence is the row's now, and the file does not carry it: the screen's storage and
         // clean-start are set where they live, and written to the row below.
-        m_persistence.m_enabled = !values.m_redis_uri.asString().empty();
+        m_persistence.m_enabled = persistenceEnabled;
         m_persistence.m_uri = values.m_redis_uri.asString();
         m_persistence.m_redis_uri = values.m_redis_uri.asString();
-        m_persistence.m_clean_start = values.m_clean_start.asBool();
+        m_persistence.m_clean_start = cleanStart;
+        m_persistence.m_ack_after_store = persistenceDurable && persistenceEnabled;
+        if (persistenceDurable && persistenceEnabled)
+        {
+            m_persistence.m_max_queued_writes = 0;
+        }
+        else if (m_persistence.m_max_queued_writes.asInteger() <= 0)
+        {
+            m_persistence.m_max_queued_writes = 1000;
+        }
     }
     else
     {
         const auto persistenceSection = section(root, "persistence");
-        persistenceSection->set("enabled", !values.m_redis_uri.asString().empty());
+        persistenceSection->set("enabled", persistenceEnabled);
         persistenceSection->remove("redis_uri");
         persistenceSection->set("uri", values.m_redis_uri.asString());
+        persistenceSection->set("ack_after_store", persistenceDurable && persistenceEnabled);
+        if (persistenceDurable && persistenceEnabled)
+        {
+            persistenceSection->set("max_queued_writes", 0);
+        }
         // The Settings screen offers it beside the storage it applies to: a clean start is about what
         // that storage holds, and a person looking for it there should not have to find another page.
-        section(root, "persistence")->set("clean_start", values.m_clean_start.asBool());
+        persistenceSection->set("clean_start", cleanStart);
     }
     section(root, "authentication")->set("database_uri", values.m_database_uri.asString());
     const auto id = cluster::NodeIdentity::load(filesystem::path(m_configurationPath).replace_filename(cluster::NodeIdentity::FileName));

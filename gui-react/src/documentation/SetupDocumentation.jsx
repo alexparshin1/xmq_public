@@ -29,9 +29,9 @@ export default function SetupDocumentation() {
             <p>
                 The <b>Initial Setup</b> page starts a new installation or replaces its server
                 configuration. It asks for administrator and cluster passwords, node name and
-                address, MQTT, MQTT+SSL and Web interface ports, optional Redis connection details,
+                address, MQTT, MQTT+SSL and Web interface ports, optional Persistence Database connection details,
                 and the User Database location. The node name starts with this host's hostname.
-                Redis can use database number 0 through 16 and optional username and password;
+                Redis can use database number 0 through 15 and optional username and password;
                 its host, port and credentials are checked when they are entered.
             </p>
             <p>
@@ -40,7 +40,7 @@ export default function SetupDocumentation() {
                 <code>get</code> returns those template values for the form; it is not a read-back
                 of settings already applied, and it answers the same before and after setup. The
                 <code>set</code> reply is the one to check: it echoes the applied node, ports, Redis
-                settings and database URI, with the account and Redis passwords removed but the
+                settings and database URI, with the account and persistence passwords removed but the
                 database password still present, so redact it before sharing. After submitting,
                 the server log and the Settings page show the connections actually in use.
             </p>
@@ -72,7 +72,7 @@ export default function SetupDocumentation() {
 
             <p>
                 The deployment values themselves &mdash; node name, advertised address, ports, the
-                Redis database number, the SQL URI and both account passwords &mdash; are not part
+                Persistence Database value, the SQL URI and both account passwords &mdash; are not part
                 of this documentation and are not published with it: they belong to the
                 installation. Keep them in the deployment&apos;s own configuration or secret store,
                 and read them from there rather than substituting defaults or choosing a password
@@ -125,9 +125,14 @@ export default function SetupDocumentation() {
 
             <p>
                 <b>Configuration → Settings</b>, immediately after Initial Setup in the menu,
-                edits this node's name and advertised address, MQTT and Web ports, Redis connection,
-                and User Database. Redis settings include host, port, database number (0–16), and
-                optional username and password. The User Database can be local SQLite or a
+                edits this node's name and advertised address, MQTT and Web ports, User Database,
+                and Persistence Database. Persistence Database is the last group: its first field is
+                <b>Persistence mode</b> (<code>none</code>, <code>persistent</code> or
+                <code>durable</code>). Choosing <code>none</code> hides the database settings.
+                Otherwise <b>Database Type</b> offers Redis, PostgreSQL, MySQL and SQLite (durable
+                mode offers Redis only), with <b>Database host</b>, <b>Database port</b> and a
+                <b>Database name</b> field that takes a Redis database number (0–15) or, for SQL
+                backends, a name of letters, digits and underscores. The User Database can be local SQLite or a
                 PostgreSQL or MySQL database with a host, port, name, user and password. Use
                 <b> Test connections</b> before saving; passwords are masked, and leaving a stored
                 mask unchanged keeps the current password.
@@ -136,9 +141,9 @@ export default function SetupDocumentation() {
             <p>
                 <b>Save and restart MQTT</b> checks the connections and restarts MQTT; client
                 connections briefly drop and reconnect. Existing accounts and other configuration
-                are preserved. Changing the Redis address does not move sessions or queued
-                messages. Leave the cluster before changing a clustered node to different Redis
-                storage or a different accounts database. If the Web port changes, Settings shows
+                are preserved. Changing the Persistence Database address does not move sessions or
+                queued messages. Leave the cluster before changing a clustered node to different
+                persistence storage or a different accounts database. If the Web port changes, Settings shows
                 the new interface address after applying the change.
             </p>
 
@@ -356,31 +361,38 @@ xmq_signal -p /run/xmq/xmq_server.pid statistics`}</pre>
 
             <p>
                 Without persistence the server keeps everything in memory and nothing survives a
-                restart. With it, client sessions, their subscriptions, and undelivered QoS 1 and
-                QoS 2 messages are stored in Redis. Redis is a separate service, not part of XMQ:
-                install and start it yourself, then configure it on Initial Setup, Settings or the
-                <b>Persistence</b> page.
+                restart. With it, client sessions, their subscriptions, retained messages, and
+                undelivered QoS 1 and QoS 2 messages are stored in the selected persistence
+                database. The database is a separate service, not part of XMQ: install and start it
+                yourself, then configure it on Initial Setup, Settings or the <b>Persistence</b>
+                page.
             </p>
 
             <p>
-                If the server cannot reach Redis at startup it logs the error and keeps running
-                with in-memory storage. The server stays up and nothing is persisted, so the log is
-                worth a look after enabling it.
-            </p>
-
-            <p>
-                The Persistence page offers <b>Persistent</b> and <b>Durable</b> modes. Persistent
-                uses a 10&nbsp;ms write-behind window, disables Redis AOF, and defaults
-                <code>Max queued writes</code> to 1000; writes can be lost before Redis stores
-                them, and Redis restart recovery depends on RDB snapshots. Durable enables Redis
-                AOF with <code>appendfsync always</code> and waits for local fsync before
-                acknowledging successful publishes. This protects against a Redis process restart
-                while its disk remains intact, but not loss of the Redis host or disk. Switching
-                modes updates configuration for the <b>entire Redis server</b> and restarts the
-                XMQ MQTT service; Redis itself does not restart. See the mode details and failure
-                boundaries on{" "}
+                The Persistence page offers <b>Persistent</b> and <b>Durable</b> modes, and the
+                database type list depends on the mode. <b>Persistent</b> supports Redis,
+                PostgreSQL, MySQL and SQLite: it uses a 10&nbsp;ms write-behind window and defaults
+                <code>Max queued writes</code> to 1000, so writes can be lost before storage commits
+                them. Use PostgreSQL or MySQL when the state belongs in your existing SQL database
+                and its backups or replication, or SQLite for a local single-node file; those
+                backends never modify Redis. Persistent Redis also disables Redis AOF, and Redis
+                restart recovery depends on RDB snapshots. <b>Durable</b> is Redis-only: it enables
+                Redis AOF with <code>appendfsync always</code> and waits for local fsync before
+                acknowledging successful publishes. It protects against a Redis process restart
+                while its disk remains intact, but not loss of the Redis host or disk. Redis mode
+                changes update configuration for the <b>entire Redis server</b>; they and every
+                mode change restart the XMQ MQTT service, while Redis itself does not restart.
+                PostgreSQL, MySQL and SQLite are refused in Durable mode. See the backend and mode
+                details and failure boundaries on{" "}
                 <a href="https://xmq.sptk.net/xmq_persistence" target="_blank"
                    rel="noopener noreferrer">xmq.sptk.net/xmq_persistence</a>.
+            </p>
+
+            <p>
+                If the server cannot reach the persistence database at startup it logs the error and
+                can keep running with in-memory storage (Durable mode refuses to start without
+                Redis). The server stays up and nothing is persisted, so the log is worth a look
+                after enabling it.
             </p>
             </section>
             <section>

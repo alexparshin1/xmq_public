@@ -100,8 +100,13 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn -r 1000 -C 500000 -d 60
                 sub-directories: <code>Basic</code>, <code>Bridges</code>, <code>Enterprise</code> and
                 <code>xmq_runner</code>; <Link to="/xmq_doc_cli_runner"><code>xmq_runner</code></Link>
                 uses the scenario copies installed in its own resource directory. A scenario file names the client groups, their counts, the
-                topics, and the pacing. The shipped set covers connection ramps, fan-in, fan-out, and
-                point-to-point, at sizes from 10,000 to 1,000,000 connections.
+                topics, the pacing, and optionally the broker persistence mode in
+                <code>parameters.persistence</code> (<code>off</code>, <code>on</code> or
+                <code>durable</code>) and its database URI in
+                <code>parameters.persistence_database_uri</code>, which <code>xmq_runner</code>
+                applies through <code>broker_persistent_mode.py --backend-uri</code>. The shipped set
+                covers connection ramps, fan-in, fan-out, and point-to-point, at sizes from 10,000 to
+                1,000,000 connections.
             </p>
         </section>
         <section>

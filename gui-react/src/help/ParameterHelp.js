@@ -20,28 +20,56 @@ const ParameterHelp = {
     "persistence.enabled": {
         title: "Persistence",
         text: [
-            "Stores client sessions, their subscriptions, and undelivered messages in Redis, " +
-            "so that they survive a server restart.",
+            "Stores client sessions, their subscriptions, retained messages, and undelivered " +
+            "messages in the selected persistence database so that they survive a server restart.",
+            "Persistent mode supports Redis, PostgreSQL, MySQL and SQLite. Durable mode " +
+            "acknowledges a publish only after the storage commit and is supported by Redis only.",
             "When persistence is off, the server keeps all of that in memory only, and nothing " +
             "is recovered after a restart."
         ]
     },
 
-    "persistence.redis_host": {
-        title: "Redis host and port",
+    "persistence.database_uri": {
+        title: "Persistence Database",
         text: [
-            "Address of the Redis server holding the persisted state.",
-            "Redis may run on the XMQ host or on a separate one. A remote Redis adds a network " +
-            "round trip to every persisted write, so it is worth keeping the two close."
+            "Select the storage backend and its connection fields. Redis can be used in Persistent " +
+            "and Durable modes; PostgreSQL, MySQL and SQLite are available in Persistent mode only.",
+            "Redis is the right choice when Durable mode (ack after store) or cluster storage is " +
+            "needed. Persistent mode with a SQL database uses write-behind records and the database's " +
+            "own durability, without changing Redis settings.",
+            "An existing URI that cannot be shown as separate fields is edited as a single text URI."
+        ]
+    },
+
+    "persistence.max_storage_connections": {
+        title: "Max storage connections",
+        text: [
+            "How many connections to the persistence database the broker keeps. Every thread shares " +
+            "them, in turn.",
+            "Redis performs best with a small number of connections carrying large batches; SQL " +
+            "workers also spread their batches over these connections. Two is a good default."
+        ],
+        range: "1 .. 512",
+        suggested: "2",
+        min: 1,
+        max: 512
+    },
+
+    "persistence.redis_host": {
+        title: "Persistence host and port",
+        text: [
+            "Address of the persistence database server. For Redis it is the Redis host and port.",
+            "The database may run on the XMQ host or on a separate one. A remote database adds a " +
+            "network round trip to every persisted write, so it is worth keeping the two close."
         ],
         suggested: "localhost:6379"
     },
 
     "persistence.redis_username": {
-        title: "Redis credentials",
+        title: "Persistence database credentials",
         text: [
-            "Username and password sent when connecting to Redis.",
-            "Leave both empty for a Redis that requires no authentication. For a Redis with a " +
+            "Username and password sent when connecting to the persistence database.",
+            "Leave both empty when the database requires no authentication. For Redis with a " +
             "password but no ACL users, fill in the password and leave the username empty."
         ]
     },
@@ -69,7 +97,7 @@ const ParameterHelp = {
         text: [
             "Discards this node's persisted state when the server starts: its sessions and their " +
             "queued messages. Other nodes' state is left alone - a clean start never flushes the " +
-            "whole Redis database.",
+            "whole persistence database.",
             "Useful for test environments that should begin from a known state. On a production " +
             "server it means every durable session is lost on each restart, which is usually the " +
             "opposite of why persistence was enabled.",
@@ -1672,15 +1700,15 @@ const ParameterHelp = {
     "persistence.max_queued_writes": {
         title: "Max queued writes",
         text: [
-            "How many messages may be delivered while their Redis records are still being written.",
+            "How many messages may be delivered while their persistence records are still being written.",
             "At 0 every message waits for its own record to become durable before it is sent. " +
             "That is the safest setting, and the slowest: a single Redis connection answers about " +
             "38,000 unpipelined writes per second, against about 600,000 pipelined.",
             "Above 0, record writes pipeline instead, and a record whose message is acknowledged " +
             "within a millisecond is never written at all. The value is also how many messages " +
-            "could be lost if the server were killed outright - on top of what Redis itself loses " +
-            "when its machine goes down, which its appendfsync setting decides.",
-            "When the window is full, the publisher's connection is not read until Redis catches " +
+            "could be lost if the server were killed outright - on top of what storage itself loses " +
+            "when its host goes down, which the database's persistence settings decide.",
+            "When the window is full, the publisher's connection is not read until storage catches " +
             "up: the publisher slows down, nobody else does."
         ],
         range: "0 .. 100000",

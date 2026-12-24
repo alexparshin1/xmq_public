@@ -410,25 +410,7 @@ void SQLStorage::eraseBatch(const span<const RecordKey> keys, const Completion& 
 
 void SQLStorage::prepareDurable()
 {
-    if (!m_connected.load())
-    {
-        connect();
-    }
-    const auto storage = pool();
-    const AutoDatabaseConnection connection(*storage);
-    if (m_dialect == Dialect::SQLite)
-    {
-        Query journal(connection.connection(), "PRAGMA journal_mode=WAL");
-        journal.exec();
-        Query sync(connection.connection(), "PRAGMA synchronous=FULL");
-        sync.exec();
-    }
-    else if (m_dialect == Dialect::PostgreSQL)
-    {
-        Query sync(connection.connection(), "SET synchronous_commit = remote_apply");
-        sync.exec();
-    }
-    m_durable = true;
+    throw Exception("Durable publication requires Redis storage; SQL storage supports persistent mode only.");
 }
 
 void SQLStorage::applyBatch(const span<const BatchOperation> operations)
@@ -439,19 +421,6 @@ void SQLStorage::applyBatch(const span<const BatchOperation> operations)
     }
     const auto storage = pool();
     const AutoDatabaseConnection connection(*storage);
-    if (m_durable.load())
-    {
-        if (m_dialect == Dialect::SQLite)
-        {
-            Query sync(connection.connection(), "PRAGMA synchronous=FULL");
-            sync.exec();
-        }
-        else if (m_dialect == Dialect::PostgreSQL)
-        {
-            Query sync(connection.connection(), "SET synchronous_commit = remote_apply");
-            sync.exec();
-        }
-    }
 
     // Coalesce repeated keys to their final operation: the bulk path deletes every affected
     // key first and then inserts the final puts, so each key must appear at most once.
@@ -695,7 +664,7 @@ DateTime SQLStorage::now() const
 SQLStorage::Capabilities SQLStorage::capabilities() const
 {
     return {
-        .durable = true,
+        .durable = false,
         .cluster = false,
         .maxBatchRecords = m_dialect == Dialect::SQLite ? size_t{400} : size_t{5000},
         .backendClock = false

@@ -124,6 +124,8 @@ public:
     uint64_t     bridgeControl(const std::string& action, const CBridge& bridge);
     uint64_t     listenerControl(const std::string& action, const CListener& listener);
     CPersistence persistenceControl(const std::string& action, const CPersistence& persistence);
+    /// Refuses durable persistence on a non-Redis storage URI; throws invalid_argument.
+    static void validateDurablePersistence(const CPersistence& persistence);
     CSSLKeys     sslKeysControl(const std::string& action, const CSSLKeys& sslKeys);
 
     /**

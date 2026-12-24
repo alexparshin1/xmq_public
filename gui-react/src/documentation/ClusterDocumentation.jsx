@@ -46,7 +46,7 @@ export default function ClusterDocumentation() {
                     that cannot reach the database does not start.</li>
                 <li><b>Redis</b> reachable from both nodes - membership, leases, sessions and
                     retained messages. Initial Setup and Settings offer Redis database numbers
-                    0 through 16. Every cluster node must use the same number and credentials;
+                    0 through 15. Every cluster node must use the same number and credentials;
                     the cluster keeps its keys under <code>cluster:</code> and its sessions under
                     <code>session_&lt;client_id&gt;</code>.</li>
                 <li><b>Nothing else.</b> The TLS certificates the nodes link to one another with
@@ -71,7 +71,7 @@ psql "postgresql://xmq:yourpassword@db-host/xmq" -c '\\dt'
 
             <p>
                 After Initial Setup, use <b>Configuration → Settings</b> to edit the node name or
-                address, MQTT and Web ports, Redis connection, or User Database connection.
+                address, MQTT and Web ports, Persistence Database connection, or User Database connection.
                 Test connections before saving. Save and restart MQTT preserves other settings
                 and accounts; stored connection passwords remain masked unless you replace them.
             </p>
@@ -124,11 +124,14 @@ sudo systemctl enable --now xmq_server
                 <li><b>Ports</b>: check <b>MQTT port</b> (<code>1883</code>),
                     <b> MQTT+SSL port</b> (<code>8883</code>), and <b>Web interface port</b>
                     (<code>18883</code>). Change them if needed; all three must differ.</li>
-                <li><b>Redis</b>: enter the Redis hostname in <b>Redis host</b>, its port
-                    (default <code>6379</code>), and a database number from <code>0</code> to
-                    <code>16</code>. If Redis requires authentication, also enter its username
-                    and password. Use the same Redis server, database number and credentials on
-                    every node.</li>
+                <li><b>Persistence Database</b>: choose <b>Persistence mode</b>
+                    <code>persistent</code> or <code>durable</code> (<code>none</code> hides the
+                    database settings), then select <b>Redis</b> in <b>Database Type</b> (cluster
+                    mode requires Redis), enter the Redis hostname in <b>Database host</b>, its
+                    port (default <code>6379</code>), and a database number from <code>0</code> to
+                    <code>15</code> in <b>Database name</b>. If Redis requires authentication, also
+                    enter its username and password. Use the same Redis server, database number and
+                    credentials on every node.</li>
                 <li><b>Accounts Database</b>: the <b>User Database URI</b> row contains
                     a server-type selector, <b>host</b>, and <b>database</b> (default
                     <code> xmq</code>). Select <b>PostgreSQL</b> (or <b>MySQL</b>), enter the
@@ -252,7 +255,7 @@ sudo systemctl enable --now xmq_server
             <h5>4. Join node B to the cluster</h5>
             <p>
                 On node A select <b>Cluster</b> mode on the <b>Dashboard</b> and confirm the
-                shared accounts database and Redis storage. This creates the first member.
+                shared accounts database and Redis persistence database. This creates the first member.
                 Keep node B in <b>Standalone</b> until you explicitly join it.
             </p>
             <p>

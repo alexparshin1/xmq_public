@@ -687,6 +687,55 @@ TEST(ScenarioUtilityTests, PersistenceModeIsParsedAndValidated)
     filesystem::remove_all(tempDir);
 }
 
+TEST(ScenarioUtilityTests, PersistenceDatabaseUriIsParsed)
+{
+    const auto tempDir = makeEmptyTempDirectory("scenario-persistence-uri");
+    const auto scenarioFile = tempDir / "sql-persistent.scn";
+    ofstream file(scenarioFile);
+    file << R"({
+  "name": "persistence-uri-test",
+  "type": "Point-To-Point",
+  "publishers": {
+    "id_prefix": "p-",
+    "protocol_version": 5,
+    "client_count": 1,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic"
+  },
+  "subscribers": {
+    "id_prefix": "s-",
+    "protocol_version": 5,
+    "client_count": 1,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic"
+  },
+  "server": {
+    "hostname": "localhost",
+    "port": 1883,
+    "username": "user",
+    "password": "secret"
+  },
+  "parameters": {
+    "duration_sec": 1,
+    "payload_size": 16,
+    "publish_rate": 1,
+    "persistence": "on",
+    "persistence_database_uri": "postgresql://user:secret@localhost/xmq"
+  }
+})";
+    file.close();
+
+    ScenarioEngine engine;
+    ASSERT_NO_THROW(engine.load(scenarioFile));
+    EXPECT_EQ(string(engine.scenario().m_parameters.m_persistence_database_uri.asString().c_str()),
+              "postgresql://user:secret@localhost/xmq");
+    EXPECT_EQ(string(engine.scenario().m_parameters.m_persistence.asString().c_str()), "on");
+
+    filesystem::remove_all(tempDir);
+}
+
 TEST(ScenarioUtilityTests, LoadsTwelveNode500KConnections)
 {
     ScenarioEngine engine;

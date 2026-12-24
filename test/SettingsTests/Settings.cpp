@@ -949,6 +949,30 @@ TEST(XMQ_Settings, applyInitialSetupWithoutRedis)
     EXPECT_FALSE(settings.m_persistence.m_enabled.asBool());
 }
 
+TEST(XMQ_Settings, applyInitialSetupWithPostgresqlPersistence)
+{
+    const TemporaryCertificateDirectory certificates;
+    const auto                          templateFile = writeConfigurationTemplate();
+
+    Settings settings;
+    settings.loadConfiguration(Buffer(g_testConfig));
+    auto setup = testInitialSetup();
+    setup.m_persistence_database_type = "postgresql";
+    setup.m_persistence_database = "xmq_state";
+    setup.m_redis_host = "theater";
+    setup.m_redis_port = 5433;
+    setup.m_redis_username = "xmq";
+    setup.m_redis_password = "s:e";
+
+    settings.applyInitialSetup(setup, templateFile);
+    EXPECT_TRUE(settings.m_persistence.m_enabled.asBool());
+    EXPECT_STREQ("postgresql://xmq:s%3Ae@theater:5433/xmq_state",
+                 settings.m_persistence.m_uri.asString().c_str());
+
+    setup.m_persistence_database = "bad-name";
+    EXPECT_ANY_THROW(settings.applyInitialSetup(setup, templateFile));
+}
+
 TEST(XMQ_Settings, applyInitialSetupRejectsUnusableSettings)
 {
     const auto templateFile = writeConfigurationTemplate();
