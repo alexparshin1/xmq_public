@@ -13,6 +13,9 @@
 #include "ScenarioTests.h"
 #include "scenario/ConnectProgress.h"
 
+#include <chrono>
+#include <cstdlib>
+#include <optional>
 #include <regex>
 
 using namespace std;
@@ -22,6 +25,69 @@ using namespace filesystem;
 
 XMQ_ScenarioTests::ScenarioMap XMQ_ScenarioTests::m_basicTestScenarios;
 XMQ_ScenarioTests::ScenarioMap XMQ_ScenarioTests::m_encryptedTestScenarios;
+
+namespace {
+
+// The shipped scenarios name broker variables (${BROKER_HOST}, ${PUBLISHER_ID_PREFIX}, ...).
+// Unit tests load them expecting the defaults written in the files, not the developer's
+// environment or ~/.config/xmq/xmq_scn.settings: a BROKER_PORT set for a real broker would
+// otherwise redirect the test clients away from the test listener.
+class ScenarioEnvironmentIsolation final
+{
+public:
+    ScenarioEnvironmentIsolation()
+    {
+        static const char* names[] = {
+            "BROKER_HOST", "BROKER_PORT", "BROKER_USERNAME", "BROKER_PASSWORD",
+            "BRIDGE_BROKER_HOST", "BRIDGE_BROKER_PORT", "BRIDGE_BROKER_USERNAME", "BRIDGE_BROKER_PASSWORD",
+            "PUBLISHER_ID_PREFIX", "SUBSCRIBER_ID_PREFIX",
+            "PRIMARY_BROKER", "PROTOCOL_VERSION", "CONNECTION_RATE", "MAX_DURATION_SEC",
+            "PAYLOAD_SIZE", "PERSISTENCE_DB_URI", "XDG_CONFIG_HOME",
+        };
+        for (const char* name: names)
+        {
+            optional<string> saved;
+            if (const char* value = getenv(name); value != nullptr)
+            {
+                saved = value;
+            }
+            m_saved.emplace_back(name, saved);
+            unsetenv(name);
+        }
+        const auto unique = to_string(chrono::steady_clock::now().time_since_epoch().count());
+        const auto isolatedConfig = std::filesystem::temp_directory_path() / ("xmq_scenario_tests_no_config_" + unique);
+        setenv("XDG_CONFIG_HOME", isolatedConfig.c_str(), 1);
+    }
+
+    ~ScenarioEnvironmentIsolation()
+    {
+        for (const auto& [name, saved]: m_saved)
+        {
+            if (saved.has_value())
+            {
+                setenv(name.c_str(), saved->c_str(), 1);
+            }
+            else
+            {
+                unsetenv(name.c_str());
+            }
+        }
+    }
+
+    ScenarioEnvironmentIsolation(const ScenarioEnvironmentIsolation&) = delete;
+    ScenarioEnvironmentIsolation& operator=(const ScenarioEnvironmentIsolation&) = delete;
+
+private:
+    vector<pair<string, optional<string>>> m_saved;
+};
+
+void loadIsolatedScenario(ScenarioEngine& engine, const path& file)
+{
+    const ScenarioEnvironmentIsolation isolation;
+    engine.load(file);
+}
+
+} // namespace
 
 TEST(PublishPairingTests, fanoutSharesTimestampAndRejectsDuplicateDeliveries)
 {
@@ -247,7 +313,7 @@ void XMQ_ScenarioTests::loadScenarioGroup(const path& scenarioDirectory, map<Sce
             if (dir_entry.path().extension() == ".scn")
             {
                 const auto testScenario = make_shared<ScenarioEngine>();
-                testScenario->load(dir_entry.path());
+                loadIsolatedScenario(*testScenario, dir_entry.path());
                 auto scenario = ScenarioEngine::typeFromString(testScenario->type());
                 scenarios[scenario] = testScenario;
             }
@@ -350,7 +416,7 @@ TEST_F(XMQ_ScenarioTests, BasicFanInScenario)
 TEST_F(XMQ_ScenarioTests, FanInPublishesToEachPublisherTopic)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.scn");
+    loadIsolatedScenario(engine, path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.scn");
     auto&      scenario = engine.scenario();
     const auto [publisherId, observerId, topicRoot] = makeTestNames();
     scenario.m_publishers.m_client_count = 3;
@@ -396,7 +462,7 @@ TEST_F(XMQ_ScenarioTests, FanInPublishesToEachPublisherTopic)
 TEST_F(XMQ_ScenarioTests, FanInNamespaceAndOffsetWithServerList)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.scn");
+    loadIsolatedScenario(engine, path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Fan-In-1K-5-1K-1K.scn");
     engine.enableTopicNamespace();
     auto&      scenario = engine.scenario();
     const auto [publisherId, observerId, topicRoot] = makeTestNames();
@@ -494,7 +560,7 @@ TEST_F(XMQ_ScenarioTests, BasicPointToPointScenario)
 TEST_F(XMQ_ScenarioTests, WarmupRunsTheSameLoadBeforeMeasurement)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.scn");
+    loadIsolatedScenario(engine, path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.scn");
     auto& scenario = engine.scenario();
     scenario.m_publishers.m_client_count = 1;
     scenario.m_subscribers.m_client_count = 1;
@@ -657,7 +723,7 @@ TEST(ScenarioConnectProgress, completionsPairWithTheirOwnSendTimes)
 TEST_F(XMQ_ScenarioTests, PublishFailureKeepsPartialMeasuredIntervalsAndStillThrows)
 {
     ScenarioEngine engine;
-    engine.load(path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.scn");
+    loadIsolatedScenario(engine, path(XMQ_TEST_SCENARIO_DIRECTORY) / "Basic" / "Point-To-Point-1K-1K-1K-1K.scn");
     auto& scenario = engine.scenario();
     scenario.m_publishers.m_client_count = 1;
     scenario.m_subscribers.m_client_count = 1;

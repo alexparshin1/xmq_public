@@ -9,17 +9,17 @@
     "Measured cost at 500K: 4.51Kb/connection server-side, 3.05Kb client-side."
   ],
   "publishers": {
-    "id_prefix": "client-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX:-client-}",
     "protocol_version": 3,
     "client_count": 1000000,
     "qos": 1,
     "clean_session": true
   },
   "server": {
-    "hostname": "127.0.0.1",
-    "port": 1883,
-    "username": "user",
-    "password": "secret"
+    "hostname": "${BROKER_HOST:-127.0.0.1}",
+    "port": "${BROKER_PORT:-1883}",
+    "username": "${BROKER_USERNAME:-user}",
+    "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
     "duration_sec": 1800,

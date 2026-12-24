@@ -54,6 +54,7 @@
 #include "run_file.h"
 #include "run_setup.h"
 #include "run_form.h"
+#include "settings_form.h"
 #include "tui.h"
 
 using namespace std;
@@ -2164,7 +2165,7 @@ int monitorRun(filesystem::path dir, const string& runFile, bool once, bool runN
                string* browserError = nullptr, const string* brokerName = nullptr,
                const string* brokerVersion = nullptr, bool askSetup = false,
                const stand::RunSpec* prepared = nullptr);
-int browseRuns();
+int browseRuns(const string& initialStatus = {});
 int showComparison(const string& first, const string& second);
 int showResults(bool once);
 
@@ -2174,7 +2175,34 @@ int main(int argc, char** argv)
 {
     if (argc == 1)
     {
-        return browseRuns();
+        // A missing or empty settings file is the runner's first start: seed it with the default
+        // variable set, then open Settings so the person sees and can edit it before anything
+        // else runs.
+        const auto settingsFile = xmq::scn::ServerSettings::settingsFile();
+        error_code settingsError;
+        bool       needsSeed = !filesystem::exists(settingsFile, settingsError);
+        if (!needsSeed && !settingsError)
+        {
+            try
+            {
+                needsSeed = xmq::scn::ServerSettings::load(settingsFile).empty();
+            }
+            catch (const sptk::Exception&)
+            {
+                needsSeed = false; // A file that does not parse is the editor's problem, not seeding's.
+            }
+        }
+        if (needsSeed && stand::seedServerSettings().empty())
+        {
+            fprintf(stderr, "xmq_runner: cannot create %s\n", stand::settingsPathText().c_str());
+            return 1;
+        }
+        string savedStatus;
+        if (needsSeed && stand::editServerSettings(false) == stand::SettingsAction::Saved)
+        {
+            savedStatus = "Saved " + stand::settingsPathText();
+        }
+        return browseRuns(savedStatus);
     }
 
     filesystem::path dir;
@@ -2273,8 +2301,8 @@ int main(int argc, char** argv)
                    "  xmq_runner --results [--once]                      browse all filed results\n"
                    "\n"
                    "  No arguments:          Up/Down selects a file; F3 creates, F4 edits, F5 asks for\n"
-                   "                         the broker and version, then runs; F7 opens Results\n"
-                   "                         (F6 compares two runs); F8 deletes, F10 exits.\n"
+                   "                         the broker and version, then runs; F6 opens Settings,\n"
+                   "                         F7 opens Results (where F6 compares two runs); F8 deletes, F10 exits.\n"
                    "  --edit [run-file]      A form over the settings a bench run needs. F2 writes the\n"
                    "                         file; it is a Python script that execs stand_run.py, so it\n"
                    "                         runs as it stands and can be edited by hand afterwards.\n"
@@ -3746,7 +3774,7 @@ int showResults(const bool once)
     return 0;
 }
 
-int browseRuns()
+int browseRuns(const string& initialStatus)
 {
     if (!tui::Terminal::available())
     {
@@ -3755,7 +3783,7 @@ int browseRuns()
     }
 
     filesystem::path selectedPath;
-    string message;
+    string message = initialStatus;
     while (tui::Terminal::terminateFlag() == 0)
     {
         const auto dir = stand::runDirectory();
@@ -3865,12 +3893,12 @@ int browseRuns()
                 frame.put(height, 1, theme::status, string(width, ' '));
                 tui::putMarked(frame, height, 2, theme::status, theme::statusKey, "~F3~ New");
                 // F3/F8 need a selected file; F10 quits whatever is in the list, so it stays lit.
-                tui::putMarked(frame, height, 11,
+                tui::putMarked(frame, height, 10,
                                entries.empty() ? theme::statusDim : theme::status,
                                entries.empty() ? theme::statusDim : theme::statusKey,
-                               "~F4~ Edit   ~F5~ Run   ~F7~ Results   ~F8~ Delete");
-                tui::putMarked(frame, height, 55, theme::status, theme::statusKey, "~F9~ About");
-                tui::putMarked(frame, height, 66, theme::status, theme::statusKey, "~F10~ Quit");
+                               "~F4~ Edit  ~F5~ Run  ~F6~ Settings  ~F7~ Results  ~F8~ Delete");
+                tui::putMarked(frame, height, 63, theme::status, theme::statusKey, "~F9~ About");
+                tui::putMarked(frame, height, 73, theme::status, theme::statusKey, "~F10~ Quit");
                 if (prompt == tui::Key::F3)
                 {
                     const bool framed = width >= 30 && height >= 9;
@@ -4055,6 +4083,7 @@ int browseRuns()
                         break;
                     }
                     case tui::Key::F8: prompt = key; yesSelected = false; break;
+                    case tui::Key::F6: action = key; break;
                     default: break;
                 }
                 if (action != tui::Key::None)
@@ -4075,6 +4104,15 @@ int browseRuns()
         if (action == tui::Key::F7)
         {
             showResults(false);
+        }
+        else if (action == tui::Key::F6)
+        {
+            // Settings are reachable only from the main browse screen, never from a run screen;
+            // the settings editor owns its own terminal, so this one is released first.
+            if (stand::editServerSettings(false) == stand::SettingsAction::Saved)
+            {
+                message = "Saved " + stand::settingsPathText();
+            }
         }
         else if (action == tui::Key::F3)
         {

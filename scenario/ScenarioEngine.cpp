@@ -13,6 +13,7 @@
 
 #include "ScenarioEngine.h"
 #include "ScenarioOutput.h"
+#include "ServerSettings.h"
 #include "base/MessageProperties.h"
 #include "common/HostName.h"
 #include <random>
@@ -383,7 +384,14 @@ void ScenarioEngine::load(const std::filesystem::path& fpath)
     xdoc::Document doc;
     doc.load(buffer);
 
-    m_scenario.load(doc.root());
+    // ${VAR} substitution happens on the parsed document, before the WSDL load: the scenario
+    // names the variables it needs, the person supplies the values in the environment, in
+    // ~/.config/xmq/xmq_scn.settings, or as ${VAR:-default} in the file itself. The shipped
+    // scenario files are never edited for one person's broker.
+    auto root = doc.root();
+    scn::ServerSettings::apply(root, fpath.filename().string());
+
+    m_scenario.load(root);
     applyScenarioEncryption();
     verifyScenario();
 }
