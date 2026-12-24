@@ -15,6 +15,8 @@
 #include "test/SysTopicsTests/SysTopicsTests.h"
 #include "test/SubscribeAndWait.h"
 
+#include <atomic>
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
@@ -148,7 +150,7 @@ TEST_F(XMQ_SysTopicsTests, Topics_SysSubscriptionToAll)
 {
     using enum SystemStatistics::SysTopicKind;
 
-    int sysMessageReceived = 0;
+    atomic<int> sysMessageReceived {0};
 
     const auto [subscriber, publisher, topicName] = createTestSubscriberAndPublisher();
 
@@ -157,7 +159,7 @@ TEST_F(XMQ_SysTopicsTests, Topics_SysSubscriptionToAll)
         Destination(client::MqttClient::getTopic("$SYS/#"), SubscriptionOptions {Qos::Qos1})};
     ASSERT_TRUE(test::subscribeAndWait(subscriber, destinations))
         << "The broker did not acknowledge the subscription";
-    subscriber->onMessage([&sysMessageReceived](const SPublishMessage& message)
+    subscriber->onMessage([&](const SPublishMessage& message)
                           {
                               if (const auto topic = message->destination()->fullName();
                                   topic.starts_with("$SYS/broker/"))
@@ -170,9 +172,13 @@ TEST_F(XMQ_SysTopicsTests, Topics_SysSubscriptionToAll)
 
     publisher->publish("topic/1", "Test message", Qos::Qos1);
 
-    // Wait till system topics are updated
-    this_thread::sleep_for(1100ms);
-    EXPECT_NE(0, sysMessageReceived);
+    // Wait for the next statistics scan rather than assume it lands inside a fixed sleep.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(5));
+    while (sysMessageReceived.load() == 0 && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(20ms);
+    }
+    EXPECT_NE(0, sysMessageReceived.load());
 
     publisher->disconnect();
     subscriber->disconnect();
@@ -185,7 +191,7 @@ TEST_F(XMQ_SysTopicsTests, Topics_SysSubscriptionToWildcard)
 {
     using enum SystemStatistics::SysTopicKind;
 
-    int sysMessageReceived = 0;
+    atomic<int> sysMessageReceived {0};
 
     const auto [subscriber, publisher, topicName] = createTestSubscriberAndPublisher();
 
@@ -194,7 +200,7 @@ TEST_F(XMQ_SysTopicsTests, Topics_SysSubscriptionToWildcard)
         Destination(client::MqttClient::getTopic("$SYS/broker/clients/+"), SubscriptionOptions {Qos::Qos1})};
     ASSERT_TRUE(test::subscribeAndWait(subscriber, destinations))
         << "The broker did not acknowledge the subscription";
-    subscriber->onMessage([&sysMessageReceived](const SPublishMessage& message)
+    subscriber->onMessage([&](const SPublishMessage& message)
                           {
                               if (const auto topic = message->destination()->fullName();
                                   topic.starts_with("$SYS/broker/clients/"))
@@ -207,9 +213,13 @@ TEST_F(XMQ_SysTopicsTests, Topics_SysSubscriptionToWildcard)
 
     publisher->publish("topic/1", "Test message", Qos::Qos1);
 
-    // Wait till system topics are updated
-    this_thread::sleep_for(1200ms);
-    EXPECT_NE(0, sysMessageReceived);
+    // Wait for the next statistics scan rather than assume it lands inside a fixed sleep.
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(5));
+    while (sysMessageReceived.load() == 0 && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(20ms);
+    }
+    EXPECT_NE(0, sysMessageReceived.load());
 
     publisher->disconnect();
     subscriber->disconnect();

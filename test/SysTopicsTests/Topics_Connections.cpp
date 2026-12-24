@@ -23,6 +23,7 @@ TEST_F(XMQ_SysTopicsTests, Topics_BrokerTime)
 {
     using enum SystemStatistics::SysTopicKind;
 
+    mutex               receivedMutex;
     map<string, string> receivedValues;
 
     const auto [subscriber, publisher, topicName] = createTestSubscriberAndPublisher();
@@ -31,20 +32,41 @@ TEST_F(XMQ_SysTopicsTests, Topics_BrokerTime)
         Destination(client::MqttClient::getTopic(SystemStatistics::sysTopicKindToTopic(BrokerUptime)), SubscriptionOptions {Qos::Qos1})};
     ASSERT_TRUE(test::subscribeAndWait(subscriber, destinations))
         << "The broker did not acknowledge the subscription";
-    subscriber->onMessage([&receivedValues](const SPublishMessage& publishMessage)
+    subscriber->onMessage([&](const SPublishMessage& publishMessage)
                           {
+                              const scoped_lock lock(receivedMutex);
                               receivedValues[string(publishMessage->destination()->fullName())] = publishMessage->payload();
                               COUT("Received message: " << publishMessage->toString());
                           });
-    this_thread::sleep_for(1100ms);
-    EXPECT_TRUE(receivedValues.size() >= 2 && receivedValues.size() <= 3);
-    EXPECT_TRUE(receivedValues.contains("$SYS/broker/uptime"));
-    EXPECT_TRUE(receivedValues.contains("$SYS/broker/time"));
 
-    const auto brokerUptime = receivedValues["$SYS/broker/uptime"];
+    // Both topics are published once a second, and the first scan may finish just before the
+    // message callback is registered. Wait for the values rather than assume one scan lands
+    // inside a fixed sleep - the Windows VM can delay the delivery past it.
+    const auto arrived = [&]
+    {
+        const scoped_lock lock(receivedMutex);
+        return receivedValues.contains("$SYS/broker/uptime") && receivedValues.contains("$SYS/broker/time");
+    };
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(5));
+    while (!arrived() && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(20ms);
+    }
+
+    map<string, string> values;
+    {
+        const scoped_lock lock(receivedMutex);
+        values = receivedValues;
+    }
+
+    EXPECT_TRUE(values.size() >= 2 && values.size() <= 3);
+    EXPECT_TRUE(values.contains("$SYS/broker/uptime"));
+    EXPECT_TRUE(values.contains("$SYS/broker/time"));
+
+    const auto brokerUptime = values["$SYS/broker/uptime"];
     EXPECT_TRUE(brokerUptime.length() >= 7);
 
-    const auto brokerTime = receivedValues["$SYS/broker/time"];
+    const auto brokerTime = values["$SYS/broker/time"];
     COUT("Broker time: " << brokerTime);
     EXPECT_TRUE(brokerTime.length() >= 20);
     subscriber->disconnect();
