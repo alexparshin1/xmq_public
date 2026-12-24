@@ -7,7 +7,7 @@
   ],
   "publishers": {
     "id_prefix": "${PUBLISHER_ID_PREFIX:-test-publisher-}",
-    "protocol_version": 3,
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
     "client_count": 10000,
     "qos": 0,
     "clean_session": true
@@ -19,8 +19,8 @@
     "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
-    "payload_size": 128,
-    "connection_rate": 100,
+    "payload_size": "${PAYLOAD_SIZE:-128}",
+    "connection_rate": "${CONNECTION_RATE:-100}",
     "expected_connect_latency": 0.5,
     "keep_alive_sec": 300
   }

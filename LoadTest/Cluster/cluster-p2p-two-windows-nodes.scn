@@ -15,7 +15,7 @@
   ],
   "publishers": {
     "id_prefix": "win-publisher-",
-    "protocol_version": 5,
+    "protocol_version": "${PROTOCOL_VERSION}",
     "client_count": 100,
     "qos": 1,
     "clean_session": true,
@@ -30,7 +30,7 @@
   },
   "subscribers": {
     "id_prefix": "win-subscriber-",
-    "protocol_version": 5,
+    "protocol_version": "${PROTOCOL_VERSION}",
     "client_count": 100,
     "qos": 1,
     "clean_session": true,
@@ -50,9 +50,9 @@
     "password": "User-Secret1"
   },
   "parameters": {
-    "connection_rate": 200,
-    "duration_sec": 120,
-    "payload_size": 16,
+    "connection_rate": "${CONNECTION_RATE}",
+    "duration_sec": "${MAX_DURATION_SEC}",
+    "payload_size": "${PAYLOAD_SIZE}",
     "publish_rate": 2,
     "keep_alive_sec": 300,
     "max_inflight_messages": 1024

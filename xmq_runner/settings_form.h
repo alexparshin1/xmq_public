@@ -17,8 +17,8 @@
 namespace stand {
 
 /// The default variable set, seeded into a missing or empty settings file on the runner's first
-/// start. PRIMARY_BROKER is a whole-server URI; the rest are plain strings a scenario references
-/// as ${NAME} or ${NAME:-default}. Adding a variable is a one-line change here.
+/// start. PRIMARY_BROKER and PRIMARY_BROKER_TLS are whole-server URIs; the rest are plain strings
+/// a scenario references as ${NAME} or ${NAME:-default}. Adding a variable is a one-line change here.
 [[nodiscard]] std::map<std::string, std::string> defaultServerSettings();
 
 /// Create the settings file with the default variable set when it is missing or empty, and seed

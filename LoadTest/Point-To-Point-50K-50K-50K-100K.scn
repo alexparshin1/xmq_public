@@ -15,7 +15,7 @@
   "publishers": {
     "id_prefix": "${PUBLISHER_ID_PREFIX}",
     "auto_reconnect": true,
-    "protocol_version": 5,
+    "protocol_version": "${PROTOCOL_VERSION}",
     "client_count": 50000,
     "qos": 1,
     "clean_session": true,
@@ -24,22 +24,17 @@
   "subscribers": {
     "id_prefix": "${SUBSCRIBER_ID_PREFIX}",
     "auto_reconnect": true,
-    "protocol_version": 5,
+    "protocol_version": "${PROTOCOL_VERSION}",
     "client_count": 50000,
     "qos": 1,
     "clean_session": true,
     "topics": "test/topic$clientindex"
   },
-  "server": {
-    "hostname": "127.0.0.1",
-    "port": 1883,
-    "username": "",
-    "password": ""
-  },
+  "server": "${PRIMARY_BROKER}",
   "parameters": {
-    "connection_rate": 5000,
-    "duration_sec": 600,
-    "payload_size": 16,
+    "connection_rate": "${CONNECTION_RATE}",
+    "duration_sec": "${MAX_DURATION_SEC}",
+    "payload_size": "${PAYLOAD_SIZE}",
     "publish_rate": 2,
     "keep_alive_sec": 300,
     "max_inflight_messages": 1024

@@ -11,7 +11,7 @@
   ],
   "publishers": {
     "id_prefix": "bulk-publisher-",
-    "protocol_version": 5,
+    "protocol_version": "${PROTOCOL_VERSION}",
     "client_count": 200,
     "qos": 1,
     "clean_session": true,
@@ -19,7 +19,7 @@
   },
   "subscribers": {
     "id_prefix": "bulk-subscriber-",
-    "protocol_version": 5,
+    "protocol_version": "${PROTOCOL_VERSION}",
     "client_count": 0,
     "qos": 1,
     "clean_session": false,
@@ -32,9 +32,9 @@
     "password": ""
   },
   "parameters": {
-    "connection_rate": 5000,
-    "duration_sec": 45,
-    "payload_size": 16,
+    "connection_rate": "${CONNECTION_RATE}",
+    "duration_sec": "${MAX_DURATION_SEC}",
+    "payload_size": "${PAYLOAD_SIZE}",
     "publish_rate": 1,
     "keep_alive_sec": 300,
     "max_inflight_messages": 1024

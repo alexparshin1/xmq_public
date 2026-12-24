@@ -3,7 +3,7 @@
   "type": "Connections",
   "publishers": {
     "id_prefix": "${PUBLISHER_ID_PREFIX:-client-}",
-    "protocol_version": 3,
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
     "client_count": 500000,
     "qos": 1,
     "clean_session": true
@@ -15,9 +15,9 @@
     "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
-    "duration_sec": 1800,
-    "payload_size": 16,
-    "connection_rate": 2500,
+    "duration_sec": "${MAX_DURATION_SEC:-1800}",
+    "payload_size": "${PAYLOAD_SIZE:-16}",
+    "connection_rate": "${CONNECTION_RATE:-2500}",
     "keep_alive_sec": 300
   }
 }

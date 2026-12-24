@@ -8,7 +8,7 @@
   ],
   "publishers": {
     "id_prefix": "${PUBLISHER_ID_PREFIX:-test-publisher-}",
-    "protocol_version": 3,
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
     "client_count": 1,
     "qos": 1,
     "clean_session": true,
@@ -16,7 +16,7 @@
   },
   "subscribers": {
     "id_prefix": "${SUBSCRIBER_ID_PREFIX:-test-subscriber-}",
-    "protocol_version": 3,
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
     "client_count": 1000,
     "qos": 1,
     "clean_session": true,
@@ -30,7 +30,7 @@
   },
   "parameters": {
     "message_count": 1,
-    "payload_size": 16,
+    "payload_size": "${PAYLOAD_SIZE:-16}",
     "expected_message_latency": 2,
     "keep_alive_sec": 300
   }

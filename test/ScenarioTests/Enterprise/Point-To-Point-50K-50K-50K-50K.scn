@@ -13,7 +13,7 @@
   ],
   "publishers": {
     "id_prefix": "${PUBLISHER_ID_PREFIX:-test-publisher-}",
-    "protocol_version": 3,
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
     "client_count": 50000,
     "qos": 1,
     "clean_session": true,
@@ -21,7 +21,7 @@
   },
   "subscribers": {
     "id_prefix": "${SUBSCRIBER_ID_PREFIX:-test-subscriber-}",
-    "protocol_version": 3,
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
     "client_count": 50000,
     "qos": 1,
     "clean_session": true,
@@ -34,9 +34,9 @@
     "password": "${BROKER_PASSWORD:-secret}"
   },
   "parameters": {
-    "connection_rate": 5000,
-    "duration_sec": 1800,
-    "payload_size": 16,
+    "connection_rate": "${CONNECTION_RATE:-5000}",
+    "duration_sec": "${MAX_DURATION_SEC:-1800}",
+    "payload_size": "${PAYLOAD_SIZE:-16}",
     "publish_rate": 1,
     "keep_alive_sec": 300,
     "max_inflight_messages": 1024

@@ -25,6 +25,7 @@ map<string, string> defaultServerSettings()
     // The seeded set, kept in one place: adding a variable is a one-line change here.
     return {
         {"PRIMARY_BROKER", "test_user:test_password@localhost:1883"},
+        {"PRIMARY_BROKER_TLS", "test_user:test_password@localhost:8883"},
         {"PUBLISHER_ID_PREFIX", "publisher-"},
         {"SUBSCRIBER_ID_PREFIX", "subscriber-"},
         {"CLIENT_ID_PREFIX", "client-"},
