@@ -1290,6 +1290,8 @@ void ScenarioEngine::checkSystemLimits(const size_t clientCount) const
 void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLatencies, const string& scenarioTitle)
 {
     m_stopRequested = false;
+    m_warmingUp = false;
+    m_measuring = false;
     verifyScenario();
     const auto sessionCount = static_cast<size_t>(m_scenario.m_publishers.m_client_count.asInteger()) +
                               static_cast<size_t>(m_scenario.m_subscribers.m_client_count.asInteger());
@@ -1460,6 +1462,7 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
 
 void ScenarioEngine::disconnectClients()
 {
+    m_measuring = false;
     // A stopped run can have thousands of clients whose broker is no longer answering. Destroying
     // them one by one would call MqttClient::disconnect() and wait 100ms per client in the worst
     // case, which is minutes for Fan-In and leaves the UI on "stopping". Hang the sockets up
@@ -1522,6 +1525,8 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     m_latencyTraceTotal.clear();
     m_scenarioCompleted = false;
     m_receivedMessageCount = 0;
+    m_warmingUp = false;
+    m_measuring = false;
 
     const auto publishMessageCount = m_scenario.m_parameters.m_message_count.asInteger();
     const auto publisherCount = m_scenario.m_publishers.m_client_count.asInteger();
@@ -1892,6 +1897,7 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
     const auto beginMeasurement = [&]
     {
         measurementStarted = true;
+        m_measuring = true;
         publishStartTime = steady_clock::now();
         publishDeadline = durationSeconds > 0
                               ? std::optional{publishStartTime + seconds(durationSeconds)}

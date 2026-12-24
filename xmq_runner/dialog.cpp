@@ -115,15 +115,15 @@ void Dialog::input(const int row, const string& value, const bool active)
         return;
     }
     auto visible = value;
-    const auto room = max(0, columns - 2);
+    const auto room = max(0, columns - 1);
     while (columnsOf(visible) > room)
     {
         visible.erase(0, firstCodePointBytes(visible));
     }
-    const auto color = active ? theme::selected : theme::input;
+    const auto color = active ? theme::inputActive : theme::input;
     const auto screenRow = m_top + 2 + row;
     m_frame.put(screenRow, m_left + 3, color, string(static_cast<size_t>(columns), ' '));
-    m_frame.put(screenRow, m_left + 4, color, visible);
+    m_frame.put(screenRow, m_left + 3, color, visible);
 }
 
 void Dialog::drawButtons(const int selected)

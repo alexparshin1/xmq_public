@@ -118,6 +118,7 @@ public:
     void ackWindow(size_t value);
     void autoAckWindow();
     [[nodiscard]] bool warmingUp() const;
+    [[nodiscard]] bool measuring() const;
     [[nodiscard]] size_t ackWindowLimit() const;
 
     /**

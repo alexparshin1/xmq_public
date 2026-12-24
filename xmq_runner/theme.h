@@ -62,6 +62,9 @@ inline constexpr const char* scroll = "\033[30;46m";
 // in the BIOS palette and that difference is what makes a field look editable.
 inline constexpr const char* input = "\033[30;107m";        // black on white
 inline constexpr const char* inputDim = "\033[37;107m";
+// The input field the keyboard is on: white on dark grey, the same background a selected list
+// row uses, so the caret and the field it sits in read as one control.
+inline constexpr const char* inputActive = "\033[97;100m";
 
 // Values that deserve attention without being errors: red on the surface behind them.
 inline constexpr const char* warning = "\033[1;31;47m";          // on the dialog grey

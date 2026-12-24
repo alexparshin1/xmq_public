@@ -410,4 +410,66 @@ size_t Terminal::lastCodePointBytes(const string& text)
     return text.size() - at;
 }
 
+bool editText(const KeyPress& press, string& text, size_t& cursor)
+{
+    if (cursor > text.size())
+    {
+        cursor = text.size();
+    }
+    switch (press.key)
+    {
+        case Key::Left:
+            if (cursor > 0)
+            {
+                --cursor;
+                while (cursor > 0 && (static_cast<unsigned char>(text[cursor]) & 0xC0) == 0x80)
+                {
+                    --cursor;
+                }
+            }
+            return true;
+        case Key::Right:
+            if (cursor < text.size())
+            {
+                ++cursor;
+                while (cursor < text.size() && (static_cast<unsigned char>(text[cursor]) & 0xC0) == 0x80)
+                {
+                    ++cursor;
+                }
+            }
+            return true;
+        case Key::Home:
+            cursor = 0;
+            return true;
+        case Key::End:
+            cursor = text.size();
+            return true;
+        case Key::Backspace:
+            if (cursor > 0)
+            {
+                const auto bytes = Terminal::lastCodePointBytes(text.substr(0, cursor));
+                text.erase(cursor - bytes, bytes);
+                cursor -= bytes;
+            }
+            return true;
+        case Key::Delete:
+            if (cursor < text.size())
+            {
+                size_t end = cursor + 1;
+                while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80)
+                {
+                    ++end;
+                }
+                text.erase(cursor, end - cursor);
+            }
+            return true;
+        case Key::Character:
+            text.insert(cursor, press.text);
+            cursor += press.text.size();
+            return true;
+        default:
+            return false;
+    }
+}
+
 } // namespace tui

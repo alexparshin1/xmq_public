@@ -193,12 +193,14 @@ live in its `results/raw/` and `results/Bench/` subdirectories. On a system inst
 the administrator must make the state directory writable by the account running benchmarks.
 Existing results and run files are not migrated automatically.
 
-Enter edits a value, Enter again keeps it, arrows move, F2 writes the file, Esc leaves without
-writing. The Scenarios field is a checklist of the `*.scn` scenarios next to `stand_run.py`:
-`Tab`/`Shift-Tab` move between fields, `↑`/`↓` move inside the list (Home/End and PageUp/PageDown
-jump), and Space or Enter toggles a scenario. The chosen names become the `scenarios = [...]` array
-at the top of the run file. A value that cannot work - a scenario that is not there, a host that is
-empty - is refused with the reason, and the form stays open.
+A text field is edited in place: focusing it puts the caret in the value and typing changes it
+immediately. `Tab`/`Shift+Tab` and `↑`/`↓` move between fields, `←`/`→` move the caret inside a
+text field (and change a choice), `F2` writes the file, and `Esc` leaves without writing. The
+Scenarios field is a checklist of the `*.scn` scenarios next to `stand_run.py`: `Tab`/`Shift+Tab`
+leave the list, `↑`/`↓` move inside it (Home/End and PageUp/PageDown jump), and Space or Enter
+toggles a scenario. The chosen names become the `scenarios = [...]` array at the top of the run
+file. A value that cannot work - a scenario that is not there, a host that is empty - is refused
+with the reason, and the form stays open.
 
 The file it writes is a Python script, not a private format: the invocation `stand_run.py` would
 get from a person, one flag per line and each value its own list element, so nothing needs shell
@@ -229,10 +231,10 @@ Starting from the run-file list, or from the run screen, opens a screen first:
 │  1.27.4                                                        │
 │ Interface                                                      │
 │  < enp87s0 >                                                   │
-│ First address                                                  │
-│  10.1.1.150                                                    │
-│ Addresses                                                      │
-│  29  (29 present)                                              │
+│ First address (10.1.1.N)                                       │
+│  150                                                           │
+│ Addresses (29 present)                                         │
+│  29                                                            │
 │ Restart broker                                                 │
 │  < no >                                                        │
 │                                                                │
@@ -240,11 +242,11 @@ Starting from the run-file list, or from the run screen, opens a screen first:
 └────────────────────────────────────────────────────────────────┘
 ```
 
-`Tab`/`↑`/`↓` move between fields, `←`/`→` change a choice, typing edits a text or
-number field, `Enter` on a field walks to the buttons, and `[Ok]` starts the run.
-`Esc` or `[Cancel]` closes the dialog without starting. The interface list holds only ports
-that have a cable: a port without one binds the source addresses to nothing, and the record then
-says `0 bound source addresses` while looking like a slow broker.
+`Tab`/`Shift+Tab` and `↑`/`↓` move between fields, `←`/`→` move the caret in a text or number
+field (and change a choice or toggle), typing edits the focused field immediately, `Enter`
+accepts, and `Esc` or `[Cancel]` closes the dialog without starting. The interface list holds only
+ports that have a cable: a port without one binds the source addresses to nothing, and the record
+then says `0 bound source addresses` while looking like a slow broker.
 
 Everything the run cannot discover for itself is asked here, once, and the values win over the
 run file: a run file says what to measure, not whose numbers these are or against what. The broker

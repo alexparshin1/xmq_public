@@ -122,10 +122,12 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 <code>F4</code> edits it, <code>F5</code> asks for the broker and version and starts
                 the run, <code>F7</code> opens filed results (with <code>F6</code> to compare),
                 <code>F8</code> deletes a run file and <code>F10</code> exits. In the edit form,
-                <code>Enter</code> edits a value, <code>F2</code> writes the file and
-                <code>Esc</code> leaves without writing. The run screen shows one live table per
-                scenario with the interval samples, p50/p90/p95/p99, server CPU and RSS; the arrow
-                keys move between the scenarios of the set while the run continues.
+                <code>Tab</code> and <code>Shift+Tab</code> move between fields, focusing a text
+                field puts the caret in its value and typing edits it directly, <code>F2</code>
+                writes the file and <code>Esc</code> leaves without writing. The run screen shows
+                one live table per scenario with the interval samples, p50/p90/p95/p99, server CPU
+                and RSS; the arrow keys move between the scenarios of the set while the run
+                continues.
             </p>
         </section>
         <section>

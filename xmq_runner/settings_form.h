@@ -39,10 +39,10 @@ enum class SettingsAction
     Saved,
 };
 
-/// The F6 Settings editor over ~/.config/xmq/xmq_scn.settings: a list of NAME = value rows,
-/// rows added and removed, names (F4, or right after F3 add) and values (Enter) edited inline.
-/// On save the file is written as JSON with mode
-/// 600. On a parse error the editor stays open and shows the message.
+/// The F6 Settings editor over ~/.config/xmq/xmq_scn.settings: a list of NAME value rows,
+/// values edited inline as soon as the row is focused, names with F4 (or right after F3 add),
+/// Tab/Shift+Tab moving between rows. On save the file is written as JSON with mode 600. On a
+/// parse error the editor stays open and shows the message.
 [[nodiscard]] SettingsAction editServerSettings(bool reportToShell = true);
 
 /// The path the settings editor reports when it writes, for the F6 save message.

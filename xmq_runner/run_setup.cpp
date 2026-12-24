@@ -236,8 +236,43 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     // The run file says what to measure, not whose numbers these are, and it no longer carries a
     // broker or a version at all. Both fields start empty on purpose: a form that arrived
     // prefilled invites an Ok that files fresh numbers under the last run's name.
-    auto broker = string {};
-    auto version = string {};
+    auto   broker = string {};
+    auto   version = string {};
+    auto   firstText = to_string(first);
+    auto   countText = to_string(count);
+    size_t brokerCursor = 0;
+    size_t versionCursor = 0;
+    size_t firstCursor = firstText.size();
+    size_t countCursor = countText.size();
+    const auto parseNumber = [](const string& text)
+    {
+        int value = 0;
+        for (const char character: text)
+        {
+            if (character < '0' || character > '9')
+            {
+                continue;
+            }
+            value = min(1000, value * 10 + (character - '0'));
+        }
+        return value;
+    };
+    const auto setRow = [&](const int next)
+    {
+        // A number field is shown after it has been clamped, so leaving it with "999" shows the
+        // address the dialog will actually use.
+        firstText = to_string(first);
+        countText = to_string(count);
+        row = next;
+        switch (row)
+        {
+            case 0: brokerCursor = broker.size(); break;
+            case 1: versionCursor = version.size(); break;
+            case 3: firstCursor = firstText.size(); break;
+            case 4: countCursor = countText.size(); break;
+            default: break;
+        }
+    };
 
     while (!done)
     {
@@ -317,13 +352,43 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         tui::Dialog dialog(frame, width, height, min(max(46, width - 20), 64),
                            min(height - 1, 2 + 2 * fieldCount + 4 + extraRows), " Run setup ",
                            {"~O~k", "Cancel"});
-        dialog.field(0, "Broker", broker.empty() ? "(none)" : broker, active(0));
-        dialog.field(2, "Version", version.empty() ? "(none)" : version, active(1));
+        int  caretRow = dialog.contentTop();
+        int  caretColumn = dialog.contentLeft();
+        bool showCaret = false;
+        const auto drawTextField = [&](const int index, const string& label, const string& value,
+                                       const size_t cursor, const string& placeholder)
+        {
+            const int fieldRow = index * 2;
+            if (row != index)
+            {
+                dialog.field(fieldRow, label, value.empty() ? placeholder : value, false);
+                return;
+            }
+            const auto room = max(0, dialog.contentWidth() - 1);
+            const auto cursorColumns = tui::Terminal::displayWidth(value.substr(0, cursor));
+            const auto start = max(0, cursorColumns - room);
+            int        columns = 0;
+            size_t     at = 0;
+            while (at < value.size() && columns < start)
+            {
+                at += 1;
+                while (at < value.size() && (static_cast<unsigned char>(value[at]) & 0xC0) == 0x80)
+                {
+                    ++at;
+                }
+                ++columns;
+            }
+            dialog.field(fieldRow, label, tui::clipTo(value.substr(at), room), true);
+            caretRow = dialog.contentTop() + fieldRow + 1;
+            caretColumn = dialog.contentLeft() + (cursorColumns - start);
+            showCaret = true;
+        };
+        drawTextField(0, "Broker", broker, brokerCursor, "(none)");
+        drawTextField(1, "Version", version, versionCursor, "(none)");
         dialog.field(4, "Interface",
                      "< " + (nic.empty() ? string {"(none with a link)"} : nic) + " >", active(2));
-        dialog.field(6, "First address", spec.subnet + "." + to_string(first), active(3));
-        dialog.field(8, "Addresses", to_string(count) + "  (" + to_string(present) + " present)",
-                     active(4));
+        drawTextField(3, "First address (" + spec.subnet + ".N)", firstText, firstCursor, "(none)");
+        drawTextField(4, "Addresses (" + to_string(present) + " present)", countText, countCursor, "(none)");
         dialog.field(10, "Restart broker", "< " + string(spec.restartBroker ? "yes" : "no") + " >",
                      active(5));
         for (size_t index = 0; index < notes.size(); ++index)
@@ -334,8 +399,19 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
 
         frame.put(height, 1, theme::status, string(static_cast<size_t>(width), ' '));
         tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
-                       "~↑↓~ field  ~←/→~ change  ~Enter~ Ok  ~Esc~ cancel");
+                       row == 0 || row == 1 || row == 3 || row == 4
+                           ? "~↑↓/Tab/Shift+Tab~ field  ~←/→~ cursor  ~Enter~ Ok  ~Esc~ cancel"
+                           : "~↑↓/Tab/Shift+Tab~ field  ~←/→~ change  ~Enter~ Ok  ~Esc~ cancel");
         frame.flush();
+        if (showCaret)
+        {
+            terminal.moveTo(caretRow, caretColumn);
+            terminal.write("\033[?25h");
+        }
+        else
+        {
+            terminal.write("\033[?25l");
+        }
 
         const auto press = terminal.readKey(200);
         if (tui::Terminal::terminateFlag() != 0 || press.key == tui::Key::Escape ||
@@ -406,11 +482,15 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         }
         else if (press.key == tui::Key::Up)
         {
-            row = row == 0 ? buttonRow : row - 1;
+            setRow(row == 0 ? buttonRow : row - 1);
         }
         else if (press.key == tui::Key::Down || press.key == tui::Key::Tab)
         {
-            row = (row + 1) % (buttonRow + 1);
+            setRow((row + 1) % (buttonRow + 1));
+        }
+        else if (press.key == tui::Key::BackTab)
+        {
+            setRow(row == 0 ? buttonRow : row - 1);
         }
         else if (row == buttonRow)
         {
@@ -427,45 +507,29 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
                 accept();
             }
         }
-        else if ((row == 0 || row == 1) && press.key == tui::Key::Backspace)
+        else if (row == 0 || row == 1)
         {
             auto& text = row == 0 ? broker : version;
-            if (!text.empty())
-            {
-                text.erase(text.size() - tui::Terminal::lastCodePointBytes(text));
-            }
+            auto& cursor = row == 0 ? brokerCursor : versionCursor;
+            tui::editText(press, text, cursor);
         }
-        else if ((row == 0 || row == 1) && press.key == tui::Key::Character)
+        else if ((row == 3 || row == 4) && (press.key != tui::Key::Character || digit() >= 0))
         {
-            auto& text = row == 0 ? broker : version;
-            text += press.text;
-        }
-        else if ((row == 3 || row == 4) && (digit() >= 0 || press.key == tui::Key::Backspace))
-        {
-            static string typedFirst;
-            static string typedCount;
-            auto&         typed = row == 3 ? typedFirst : typedCount;
-            if (press.key == tui::Key::Backspace)
-            {
-                typed = typed.empty() ? string {} : typed.substr(0, typed.size() - 1);
-            }
-            else
-            {
-                typed += static_cast<char>('0' + digit());
-            }
+            auto& text = row == 3 ? firstText : countText;
+            auto& cursor = row == 3 ? firstCursor : countCursor;
+            tui::editText(press, text, cursor);
             if (row == 3)
             {
-                first = typed.empty() ? 0 : atoi(typed.c_str());
-                if (press.key == tui::Key::Backspace)
-                {
-                    first = max(first, 0);
-                }
+                first = max(1, min(parseNumber(text), 250));
+                clampAddress();
+                countText = to_string(count);
             }
             else
             {
-                count = typed.empty() ? 1 : atoi(typed.c_str());
+                count = max(1, min(parseNumber(text), 251 - first));
+                clampAddress();
+                firstText = to_string(first);
             }
-            clampAddress();
         }
         else if ((row == 2 || row == 5) &&
                  (press.key == tui::Key::Left || press.key == tui::Key::Right || press.text == " "))

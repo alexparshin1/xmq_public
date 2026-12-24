@@ -96,6 +96,10 @@ public:
     static volatile sig_atomic_t& terminateFlag();
 };
 
+/// Applies one text-editing key to @p text at byte offset @p cursor: Left/Right/Home/End,
+/// Backspace/Delete and printable characters. @return true when the key was consumed.
+bool editText(const KeyPress& press, std::string& text, size_t& cursor);
+
 /// Forgets everything the screen showed and puts the cursor back, called on the normal exit path
 /// and by the signal handler.
 void restoreScreen();

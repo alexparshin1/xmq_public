@@ -316,7 +316,7 @@ void RunControl::start()
     m_state.exitCode = 0;
     m_state.pid = 0;
     m_ownedChild = false;
-    m_state.warmingUp = false;
+    m_state.testPhase = TestPhase::ConnectingClients;
     m_state.phase = RunPhase::Running;
     m_startedAt = chrono::steady_clock::now();
     m_stopping = false;
@@ -333,7 +333,6 @@ void RunControl::stop()
     if (m_managed)
     {
         m_managed->stop();
-        m_state.warmingUp = false;
         m_state.lastAction = "stopping the in-process run";
         return;
     }
@@ -434,11 +433,11 @@ void RunControl::poll()
         }
         const auto live = m_managed->snapshot();
         m_state.elapsedSec = live.elapsedSec;
-        m_state.warmingUp = live.warmingUp;
+        m_state.testPhase = live.testPhase;
         m_state.warning = live.warning;
         if (live.finished)
         {
-            m_state.warmingUp = false;
+            m_state.testPhase = TestPhase::Finished;
             m_state.phase = RunPhase::Exited;
             m_state.exitCode = live.exitCode;
             if (live.exitCode == 0)

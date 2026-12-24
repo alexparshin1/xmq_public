@@ -23,6 +23,16 @@
 
 namespace stand {
 
+/// What the current test is doing, as the run line on the screen reports it.
+enum class TestPhase
+{
+    ConnectingClients,
+    WarmingUp,
+    Measuring,
+    DisconnectingClients,
+    Finished,
+};
+
 /// One measured interval, in the form the screen already draws.
 struct LiveInterval
 {
@@ -57,7 +67,7 @@ public:
     {
         bool                    running {false};
         bool                    finished {false};
-        bool                    warmingUp {false};
+        TestPhase               testPhase {TestPhase::ConnectingClients};
         int                     exitCode {0};
         long                    elapsedSec {0};
         std::string             scenario;
@@ -82,7 +92,7 @@ private:
     int                    m_exitCode {0};
     std::chrono::steady_clock::time_point m_startedAt;
     std::string            m_scenario;
-    bool                   m_warmingUp {false};
+    TestPhase              m_testPhase {TestPhase::ConnectingClients};
     std::vector<LiveScenario> m_scenarios;
     std::string            m_record;
     std::string            m_error;

@@ -1,0 +1,79 @@
+<!--
+  News item for the website. The body below is what goes in the "News" field; the title and date
+  are the other two fields on the form.
+
+  Title: xmq_runner: run, watch and compare MQTT benchmark sets
+  Date:  2026-12-25
+
+  Kept here as the record of what was published, and when. It is not the changelog: CHANGELOG.md is
+  written for someone upgrading and lists every change with its measurement, while this is written
+  for a reader who is not upgrading anything.
+-->
+
+<p>
+    <code>xmq_runner</code> is the terminal console that ships with XMQ for running load-test
+    scenario sets against a broker. It brings the whole benchmark cycle into one keyboard-driven
+    screen: choose or create a run file, fill in the broker and version, start the run, watch its
+    live numbers, stop it when needed, and file the finished record under the broker and version it
+    measured. It is Linux only; the <a href='/xmq_doc_cli_runner'>xmq_runner manual</a> describes
+    its screens, run files, scenario sets and options.
+</p>
+<figure>
+    <a href='/images/xmq_runner/run-screen.png' target='_blank' rel='noopener'>
+        <img src='/images/xmq_runner/run-screen.png'
+             alt='xmq_runner measuring a Point-To-Point test: live intervals, CPU and RSS'>
+    </a>
+    <figcaption>
+        A Point-To-Point test measuring: the broker and client figures at the top, the test's
+        current phase and elapsed time, and one table per test with rate, p50/p90/p95/p99 latency,
+        server CPU and RSS.
+    </figcaption>
+</figure>
+<p>
+    <b>A run file is the run.</b> The runner creates, edits and executes run files, each an
+    ordinary Python script that names the scenarios and flags for <code>stand_run.py</code>. The
+    same file can be run without the interface: directly from a shell (for example under
+    <code>screen</code>, with <code>--broker</code> and <code>--version</code> when naming a
+    broker) or in-process with <code>xmq_runner --run-headless &lt;run-file&gt;</code>.
+</p>
+<p>
+    <b>Any MQTT broker.</b> The runner works with any MQTT broker, not only with XMQ. XMQ,
+    FlashMQ, EMQX, Mosquitto and HiveMQ are supported out of the box; for other brokers the
+    broker-side restart and persistence handling in
+    <code>broker_persistent_mode.py</code> may need to be configured for that broker.
+</p>
+<ul>
+    <li>
+        <b>Live per-test tables.</b> While a run is in progress the screen shows one table per
+        scenario, updated every interval with count, rate, average, p50, p90, p95 and p99 latency,
+        plus the client's and broker's CPU and RSS. The run line follows the test's phase -
+        connecting clients, warming up, measuring, disconnecting clients, finished - and the arrow
+        keys move between the scenarios of the set while the run continues.
+    </li>
+    <li>
+        <b>Setup is part of the start.</b> Before a run the runner asks for the broker name and
+        version, the client interface and source address range, and whether the broker should be
+        restarted before each scenario. It creates the source addresses the run needs and removes
+        only the ones it created, and performs broker restarts and persistence mode changes over
+        SSH.
+    </li>
+    <li>
+        <b>Record and compare results.</b> A finished run is filed by broker and version under
+        <code>results/Bench/...</code> or <code>results/AWS/...</code>, keeping each scenario's
+        table, latency percentiles, and server CPU and memory. The Results screen and
+        <code>xmq_runner --compare [ENV:]&lt;broker&gt;/&lt;version&gt; ...</code> compare two
+        filed result sets of the same environment scenario by scenario: the baseline's average
+        and p50/p90/p99 latency beside the later result and its percentage change, so the
+        difference between brokers, versions or runs is read from their records rather than from
+        memory.
+    </li>
+    <li>
+        <b>Scenario settings in one place.</b> The Settings screen keeps server variables such as
+        broker addresses, credentials and client prefixes in one place; scenario files substitute
+        them as <code>${NAME}</code> when run by <code>xmq_runner</code> or <code>xmq_scn</code>.
+    </li>
+</ul>
+<p>
+    <a href='/downloads'>Download XMQ</a> to get <code>xmq_runner</code> with it, and see the
+    <a href='/xmq_doc_cli_runner'>xmq_runner manual</a> for the full description.
+</p>

@@ -259,6 +259,12 @@ public:
         return m_warmingUp.load();
     }
 
+    /// True once the measured window has started and before the clients are disconnected.
+    [[nodiscard]] bool measuring() const
+    {
+        return m_measuring.load();
+    }
+
     /// The ACK window currently in force (or 0 when ACK pacing is off).
     [[nodiscard]] size_t ackWindowLimit() const
     {
@@ -339,6 +345,7 @@ private:
     mutable std::optional<RoundTripLatency::Totals> m_runSummary;
     std::atomic_bool                 m_stopRequested {false};
     std::atomic_bool                 m_warmingUp {false};
+    std::atomic_bool                 m_measuring {false};
     std::atomic<int64_t>             m_measurementEndNs {0};
     std::atomic_size_t               m_receivedMessageCount {0};
     std::chrono::seconds             m_warmup {0};

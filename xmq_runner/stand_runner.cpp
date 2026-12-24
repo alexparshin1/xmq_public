@@ -488,6 +488,7 @@ public:
         const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(m_server) +
                              " 'pid=$(" + brokerPgrep(m_broker) + " | head -1);"
                              " [ -n \"$pid\" ] || exit 0;"
+                             " echo $pid;"
                              " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
                              " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
                              " getconf CLK_TCK' </dev/null 2>/dev/null";
@@ -843,7 +844,7 @@ void printBroker(const BrokerLoad& broker)
     }
     if (broker.state == "live" && broker.ageSec <= 5)
     {
-        printf("broker: CPU %d%%, RSS %ldMb   (read from /proc on its host)\n",
+        printf("broker: CPU %d%%, RSS %ldMb\n",
                broker.cpuPct, broker.rssMb);
         return;
     }
@@ -934,11 +935,24 @@ string promptFor(const Pending& pending, const stand::RunControl& control)
     return {};
 }
 
+string testPhaseText(const stand::TestPhase phase)
+{
+    switch (phase)
+    {
+        case stand::TestPhase::ConnectingClients: return "connecting clients";
+        case stand::TestPhase::WarmingUp: return "warming up";
+        case stand::TestPhase::Measuring: return "measuring";
+        case stand::TestPhase::DisconnectingClients: return "disconnecting clients";
+        case stand::TestPhase::Finished: return "finished";
+    }
+    return "connecting clients";
+}
+
 void printOperator(const stand::RunControl* control, const Pending& pending)
 {
     if (control == nullptr)
     {
-        printf(" run:   watching only - no --run given, so nothing can be started from here\n");
+        printf("run:    watching only - no --run given, so nothing can be started from here\n");
         return;
     }
 
@@ -946,23 +960,31 @@ void printOperator(const stand::RunControl* control, const Pending& pending)
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            if (state.warmingUp)
+            if (state.testPhase == stand::TestPhase::Finished)
             {
-                printf(" run:   warming up\n");
+                printf("run:    finished\n");
             }
             else
             {
-                printf(" run:   running %s\n", humanDuration(state.elapsedSec).c_str());
+                printf("run:    %s %s\n", testPhaseText(state.testPhase).c_str(),
+                       humanDuration(state.elapsedSec).c_str());
             }
             break;
         case stand::RunPhase::Exited:
-            printf(" run:   exited with status %d\n", state.exitCode);
+            if (state.exitCode == 0)
+            {
+                printf("run:    finished\n");
+            }
+            else
+            {
+                printf("run:    finished with status %d\n", state.exitCode);
+            }
             break;
         case stand::RunPhase::Idle:
-            printf(" run:   idle\n");
+            printf("run:    idle\n");
             break;
         case stand::RunPhase::NoRunFile:
-            printf(" run:   nothing to start\n");
+            printf("run:    nothing to start\n");
             break;
     }
     if (!state.lastAction.empty())
@@ -1600,7 +1622,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
         case 0:
         {
             ostringstream broker;
-            broker << "broker: CPU " << report.broker.cpuPct << "%, RSS " << report.broker.rssMb << "Mb   (read from /proc on its host)";
+            broker << "broker: CPU " << report.broker.cpuPct << "%, RSS " << report.broker.rssMb << "Mb";
             lines.push_back({broker.str(), theme::desktop});
             break;
         }
@@ -1619,7 +1641,7 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
                                                  : string(" ACK limit: off");
     if (control == nullptr)
     {
-        lines.push_back({" run:   watching only - no --run given, so nothing can be started here", theme::desktop});
+        lines.push_back({"run:    watching only - no --run given, so nothing can be started here", theme::desktop});
         lines.push_back({ackLine, theme::desktop});
         return lines;
     }
@@ -1628,24 +1650,33 @@ vector<ScreenLine> infoLines(const Report& report, const stand::RunControl* cont
     switch (state.phase)
     {
         case stand::RunPhase::Running:
-            if (state.warmingUp)
+            if (state.testPhase == stand::TestPhase::Finished)
             {
-                lines.push_back({" run:   warming up", theme::desktop});
+                lines.push_back({"run:    finished", theme::desktop});
             }
             else
             {
-                lines.push_back({" run:   running " + humanDuration(state.elapsedSec), theme::desktop});
+                lines.push_back({"run:    " + testPhaseText(state.testPhase) + " " +
+                                     humanDuration(state.elapsedSec),
+                                 theme::desktop});
             }
             break;
         case stand::RunPhase::Exited:
-            lines.push_back({" run:   exited with status " + to_string(state.exitCode),
-                             state.exitCode == 0 ? theme::desktop : theme::warningDesktop});
+            if (state.exitCode == 0)
+            {
+                lines.push_back({"run:    finished", theme::desktop});
+            }
+            else
+            {
+                lines.push_back({"run:    finished with status " + to_string(state.exitCode),
+                                 theme::warningDesktop});
+            }
             break;
         case stand::RunPhase::Idle:
-            lines.push_back({" run:   idle", theme::desktop});
+            lines.push_back({"run:    idle", theme::desktop});
             break;
         case stand::RunPhase::NoRunFile:
-            lines.push_back({" run:   nothing to start", theme::desktop});
+            lines.push_back({"run:    nothing to start", theme::desktop});
             break;
     }
     lines.push_back({ackLine, theme::desktop});
@@ -2540,6 +2571,9 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                 // What the setup screen asked for is what the record must say, whatever the run
                 // file still carries: these are appended last and win in stand_run.
                 control->setOverrides(runSpec->broker, runSpec->version);
+                // The setup screen may have named a different broker than the run file carried;
+                // watch the process that run will actually measure.
+                watch.start(runSpec->server, runSpec->broker);
                 control->start();
             }
             else if (askSetup)
@@ -2672,6 +2706,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                         {
                             control.emplace(*runSpec);
                             control->setOverrides(runSpec->broker, runSpec->version);
+                            watch.start(runSpec->server, runSpec->broker);
                             control->start();
                         }
                         if (control->state().phase == stand::RunPhase::Running)
@@ -3812,8 +3847,10 @@ int browseRuns(const string& initialStatus)
         size_t first = 0;
         tui::Key action = tui::Key::None;
         tui::Key prompt = tui::Key::None;
-        bool yesSelected = false;
+        bool   yesSelected = false;
         string newName;
+        size_t newNameCursor = 0;
+        bool   newNameFocused = true;
         filesystem::path newPath;
         // A run confirmed in the dialog drawn over this list; monitorRun starts that one instead of
         // asking again, so F5 shows one screen and not two.
@@ -3899,6 +3936,9 @@ int browseRuns(const string& initialStatus)
                                "~F4~ Edit  ~F5~ Run  ~F6~ Settings  ~F7~ Results  ~F8~ Delete");
                 tui::putMarked(frame, height, 63, theme::status, theme::statusKey, "~F9~ About");
                 tui::putMarked(frame, height, 73, theme::status, theme::statusKey, "~F10~ Quit");
+                int  caretRow = 1;
+                int  caretColumn = 1;
+                bool showCaret = false;
                 if (prompt == tui::Key::F3)
                 {
                     const bool framed = width >= 30 && height >= 9;
@@ -3914,10 +3954,39 @@ int browseRuns(const string& initialStatus)
                     const auto contentTop = framed ? dialog->contentTop()
                                                    : max(1, (height - boxHeight) / 2 + 1);
                     const auto contentWidth = framed ? dialog->contentWidth() : boxWidth;
+                    const auto room = max(0, contentWidth - 1);
+                    string displayName = newName;
+                    if (newNameFocused)
+                    {
+                        const auto cursorColumns = tui::Terminal::displayWidth(newName.substr(0, newNameCursor));
+                        const auto start = max(0, cursorColumns - room);
+                        int        columns = 0;
+                        size_t     at = 0;
+                        while (at < newName.size() && columns < start)
+                        {
+                            at += 1;
+                            while (at < newName.size() && (static_cast<unsigned char>(newName[at]) & 0xC0) == 0x80)
+                            {
+                                ++at;
+                            }
+                            ++columns;
+                        }
+                        displayName = clipTo(newName.substr(at), room);
+                        caretRow = contentTop + 1;
+                        caretColumn = contentLeft + (cursorColumns - start);
+                        showCaret = true;
+                    }
+                    else
+                    {
+                        while (tui::Terminal::displayWidth(displayName) > room)
+                        {
+                            displayName.erase(0, clipTo(displayName, 1).size());
+                        }
+                    }
                     if (framed)
                     {
                         dialog->line(0, "File name (.run.py)");
-                        dialog->input(1, newName, false);
+                        dialog->input(1, displayName, newNameFocused);
                         if (!message.empty())
                         {
                             dialog->line(2, message, theme::warning);
@@ -3928,14 +3997,9 @@ int browseRuns(const string& initialStatus)
                     {
                         frame.put(contentTop, contentLeft, theme::dialog,
                                   padded("File name (.run.py)", contentWidth));
-                        auto visible = newName;
-                        const auto room = max(0, contentWidth - 2);
-                        while (tui::Terminal::displayWidth(visible) > room)
-                        {
-                            visible.erase(0, clipTo(visible, 1).size());
-                        }
-                        frame.put(contentTop + 1, contentLeft, theme::input, string(contentWidth, ' '));
-                        frame.put(contentTop + 1, contentLeft + 1, theme::input, visible);
+                        const auto color = newNameFocused ? theme::inputActive : theme::input;
+                        frame.put(contentTop + 1, contentLeft, color, string(contentWidth, ' '));
+                        frame.put(contentTop + 1, contentLeft, color, displayName);
                         if (!message.empty())
                         {
                             frame.put(contentTop + 2, contentLeft, theme::warning, padded(message, contentWidth));
@@ -3950,6 +4014,15 @@ int browseRuns(const string& initialStatus)
                               "Delete " + screenText(entries[index].path.filename().string()) + "?", yesSelected);
                 }
                 frame.flush();
+                if (showCaret)
+                {
+                    terminal.moveTo(caretRow, caretColumn);
+                    terminal.write("\033[?25h");
+                }
+                else
+                {
+                    terminal.write("\033[?25l");
+                }
 
                 const auto press = terminal.readKey(200);
                 const auto key = press.key;
@@ -3968,27 +4041,28 @@ int browseRuns(const string& initialStatus)
                     message.clear();
                     continue;
                 }
-                if (prompt != tui::Key::None &&
-                    (key == tui::Key::Left || key == tui::Key::Right || key == tui::Key::Tab))
+                if (prompt == tui::Key::F8 &&
+                    (key == tui::Key::Left || key == tui::Key::Right ||
+                     key == tui::Key::Tab || key == tui::Key::BackTab))
                 {
                     yesSelected = !yesSelected;
                     continue;
                 }
                 if (prompt == tui::Key::F3)
                 {
-                    if (key == tui::Key::Character && newName.size() + press.text.size() <= 255)
+                    if (key == tui::Key::Tab || key == tui::Key::BackTab)
                     {
-                        newName += press.text;
-                        message.clear();
+                        newNameFocused = !newNameFocused;
+                        if (newNameFocused)
+                        {
+                            yesSelected = true;
+                            newNameCursor = min(newNameCursor, newName.size());
+                        }
+                        continue;
                     }
-                    else if (key == tui::Key::Backspace && !newName.empty())
+                    if (key == tui::Key::Enter)
                     {
-                        newName.resize(newName.size() - tui::Terminal::lastCodePointBytes(newName));
-                        message.clear();
-                    }
-                    else if (key == tui::Key::Enter)
-                    {
-                        if (!yesSelected)
+                        if (!newNameFocused && !yesSelected)
                         {
                             prompt = tui::Key::None;
                             message.clear();
@@ -4016,6 +4090,22 @@ int browseRuns(const string& initialStatus)
                         }
                         action = tui::Key::F3;
                         break;
+                    }
+                    if (!newNameFocused)
+                    {
+                        if (key == tui::Key::Left || key == tui::Key::Right || press.text == " ")
+                        {
+                            yesSelected = !yesSelected;
+                        }
+                        continue;
+                    }
+                    if (key == tui::Key::Character && newName.size() + press.text.size() > 255)
+                    {
+                        continue;
+                    }
+                    if (tui::editText(press, newName, newNameCursor))
+                    {
+                        message.clear();
                     }
                     continue;
                 }
@@ -4047,6 +4137,8 @@ int browseRuns(const string& initialStatus)
                     prompt = key;
                     yesSelected = true;
                     newName.clear();
+                    newNameCursor = 0;
+                    newNameFocused = true;
                     message.clear();
                     continue;
                 }

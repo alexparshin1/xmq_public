@@ -115,6 +115,11 @@ bool ScenarioRunner::warmingUp() const
     return m_engine && m_engine->warmingUp();
 }
 
+bool ScenarioRunner::measuring() const
+{
+    return m_engine && m_engine->measuring();
+}
+
 size_t ScenarioRunner::ackWindowLimit() const
 {
     return m_engine ? m_engine->ackWindowLimit() : 0;

@@ -113,6 +113,7 @@ public:
         {
             m_problems.push_back(error);
         }
+        focusRow(0);
     }
 
     SettingsAction run()
@@ -175,7 +176,41 @@ private:
         const auto left = 1;
         const auto innerWidth = max(30, width - 2);
         const auto contentLeft = left + 2;
-        const auto contentTop = 3;
+        const auto wrapText = [](const string& text, const int columns)
+        {
+            vector<string> lines;
+            istringstream  words(text);
+            string         word;
+            string         line;
+            while (words >> word)
+            {
+                if (line.empty())
+                {
+                    line = word;
+                }
+                else if (tui::Terminal::displayWidth(line) + 1 + tui::Terminal::displayWidth(word) <= columns)
+                {
+                    line += " " + word;
+                }
+                else
+                {
+                    lines.push_back(line);
+                    line = word;
+                }
+            }
+            if (!line.empty())
+            {
+                lines.push_back(line);
+            }
+            return lines;
+        };
+        const auto introText =
+            "Scenario server variables: NAME/value pairs substituted for ${NAME} in scenario files "
+            "run by xmq_scn and xmq_runner. Environment variables with the same name take precedence. "
+            "Values are edited in place; F2 saves them to this file as JSON (mode 600) for the next run.";
+        const auto introLines = wrapText(introText, max(10, innerWidth - 4));
+        const auto introTop = 3;
+        const auto contentTop = introTop + static_cast<int>(introLines.size()) + 1;
         const auto rows = static_cast<int>(m_rows.size());
         const auto problemRow = contentTop + rows;
         const auto bottom = min(height - 1, max(problemRow + static_cast<int>(m_problems.size()) + 1, height - 1));
@@ -240,50 +275,92 @@ private:
         put(1, left + 4 + max(0, (innerWidth - 6 - static_cast<int>(titleText.size())) / 2), theme::frameActive,
             clip(titleText, innerWidth - 10));
 
-        // One row per variable: NAME = value. The selected row is the cursor; the row being
-        // edited scrolls horizontally so the caret stays on screen.
+        for (size_t index = 0; index < introLines.size(); ++index)
+        {
+            put(introTop + static_cast<int>(index), contentLeft, theme::desktop,
+                clip(introLines[index], innerWidth - 4));
+        }
+
+        // One row per variable, laid out like the ordinary form: the name column is padded to
+        // the longest variable name and stays on the form's desktop background; the value has
+        // the input/selection colours. The value being edited scrolls horizontally so the caret
+        // stays on screen.
+        const auto rowLeft = contentLeft + 1;
+        const auto rowWidth = max(1, innerWidth - 4);
+        int        labelWidth = 1;
+        for (const auto& setting: m_rows)
+        {
+            labelWidth = max(labelWidth, tui::Terminal::displayWidth(setting.name));
+        }
+        const auto gapWidth = 1;
+        // Leave room for the value when a loaded variable name is wider than the terminal.
+        labelWidth = min(labelWidth, max(1, rowWidth - gapWidth - 8));
+        const auto valueLeft = rowLeft + labelWidth + gapWidth;
+        const auto valueWidth = max(1, rowWidth - labelWidth - gapWidth);
+        const auto textOffset = [](const string& text, const int columns)
+        {
+            int    used = 0;
+            size_t at = 0;
+            while (at < text.size() && used < columns)
+            {
+                at += 1;
+                while (at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80)
+                {
+                    ++at;
+                }
+                ++used;
+            }
+            return at;
+        };
+
         const auto first = static_cast<size_t>(max(0, m_cursor >= static_cast<size_t>(listRoom)
                                                        ? static_cast<int>(m_cursor) - listRoom + 1
                                                        : 0));
         int caretRow = contentTop;
-        int caretColumn = contentLeft + 1;
+        int caretColumn = rowLeft;
         for (int index = 0; index < listRoom && first + static_cast<size_t>(index) < m_rows.size(); ++index)
         {
             const auto row = contentTop + index;
             const auto& setting = m_rows[first + static_cast<size_t>(index)];
             const bool  selected = first + static_cast<size_t>(index) == m_cursor;
-            const bool  active = selected && m_editing;
+            const bool  active = selected;
+            const bool  editingName = active && m_editingName;
 
-            string text = setting.name + " = " + setting.value;
-            int start = 0;
-            if (active)
+            if (editingName)
             {
-                // Caret position in display columns of the unclipped "NAME = value" text.
-                const auto caretPos = m_editingName
-                    ? tui::Terminal::displayWidth(setting.name.substr(0, m_nameCursor))
-                    : tui::Terminal::displayWidth(setting.name) + 3 +
-                          tui::Terminal::displayWidth(setting.value.substr(0, m_valueCursor));
-                start = max(0, caretPos - (innerWidth - 5));
-                int    columns = 0;
-                size_t at = 0;
-                while (at < text.size() && columns < start)
-                {
-                    at += 1;
-                    while (at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80)
-                    {
-                        ++at;
-                    }
-                    ++columns;
-                }
-                text = text.substr(at);
+                const auto caretPos = tui::Terminal::displayWidth(setting.name.substr(0, m_nameCursor));
+                const auto start = tui::Terminal::displayWidth(setting.name) > labelWidth
+                    ? max(0, caretPos - labelWidth + 1)
+                    : 0;
+                const auto shown = clip(setting.name.substr(textOffset(setting.name, start)), labelWidth);
+                put(row, rowLeft, theme::inputActive,
+                    shown + blank(static_cast<size_t>(max(0, labelWidth - tui::Terminal::displayWidth(shown)))));
                 caretRow = row;
-                caretColumn = contentLeft + 1 + (caretPos - start);
+                caretColumn = rowLeft + (caretPos - start);
             }
+            else
+            {
+                const auto shown = clip(setting.name, labelWidth);
+                put(row, rowLeft, theme::desktop,
+                    shown + blank(static_cast<size_t>(max(0, labelWidth - tui::Terminal::displayWidth(shown)))));
+            }
+            put(row, rowLeft + labelWidth, theme::desktop, " ");
 
-            const auto shown = clip(text, innerWidth - 4);
-            put(row, contentLeft + 1,
-                active ? theme::fileListSelected : (selected ? theme::selected : theme::input),
-                shown + blank(static_cast<size_t>(max(0, innerWidth - 4 - tui::Terminal::displayWidth(shown)))));
+            string shownValue;
+            if (active && !m_editingName)
+            {
+                const auto caretPos = tui::Terminal::displayWidth(setting.value.substr(0, m_valueCursor));
+                const auto start = max(0, caretPos - max(0, valueWidth - 1));
+                shownValue = clip(setting.value.substr(textOffset(setting.value, start)), valueWidth);
+                caretRow = row;
+                caretColumn = valueLeft + (caretPos - start);
+            }
+            else
+            {
+                shownValue = clip(setting.value, valueWidth);
+            }
+            put(row, valueLeft, active ? theme::inputActive : theme::input,
+                shownValue + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(shownValue)))));
         }
 
         // Problems: the parse error, then anything a save refused.
@@ -296,11 +373,11 @@ private:
 
         fill(height, 1, width, theme::status);
         tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                       "~↑↓~ move  ~Enter~ value  ~F4~ name  ~F3~ add  ~F8~ del  ~F2~ save  ~F10~ leave");
+                       "~↑↓/Tab/Shift+Tab~ move  ~F4~ name  ~F3~ add  ~F8~ del  ~F2~ save  ~F10~ leave");
 
         m_frame.flush();
 
-        if (m_editing)
+        if (!m_rows.empty() && listRoom > 0)
         {
             m_terminal.moveTo(caretRow, caretColumn);
             m_terminal.write("\033[?25h");
@@ -311,182 +388,218 @@ private:
         }
     }
 
+    void focusRow(const size_t index)
+    {
+        if (m_rows.empty())
+        {
+            m_cursor = 0;
+            m_valueCursor = 0;
+            m_editBackup.clear();
+            m_editingName = false;
+            return;
+        }
+        m_cursor = min(index, m_rows.size() - 1);
+        m_editingName = false;
+        m_valueCursor = m_rows[m_cursor].value.size();
+        m_editBackup = m_rows[m_cursor].value;
+    }
+
+    void startNameEdit()
+    {
+        if (m_rows.empty())
+        {
+            return;
+        }
+        m_editingName = true;
+        m_nameCursor = m_rows[m_cursor].name.size();
+        m_nameBackup = m_rows[m_cursor].name;
+    }
+
+    bool finishNameEdit()
+    {
+        if (!m_editingName)
+        {
+            return true;
+        }
+        if (m_rows[m_cursor].name.empty())
+        {
+            m_problems.assign(1, "a variable name cannot be empty");
+            return false;
+        }
+        m_editingName = false;
+        m_problems.clear();
+        return true;
+    }
+
+    void addRow()
+    {
+        m_rows.push_back({"", ""});
+        m_cursor = m_rows.size() - 1;
+        m_editingName = true;
+        m_nameCursor = 0;
+        m_nameBackup.clear();
+        m_valueCursor = 0;
+        m_editBackup.clear();
+        m_problems.clear();
+    }
+
+    void deleteRow()
+    {
+        if (m_rows.empty())
+        {
+            return;
+        }
+        m_rows.erase(m_rows.begin() + static_cast<long>(m_cursor));
+        m_editingName = false;
+        focusRow(m_cursor);
+    }
+
     void handle(const tui::KeyPress& press)
     {
-        if (m_editing)
+        if (m_rows.empty())
         {
-            handleEditing(press);
+            if (press.key == tui::Key::F3)
+            {
+                addRow();
+            }
+            else if (press.key == tui::Key::F2)
+            {
+                save();
+            }
+            else if (press.key == tui::Key::Escape)
+            {
+                m_done = true;
+            }
             return;
         }
 
         switch (press.key)
         {
-            case tui::Key::Up:
-                if (m_cursor > 0)
-                {
-                    --m_cursor;
-                }
-                return;
-            case tui::Key::Down:
-                if (!m_rows.empty() && m_cursor + 1 < m_rows.size())
-                {
-                    ++m_cursor;
-                }
-                return;
-            case tui::Key::Home:
-                m_cursor = 0;
-                return;
-            case tui::Key::End:
-                m_cursor = m_rows.empty() ? 0 : m_rows.size() - 1;
-                return;
-            case tui::Key::Enter:
-                if (!m_rows.empty())
-                {
-                    m_editing = true;
-                    m_editingName = false;
-                    m_valueCursor = m_rows[m_cursor].value.size();
-                    m_editBackup = m_rows[m_cursor].value;
-                }
-                return;
-            case tui::Key::F4:
-                if (!m_rows.empty())
-                {
-                    m_editing = true;
-                    m_editingName = true;
-                    m_nameCursor = m_rows[m_cursor].name.size();
-                    m_nameBackup = m_rows[m_cursor].name;
-                }
-                return;
-            case tui::Key::F3:
-                m_rows.push_back({"", ""});
-                m_cursor = m_rows.size() - 1;
-                m_editing = true;
-                m_editingName = true;
-                m_nameCursor = 0;
-                m_nameBackup.clear();
-                m_valueCursor = 0;
-                m_editBackup.clear();
-                m_problems.clear();
-                return;
-            case tui::Key::F8:
-                if (!m_rows.empty())
-                {
-                    m_rows.erase(m_rows.begin() + static_cast<long>(m_cursor));
-                    m_cursor = m_rows.empty() ? 0 : min(m_cursor, m_rows.size() - 1);
-                }
-                return;
             case tui::Key::F2:
                 save();
                 return;
-            case tui::Key::Escape:
-                m_done = true;
+            case tui::Key::F3:
+                if (finishNameEdit())
+                {
+                    addRow();
+                }
+                return;
+            case tui::Key::F8:
+                deleteRow();
+                return;
+            case tui::Key::F4:
+                if (!m_editingName)
+                {
+                    startNameEdit();
+                }
                 return;
             default:
-                return;
+                break;
         }
-    }
 
-    void handleEditing(const tui::KeyPress& press)
-    {
         auto& row = m_rows[m_cursor];
-        auto& target = m_editingName ? row.name : row.value;
-        auto& cursor = m_editingName ? m_nameCursor : m_valueCursor;
-
-        switch (press.key)
+        if (m_editingName)
         {
-            case tui::Key::Enter:
-                if (m_editingName)
-                {
-                    if (row.name.empty())
+            switch (press.key)
+            {
+                case tui::Key::Up:
+                    if (finishNameEdit())
                     {
-                        m_problems.assign(1, "a variable name cannot be empty");
+                        focusRow(m_cursor == 0 ? 0 : m_cursor - 1);
+                    }
+                    return;
+                case tui::Key::Down:
+                    if (finishNameEdit())
+                    {
+                        focusRow(min(m_cursor + 1, m_rows.size() - 1));
+                    }
+                    return;
+                case tui::Key::Tab:
+                case tui::Key::BackTab:
+                    if (!finishNameEdit())
+                    {
                         return;
                     }
-                    // A new row flows from its name straight into its value.
-                    m_editingName = false;
-                    m_problems.clear();
+                    if (press.key == tui::Key::Tab || m_rows.size() <= 1)
+                    {
+                        m_valueCursor = row.value.size();
+                        m_editBackup = row.value;
+                        return;
+                    }
+                    focusRow(m_cursor == 0 ? m_rows.size() - 1 : m_cursor - 1);
+                    return;
+                case tui::Key::Enter:
+                    if (!finishNameEdit())
+                    {
+                        return;
+                    }
                     m_valueCursor = row.value.size();
                     m_editBackup = row.value;
                     return;
-                }
-                m_editing = false;
-                return;
-            case tui::Key::Escape:
-                if (m_editingName)
-                {
+                case tui::Key::Escape:
                     row.name = m_nameBackup;
                     if (row.name.empty())
                     {
                         // A brand-new row cancelled before it got a name disappears.
                         m_rows.erase(m_rows.begin() + static_cast<long>(m_cursor));
-                        m_cursor = m_rows.empty() ? 0 : min(m_cursor, m_rows.size() - 1);
+                        focusRow(m_cursor);
                     }
+                    else
+                    {
+                        m_editingName = false;
+                        m_valueCursor = row.value.size();
+                        m_editBackup = row.value;
+                    }
+                    return;
+                case tui::Key::Character:
+                {
+                    const bool ok = press.text.size() == 1 &&
+                        ((press.text[0] >= 'A' && press.text[0] <= 'Z') ||
+                         (press.text[0] >= 'a' && press.text[0] <= 'z') ||
+                         (press.text[0] >= '0' && press.text[0] <= '9') || press.text[0] == '_');
+                    if (ok)
+                    {
+                        row.name.insert(m_nameCursor, press.text);
+                        m_nameCursor += press.text.size();
+                        m_problems.clear();
+                    }
+                    return;
                 }
-                else
+                default:
+                    tui::editText(press, row.name, m_nameCursor);
+                    return;
+            }
+        }
+
+        switch (press.key)
+        {
+            case tui::Key::Up:
+                focusRow(m_cursor == 0 ? 0 : m_cursor - 1);
+                return;
+            case tui::Key::Down:
+                focusRow(min(m_cursor + 1, m_rows.size() - 1));
+                return;
+            case tui::Key::Tab:
+                focusRow((m_cursor + 1) % m_rows.size());
+                return;
+            case tui::Key::BackTab:
+                focusRow(m_cursor == 0 ? m_rows.size() - 1 : m_cursor - 1);
+                return;
+            case tui::Key::Escape:
+                if (row.value != m_editBackup)
                 {
                     row.value = m_editBackup;
                     m_valueCursor = row.value.size();
                 }
-                m_editing = false;
-                m_editingName = false;
-                return;
-            case tui::Key::Left:
-                if (cursor > 0)
+                else
                 {
-                    --cursor;
-                    while (cursor > 0 && (static_cast<unsigned char>(target[cursor]) & 0xC0) == 0x80)
-                    {
-                        --cursor;
-                    }
+                    m_done = true;
                 }
                 return;
-            case tui::Key::Right:
-                if (cursor < target.size())
-                {
-                    ++cursor;
-                    while (cursor < target.size() && (static_cast<unsigned char>(target[cursor]) & 0xC0) == 0x80)
-                    {
-                        ++cursor;
-                    }
-                }
+            case tui::Key::Enter:
                 return;
-            case tui::Key::Home:
-                cursor = 0;
-                return;
-            case tui::Key::End:
-                cursor = target.size();
-                return;
-            case tui::Key::Backspace:
-                if (cursor > 0)
-                {
-                    const auto bytes = tui::Terminal::lastCodePointBytes(target.substr(0, cursor));
-                    target.erase(cursor - bytes, bytes);
-                    cursor -= bytes;
-                }
-                return;
-            case tui::Key::Delete:
-                if (cursor < target.size())
-                {
-                    const auto bytes = tui::Terminal::lastCodePointBytes(target.substr(0, cursor + 1));
-                    target.erase(cursor, bytes);
-                }
-                return;
-            case tui::Key::Character:
-            {
-                const bool ok = m_editingName
-                    ? (press.text.size() == 1 &&
-                       ((press.text[0] >= 'A' && press.text[0] <= 'Z') ||
-                        (press.text[0] >= 'a' && press.text[0] <= 'z') ||
-                        (press.text[0] >= '0' && press.text[0] <= '9') || press.text[0] == '_'))
-                    : (press.text.size() == 1 && static_cast<unsigned char>(press.text[0]) >= 0x20);
-                if (ok)
-                {
-                    target.insert(cursor, press.text);
-                    cursor += press.text.size();
-                }
-                return;
-            }
             default:
+                tui::editText(press, row.value, m_valueCursor);
                 return;
         }
     }
@@ -570,7 +683,6 @@ private:
     vector<SettingRow>   m_rows;
     size_t               m_cursor {0};
     size_t               m_valueCursor {0};
-    bool                 m_editing {false};
     bool                 m_editingName {false};
     size_t               m_nameCursor {0};
     string               m_nameBackup;

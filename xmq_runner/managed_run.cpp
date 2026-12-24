@@ -250,7 +250,7 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
 }
 
 int executeRun(const RunSpec& spec, const string& outOverride, const string& logFile, const Sink& sink,
-               const ScenarioBegin& beginScenario, const function<void(bool)>& setWarmingUp,
+               const ScenarioBegin& beginScenario, const function<void(TestPhase)>& setTestPhase,
                const function<void(size_t)>& setAckLimit, const function<void(const string&)>& setWarning,
                const atomic<bool>& stop, mutex& stopMutex,
                function<void()>& stopRunner, ostream& out, string& failureOut)
@@ -709,7 +709,14 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         });
         while (!done && !stop)
         {
-            setWarmingUp(runner.warmingUp());
+            if (runner.measuring())
+            {
+                setTestPhase(TestPhase::Measuring);
+            }
+            else if (runner.warmingUp())
+            {
+                setTestPhase(TestPhase::WarmingUp);
+            }
             setAckLimit(runner.ackWindowLimit());
             {
                 lock_guard<mutex> lock(queueMutex);
@@ -721,7 +728,6 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             }
             this_thread::sleep_for(milliseconds(200));
         }
-        setWarmingUp(false);
         setAckLimit(runner.ackWindowLimit());
         if (stop)
         {
@@ -732,7 +738,9 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // loop has returned. A stopped or failed run must not leave sessions on the broker: the
         // next scenario reuses the process-wide topic namespace and client ids, so a leftover
         // session is a session takeover, and the run that follows loses its clients to it.
+        setTestPhase(TestPhase::DisconnectingClients);
         runner.disconnectClients();
+        setTestPhase(TestPhase::Finished);
         // The run's own figures, taken before the engine goes out of scope with the scenario.
         results.back().totals = runner.summary();
         lock_guard<mutex> lock(stopMutex);
@@ -792,7 +800,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
     m_warning.clear();
     m_scenarios.clear();
     m_scenario.clear();
-    m_warmingUp = false;
+    m_testPhase = TestPhase::ConnectingClients;
     m_record = (filesystem::path(runDirectory(spec, outDir)) / "record.txt").string();
     m_startedAt = steady_clock::now();
     m_running = true;
@@ -820,6 +828,7 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
             }
             m_scenarios.push_back(LiveScenario {name, durationSec});
             m_scenario = name;
+            m_testPhase = TestPhase::ConnectingClients;
         };
         ofstream log;
         string   failure;
@@ -827,10 +836,10 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
         {
             log.open(logFile, ios::trunc);
         }
-        const auto warmingUp = [this](const bool warming)
+        const auto testPhase = [this](const TestPhase phase)
         {
             lock_guard<mutex> lock(m_mutex);
-            m_warmingUp = warming;
+            m_testPhase = phase;
         };
         const auto ackLimit = [this](const size_t limit)
         {
@@ -846,13 +855,13 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
             m_warning = warning;
         };
         ostream& out = log.is_open() ? static_cast<ostream&>(log) : cout;
-        const auto code = executeRun(spec, outDir, logFile, sink, begin, warmingUp, ackLimit, setWarning, m_stop, m_runnerMutex, m_stopRunner, out, failure);
+        const auto code = executeRun(spec, outDir, logFile, sink, begin, testPhase, ackLimit, setWarning, m_stop, m_runnerMutex, m_stopRunner, out, failure);
         lock_guard<mutex> lock(m_mutex);
         if (!m_scenarios.empty())
         {
             m_scenarios.back().finished = true;
         }
-        m_warmingUp = false;
+        m_testPhase = TestPhase::Finished;
         m_exitCode = code;
         m_error = failure;
         m_finished = true;
@@ -885,7 +894,7 @@ ManagedRun::Snapshot ManagedRun::snapshot() const
     Snapshot result;
     result.running = m_running;
     result.finished = m_finished;
-    result.warmingUp = m_warmingUp;
+    result.testPhase = m_testPhase;
     result.exitCode = m_exitCode;
     result.elapsedSec = static_cast<long>(duration_cast<seconds>(steady_clock::now() - m_startedAt).count());
     result.scenario = m_scenario;
@@ -903,7 +912,7 @@ int runHeadless(const RunSpec& spec)
     function<void()> stopRunner;
     string failure;
     return executeRun(spec, {}, {}, [](const string&, const LiveInterval&) {}, [](const string&, long) {},
-                      [](bool) {}, [](size_t) {}, [](const string&) {}, stop, stopMutex, stopRunner, cout, failure);
+                      [](TestPhase) {}, [](size_t) {}, [](const string&) {}, stop, stopMutex, stopRunner, cout, failure);
 }
 
 } // namespace stand

@@ -256,11 +256,13 @@ private:
 
         // One line per field: the label in the dialog's own colour with its first letter standing
         // out, and the value in an input line - white, which is what made a field look editable.
+        int caretRow = contentTop;
+        int caretColumn = valueLeft + 1;
         for (int index = 0; index < rows; ++index)
         {
             const auto& field = m_fields[static_cast<size_t>(index)];
             const bool  selected = static_cast<size_t>(index) == m_current;
-            const bool  active = selected && m_editing;
+            const bool  active = selected && field.kind == Kind::Text;
             const int   row = contentTop + index;
 
             fill(row, left + 1, innerWidth, theme::desktop);
@@ -279,39 +281,41 @@ private:
 
             if (active)
             {
-                // While editing, show the tail of a long value so the cursor stays on screen.
-                const auto cursorColumns = tui::Terminal::displayWidth(value.substr(0, m_cursor));
-                const auto start = static_cast<size_t>(max(0, cursorColumns - valueWidth + 1));
-                const auto offset = [&value, start]
+                // While editing, scroll horizontally so the caret stays inside the input field.
+                // The placeholder is not part of the value: an empty field shows blank with the
+                // caret at the start, ready for the first character.
+                const auto& editValue = *field.value;
+                const auto  textWidth = max(1, valueWidth - 1);
+                const auto cursorColumns = tui::Terminal::displayWidth(editValue.substr(0, m_cursor));
+                const auto start = max(0, cursorColumns - (textWidth - 1));
+                int        columns = 0;
+                size_t     at = 0;
+                while (at < editValue.size() && columns < start)
                 {
-                    int    columns = 0;
-                    size_t at = 0;
-                    while (at < value.size() && columns < static_cast<int>(start))
+                    at += 1;
+                    while (at < editValue.size() && (static_cast<unsigned char>(editValue[at]) & 0xC0) == 0x80)
                     {
-                        at += 1;
-                        while (at < value.size() && (static_cast<unsigned char>(value[at]) & 0xC0) == 0x80)
-                        {
-                            ++at;
-                        }
-                        ++columns;
+                        ++at;
                     }
-                    return at;
-                }();
-                const auto visible = clip(value.substr(offset), valueWidth - 1);
-                put(row, valueLeft + 1, theme::fileListSelected,
-                    " " + visible + blank(static_cast<size_t>(max(0, valueWidth - 1 - tui::Terminal::displayWidth(visible)))));
+                    ++columns;
+                }
+                const auto visible = clip(editValue.substr(at), textWidth);
+                put(row, valueLeft + 1, theme::inputActive,
+                    visible + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(visible)))));
+                caretRow = row;
+                caretColumn = valueLeft + 1 + (cursorColumns - start);
             }
             else if (selected)
             {
                 const auto text = clip(value, valueWidth - 1);
-                put(row, valueLeft + 1, theme::fileListSelected,
-                    " " + text + blank(static_cast<size_t>(max(0, valueWidth - 1 - tui::Terminal::displayWidth(text)))));
+                put(row, valueLeft + 1, theme::inputActive,
+                    text + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(text)))));
             }
             else
             {
                 const auto text = clip(value, valueWidth - 1);
                 put(row, valueLeft + 1, theme::input,
-                    " " + text + blank(static_cast<size_t>(max(0, valueWidth - 1 - tui::Terminal::displayWidth(text)))));
+                    text + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(text)))));
             }
         }
 
@@ -361,21 +365,24 @@ private:
         if (static_cast<int>(m_current) == scenarioListField())
         {
             tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                           "~↑↓~ move   ~Space~ toggle   ~Tab~ next field   ~F2~ save   ~F10~ leave without saving");
+                           "~↑↓~ move   ~Space~ toggle   ~Tab/Shift+Tab~ next field   ~F2~ save   ~F10~ leave without saving");
+        }
+        else if (m_fields[m_current].kind == Kind::Text)
+        {
+            tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
+                           "~↑↓~ move   ~Tab/Shift+Tab~ next field   ~←/→~ cursor   ~F2~ save   ~F10~ leave without saving");
         }
         else
         {
             tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                           "~↑↓~ move   ~Enter~ edit   ~F2~ save   ~F10~ leave without saving");
+                           "~↑↓~ move   ~Tab~ next field   ~←/→~ change   ~F2~ save   ~F10~ leave without saving");
         }
 
         m_frame.flush();
 
-        if (m_editing)
+        if (m_fields[m_current].kind == Kind::Text)
         {
-            const auto prefix = shownValue(m_fields[m_current]).substr(0, m_cursor);
-            m_terminal.moveTo(contentTop + static_cast<int>(m_current),
-                              valueLeft + 2 + tui::Terminal::displayWidth(prefix));
+            m_terminal.moveTo(caretRow, caretColumn);
             m_terminal.write("\033[?25h");
         }
         else
@@ -384,12 +391,49 @@ private:
         }
     }
 
+    void focusField(const size_t index)
+    {
+        m_current = index;
+        m_cursor = m_fields[m_current].kind == Kind::Text ? m_fields[m_current].value->size() : 0;
+        if (static_cast<int>(m_current) == scenarioListField() && m_scenarios.empty())
+        {
+            m_listCursor = 0;
+        }
+    }
+
+    void moveField(const int direction)
+    {
+        const auto count = m_fields.size();
+        focusField(direction > 0 ? (m_current + 1) % count : (m_current + count - 1) % count);
+    }
+
     void handle(const tui::KeyPress& press)
     {
-        if (m_editing)
+        auto& field = m_fields[m_current];
+        if (field.kind == Kind::Text)
         {
-            handleEditing(press);
-            return;
+            switch (press.key)
+            {
+                case tui::Key::Up:
+                    moveField(-1);
+                    return;
+                case tui::Key::Down:
+                case tui::Key::Tab:
+                    moveField(1);
+                    return;
+                case tui::Key::BackTab:
+                    moveField(-1);
+                    return;
+                case tui::Key::F2:
+                    save();
+                    return;
+                case tui::Key::Escape:
+                    m_done = true;
+                    return;
+                default:
+                    tui::editText(press, *field.value, m_cursor);
+                    return;
+            }
         }
 
         // On the scenario field the arrows belong to the checklist, not to the field list: the
@@ -435,45 +479,22 @@ private:
         switch (press.key)
         {
             case tui::Key::Up:
-                m_current = m_current == 0 ? m_fields.size() - 1 : m_current - 1;
+                moveField(-1);
                 return;
             case tui::Key::Down:
             case tui::Key::Tab:
-                m_current = (m_current + 1) % m_fields.size();
-                if (static_cast<int>(m_current) == scenarioListField() && m_scenarios.empty())
-                {
-                    m_listCursor = 0;
-                }
+                moveField(1);
                 return;
             case tui::Key::BackTab:
-                m_current = m_current == 0 ? m_fields.size() - 1 : m_current - 1;
+                moveField(-1);
                 return;
             case tui::Key::Enter:
                 activate();
                 return;
             case tui::Key::Character:
-                // The space bar is what a hand reaches for on a check box; the first version only
-                // answered to Enter, which is not what the hand expects. On a field it types a
-                // space, because that is what a space does in a text field.
                 if (press.text == " ")
                 {
-                    if (m_fields[m_current].kind == Kind::Text)
-                    {
-                        activate();
-                        if (m_editing)
-                        {
-                            m_fields[m_current].value->insert(m_cursor, " ");
-                            ++m_cursor;
-                        }
-                    }
-                    else if (m_fields[m_current].kind == Kind::ScenarioList)
-                    {
-                        toggleScenario(m_listCursor);
-                    }
-                    else
-                    {
-                        step(1);
-                    }
+                    step(1);
                 }
                 return;
             case tui::Key::Left:
@@ -493,89 +514,8 @@ private:
         }
     }
 
-    void handleEditing(const tui::KeyPress& press)
-    {
-        auto& field = m_fields[m_current];
-        auto& value = *field.value;
-
-        switch (press.key)
-        {
-            case tui::Key::Enter:
-                commit();
-                return;
-            case tui::Key::Escape:
-                value = m_editBackup;
-                m_cursor = value.size();
-                m_editing = false;
-                return;
-            case tui::Key::Tab:
-                commit();
-                m_current = (m_current + 1) % m_fields.size();
-                return;
-            case tui::Key::BackTab:
-                commit();
-                m_current = m_current == 0 ? m_fields.size() - 1 : m_current - 1;
-                return;
-            case tui::Key::Left:
-                if (m_cursor > 0)
-                {
-                    --m_cursor;
-                    while (m_cursor > 0 && (static_cast<unsigned char>(value[m_cursor]) & 0xC0) == 0x80)
-                    {
-                        --m_cursor;
-                    }
-                }
-                return;
-            case tui::Key::Right:
-                if (m_cursor < value.size())
-                {
-                    ++m_cursor;
-                    while (m_cursor < value.size() && (static_cast<unsigned char>(value[m_cursor]) & 0xC0) == 0x80)
-                    {
-                        ++m_cursor;
-                    }
-                }
-                return;
-            case tui::Key::Home:
-                m_cursor = 0;
-                return;
-            case tui::Key::End:
-                m_cursor = value.size();
-                return;
-            case tui::Key::Backspace:
-                if (m_cursor > 0)
-                {
-                    const auto bytes = tui::Terminal::lastCodePointBytes(value.substr(0, m_cursor));
-                    value.erase(m_cursor - bytes, bytes);
-                    m_cursor -= bytes;
-                }
-                return;
-            case tui::Key::Delete:
-                if (m_cursor < value.size())
-                {
-                    const auto bytes = tui::Terminal::lastCodePointBytes(value.substr(0, m_cursor + 1));
-                    value.erase(m_cursor, bytes);
-                }
-                return;
-            case tui::Key::Character:
-                value.insert(m_cursor, press.text);
-                m_cursor += press.text.size();
-                return;
-            default:
-                return;
-        }
-    }
-
     void activate()
     {
-        auto& field = m_fields[m_current];
-        if (field.kind == Kind::Text)
-        {
-            m_editing = true;
-            m_cursor = field.value->size();
-            m_editBackup = *field.value;
-            return;
-        }
         step(1);
     }
 
@@ -632,12 +572,6 @@ private:
         *field.value = field.choices[index];
     }
 
-    void commit()
-    {
-        m_editing = false;
-        m_cursor = 0;
-    }
-
     void save()
     {
         // The path is taken from the field first: validation has to see the file that would be
@@ -686,9 +620,7 @@ private:
     vector<Field>  m_fields;
     string         m_runFilePath;
     size_t         m_current {0};
-    bool           m_editing {false};
     size_t         m_cursor {0};
-    string         m_editBackup;
     vector<string> m_problems;
     bool           m_saved {false};
     bool           m_done {false};

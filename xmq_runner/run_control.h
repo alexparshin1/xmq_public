@@ -30,7 +30,7 @@ struct RunState
     long      pid {0};
     int       exitCode {0};
     long      elapsedSec {0};
-    bool      warmingUp {false}; ///< The in-process run is in its pre-measurement warm-up.
+    TestPhase testPhase {TestPhase::ConnectingClients}; ///< What the current test is doing.
     std::string log;         ///< The detached run's console log.
     std::string record;      ///< The input to filing.
     std::string monitorDir;  ///< Persistent per-attempt output under the configured --out.
