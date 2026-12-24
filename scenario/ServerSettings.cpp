@@ -31,18 +31,23 @@ namespace {
 /// True when the text is written as a ${VAR} or ${VAR:-default} reference.
 bool looksLikeReference(const string& value)
 {
-    return value.size() >= 5 && value.starts_with("${") && value.ends_with('}');
+    return value.size() >= 4 && value.starts_with("${") && value.ends_with('}');
 }
 
 /// Split a ${...} reference into its name and the :-default text, if it has one.
 /// @return false when the text is not a well-formed reference.
-bool splitReference(const string& value, string& name, string& defaultValue)
+bool splitReference(const string& value, string& name, optional<string>& defaultValue)
 {
-    if (value.size() < 5 || !value.starts_with("${") || value.back() != '}')
+    defaultValue.reset();
+    if (value.size() < 4 || !value.starts_with("${") || value.back() != '}')
     {
         return false;
     }
     const auto body = value.substr(2, value.size() - 3);
+    if (body.empty())
+    {
+        return false;
+    }
     const auto separator = body.find(":-");
     if (separator == string::npos)
     {
@@ -50,6 +55,10 @@ bool splitReference(const string& value, string& name, string& defaultValue)
         return true;
     }
     name = body.substr(0, separator);
+    if (name.empty())
+    {
+        return false;
+    }
     defaultValue = body.substr(separator + 2);
     return true;
 }
@@ -73,6 +82,25 @@ bool parseInt32(const string& text, int32_t& value)
     const auto* end = begin + text.size();
     const auto [ptr, ec] = std::from_chars(begin, end, value);
     return ec == std::errc() && ptr == end;
+}
+
+/// The message from a library with control characters folded to spaces, so a diagnostic stays
+/// on one printable line.
+string singleLine(string message)
+{
+    for (char& character: message)
+    {
+        const auto byte = static_cast<unsigned char>(character);
+        if (byte < 0x20 || byte == 0x7f)
+        {
+            character = ' ';
+        }
+    }
+    while (!message.empty() && message.back() == ' ')
+    {
+        message.pop_back();
+    }
+    return message;
 }
 
 /// The 1-based line on which JSON key `name` appears, for settings-file diagnostics.
@@ -126,14 +154,14 @@ void substituteNode(const sptk::xdoc::SNode& node,
         return;
     }
 
-    string name;
-    string defaultValue;
+    string            name;
+    optional<string> defaultValue;
     if (!splitReference(text, name, defaultValue))
     {
         throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": '" + text + "' is not a valid ${VAR} reference.");
     }
 
-    const auto value = ServerSettings::resolve(name, settings, defaultValue.empty() ? nullopt : optional {defaultValue});
+    const auto value = ServerSettings::resolve(name, settings, defaultValue);
     if (!value.has_value())
     {
         throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
@@ -312,14 +340,30 @@ map<string, string> ServerSettings::load(const fs::path& file)
     sptk::Buffer buffer;
     buffer.loadFromFile(file);
 
+    // An empty file (or one holding only whitespace) is the same empty set as a missing file:
+    // xmq_runner seeds it on first start, while xmq_scn must keep running plain scenarios.
+    if (buffer.bytes() == 0)
+    {
+        return settings;
+    }
+    const string rawText(buffer.c_str(), buffer.bytes());
+    if (rawText.find_first_not_of(" \t\r\n\f\v") == string::npos)
+    {
+        return settings;
+    }
+
     sptk::xdoc::Document doc;
     try
     {
         doc.load(buffer);
     }
+    catch (const sptk::Exception& e)
+    {
+        throw sptk::Exception(file.string() + ": " + singleLine(e.message()));
+    }
     catch (const exception& e)
     {
-        throw sptk::Exception(file.string() + ": " + e.what());
+        throw sptk::Exception(file.string() + ": " + singleLine(e.what()));
     }
 
     const auto& root = doc.root();
@@ -328,7 +372,6 @@ map<string, string> ServerSettings::load(const fs::path& file)
         throw sptk::Exception(file.string() + ": expected a JSON object of variable names to values.");
     }
 
-    const string rawText(buffer.c_str(), buffer.bytes());
     for (const auto& node: root->nodes())
     {
         const auto name = string(node->getName());
@@ -407,14 +450,14 @@ sptk::xdoc::SNode ServerSettings::expandServerUri(const string& uri,
                                                   const string& fileLabel,
                                                   const string& path)
 {
-    string name;
-    string defaultValue;
+    string            name;
+    optional<string> defaultValue;
     if (!splitReference(uri, name, defaultValue))
     {
         throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": '" + uri + "' is not a valid ${VAR} reference.");
     }
 
-    const auto value = resolve(name, settings, defaultValue.empty() ? nullopt : optional {defaultValue});
+    const auto value = resolve(name, settings, defaultValue);
     if (!value.has_value())
     {
         throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
@@ -466,14 +509,10 @@ sptk::xdoc::SNode ServerSettings::expandServerUri(const string& uri,
     auto node = sptk::xdoc::Node::createNode("", sptk::xdoc::Node::Type::Object);
     node->pushValue("hostname", sptk::String(host));
     node->pushValue("port", sptk::Variant(static_cast<int32_t>(port)));
-    if (!username.empty())
-    {
-        node->pushValue("username", sptk::String(username));
-    }
-    if (!password.empty())
-    {
-        node->pushValue("password", sptk::String(password));
-    }
+    // Host in the WSDL requires all four elements; an empty credential is an empty string, not
+    // an omitted element.
+    node->pushValue("username", sptk::String(username));
+    node->pushValue("password", sptk::String(password));
     return node;
 }
 

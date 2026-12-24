@@ -1164,6 +1164,133 @@ TEST(ServerSettingsTests, BadServerUriErrorNamesSettingsFileAndVariable)
     }
 }
 
+TEST(ServerSettingsTests, LoadTreatsEmptyAndWhitespaceFilesAsEmptyMap)
+{
+    const auto tempDir = makeEmptyTempDirectory("load-empty");
+    const auto empty = tempDir / "empty.settings";
+    {
+        ofstream out(empty);
+    }
+    EXPECT_TRUE(ServerSettings::load(empty).empty());
+
+    const auto whitespace = tempDir / "whitespace.settings";
+    {
+        ofstream out(whitespace);
+        out << " \n\t\r\n";
+    }
+    EXPECT_TRUE(ServerSettings::load(whitespace).empty());
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadMalformedJsonMessageNamesFileWithoutSourceSuffix)
+{
+    const auto tempDir = makeEmptyTempDirectory("load-malformed");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << "{";
+    }
+    try
+    {
+        (void) ServerSettings::load(file);
+        FAIL() << "expected an exception for malformed JSON";
+    }
+    catch (const sptk::Exception& e)
+    {
+        const auto message = e.message();
+        EXPECT_NE(message.find(file.string()), string::npos) << message;
+        EXPECT_EQ(message.find("Document.cpp"), string::npos) << message;
+        EXPECT_EQ(message.find('\0'), string::npos);
+        EXPECT_EQ(message.find('\n'), string::npos);
+    }
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, ApplySubstitutesOneCharacterVariable)
+{
+    EnvironmentVariableGuard aGuard("A");
+    unsetenv("A");
+    const auto tempDir = makeEmptyTempDirectory("apply-one-char");
+    const auto scenarioFile = tempDir / "t.scn";
+    {
+        ofstream out(scenarioFile);
+        out << R"({
+  "name": "one-char",
+  "type": "Point-To-Point",
+  "publishers": {"id_prefix": "p-", "protocol_version": 5, "client_count": 1, "qos": 1,
+                 "clean_session": true, "topics": "t"},
+  "subscribers": {"id_prefix": "s-", "protocol_version": 5, "client_count": 1, "qos": 1,
+                  "clean_session": true, "topics": "t"},
+  "server": {"hostname": "${A}", "port": 1883, "username": "user", "password": "secret"},
+  "parameters": {"duration_sec": 1, "payload_size": 16, "publish_rate": 1}
+})";
+    }
+
+    sptk::Buffer buffer;
+    buffer.loadFromFile(scenarioFile);
+    sptk::xdoc::Document doc;
+    doc.load(buffer);
+    auto docRoot = doc.root();
+    ServerSettings::apply(docRoot, {{"A", "broker.test"}}, "t.scn");
+
+    EXPECT_EQ(string(doc.root()->findFirst("server")->findFirst("hostname")->getString()), "broker.test");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, ApplyHonoursEmptyDefault)
+{
+    EnvironmentVariableGuard prefixGuard("MAP_PREFIX");
+    unsetenv("MAP_PREFIX");
+    const auto tempDir = makeEmptyTempDirectory("apply-empty-default");
+    const auto scenarioFile = tempDir / "t.scn";
+    {
+        ofstream out(scenarioFile);
+        out << R"({
+  "name": "empty-default",
+  "type": "Point-To-Point",
+  "publishers": {"id_prefix": "${MAP_PREFIX:-}", "protocol_version": 5, "client_count": 1, "qos": 1,
+                 "clean_session": true, "topics": "t"},
+  "subscribers": {"id_prefix": "s-", "protocol_version": 5, "client_count": 1, "qos": 1,
+                  "clean_session": true, "topics": "t"},
+  "server": {"hostname": "localhost", "port": 1883, "username": "user", "password": "secret"},
+  "parameters": {"duration_sec": 1, "payload_size": 16, "publish_rate": 1}
+})";
+    }
+
+    sptk::Buffer buffer;
+    buffer.loadFromFile(scenarioFile);
+    sptk::xdoc::Document doc;
+    doc.load(buffer);
+    auto docRoot = doc.root();
+    ASSERT_NO_THROW(ServerSettings::apply(docRoot, {}, "t.scn"));
+
+    EXPECT_EQ(string(doc.root()->findFirst("publishers")->findFirst("id_prefix")->getString()), "");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, ExpandServerUriAlwaysHasAllFourHostFields)
+{
+    EnvironmentVariableGuard serverGuard("SERVER1");
+    unsetenv("SERVER1");
+
+    for (const string uri: {"localhost:1883", "user@localhost:1883", "user:@localhost:1883"})
+    {
+        const auto node = ServerSettings::expandServerUri("${SERVER1}", {{"SERVER1", uri}}, "t.scn", "server");
+        ASSERT_NE(node, nullptr) << uri;
+        EXPECT_NE(node->findFirst("hostname"), nullptr) << uri;
+        EXPECT_NE(node->findFirst("port"), nullptr) << uri;
+        const auto username = node->findFirst("username");
+        const auto password = node->findFirst("password");
+        ASSERT_NE(username, nullptr) << uri;
+        ASSERT_NE(password, nullptr) << uri;
+        EXPECT_EQ(string(password->getString()), "") << uri;
+    }
+}
+
 TEST(ScenarioUtilityTests, ResolveScenarioFileFindsFileInUserScenarioDirectory)
 {
     const auto tempDir = makeEmptyTempDirectory("user-scenario-dir");

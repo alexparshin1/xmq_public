@@ -104,10 +104,13 @@ class SettingsForm final
 public:
     SettingsForm()
     {
-        m_error = load();
         // A parse error is shown, not fatal: the person can fix the name/value list here and
         // overwrite the file with the fixed rows.
-        m_problems.push_back(m_error);
+        const auto error = load();
+        if (!error.empty())
+        {
+            m_problems.push_back(error);
+        }
     }
 
     SettingsAction run()
@@ -570,7 +573,6 @@ private:
     size_t               m_nameCursor {0};
     string               m_nameBackup;
     string               m_editBackup;
-    string               m_error;
     vector<string>       m_problems;
     bool                 m_saved {false};
     bool                 m_done {false};

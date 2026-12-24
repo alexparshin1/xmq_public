@@ -2165,7 +2165,7 @@ int monitorRun(filesystem::path dir, const string& runFile, bool once, bool runN
                string* browserError = nullptr, const string* brokerName = nullptr,
                const string* brokerVersion = nullptr, bool askSetup = false,
                const stand::RunSpec* prepared = nullptr);
-int browseRuns();
+int browseRuns(const string& initialStatus = {});
 int showComparison(const string& first, const string& second);
 int showResults(bool once);
 
@@ -2197,11 +2197,12 @@ int main(int argc, char** argv)
             fprintf(stderr, "xmq_runner: cannot create %s\n", stand::settingsPathText().c_str());
             return 1;
         }
-        if (needsSeed)
+        string savedStatus;
+        if (needsSeed && stand::editServerSettings(false) == stand::SettingsAction::Saved)
         {
-            stand::editServerSettings(false);
+            savedStatus = "Saved " + stand::settingsPathText();
         }
-        return browseRuns();
+        return browseRuns(savedStatus);
     }
 
     filesystem::path dir;
@@ -3773,7 +3774,7 @@ int showResults(const bool once)
     return 0;
 }
 
-int browseRuns()
+int browseRuns(const string& initialStatus)
 {
     if (!tui::Terminal::available())
     {
@@ -3782,7 +3783,7 @@ int browseRuns()
     }
 
     filesystem::path selectedPath;
-    string message;
+    string message = initialStatus;
     while (tui::Terminal::terminateFlag() == 0)
     {
         const auto dir = stand::runDirectory();
@@ -3892,11 +3893,11 @@ int browseRuns()
                 frame.put(height, 1, theme::status, string(width, ' '));
                 tui::putMarked(frame, height, 2, theme::status, theme::statusKey, "~F3~ New");
                 // F3/F8 need a selected file; F10 quits whatever is in the list, so it stays lit.
-                tui::putMarked(frame, height, 11,
+                tui::putMarked(frame, height, 10,
                                entries.empty() ? theme::statusDim : theme::status,
                                entries.empty() ? theme::statusDim : theme::statusKey,
-                               "~F4~ Edit   ~F5~ Run   ~F6~ Settings   ~F7~ Results   ~F8~ Delete");
-                tui::putMarked(frame, height, 62, theme::status, theme::statusKey, "~F9~ About");
+                               "~F4~ Edit  ~F5~ Run  ~F6~ Settings  ~F7~ Results  ~F8~ Delete");
+                tui::putMarked(frame, height, 63, theme::status, theme::statusKey, "~F9~ About");
                 tui::putMarked(frame, height, 73, theme::status, theme::statusKey, "~F10~ Quit");
                 if (prompt == tui::Key::F3)
                 {
