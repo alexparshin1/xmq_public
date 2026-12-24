@@ -120,37 +120,28 @@ public:
 
 protected:
     /**
-     * @brief Accept a connection, redirecting a plain HTTP request instead of failing a handshake.
+     * @brief Inspect an encrypted connection, redirecting plain HTTP instead of failing TLS.
      *
      * A browser given an address with no scheme - "myhost:18883" - sends an HTTP request, and a
      * port serving TLS answers it with a handshake the browser cannot report: it shows an empty
      * reply and no reason at all. Which of the two arrived is visible in the first byte, before
-     * anything is decrypted, so the plain ones are sent to the same address under https:// rather
-     * than dropped.
+     * anything is decrypted, so this runs before the non-blocking TLS handshake consumes it and
+     * sends the plain ones to the same address under https:// rather than dropping them.
      *
      * @param connectionType    Incoming connection type.
      * @param connectionSocket  Accepted socket, before anything has been read from it.
      * @param peer              Incoming connection address.
-     * @return The created connection, or empty when the request was answered and closed here.
+     * @param listenerHost      Listener host and port.
+     * @param listenerPath      Unix-domain listener path, empty for TCP.
+     * @return true when the plain HTTP request was answered and the socket consumed.
      */
-    std::shared_ptr<sptk::ServerConnection> createConnection(sptk::ServerConnection::Type connectionType,
-                                                             SocketType                   connectionSocket,
-                                                             const sockaddr_in*           peer) override;
+    bool handlePreTlsConnection(sptk::ServerConnection::Type connectionType, SocketType connectionSocket,
+                                const sockaddr_in* peer, const sptk::Host& listenerHost,
+                                const std::string& listenerPath) override;
 
     /// Applies the interface's IP allow list before a connection is built.
     bool allowConnection(sockaddr_in* peer, const sptk::Host& listenerHost,
                          SocketType connectionSocket) override;
-
-private:
-    /**
-     * @brief Finish with a connection whose first byte is known.
-     * @param socket            Accepted socket.
-     * @param peer              Address it came from.
-     * @param firstByte         What it said first, still unread in the socket.
-     * @return the connection to be watched, or empty when the socket was dealt with here.
-     */
-    std::shared_ptr<sptk::ServerConnection> classify(SocketType socket, const sockaddr_in& peer,
-                                                     uint8_t firstByte);
 
     /**
      * @brief Answer a plain HTTP request that arrived on the TLS port, then close it.

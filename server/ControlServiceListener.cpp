@@ -464,48 +464,33 @@ void ControlServiceListener::serveEncrypted(const shared_ptr<SSLKeys>& sslKeys)
     }
 }
 
-shared_ptr<ServerConnection> ControlServiceListener::createConnection(const ServerConnection::Type connectionType,
-                                                                      const SocketType             connectionSocket,
-                                                                      const sockaddr_in*           peer)
+bool ControlServiceListener::handlePreTlsConnection(const ServerConnection::Type connectionType,
+                                                     const SocketType             connectionSocket,
+                                                     const sockaddr_in*           peer,
+                                                     const sptk::Host&            listenerHost,
+                                                     const std::string&           listenerPath)
 {
+    (void) peer;
+    (void) listenerHost;
+    (void) listenerPath;
+
     if (connectionType != ServerConnection::Type::SSL)
     {
-        // Nothing to be mistaken about: the interface is already plain HTTP.
-        return WSServer::createConnection(connectionType, connectionSocket, peer);
+        return false;
     }
 
-    // Whatever is there already, with no waiting at all: a client that has spoken is classified
-    // here, on the listener thread, where it is cheapest. Most connections do not qualify - a
-    // server accepts as soon as the connection is made, which is before the client has had the
-    // chance to send anything - and those are dealt with below.
+    // The reactor calls this when the accepted socket is readable and before the TLS handshake
+    // has read anything from it. A first byte other than a TLS handshake record is plain HTTP on
+    // the HTTPS port: answer it here, take ownership of the socket, and let the reactor drop its
+    // raw handle without starting a handshake on it.
     if (const auto firstByte = peekAvailableByte(connectionSocket);
-        firstByte != 0)
+        firstByte != 0 && firstByte != tlsHandshakeByte)
     {
-        return classify(connectionSocket, *peer, firstByte);
+        redirectToHttps(connectionSocket);
+        return true;
     }
 
-    // Nothing to classify by, which now means the client closed before saying anything:
-    // FastTCPServer does not build an encrypted connection until the client has spoken, so this
-    // is reached only for a socket that has since gone. Handed on regardless - the usual
-    // machinery closes it - rather than second-guessed here.
-    return WSServer::createConnection(connectionType, connectionSocket, peer);
-}
-
-shared_ptr<ServerConnection> ControlServiceListener::classify(const SocketType  socket,
-                                                              const sockaddr_in& peer,
-                                                              const uint8_t      firstByte)
-{
-    if (firstByte != tlsHandshakeByte)
-    {
-        // Plain HTTP on the TLS port. Answered here rather than handed to the reactor: there is
-        // one reply to send, and then the connection is finished with.
-        redirectToHttps(socket);
-        return {};
-    }
-
-    // A TLS record, and the handshake will not have to wait for it: the first byte is already
-    // there to be read.
-    return WSServer::createConnection(ServerConnection::Type::SSL, socket, &peer);
+    return false;
 }
 
 void ControlServiceListener::redirectToHttps(const SocketType connectionSocket) const
