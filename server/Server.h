@@ -242,6 +242,11 @@ public:
                                                              const sockaddr_in* peer, const sptk::Host& listenerHost,
                                                              const std::string& listenerPath) override;
 
+    /**
+     * @brief Resolve TLS keys for a listener before an asynchronous handshake starts.
+     */
+    std::shared_ptr<sptk::SSLKeys> sslKeysForListener(const sptk::Host& listenerHost, const std::string& listenerPath) override;
+
     ClientSessionThreads getClientSessionThreads(bool encrypted = false);
 
     /// Queue depth above which an idle session is steered to a shorter send worker.
@@ -815,6 +820,9 @@ private:
     void stopConnectCompletions();
     [[nodiscard]] std::shared_ptr<sptk::ServerConnection> createConnectionWithListenerKey(
         sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer,
+        const std::string& listenerKey);
+    [[nodiscard]] std::shared_ptr<sptk::ServerConnection> finishConnection(
+        sptk::ServerConnection::Type connectionType, const sptk::STCPSocket& socket, const sockaddr_in* peer,
         const std::string& listenerKey);
     SStorageBackend initializeStorageBackend(const Settings& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
                                              const std::optional<bool>& cleanStart);

@@ -2450,30 +2450,7 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
         const STCPSocket socket = keys
                                       ? createConnectionSocket(connectionType, connectionSocket, keys)
                                       : createConnectionSocket(connectionType, connectionSocket);
-        tuneSocket(socket);
-
-        auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
-        connection->setListenerKey(listenerKey);
-        connection->setSocket(socket);
-
-        const auto newSession = ClientSession::factory(this, {}, {}, ServerConnection::isEncrypted(connectionType));
-        newSession->setConnection(connection, *getGenericProtocols());
-
-        newSession->closeSessionIfNoConnectMessageAfter(m_waitForConnectMessageTimeout);
-
-        const auto receiveThread = newSession->clientSessionReceiveThread();
-        connection->setReceiveThread(receiveThread);
-        if (!receiveThread || !receiveThread->watchConnection(connection))
-        {
-            newSession->clearConnection();
-            connection->setClientSession(nullptr);
-            return nullptr;
-        }
-
-        // Returning nullptr tells FastTCPServer's buildConnection() that createConnection() has
-        // taken ownership of the accepted socket: this connection is owned by the receive worker's
-        // pool, not by FastTCPServer's single reactor or its m_connections map.
-        return nullptr;
+        return finishConnection(connectionType, socket, peer, listenerKey);
     }
     catch (const Exception& exception)
     {
@@ -2489,6 +2466,49 @@ shared_ptr<ServerConnection> Server::createConnectionWithListenerKey(const Serve
         // _close() of a socket, which ended the process at the first refused TLS handshake.
     }
 
+    return nullptr;
+}
+
+std::shared_ptr<sptk::SSLKeys> Server::sslKeysForListener(const sptk::Host& listenerHost, const std::string& listenerPath)
+{
+    enforceTlsFloor();
+    const auto listenerKey = listenerPath.empty()
+                                 ? tcpListenerKey(listenerHost.port())
+                                 : unixListenerKey(listenerPath);
+    if (const auto keys = listenerKeysFor(listenerKey))
+    {
+        return keys;
+    }
+    return getSSLKeys();
+}
+
+std::shared_ptr<ServerConnection> Server::finishConnection(const ServerConnection::Type connectionType,
+                                                           const STCPSocket& socket, const sockaddr_in* peer,
+                                                           const std::string& listenerKey)
+{
+    tuneSocket(socket);
+
+    auto connection = std::make_shared<ServerConnectionExt>(connectionType, peer);
+    connection->setListenerKey(listenerKey);
+    connection->setSocket(socket);
+
+    const auto newSession = ClientSession::factory(this, {}, {}, ServerConnection::isEncrypted(connectionType));
+    newSession->setConnection(connection, *getGenericProtocols());
+
+    newSession->closeSessionIfNoConnectMessageAfter(m_waitForConnectMessageTimeout);
+
+    const auto receiveThread = newSession->clientSessionReceiveThread();
+    connection->setReceiveThread(receiveThread);
+    if (!receiveThread || !receiveThread->watchConnection(connection))
+    {
+        newSession->clearConnection();
+        connection->setClientSession(nullptr);
+        return nullptr;
+    }
+
+    // Returning nullptr tells FastTCPServer's buildConnection() that createConnection() has
+    // taken ownership of the accepted socket: this connection is owned by the receive worker's
+    // pool, not by FastTCPServer's single reactor or its m_connections map.
     return nullptr;
 }
 
