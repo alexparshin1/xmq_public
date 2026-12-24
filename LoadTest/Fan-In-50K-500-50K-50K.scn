@@ -21,7 +21,7 @@
     "measurement, which starts when publishing does."
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX}",
     "auto_reconnect": true,
     "protocol_version": 5,
     "client_count": 50000,
@@ -30,7 +30,7 @@
     "topics": "test/$clientindex"
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX}",
     "auto_reconnect": true,
     "protocol_version": 5,
     "client_count": 500,

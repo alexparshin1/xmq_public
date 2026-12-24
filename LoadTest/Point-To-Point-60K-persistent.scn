@@ -14,7 +14,7 @@
     "measurement, which starts when publishing does."
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 60000,
     "qos": 1,
@@ -22,7 +22,7 @@
     "topics": "test/topic$clientindex"
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 60000,
     "qos": 1,

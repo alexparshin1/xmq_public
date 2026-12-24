@@ -2,7 +2,7 @@
   "name": "Cluster-12-500K-Connections",
   "type": "Connections",
   "publishers": {
-    "id_prefix": "client-",
+    "id_prefix": "${CLIENT_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 500000,
     "qos": 1,

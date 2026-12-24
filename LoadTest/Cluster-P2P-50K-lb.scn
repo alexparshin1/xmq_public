@@ -7,7 +7,7 @@
     "node1 on server-host, node2 on farm-host (NODES='node1@server-host node2@farm-host'), client client-host."
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 50000,
     "qos": 1,
@@ -21,7 +21,7 @@
     }
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 50000,
     "qos": 1,

@@ -27,6 +27,7 @@ map<string, string> defaultServerSettings()
         {"PRIMARY_BROKER", "test_user:test_password@localhost:1883"},
         {"PUBLISHER_ID_PREFIX", "publisher-"},
         {"SUBSCRIBER_ID_PREFIX", "subscriber-"},
+        {"CLIENT_ID_PREFIX", "client-"},
         {"PROTOCOL_VERSION", "5"},
         {"CONNECTION_RATE", "5000"},
         {"MAX_DURATION_SEC", "600"},

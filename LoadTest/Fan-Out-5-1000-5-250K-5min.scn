@@ -19,7 +19,7 @@
     "reader to work out which ones have one."
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX}",
     "auto_reconnect": true,
     "protocol_version": 5,
     "client_count": 5,
@@ -28,7 +28,7 @@
     "topics": "test/$clientid"
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX}",
     "auto_reconnect": true,
     "protocol_version": 5,
     "client_count": 1000,

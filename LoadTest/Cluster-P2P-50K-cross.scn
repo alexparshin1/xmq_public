@@ -8,7 +8,7 @@
     "ports follow the position in NODES), client client-host."
   ],
   "publishers": {
-    "id_prefix": "test-publisher-",
+    "id_prefix": "${PUBLISHER_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 50000,
     "qos": 1,
@@ -22,7 +22,7 @@
     }
   },
   "subscribers": {
-    "id_prefix": "test-subscriber-",
+    "id_prefix": "${SUBSCRIBER_ID_PREFIX}",
     "protocol_version": 5,
     "client_count": 50000,
     "qos": 1,
