@@ -1,3 +1,0 @@
-# Diagnostic: the connections scenario alone, to catch the authentication stall that
-# appears 65 seconds after the broker starts. Not a published set.
-500K-Connections-5000-rate.scn

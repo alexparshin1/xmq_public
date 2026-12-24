@@ -1,2 +1,0 @@
-Diag-P2P-Scale1K-180s.scn
-Diag-P2P-Scale10K-180s.scn

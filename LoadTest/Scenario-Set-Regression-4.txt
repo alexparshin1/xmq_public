@@ -1,7 +1,0 @@
-# Regression check for 1.2.2: Fan-In, Fan-Out, P2P, Connections.
-# No proxy test - measuring possible regression only.
-
-Fan-Out-5-1000-5-250K-5min.scn
-Fan-In-50K-500-50K-50K.scn
-Point-To-Point-50K-50K-50K-100K.scn
-500K-Connections-5000-rate.scn
