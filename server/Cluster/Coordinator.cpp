@@ -51,7 +51,7 @@ Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, SRedis
     {
         throw Exception("A coordinator needs the shared Redis storage.");
     }
-    ensureLane();
+    ensureLane(m_lane);
 }
 
 Coordinator::~Coordinator()
@@ -59,15 +59,15 @@ Coordinator::~Coordinator()
     stop();
 }
 
-void Coordinator::ensureLane()
+void Coordinator::ensureLane(SRedisLane& lane)
 {
-    if (m_lane && m_redisStorage->isConnected(m_lane))
+    if (lane && m_redisStorage->isConnected(lane))
     {
         return;
     }
 
     // Within a step, not the system's own connect timeout: storage the network has lost sends no
-    // refusal, and a connect left to the system waits it out - minutes, with this node's mutex held
+    // refusal, and a connect left to the system waits it out - minutes, with this lane's mutex held
     // and no step taken, so the node came back that much later than the storage did. A timeout the
     // URL names is kept when it is shorter.
     auto timeout = chrono::duration_cast<chrono::milliseconds>(m_tick);
@@ -78,49 +78,56 @@ void Coordinator::ensureLane()
     // And an answer within a step too: a connection the network lost answers nothing, and a step
     // waiting on it held this node's mutex until TCP gave up - the node came back that much later
     // than the storage did.
-    m_lane = m_redisStorage->dedicatedLane(chrono::duration_cast<chrono::milliseconds>(m_tick), timeout);
+    lane = m_redisStorage->dedicatedLane(chrono::duration_cast<chrono::milliseconds>(m_tick), timeout);
 }
 
-void Coordinator::discardLane()
+void Coordinator::discardLane(SRedisLane& lane)
 {
     // A timed-out read may have consumed only part of a reply. Reusing that stream pairs the next
     // command with old data, even after Redis is reachable again.
-    if (m_lane)
+    if (lane)
     {
-        m_redisStorage->discard(m_lane);
-        m_lane.reset();
+        m_redisStorage->discard(lane);
+        lane.reset();
     }
 }
 
-Variant Coordinator::getValue(const string& key)
+Coordinator::OwnershipLane& Coordinator::ownershipLane(const string& clientId)
+{
+    const auto index = hash<string_view>{}(clientId) % m_ownershipLanes.size();
+    return m_ownershipLanes[index];
+}
+
+Variant Coordinator::getValue(SRedisLane& lane, const string& key)
 {
     try
     {
-        ensureLane();
-        return m_redisStorage->getValue(m_lane, key);
+        ensureLane(lane);
+        return m_redisStorage->getValue(lane, key);
     }
     catch (...)
     {
-        discardLane();
+        discardLane(lane);
         throw;
     }
 }
 
-Variant Coordinator::getHashValue(const string& key, const string& field)
+Variant Coordinator::getHashValue(SRedisLane& lane, const string& key, const string& field)
 {
     try
     {
-        ensureLane();
-        return m_redisStorage->getHashValue(m_lane, key, field);
+        ensureLane(lane);
+        return m_redisStorage->getHashValue(lane, key, field);
     }
     catch (...)
     {
-        discardLane();
+        discardLane(lane);
         throw;
     }
 }
 
-vector<Variant> Coordinator::eval(const RedisScript script, const vector<string>& keys, const vector<string>& arguments)
+vector<Variant> Coordinator::eval(SRedisLane& lane, const RedisScript script, const vector<string>& keys,
+                                  const vector<string>& arguments)
 {
     if (m_storageLost.load())
     {
@@ -132,12 +139,12 @@ vector<Variant> Coordinator::eval(const RedisScript script, const vector<string>
     }
     try
     {
-        ensureLane();
-        return m_redisStorage->evalScriptResults(m_lane, script, keys, arguments);
+        ensureLane(lane);
+        return m_redisStorage->evalScriptResults(lane, script, keys, arguments);
     }
     catch (...)
     {
-        discardLane();
+        discardLane(lane);
         throw;
     }
 }
@@ -150,7 +157,7 @@ void Coordinator::start()
         {
             return;
         }
-        ensureLane();
+        ensureLane(m_lane);
         (void) m_redisStorage->storageIdentity(m_lane);
         (void) m_redisStorage->storageIdentity(m_lane, true);
 
@@ -160,7 +167,7 @@ void Coordinator::start()
         const auto giveUpAt = Clock::now() + m_lease + m_tick;
         for (;;)
         {
-            const auto joined = eval(RedisScript::Join,
+            const auto joined = eval(m_lane, RedisScript::Join,
                                      {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
                                       redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                                      {m_nodeId, m_nodeName, m_hostPort, to_string(MaxMembers), m_runId,
@@ -238,7 +245,7 @@ void Coordinator::leave()
     const scoped_lock lock(m_mutex);
     // A failed removal is not a successful leave: otherwise restart finds the old membership
     // and silently rejoins. Let the caller report that storage could not confirm the operation.
-    (void) eval(RedisScript::Leave,
+    (void) eval(m_lane, RedisScript::Leave,
                 {redis::clusterCoordinator(), redis::clusterMembers(), redis::clusterNames(),
                  redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                 {m_nodeId, m_nodeName, format("{} {}", m_term.load(), m_nodeId)});
@@ -277,7 +284,7 @@ string Coordinator::coordinatorName() const
 vector<Coordinator::Member> Coordinator::members()
 {
     const scoped_lock lock(m_mutex);
-    const auto        results = eval(RedisScript::Members, {redis::clusterMembers()},
+    const auto        results = eval(m_lane, RedisScript::Members, {redis::clusterMembers()},
                                      {redis::clusterNode({}), redis::clusterAlive({})});
     vector<Member>    members;
     for (size_t i = 0; i + 3 < results.size(); i += 4)
@@ -291,19 +298,19 @@ vector<Coordinator::Member> Coordinator::members()
 bool Coordinator::isMember(const string& nodeName)
 {
     const scoped_lock lock(m_mutex);
-    const auto id = getHashValue(redis::clusterNames(), nodeName);
+    const auto id = getHashValue(m_lane, redis::clusterNames(), nodeName);
     if (id.isNull() || id.asString().empty())
     {
         return false;
     }
     try
     {
-        ensureLane();
+        ensureLane(m_lane);
         return m_redisStorage->sortedSetContains(m_lane, redis::clusterMembers(), string(id.asString().c_str()));
     }
     catch (...)
     {
-        discardLane();
+        discardLane(m_lane);
         throw;
     }
 }
@@ -312,7 +319,7 @@ bool Coordinator::admitAbsentNode(const string& nodeName)
 {
     const scoped_lock lock(m_mutex);
     const auto        id = NodeIdentity::generate();
-    const auto        admitted = eval(RedisScript::AdmitAbsent,
+    const auto        admitted = eval(m_lane, RedisScript::AdmitAbsent,
                                       {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
                                        redis::clusterNode(id)},
                                       {id, nodeName, to_string(MaxMembers)});
@@ -321,43 +328,48 @@ bool Coordinator::admitAbsentNode(const string& nodeName)
 
 string Coordinator::claimSession(const string& clientId)
 {
-    const scoped_lock lock(m_mutex);
-    const auto        result = eval(RedisScript::ClaimSession, {redis::sessionOwner({}, clientId)},
+    auto&             ownership = ownershipLane(clientId);
+    const scoped_lock lock(ownership.mutex);
+    const auto        result = eval(ownership.lane, RedisScript::ClaimSession, {redis::sessionOwner({}, clientId)},
                                     {m_nodeId, redis::clusterAlive({})});
     return result.empty() ? string() : string(result[0].asString().c_str());
 }
 
 void Coordinator::releaseSessionOwnership(const string& clientId)
 {
-    const scoped_lock lock(m_mutex);
-    (void) eval(RedisScript::ReleaseOwnership, {redis::sessionOwner({}, clientId)}, {m_nodeId});
+    auto&             ownership = ownershipLane(clientId);
+    const scoped_lock lock(ownership.mutex);
+    (void) eval(ownership.lane, RedisScript::ReleaseOwnership, {redis::sessionOwner({}, clientId)}, {m_nodeId});
 }
 
 bool Coordinator::claimOrphanSession(const string& clientId)
 {
-    const scoped_lock lock(m_mutex);
-    const auto        result = eval(RedisScript::ClaimOrphan, {redis::sessionOwner({}, clientId)},
+    auto&             ownership = ownershipLane(clientId);
+    const scoped_lock lock(ownership.mutex);
+    const auto        result = eval(ownership.lane, RedisScript::ClaimOrphan, {redis::sessionOwner({}, clientId)},
                                     {m_nodeId, redis::clusterAlive({})});
     return !result.empty() && result[0].asInt64() == 1;
 }
 
 string Coordinator::sessionOwner(const string& clientId)
 {
-    const scoped_lock lock(m_mutex);
-    const auto owner = getValue(redis::sessionOwner({}, clientId));
+    auto&             ownership = ownershipLane(clientId);
+    const scoped_lock lock(ownership.mutex);
+    const auto        owner = getValue(ownership.lane, redis::sessionOwner({}, clientId));
     return owner.isNull() ? string() : string(owner.asString().c_str());
 }
 
 void Coordinator::handOverSession(const string& clientId, const string& nodeId)
 {
-    const scoped_lock lock(m_mutex);
-    (void) eval(RedisScript::HandOver, {redis::sessionOwner({}, clientId)}, {m_nodeId, nodeId});
+    auto&             ownership = ownershipLane(clientId);
+    const scoped_lock lock(ownership.mutex);
+    (void) eval(ownership.lane, RedisScript::HandOver, {redis::sessionOwner({}, clientId)}, {m_nodeId, nodeId});
 }
 
 string Coordinator::nodeName(const string& nodeId)
 {
     const scoped_lock lock(m_mutex);
-    const auto name = getHashValue(redis::clusterNode(nodeId), "name");
+    const auto name = getHashValue(m_lane, redis::clusterNode(nodeId), "name");
     return name.isNull() ? string() : string(name.asString().c_str());
 }
 
@@ -403,7 +415,7 @@ void Coordinator::step()
     {
         const auto readStatus = [this]
         {
-            const auto status = eval(RedisScript::Status,
+            const auto status = eval(m_lane, RedisScript::Status,
                                      {redis::clusterCoordinator(), redis::clusterMembers(), redis::clusterAlive(m_nodeId)},
                                      {m_nodeId, m_runId, to_string(m_lease.count()), redis::clusterNode({})});
             if (status.size() != 5)
@@ -429,7 +441,7 @@ void Coordinator::step()
                 // JoinScript answers "running elsewhere" when another process holds this node's
                 // lease, so a clone still cannot come up beside its original: only a node whose
                 // own lease is absent, or its own, is let back in.
-                const auto joined = eval(RedisScript::Join,
+                const auto joined = eval(m_lane, RedisScript::Join,
                                          {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
                                           redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                                          {m_nodeId, m_nodeName, m_hostPort, to_string(MaxMembers), m_runId,
@@ -460,7 +472,7 @@ void Coordinator::step()
             // in the order that is alive wins without the others having to agree on who that is.
             if (started - m_coordinatorAbsentSince >= m_tick * rank)
             {
-                if (const auto acquired = eval(RedisScript::Acquire, {redis::clusterCoordinator(), redis::clusterTerm()},
+                if (const auto acquired = eval(m_lane, RedisScript::Acquire, {redis::clusterCoordinator(), redis::clusterTerm()},
                                                {m_nodeId, to_string(m_lease.count())});
                     !acquired.empty() && acquired[0].asInt64() > 0)
                 {
@@ -484,7 +496,7 @@ void Coordinator::step()
 
         if (coordinatorId == m_nodeId)
         {
-            const auto renewed = eval(RedisScript::Renew, {redis::clusterCoordinator()},
+            const auto renewed = eval(m_lane, RedisScript::Renew, {redis::clusterCoordinator()},
                                       {coordinator, to_string(m_lease.count())});
             const auto holds = !renewed.empty() && renewed[0].asInt64() == 1;
             // The term first: whoever sees this node coordinator sees the term it is coordinator in.
@@ -495,7 +507,7 @@ void Coordinator::step()
             m_coordinator = holds;
             if (holds)
             {
-                (void) eval(RedisScript::Distribute, {redis::clusterMembers()},
+                (void) eval(m_lane, RedisScript::Distribute, {redis::clusterMembers()},
                             {redis::clusterNode({}), redis::clusterAlive({}), redis::clusterAdopt({})});
             }
         }
@@ -508,7 +520,7 @@ void Coordinator::step()
                 // be, and was passed over while it was down or cut off. It cannot claim that place
                 // back, and goes to the end, behind every node admitted meanwhile. That keeps the
                 // coordinator first in the order, so the next one is always the node after it.
-                (void) eval(RedisScript::Requeue, {redis::clusterMembers(), redis::clusterAdmission()}, {m_nodeId});
+                (void) eval(m_lane, RedisScript::Requeue, {redis::clusterMembers(), redis::clusterAdmission()}, {m_nodeId});
             }
         }
 
@@ -517,7 +529,7 @@ void Coordinator::step()
         if (m_adoptSessions)
         {
             constexpr int batch = 1000;
-            const auto    taken = eval(RedisScript::TakeAdopted, {redis::clusterAdopt(m_nodeId)}, {to_string(batch)});
+            const auto    taken = eval(m_lane, RedisScript::TakeAdopted, {redis::clusterAdopt(m_nodeId)}, {to_string(batch)});
             vector<string> clients;
             for (const auto& client: taken)
             {
@@ -539,7 +551,7 @@ void Coordinator::step()
     {
         // Also discard replies with an unexpected shape: they may be leftovers of
         // a command interrupted before this step. The next step opens a fresh stream.
-        discardLane();
+        discardLane(m_lane);
         m_coordinator = false;
         if (m_errorHandler)
         {

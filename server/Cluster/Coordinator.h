@@ -17,12 +17,14 @@
 #include "storage/ClusterRegistrySnapshot.h"
 #include "storage/RedisStorage.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -254,6 +256,23 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
 
+    /// Session-ownership calls (claim, release, hand-over, adoption) are independent between client
+    /// ids, and one EVAL round trip per CONNECT on a single lane capped a node at 1/RTT - a few
+    /// thousand connections a second when Redis is a LAN hop away. They are spread over this many
+    /// dedicated lanes by client id, so different clients do not wait for one another's round trip.
+    /// The same client id always uses the same lane: claim, release and hand-over for one session
+    /// stay ordered. Four lanes leave the Redis server itself (single-threaded, ~25 us per EVAL) as
+    /// the next bound, without turning a client connect burst into a stampede of its lease keys.
+    static constexpr size_t OwnershipLaneCount = 4;
+
+    /// One ownership lane and the mutex that makes it a serialised writer. The mutex is never held
+    /// together with m_mutex or another lane's mutex.
+    struct OwnershipLane
+    {
+        mutable std::mutex mutex;
+        SRedisLane         lane;
+    };
+
     const std::string               m_nodeId;
     const std::string               m_nodeName;
     const std::string               m_hostPort;
@@ -264,7 +283,7 @@ private:
     StateChanged                    m_stateChanged;
     AdoptSessions                   m_adoptSessions;
 
-    mutable std::mutex      m_mutex;          ///< Guards everything below that is not atomic.
+    mutable std::mutex      m_mutex;          ///< Guards everything below that is not atomic or an ownership lane.
     std::condition_variable m_wake;           ///< Wakes the thread to stop.
     bool                    m_stopping {false};
     std::thread             m_thread;
@@ -274,6 +293,7 @@ private:
     std::thread             m_watch;          ///< Reports going offline and online, see watch().
     ErrorHandler           m_errorHandler;
     SRedisLane             m_lane;             ///< The coordinator's own: the storage's is busy with async work.
+    std::array<OwnershipLane, OwnershipLaneCount> m_ownershipLanes; ///< Sharded by client id, each with its own mutex.
     std::string            m_coordinatorName;
     Clock::time_point       m_coordinatorAbsentSince {}; ///< Zero while there is a coordinator.
 
@@ -288,11 +308,13 @@ private:
     void run();
     void watch();
     void step();
-    void ensureLane();
-    void discardLane();
-    [[nodiscard]] sptk::Variant getValue(const std::string& key);
-    [[nodiscard]] sptk::Variant getHashValue(const std::string& key, const std::string& field);
-    [[nodiscard]] std::vector<sptk::Variant> eval(RedisScript script, const std::vector<std::string>& keys,
+    void ensureLane(SRedisLane& lane);
+    void discardLane(SRedisLane& lane);
+    [[nodiscard]] OwnershipLane& ownershipLane(const std::string& clientId);
+    [[nodiscard]] sptk::Variant getValue(SRedisLane& lane, const std::string& key);
+    [[nodiscard]] sptk::Variant getHashValue(SRedisLane& lane, const std::string& key, const std::string& field);
+    [[nodiscard]] std::vector<sptk::Variant> eval(SRedisLane& lane, RedisScript script,
+                                                  const std::vector<std::string>& keys,
                                                   const std::vector<std::string>& arguments);
     void reportState();
 };
