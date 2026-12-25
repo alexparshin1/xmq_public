@@ -74,3 +74,7 @@ usr/local/share/xmq/xmq_runner/Point-To-Point-60K-persistent.json
 usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-100K.json
 usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-50K.json
 usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-75K.json
+
+# Historical AWS campaign sets removed before 1.2.4 (the October 2026 campaign sets).
+usr/local/share/xmq/xmq_runner/Scenario-Set-AWS-MQTT5.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-AWS-Persistence.txt

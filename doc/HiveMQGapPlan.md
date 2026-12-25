@@ -1,0 +1,762 @@
+# Plan: close the feature gap with HiveMQ
+
+Purpose: what HiveMQ Platform has and XMQ does not, verified against this tree, and an
+ordered list of work items to close the gap. This is a planning document, not a manual page.
+
+Baseline used for verification (2026-12-25):
+
+- **XMQ** — tree at `VERSION.txt` 1.2.4 (unreleased; commit `ee4aa63`), SPTK 5.6.26.
+  Everything said "XMQ today" is checked against source or docs in this repository.
+- **HiveMQ Platform** — HiveMQ Enterprise MQTT Broker 4.58 (latest docs; 4.55 LTS), which is
+  what the vendor's site and documentation describe as the full product. HiveMQ Community
+  Edition 2026.6 is a single-node broker without clustering, Control Center or Enterprise
+  Extensions, so features named below are Platform features unless stated otherwise and must
+  not be attributed to CE. Commercial Platform features are licence-gated; HiveMQ Data Hub
+  also has a restricted free mode.
+
+## What this plan is not
+
+- **HiveMQ Edge** (OPC UA, Modbus, Siemens S7, Beckhoff ADS, EtherNet/IP, BACnet/IP adapters,
+  UNS modelling) is a separate gateway product, not a broker capability. It is out of scope.
+- **HiveMQ Cloud** (managed hosting), **HiveMQ Swarm** (commercial test tool) and compliance
+  certifications (ISO/IEC 27001, SOC 2 Type II, TISAX) are service or organisational
+  offerings, not code features. They are not items below.
+- **A different persistence/HA architecture is a decision, not an item.** HiveMQ stores
+  replica-count copies on the nodes; XMQ keeps sessions, queues and retained state in a
+  shared Redis/SQL store that is also the cluster arbiter. Configurable replica count,
+  hot-standby and split-brain self-healing belong to that architecture. If local replication
+  is ever wanted, it needs its own design document; this plan treats the shared-store model
+  as given and lists only the features missing around it (backup/restore, rolling upgrades).
+- The large connector catalogue is deliberately **demand-driven** here: see item 14 and the
+  scope decision already recorded in `doc/Tasks-1.2.1.md`.
+
+## Corrections to the earlier comparison
+
+The first comparison was written from partially outdated material (vendor pages and the
+November report `reports/Comparison of MQTT Brokers for the Company.md`, which reviewed an
+XMQ 1.1.1 tree). Verified against the 1.2.4 tree, these claims were wrong or too broad:
+
+| Earlier claim | Verified state |
+|---|---|
+| XMQ has no WebSocket transport | Wrong for 1.2.4. Listeners `MQTT+WS` and `MQTT+WSS` exist (`xmq.wsdl` protocol enumeration, `server/ClientSession/WebSocketTransport.cpp`, `test/ServerTests/Connection_WebSocket.cpp`). |
+| XMQ has no LDAP / JWT / HTTP auth integrations | Wrong for 1.2.4. Optional extensions ship: `extension/ldap` (LDAP/Active Directory), `extension/jwt` (RS256/ES256/HS256, `jwks_url`, OIDC-style claims, group mapping), `extension/http-auth`, `extension/user-database`. |
+| XMQ has no OAuth/OIDC beyond JWT | Partly wrong. `extension/jwt` verifies tokens issued by OIDC providers via JWKS and maps claims to groups; it is not an OAuth authorization server. What is missing is token introspection/revocation and federation of the management login (items 6 and 12). |
+| XMQ has no ready-made Kafka / database connectors | Outdated. `extension/webhook` exports through SQL rules to `http_sink`, `db_sink` (PostgreSQL, MySQL, Oracle, SQLite, MSSQL) and `kafka_sink`; `kafka_source` imports Kafka records to MQTT; optional SQLite-backed persistent delivery, dead-letter topic, sink JSON Schema validation. |
+| XMQ has no Prometheus / observability adapter | Partly wrong. Prometheus `/metrics`, `/healthz`, `/readyz`, JSON logs and `$SYS` exist (`doc/Prometheus.md`). The missing parts are history, cluster aggregation, alerts, OpenTelemetry and tracing. |
+| XMQ has no Kubernetes operator / Helm tooling | Wrong for 1.2.4. `operator/` is a Kubernetes operator with CRD, cert-manager support, certificate-rotation rollout and a Helm chart (`operator/chart/`); it does not do mixed-version rolling upgrades (item 11). |
+| XMQ clustering is "in progress", or a masterless cluster | Outdated wording. The cluster is implemented (`doc/Cluster.md`, `server/Cluster`): one active coordinator elected through the shared Redis, leases, TLS links, session migration, shared subscriptions and retained replication, up to 50 nodes, L4 load balancer without affinity. Its limits (shared Redis/SQL dependency, no mixed-version links) are real and listed below. |
+| XMQ persistence is Redis only | Outdated. 1.2.4 adds SQLite, PostgreSQL and MySQL backends through the same `StorageBackend` interface (`storage/SQLStorage.cpp`); Redis remains the cluster backend. Persistence is off by default. |
+| XMQ is limited to under 500K connections | Too strong. 500K is the scenario size in the published benchmark; the project docs state up to one million concurrent clients on one node. The 500K/1M figures are project claims and benchmarks, not a guarantee for this plan. |
+| Control Center and REST API are simply absent from XMQ | Too broad. XMQ has a web interface for configuration and live monitoring and a JSON-over-HTTPS control API (including `GetClientSessions`, `CountState`, `GetStatistics`). Missing are historical analytics, trace recordings, backup/restore, client actions, granular admin roles, an OpenAPI/REST description and the operations named in items 2–7. |
+| XMQ has no Data Hub | Partly wrong. Ingress JSON Schema validation (`xmq_publish_schemas.json`) and export-side SQL rules with schema validation exist; there is no policy engine (data/behaviour policies), Protobuf, transformations or modules (item 8). |
+| HiveMQ has Sparkplug "out of the box" | Overstated. Sparkplug-aware broker behaviour is a separate Apache-2.0 **Sparkplug Aware Extension**, and the Sparkplug validation/fan-out module belongs to HiveMQ Data Hub, which needs a Data Hub licence for modules. The base broker claims Sparkplug compatibility. |
+| HiveMQ features apply to its Community Edition | Must be split by edition. CE is a single-node Apache-2.0 broker without clustering, Control Center or Enterprise Extensions. LDAP/AD, RBAC, audit log, cloud connectors and MQTT add-ons belong to the commercial Platform or Enterprise tiers; Cloud Starter and Lab plans have narrower sets (`hivemq.com/pricing`). |
+| Both sides support MQTT 5 without qualification | True for the protocol versions (3.1/3.1.1/5.0), but XMQ has no MQTT 5 enhanced authentication (`AUTH` packet, re-authentication) — item 12. |
+
+The vendor's 200M-connections/1M-messages-per-second and 99.999% figures are vendor
+benchmarks, not independent results; XMQ's own published benchmarks are also project data.
+
+## Verified parity — not gaps
+
+These are present on both sides, with the XMQ caveat named. Do not re-list them as missing.
+
+| Area | XMQ 1.2.4 (verified) | Notes / limits |
+|---|---|---|
+| MQTT | 3.1, 3.1.1, 5.0; QoS 0/1/2; retained; wills incl. Will Delay Interval; wildcards; shared subscriptions; topic aliases; user properties; message expiry; request/response; subscription identifiers; session expiry; server keep-alive; duplicate control; receive maximum; maximum packet size | No AUTH packet/enhanced auth (item 12). |
+| Transports | TCP, TLS, WebSocket, Secure WebSocket, per-listener TLS and protocol/security policy, PROXY protocol v1/v2, Unix-domain sockets | No MQTT over QUIC (HiveMQ has none either). |
+| Bridge | MQTT bridge to XMQ and other brokers; per-topic QoS; `restart_timeout`; address list failover; protocol version 3/4/5; keepalive; packet-size cap; TLS options; `bridge_require_ocsp` | No topic rewrite and no transit through a second bridge (documented limitation). |
+| Persistence | Redis (persistent/durable modes), SQLite, PostgreSQL, MySQL (1.2.4); `ack_after_store`; `clean_start`; `persistence.uri` | Off by default; SQL backends are single-node (`capabilities.cluster = false`). |
+| Cluster | Up to 50 nodes; coordinator election/leases in shared Redis; TLS-only internode links; session migration on reconnect; shared subscriptions across nodes per MQTT rules; retained replication with revisions; cluster-offline state on storage loss; L4 load balancer without session affinity | Requires shared Redis and shared PostgreSQL/MySQL accounts DB; a node cannot fall back to its own Redis; mixed-version links refused. |
+| Authentication | SQL user database; LDAP/Active Directory; JWT/OIDC token validation (`jwks_url`); HTTP auth service; mTLS with `identity_field`; TLS-PSK; CRL file | No token introspection/revocation (item 12); no OCSP (item 13). |
+| Authorisation | Groups + ordered allow/deny topic rules per subject (user, group, anonymous), wildcard filters, template filters; Mosquitto ACL import | No per-listener ACL rules (documented limitation). |
+| Management UI | React web interface on 18883: dashboard, sessions list, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, import from Mosquitto; JSON control API with bearer token | Read-only session view; no audit, history, trace, backup or granular admin roles. |
+| Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability` | Node-local and current-state only; no history, alerts, OTel or tracing. |
+| Data integration | `message_export` / `log_export`; SQL filters/projections; HTTP(S), DB and Kafka sinks; Kafka source; persistent SQLite queue; dead-letter topic; ingress JSON Schema validation (`xmq_publish_schemas.json`); export schema validation | Export side is not a broker policy engine; ingress schema config is file-based and needs a restart; no Protobuf. |
+| Extensions | C ABI: observer, authenticator, authorizer, message tap, log tap, sink, source; shipped LDAP, JWT, HTTP auth, user DB, webhook/data integration; SDK helper `new-extension.py` | Extensions are shared libraries loaded into the broker process (crash/blocking caveat documented). |
+| Tooling | `xmq_con`, `xmq_pub`, `xmq_sub`, `xmq_rr`, `xmq_passwd`, `xmq_signal`, `xmq_query`, `xmq_scn`, `xmq_runner`, `xmq_scn_cluster`; Mosquitto import | No broker-level backup tool. |
+| Deployment | Linux `.deb`/`.rpm`, FreeBSD pkg, Windows installer, Docker image, systemd service with watchdog, Kubernetes operator + Helm chart + cert-manager | Operator supports XMQ 1.2.x from 1.2.1; version change scales StatefulSet to 0. |
+| Licence | MPL-2.0, source available; free binary packages | HiveMQ CE is Apache-2.0 single node; full Platform is commercial. |
+
+## Gaps, in priority order
+
+Priority basis: first the functions that block enterprise operation and compliance (tier 1),
+then data quality and industrial-IoT features (tier 2), then cluster/security hardening
+(tier 3), then demand-driven connectors (tier 4). Each item names what HiveMQ has, what XMQ
+has today, where the work lands, its size in **unknowns** (not days — the 1.2.2 retrospective
+in `doc/MosquittoGapPlan.md` shows a field plumbed end to end is one unknown and about 1–2
+agent hours, while new wire behaviour is three to five and an unfamiliar API is unbounded
+until read), and what "done" is observable as.
+
+### Tier 1 — enterprise operations and compliance
+
+---
+
+#### 1. Audit log
+
+**HiveMQ:** enabled by default; one line per audit event in `<HiveMQ Home>/audit/audit.log`
+(daily rotation, `audit.<yyyy-MM-dd>.log` archives), with time/time zone, user, IP, node,
+source and event. Events cover Control Center and REST API actions: login success/failure,
+logout, forced disconnect, session delete, subscription add/remove, backup create/restore/
+download, trace recording create/stop/download/delete, Data Hub schema/policy/script/module
+changes, diagnostic archive, licence changes. ESE adds a structured security access log.
+
+**XMQ today:** no audit log. The general logger (`logging`, `LoggingControl`, JSON format) is
+operational output with configurable subjects, not a separately retained admin-action record.
+`doc/Cluster.md` still lists "administrative permissions, an audit trail, historical metrics
+and alerts" under open 1.0.1 tasks.
+
+**Why it matters:** every compliance review asks for attribution of administrative and
+security-relevant actions; without it, incidents cannot be reconstructed and admin actions
+cannot be separated from noise.
+
+**Where it lands:**
+
+- new `server/AuditLog.{h,cpp}`, a writer with append-only semantics, rotation and
+  permissions (file or SQL table, configurable), called from the control service rather than
+  from the general logger.
+- call sites in `ControlService` (or a helper wrapping each operation): `Login` success and
+  failure, `ServerControl` start/stop, `ListenerControl`, `LimitsControl`,
+  `PersistenceControl`, `UserControl`, `UserGroupControl`, `PermissionsControl`,
+  `SSLKeysControl`, `ClusterControl`, `ExtensionControl`, `LoggingControl`, `PrometheusControl`,
+  `SettingsControl`, `BridgeControl`, `InitialSetupControl`; later trace, backup and client
+  actions from items 2, 4, 5.
+- configuration schema in `xmq.wsdl`/settings and the web UI: enable, path or database URI,
+  keep days; each node records its own node name/address in cluster mode.
+- explicit failure policy: a failed audit write must not silently succeed; decide fail-closed
+  for security-relevant operations and document it.
+
+**Sizing:** 2–3 unknowns (event schema and call-site coverage; failure and rotation policy;
+cluster view). Small-to-medium.
+
+**Done when:** with audit enabled, a failed login, account add/modify/delete, permission
+grant/revoke, listener change, server stop/start and cluster join/leave each append one
+record naming time, user, source address, node, operation and target; records survive a
+broker restart; daily rotation leaves dated files; `--check-config` accepts the settings and
+refuses bad values; a unit test asserts each event and the failure policy.
+
+---
+
+#### 2. Client administration actions
+
+**HiveMQ:** Control Center and REST API list/search client sessions with advanced filters,
+show session, subscriptions and attributes, and can disconnect a client (with or without its
+will), delete/invalidate its session, and add/remove subscriptions for it.
+
+**XMQ today:** `SessionsScreen.jsx` is read-only: prefix search, limit, a table with client
+id / connected at / online / persistent / queued count / subscription count. The Control API
+has `GetClientSessions`, `GetSubscriptions`, `GetStatistics`, `CountState`; no operation
+disconnects a client, deletes a session or changes subscriptions. A session owner is
+cluster-wide, so the node receiving a command may not hold the session.
+
+**Why it matters:** day-to-day operation of a fleet needs kicking a misbehaving device,
+clearing a stuck persistent session and fixing a subscription without waiting for the
+client to reconnect.
+
+**Where it lands:**
+
+- new operations in `xmq.wsdl` and `ControlService`: disconnect (optionally publish will),
+  delete/invalidate session, list a client's subscriptions, add/remove a subscription.
+- cluster routing: resolve the session owner via the session ownership key
+  (`session_<clientId>_owner`) and use the existing cluster link request mechanism
+  (`$CLUSTER/request/...`) to reach the owner; when offline, mutate the shared store through
+  the node's lease/membership rules.
+- `ClientSession` internals: forced close path, will publication, queue and session-record
+  removal in `StorageBackend`; races with a concurrent reconnect or session migration.
+- `SessionsScreen.jsx`: row actions with confirmation; admin token.
+- emit audit events (item 1).
+
+**Sizing:** 3–4 unknowns (cluster ownership routing; race with reconnect/migration; session
+deletion in shared storage; UI and permissions). Medium.
+
+**Done when:** disconnecting a connected client returns success, the client's TCP session
+closes and its will is published when requested; deleting a persistent session removes its
+record and queued messages and a clean reconnect creates a fresh session; an action sent to
+a non-owner node of a two-node cluster acts on the owning session; every action is refused
+for a non-administrator and recorded in the audit log (once item 1 is in).
+
+---
+
+#### 3. Historical metrics, cluster-wide monitoring and alerts
+
+**HiveMQ:** Control Center v2 (4.55 LTS) gives overview graphs and detail charts with up to
+72 h of metrics; since 4.57 metric history is stored and replicated across the cluster so a
+crashed or removed node's history remains available; the Node Details page (4.58) shows
+per-node health, extensions, CPU/memory/disk/network; queued and dropped message breakdowns
+with reasons; client event history (Enterprise); browser notifications area. Prometheus
+metrics, JMX and InfluxDB are available through monitoring extensions; there is also a
+commercial Distributed Tracing Extension.
+
+**XMQ today:** `doc/Prometheus.md` documents "What it does not do": no OpenTelemetry export
+(metrics, logs, traces), no TLS/per-metric filtering on the scrape endpoint, no cluster-wide
+aggregation, no historical samples. The dashboard polls `GetStatistics` every 10 s and
+computes rates in the browser; `$SYS` is per node by explicit decision (`doc/Cluster.md`:
+"`$SYS` is local to each node. A cluster-wide `$SYS` will not be implemented."); no alerts or
+notification rules.
+
+**Why it matters:** without history an incident cannot be investigated after the fact; a
+cluster needs one view across nodes; operations expect Prometheus/OTel/Loki integration and
+charting with thresholds.
+
+**Where it lands:**
+
+- OpenTelemetry metrics/logs export (OTLP) as an extension or built-in exporter: reuse the
+  counters already exposed by `server/Prometheus.cpp`/`SystemStatistics`; add OTLP settings
+  and the UI fields.
+- Broker-side time-series history: decide storage (per-node ring files or shared
+  storage), resolution and retention (HiveMQ uses 72 h); node metrics already sampled in
+  `SystemStatistics`; replicate with cluster state; expose through the Control API and load
+  in `DashboardScreen.jsx` charts and a new Nodes view (live membership is in `ClusterScreen`).
+- Threshold/alert rules (metric, condition, duration) evaluated on the node or coordinator;
+  state visible in UI and via Prometheus; at minimum alert events enter the log/audit.
+- Keep `$SYS` local as decided; do not change it.
+
+**Sizing:** split. (a) OTLP export: 2–3 unknowns. (b) history store + cluster replication +
+UI charts: 4–5 unknowns, storage design first. (c) alert rules/notification state: 2–3
+unknowns. Large overall.
+
+**Done when:** the UI shows CPU, memory, connections, publish rates, queued and dropped
+messages over a selectable window (at least 24 h); stopping a node does not lose its recorded
+history; an OTel collector receives XMQ metrics and logs and a Grafana/Loki stack renders
+them; a configured threshold creates a visible active alert and a clear event when it
+resolves; the Prometheus scrape output remains compatible.
+
+---
+
+#### 4. Trace recordings and diagnostic archives
+
+**HiveMQ:** Control Center and REST API create trace recordings filtered by client id, topic
+and MQTT packet types, write a human-readable file, support stop/download/delete, and bound
+each recording by start/end time. The Diagnostic Archive bundles configuration, system data,
+logs and metrics, node-by-node and cluster-wide, for support.
+
+**XMQ today:** the extension ABI has `message tap` and `observer` capabilities
+(`extension/README.md`), and `message_export`/`event_logger` exist, but there is no built-in
+per-client/per-topic live trace recorder with bounded output and download, and no diagnostic
+archive. Debug log levels exist but are global and cost throughput.
+
+**Why it matters:** production support needs a targeted capture of one client's traffic
+without flooding logs or restarting the broker.
+
+**Where it lands:**
+
+- trace facility: filter set (client id, topic filter, packet types), bounded recorder with
+  rotation and max size/duration, activation only when a session exists; a first version can
+  live as an extension using the existing tap, but the filter check must sit where it costs
+  nothing when no recording is active, and the control surface (start/stop/list/download)
+  belongs in `ControlService`/UI.
+- diagnostic archive: bundle redacted configuration, node identity, version, logs, current
+  stats, cluster membership, extension settings summary (secrets removed) and recent history
+  (once item 3 exists); zip creation and Control API/UI download.
+- audit events for create/stop/download/delete.
+
+**Sizing:** 3–4 unknowns (hot-path filter cost; output format and bounds; secret redaction;
+cluster aggregation). Medium.
+
+**Done when:** a recording filtered by client id/topic captures matching packets with
+timestamps and ends at its configured duration or size; a broker with no recording active
+shows no measurable regression in the relevant message scenario; the downloaded archive
+opens as one zip, names node/config/version and contains no passwords, private keys or
+tokens; both actions are listed in the audit log.
+
+---
+
+#### 5. Backup, restore and cluster recovery
+
+**HiveMQ:** backup and restore from Control Center or REST API, one compressed file
+containing persistent sessions, subscriptions, queued messages and extension data; restore
+into a running cluster since 4.9 with documented conflict resolution (newest retained wins,
+existing session not overwritten, subscriptions added, queued messages appended, newest
+session attribute wins); a Recovery Tool rebuilds a backup from node data folders; a backup
+aborts if topology changes during export.
+
+**XMQ today:** persistence via `StorageBackend` (Redis for cluster; SQLite/PostgreSQL/MySQL
+single node in 1.2.4). No broker-level export/import, no conflict resolution or live import,
+no documented recovery procedure beyond backing up Redis/SQL with their own tools. Manual
+DB restore is whole-store and needs downtime; it cannot merge.
+
+**Why it matters:** DR, migration between hosts/backends and safe upgrades. Cluster state in
+shared Redis/SQL does not remove the need for a consistent snapshot an operator can restore
+to a chosen version.
+
+**Where it lands:**
+
+- a portable backup format defined at the record-type level (sessions, subscriptions, queued
+  messages, retained messages, extension/instance metadata), independent of storage keys, so
+  SQL and Redis backends can both export it; enumerate through `StorageBackend::forEach` and
+  session records rather than raw key dumps.
+- snapshot consistency: either briefly stop/quiesce writes or define a consistent point
+  (cluster epoch/term), and abort on topology change as HiveMQ does.
+- restore into empty and running brokers with a documented conflict table; command-line tool
+  and Control API/UI; audit events.
+- cluster recovery path: Redis/SQL backups plus broker-level import; document an operator
+  runbook before building an extra recovery binary.
+
+**Sizing:** 4–5 unknowns (portable format across backends; consistency without downtime;
+conflict rules; cluster integration; test matrix). Large.
+
+**Done when:** export on a single node, restore into an empty broker and verify a persistent
+session with queued QoS 1 messages, subscriptions and a retained message survive; restore
+into a running broker resolves each conflict as documented; a backup attempted during a
+topology change is cancelled; Redis and at least one SQL backend export/import the same
+logical data; `--check-config` and a unit test cover the format/version marker.
+
+---
+
+#### 6. Administrative RBAC and identity-provider login
+
+**HiveMQ:** ESE runs authentication and authorisation pipelines for MQTT clients, the
+Control Center and the REST API through realms (SQL, JWT, LDAP, file, OAuth, OIDC, X.509);
+permissions are assigned to roles and roles to credentials (RBAC), including fine-grained
+Control Center and REST API permissions; an access log records the decisions.
+
+**XMQ today:** the accounts store has users, groups and topic permissions, but the only
+administrative privilege is membership of the `Administrators` group
+(`gui-react/src/screen/UsersScreen.jsx`: an administrator may change the configuration, a
+non-administrator can connect but not administer; `ControlService` calls
+`userManager().isAdministrator(username)` at login). There is one class of administrator and
+no OIDC/LDAP login to the management interface; the LDAP/JWT/HTTP extensions authenticate
+MQTT clients only.
+
+**Why it matters:** least privilege for operators (read-only monitoring vs config vs
+security vs cluster vs session admin), separation of duties, and enterprise SSO for the
+management plane.
+
+**Where it lands:**
+
+- permission model on `UserGroup`/`UserStore` and `ControlService`: named permissions (read
+  state, edit config, edit security, manage users/permissions, manage cluster, manage
+  sessions, backup, manage extensions/data integrations); each control operation checks one;
+  login result carries the set; `Administrators` keeps full rights.
+- UI: hide or disable controls by permission; clear refusal text.
+- management identity federation: allow `jwt`/`ldap` (or a configurable authenticator) to
+  authenticate a management session and map claims/directory groups to XMQ admin groups; issue
+  the existing bearer token after that; no new auth store.
+- audit events for permission refusals.
+
+**Sizing:** 3–4 unknowns for RBAC (permission list, enforcement points, UI gating); 2–3 for
+IdP admin login and token-to-role mapping. Medium-large.
+
+**Done when:** an account in a read-only role can sign in and call read operations but every
+write operation is refused with a message naming the missing permission, and the UI does not
+offer it; an administrator can edit roles and assignments; an OIDC token carrying the
+configured admin claim signs in without a local password; a directory group maps to an admin
+group; refusals and role changes are in the audit log.
+
+---
+
+#### 7. Management REST API with an OpenAPI specification
+
+**HiveMQ:** OpenAPI 3.0 REST API (disabled by default, HTTP/HTTPS listeners, authentication
+delegated to ESE/SDK) with endpoints for listing/searching clients, disconnect, session
+invalidate, backups, diagnostic archives, trace recordings and Data Hub policies/schemas/
+modules; machine-readable spec feeds generated clients.
+
+**XMQ today:** a JSON-over-HTTPS RPC control API: `ControlApiClient::post` sends
+`POST /<Operation>` with a bearer token, and operation schemas live in `xmq.wsdl`
+(`GetClientSessions`, `CountState`, `UserControl`, ...). It is usable by tools and already
+backs the UI and CLI, but it is neither REST nor described by OpenAPI, and it lacks many
+operations named in items 2, 4, 5.
+
+**Why it matters:** automation with standard tooling and generated clients; the REST API
+document is how HiveMQ customers integrate management into pipelines. The missing
+*operations* matter more than the URL style, so this item follows the operation work in
+items 2, 4 and 5.
+
+**Where it lands:**
+
+- an OpenAPI 3.0 document for the control surface, with `xmq_server --check-config` or a test
+  proving the spec and the implemented operations agree; decide whether the existing RPC
+  paths are documented or a resource-oriented facade (`/api/v1/...`) is added over
+  `ControlService` (prefer documenting first, facade only if client generation needs it).
+- token lifetime and refresh, scoped tokens per permission (item 6), TLS listener policy
+  (already available in `web_service`), optional bind address separation.
+- audit coverage of API operations (item 1).
+
+**Sizing:** 2–3 unknowns to document and validate the existing RPC; 4–5 if a new REST facade
+is built. Medium.
+
+**Done when:** the OpenAPI document validates and a generated or hand-written client can list
+clients, get client detail, disconnect/delete a client (item 2) and read and update
+configuration; when items 4 and 5 are present, the document also covers backup and trace
+operations; a request without a token returns 401, one lacking a permission returns 403 with
+a reason, and every state-changing call produces an audit record; the test fails if a route
+exists without a spec entry.
+
+---
+
+### Tier 2 — data quality and industrial IoT
+
+---
+
+#### 8. Data Hub capabilities: managed schemas, data policies, behaviour policies, transformations
+
+**HiveMQ:** HiveMQ Data Hub is a policy engine over the MQTT topic tree:
+- **Schemas**: JSON Schema and Protobuf, versions, managed in Control Center and REST API.
+- **Data policies**: match topic trees; validate payloads with one or more schemas; on
+  failure run a pipeline of functions (`System.log`, `Metrics.Counter.increment`,
+  `Mqtt.UserProperties.add`, `Delivery.redirectTo`, `Mqtt.drop`, `Mqtt.disconnect`, serdes);
+  can route valid/invalid messages to different topics.
+- **Behaviour policies**: predefined models (`Mqtt.events`, `Publish.duplicate`,
+  `Publish.quota`) detect client behaviour and act on it.
+- **Transformation scripts**: sandboxed JavaScript functions that transform payloads.
+- **Modules**: packaged processing such as the `hivemq-sparkplug` module (validation,
+  Protobuf→JSON, metric fan-out).
+- Free mode limits this to one policy and one schema and a subset of functions; the full set
+  requires a Data Hub licence.
+
+**XMQ today:** two separate pieces, neither is a broker policy engine:
+- ingress schema validation: `xmq_publish_schemas.json` beside the broker configuration maps
+  topic filters to JSON Schema Draft 2020-12 files; loaded at start (restart to change);
+  rejected MQTT 5 QoS 1/2 publish gets `Payload format invalid`; QoS 0 has no feedback
+  (`server/PublishSchemaPolicies.cpp`, `doc/DataIntegration.md`). No Protobuf, no management
+  interface, no per-policy action other than reject, no metrics per policy.
+- export rules: `message_export`/`log_export` with SQL `SELECT`/`WHERE` rules, HTTP/DB/Kafka
+  sinks, export-side JSON Schema validation and dead-letter topic. This filters and shapes
+  data leaving the broker, not what clients receive.
+
+No behaviour models, no duplicate/quota policy actions, no scripting, no modules.
+
+**Why it matters:** data quality enforcement before fan-out is HiveMQ's strongest
+industrial-IoT differentiator; it saves every downstream consumer from validating the same
+bad device data.
+
+**Where it lands (slices, do not start with the scripting engine):**
+
+- 8a. **Managed validation policies**: move ingress schema config from a file into the
+  shared store, expose read/create/update/delete through the Control API and UI, support
+  JSON Schema first and Protobuf if SPTK/schema tooling is available, add per-policy
+  counters and a redirect/drop action. `server/PublishSchemaPolicies.cpp`,
+  `server/ControlService.cpp`, `xmq.wsdl`, `DataIntegrationsScreen`/new Policies screen,
+  cluster distribution.
+- 8b. **Behaviour policies**: count duplicate publishes (`allow_duplicate_messages` already
+  identifies the event) and per-client publish rates; actions disconnect/drop/log/metric;
+  settings persisted and visible in UI. Where: `ClientSession` publish path, `MessageQueue`,
+  `SystemStatistics`.
+- 8c. **Transformations**: requires an embedded sandboxed script runtime (e.g. QuickJS or
+  Lua) with CPU/memory/time limits — a new native dependency and a security review. Do a
+  spike first; do not size until the runtime choice and its sandbox are evaluated. Export-side
+  SQL transformations already cover outbound shaping.
+- 8d. **Sparkplug module** is item 9; generic module packaging is out of initial scope.
+
+**Sizing:** 8a: 3–4 unknowns; 8b: 3–4 unknowns; 8c: unbounded until spike. Large as a whole.
+
+**Done when:** (8a) a policy created through the UI/API without a broker restart rejects an
+invalid publish on its topic with the documented MQTT 5 reason code (or redirects it to the
+configured topic), counts the rejection, and is consistent on all cluster nodes; (8b) with a
+duplicate-publish policy, a client that republishes the same QoS 1 packet within the window
+is disconnected or dropped as configured and the counter increments; existing
+`xmq_publish_schemas.json` configuration keeps working or has a documented import path.
+
+---
+
+#### 9. Sparkplug Aware broker and Sparkplug processing
+
+**HiveMQ:** Sparkplug Aware Extension (separate Apache-2.0 extension) fulfils the optional
+Sparkplug 3.0 broker requirements: stores NBIRTH and DBIRTH messages as they pass, republishes
+them retained under `$sparkplug/certificates/<namespace>/<group_id>/NBIRTH/<edge_node_id>`
+(or the DBIRTH path), and may replace the NDEATH timestamp with delivery UTC time; optional
+JSON payload logging. Data Hub's `hivemq-sparkplug` module does SparkplugB validation,
+Protobuf→JSON conversion, metric fan-out to per-metric topics and an invalid-message counter.
+
+**XMQ today:** no Sparkplug-specific code (`grep -ri sparkplug` finds none in `server/`,
+`base/`, `client/`, `extension/`). Regular MQTT traffic from a Sparkplug device works on any
+compliant broker (retained messages, wildcards, `$` topics), but the optional Aware Broker
+behaviour and module processing are absent.
+
+**Why it matters:** only if industrial/IIoT/UNS is a target segment; it is a prerequisite for
+Sparkplug 3.0 compliance claims.
+
+**Where it lands:**
+
+- Aware-broker behaviour: message tap on `spBv1.0/+/+/NBIRTH/+` and `.../DBIRTH/+`; local
+  retained publication to the `$sparkplug/certificates/...` topic with loop avoidance;
+  optional NDEATH timestamp rewrite; settings and UI; could be implemented as an extension
+  using existing tap/local publish, but publishing as the broker needs a privileged path.
+- Sparkplug module (validation/Protobuf/fan-out) depends on item 8a (policy engine) and
+  Protobuf support.
+
+**Sizing:** Aware broker: 2–3 unknowns; module: depends on 8a and Protobuf (add 2–3).
+
+**Done when:** an NBIRTH published by an edge node appears retained on the certificate topic
+and a late subscriber receives it; DBIRTH follows the per-device path; an NDEATH timestamp is
+rewritten when configured; an invalid SparkplugB payload increments the configured metric and
+is handled per policy.
+
+---
+
+#### 10. MQTT add-ons: analytical topics, client lifecycle topic, declared shared subscriptions
+
+**HiveMQ:** MQTT add-ons (Enterprise/Platform) publish broker-side events as ordinary MQTT:
+- `$expired`: messages removed because their expiry elapsed, with user properties (client id,
+  topic, QoS, etc.) and metrics.
+- `$dropped`: messages dropped instead of delivered, with reason (client queue full, shared
+  subscription queue full, QoS 0 memory exceeded, write not possible, packet too large, policy
+  prevented, internal), user properties and metrics.
+- `$dead`: dead messages (unrouteable/undeliverable) with user properties.
+- Client Lifecycle Topic (4.56+, client groups in 4.58): publishes client connect/disconnect
+  events over MQTT with client id, reason and group filtering.
+- Declared shared subscriptions: shared subscriptions configured on the broker so messages
+  are matched and queued before any member subscribes (useful with bridges and offline queues).
+
+**XMQ today:** `$SYS` carries aggregate counters including one dropped-publish counter; the
+export path has its own `dead_letter_topic` (local QoS 0, for sink failures). No per-message
+expired/dropped/dead analytical topics, no client lifecycle events, no declared shared
+subscriptions.
+
+**Why it matters:** drop/expiry events are how operators and integrations see data loss
+per client/topic without parsing logs; declared subscriptions make pre-subscription queueing
+and bridge topologies behave deterministically.
+
+**Where it lands:**
+
+- session expiry/drop sites (`ClientSession`, message queue delivery, retained expiry,
+  queue limits) already distinguish reasons; emit a message on the analytical topic with
+  properties (and metric increments); settings + UI; ACL/protection for the system topic.
+- lifecycle events at CONNECT/disconnect/takeover; client group declaration follows item 6's
+  group model or configuration.
+- declared shared subscriptions: configuration object, subscription store entries created
+  without a client session, queueing/expiry rules per MQTT, cluster distribution; careful
+  with session-less delivery semantics (HiveMQ documents them as broker-declared
+  subscriptions, not clients).
+
+**Sizing:** 3–4 unknowns (enumerating every drop site is the bulk; user-property schema and
+ACL; declared shared-subscription lifecycle).
+
+**Done when:** overflowing a persistent session's queue produces a `$dropped` message
+naming client id, topic, QoS and reason; an expiring queued message produces `$expired`;
+connecting and disconnecting a client produces lifecycle events (with groups where
+configured); a declared shared subscription queues a matching message before any member
+connects and delivers it to the first member that subscribes, surviving restart as
+configured.
+
+---
+
+### Tier 3 — cluster and security hardening
+
+---
+
+#### 11. Rolling upgrades and mixed-version cluster
+
+**HiveMQ:** documented rolling upgrades; a cluster node can be upgraded and rejoined while
+the rest serve; Platform Operator performs rolling updates; persistent data is replicated and
+the compatibility window is part of the product's upgrade policy.
+
+**XMQ today:** cluster join checks require matching XMQ versions; cluster links refuse
+different versions. `CHANGELOG.md` 1.2.4 states that changing the operator `spec.version`
+scales the StatefulSet to 0, waits for the old pods to go, then applies the new image —
+downtime for any version change; same-version restarts are ordinary rolling updates. There
+is no N/N+1 protocol compatibility layer.
+
+**Why it matters:** multi-node production clusters need upgrades without a service window;
+this is the largest availability gap for an XMQ cluster.
+
+**Where it lands:**
+
+- define the compatibility contract first (which cluster messages and storage records must
+  be backward/forward compatible for one minor version: joins, subscription updates, routed
+  publications, session ownership/migration, retained revisions, coordinator state, terminal
+  format). Write a short design note and test matrix before code.
+- widen the version check in the join/link handshake to an accepted range; make cluster
+  messages tolerant of unknown fields; version storage records if needed.
+- operator: replace scale-to-0 with ordered pod replacement gated on `Ready` and the
+  compatibility window; test upgrade and rollback.
+- add a cluster chaos-upgrade test to `LoadTest/Cluster` and unit coverage.
+
+**Sizing:** unbounded until the cluster wire protocol is read; expect large (spike first:
+enumerate messages and schema-evolution points). Do not commit a release date before the
+spike.
+
+**Done when:** a three-node V cluster upgrades one node at a time to V+1; the new node joins,
+learns subscriptions and serves clients; clients reconnect to upgraded or old nodes without
+loss beyond normal takeover; the full cluster reaches V+1 with no planned downtime; the
+operator performs the upgrade without scaling to 0; rollback to V works within the declared
+window; a test asserts mixed-version subscription routing and session migration.
+
+---
+
+#### 12. MQTT 5 enhanced authentication and token lifecycle
+
+**HiveMQ:** extension SDK has both `SimpleAuthenticator` and `EnhancedAuthenticator`;
+enhanced authentication uses MQTT 5 `AUTH` packets (Continue authentication and
+Re-authenticate) for challenge/response and re-authentication on a live connection; used by
+OAuth/JWT/OIDC and custom schemes.
+
+**XMQ today:** CONNECT authentication is single-shot (username/password, certificate, PSK,
+or an extension's decision); no `AUTH` packet state machine and no re-authentication path in
+`base`/`server` or the extension ABI (only MQTT 5 `AuthenticationMethod`/`AuthenticationData`
+properties are parsed as properties). The `jwt` extension verifies tokens locally but has no
+introspection or revocation-list check; a cached allow can admit an expired/revoked token
+until its TTL, and already-connected clients are not disconnected when the token expires
+(`extension/jwt/README.md`).
+
+**Why it matters:** challenge/response authentication without sending a reusable secret in
+CONNECT; credential rotation/revocation during a long-lived session; parity with the MQTT 5
+authentication mechanism HiveMQ extensions can use.
+
+**Where it lands:**
+
+- `base` packet codec for AUTH; `ClientSession` CONNECT state machine (CONNACK vs AUTH
+  exchange, reason codes 0x18/0x19, disconnect handling); extension ABI capability for
+  enhanced authenticators (new capability flag, not a break of existing ABI).
+- token lifecycle: optional introspection endpoint and deny-list/recheck policy for `jwt`;
+  periodic revalidation and disconnect on expiry/revocation when enabled; document the cost.
+
+**Sizing:** AUTH across broker/ABI: 3–4 unknowns (protocol state machine, extension
+handshake, timeouts); token lifecycle: 2–3 unknowns.
+
+**Done when:** a client configured for an enhanced authenticator can complete a
+challenge/response with `AUTH` packets and connect, and fail with a documented reason code
+when it does not; re-authentication on a live connection succeeds or disconnects per the
+extension decision; with token recheck enabled a revoked/expired token causes the connected
+client to be disconnected and the next CONNECT to fail.
+
+---
+
+#### 13. Certificate revocation automation (OCSP, CRL refresh)
+
+**HiveMQ:** CRL and OCSP checks for client certificates, including OCSP stapling by the
+broker (fetches and caches the responder's status and staples it into the server handshake).
+
+**XMQ today:** `ssl_keys.crlfile` and `identity_field` are enforced at CONNECT
+(`server/CertificateIdentity.cpp`), but `doc/CertificateIdentity.md` states the broker neither
+downloads CRL distribution points nor contacts an OCSP responder; an empty `crlfile` means no
+revocation check, not a fallback. Bridge client TLS supports requiring a stapled OCSP
+response from a remote (`bridge_require_ocsp` in `CHANGELOG.md` 1.2.3), which is the client
+side only. No OCSP stapling on listeners.
+
+**Why it matters:** revoked device certificates must stop working without hand-edited files
+and restarts; stapling is expected in regulated TLS deployments.
+
+**Where it lands:**
+
+- listener TLS: enable OCSP stapling in the server SSL context and a fetch/cache timer;
+  per-connection OCSP check for client certificates with cache and failure policy; CRL fetch
+  from distribution points on a timer and atomic swap; expose fields in `SSLKeys`/listener
+  settings and UI; never fail open silently.
+- tests with a local OCSP responder (extension tests already provision OpenSSL fixtures).
+
+**Sizing:** 3–4 unknowns (SPTK `SSLContext` capabilities for stapling and OCSP callbacks;
+cache/failure semantics; per-listener configuration).
+
+**Done when:** `openssl s_client -status` against a configured listener shows a stapled OCSP
+response; a revoked client certificate is refused at CONNECT; a CRL fetched from the
+configured distribution point replaces the old one without restart and a newly revoked
+certificate is refused; an unreachable responder follows the documented failure policy.
+
+---
+
+### Tier 4 — demand-driven connector parity
+
+---
+
+#### 14. Connectors that remain beyond the generic sinks
+
+**HiveMQ Enterprise Extensions:** Kafka, Amazon Kinesis, Google Cloud Pub/Sub, Microsoft SQL
+Server, MongoDB, MySQL, PostgreSQL, Snowflake, Data Lake (Amazon S3 and Azure Blob Storage,
+Parquet rows), Distributed Tracing, Bridge. Kafka and SQL databases already have XMQ
+equivalents; the Bridge exists on XMQ.
+
+**XMQ today:** `http_sink`, `db_sink` (PostgreSQL, MySQL, Oracle, SQLite, MSSQL),
+`kafka_sink` and `kafka_source`; persistent queue, dead-letter, SQL rules. No Kinesis or
+Pub/Sub, no MongoDB/Snowflake-specific sink, no S3/Azure Blob Parquet sink, no OpenTelemetry
+trace export. `doc/Tasks-1.2.1.md` already plans an InfluxDB sink and an S3-compatible object
+storage sink (`object_storage_sink`), and records that the larger connector catalogue and
+warehouse-specific integrations were deliberately out of scope for the ordinary small-user
+focus.
+
+**Why it matters:** only where a specific target system is a requirement; the generic sinks
+already avoid custom middleware for most deployments.
+
+**Where it lands / decision:**
+
+- finish the already-planned `object_storage_sink` (it covers the S3-compatible archival use
+  case; Parquet output is a further step) and the InfluxDB sink; treat those as the existing
+  1.2.1 tasks, not a new plan.
+- Kinesis/Pub/Sub/MongoDB/Snowflake: do not implement speculatively; add an extension each
+  when a deployment requires it, following the `extension/webhook` sink architecture.
+- Distributed tracing: OpenTelemetry spans across the broker and extensions is a separate
+  design; metrics/logs OTLP export is in item 3 and does not imply traces.
+
+**Sizing:** per target 2–4 unknowns; the sink framework means no new architecture.
+
+**Done when:** for a chosen target, an exporter posts to a local emulator/real service with
+TLS and credentials, retries through the persistent queue, sends permanent failures to the
+dead-letter topic, and is documented and tested (same acceptance shape as the existing
+HTTP/DB/Kafka sinks).
+
+---
+
+## Suggested work order
+
+Do not read the tier order as a strict sequence; these are the dependencies:
+
+1. **Audit (1)** first: small, and items 2, 4, 5, 6 add events to it.
+2. **Client administration (2)** next: immediate operational value, defines the cluster
+   command-routing pattern item 4/5 can reuse.
+3. **RBAC and IdP login (6)** before the REST API (7), so new API endpoints are born with
+   permissions.
+4. **Metrics history + alerts (3)** and **trace/archive (4)** can run in parallel; item 10's
+   drop/expiry topics feed the same observability story and can start as a small item.
+5. **Backup/restore (5)** is independent of UI work and large; start with the portable format
+   design before writing code.
+6. **Rolling upgrades (11)** is the highest-value cluster item and the least predictable:
+   run the compatibility spike before committing.
+7. **Data Hub slices (8a → 8b → 8c)** and **Sparkplug (9, after 8a)** are the largest
+   investment; sequence them by whether industrial data quality is a product goal.
+8. **Enhanced auth / token lifecycle (12)** and **OCSP/CRL (13)** are bounded protocol items.
+9. **Connectors (14)** last and only on demand; the object storage sink is already tracked
+   in `doc/Tasks-1.2.1.md`.
+
+Parallelism note from project rules: only one full test/build run at a time through
+`~/.local/bin/xmq-tests-locked`; do not run two farm builds at once; documentation changes go
+to both `~/workspace/xmq_public` and `~/workspace/xmq_web_site` only when the item changes
+manual pages (this file is an internal plan, not a manual page).
+
+## Evidence expected per item
+
+Each item lands with: the code and configuration change; tests covering the stated done-when
+behaviour (unit where possible, integration on a two-node cluster for cluster items);
+`xmq_server --check-config` accepting the new keys and refusing invalid ones; the manual/UI
+text where an operator sees it; and an entry in `CHANGELOG.md` under the release it ships in.
+Measurements (bench scenarios, persistence runs) are needed only where the item promises no
+performance regression: item 4 (hot path tap) and item 10 (drop instrumentation) must show
+the relevant scenario unchanged against the baseline, measured on the home stand and not
+filed as a published set unless it is a release run.
+
+## Verification sources (2026-12-25)
+
+XMQ, this tree at `ee4aa63`: `VERSION.txt`, `CHANGELOG.md`, `xmq.wsdl`,
+`server/ControlApiClient.cpp`, `server/PublishSchemaPolicies.cpp`,
+`server/Settings/Settings.cpp`, `storage/StorageBackend.h`, `storage/SQLStorage.cpp`,
+`extension/{README.md,ldap/README.md,jwt/README.md,http-auth/README.md,webhook}`,
+`doc/{Prometheus.md,Cluster.md,DataIntegration.md,CertificateIdentity.md,Tasks-1.2.1.md,MosquittoGapPlan.md}`,
+`operator/{README.md,chart/Chart.yaml}`,
+`gui-react/src/screen/{DashboardScreen,SessionsScreen,UsersScreen}.jsx`,
+`test/ServerTests/Connection_WebSocket.cpp`.
+
+HiveMQ (public documentation and pricing page, accessed 2026-12-25):
+
+- <https://docs.hivemq.com/hivemq/latest/user-guide/index.html> — MQTT versions and features.
+- <https://docs.hivemq.com/hivemq/latest/user-guide/security.html> — audit log, TLS, OCSP.
+- <https://docs.hivemq.com/hivemq/latest/user-guide/cluster.html> — cluster, replication,
+  rolling upgrades, disaster recovery.
+- <https://docs.hivemq.com/hivemq/latest/user-guide/backup-restore.html> — backup content,
+  live restore conflict rules.
+- <https://docs.hivemq.com/hivemq/latest/user-guide/monitoring.html> — metrics, Prometheus,
+  JMX, InfluxDB.
+- <https://docs.hivemq.com/hivemq/latest/rest-api/index.html> — REST API, OpenAPI, endpoints.
+- <https://docs.hivemq.com/hivemq/latest/extensions/authentication.html> — simple and
+  enhanced (MQTT 5 AUTH) authenticators.
+- <https://docs.hivemq.com/hivemq/latest/data-hub/index.html> — Data Hub features, free mode
+  limits.
+- <https://docs.hivemq.com/hivemq/latest/enterprise-extensions/index.html> — Enterprise
+  Extensions catalogue.
+- <https://docs.hivemq.com/hivemq-control-center/latest/index.html> — Control Center views
+  (dashboard, clients, trace recordings, diagnostic archive, Data Hub).
+- <https://docs.hivemq.com/hivemq/latest/user-guide/mqtt-add-ons.html> and
+  <https://docs.hivemq.com/hivemq/latest/user-guide/declared-shared-subscriptions.html> —
+  analytical/lifecycle topic add-ons and declared shared subscriptions.
+- <https://www.hivemq.com/products/extensions/sparkplug-aware-extension/> — Sparkplug Aware
+  Extension.
+- <https://www.hivemq.com/products/mqtt-broker/> and <https://www.hivemq.com/pricing/> —
+  Platform messaging, feature matrix and plan differences.
