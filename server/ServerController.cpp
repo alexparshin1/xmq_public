@@ -113,9 +113,20 @@ ServerController::ServerController(const shared_ptr<Settings>& settings)
             settings->m_cluster.m_this_node.m_node_name.asString()))
       , m_logEngine(makeLogEngine(settings, m_otlpExporter))
 {
-    // The exporter is built before the log engine, because the log engine is built around it;
-    // this is where the cycle closes.
     m_otlpExporter->setLogEngine(m_logEngine);
+}
+
+ServerController::~ServerController()
+{
+    // Stop the exporter while the controller and its log engine are still alive: its thread
+    // calls back into brokerMetrics() on this object and reports failures through m_logEngine.
+    // Clearing the log engine also breaks the exporter's reference to the bridge before the
+    // members are destroyed.
+    if (m_otlpExporter)
+    {
+        m_otlpExporter->apply(OtlpConfig {});
+        m_otlpExporter->setLogEngine(nullptr);
+    }
 }
 
 const std::shared_ptr<LogEngine>& ServerController::getLogEngine() const
@@ -482,15 +493,16 @@ void ServerController::applyOtlpSettings(std::string& reason)
         config.caFile = configuration.m_ca_file.isNull() ? string() : configuration.m_ca_file.asString();
     }
 
+    const auto wasActive = m_otlpExporter->active();
     if (config.enabled && config.endpoint.empty())
     {
         reason = "otlp.enabled is set without an endpoint.";
         m_otlpExporter->apply(OtlpConfig {});
-        return;
     }
-
-    const auto wasActive = m_otlpExporter->active();
-    m_otlpExporter->apply(config);
+    else
+    {
+        m_otlpExporter->apply(config);
+    }
 
     if (!m_logEngine)
     {
@@ -507,7 +519,10 @@ void ServerController::applyOtlpSettings(std::string& reason)
         {
             // The interface and the file loader both refuse an endpoint the exporter cannot
             // open, so this is the belt-and-braces case: a configuration written by hand.
-            reason = config.endpoint + ": the endpoint could not be used.";
+            if (reason.empty())
+            {
+                reason = config.endpoint + ": the endpoint could not be used.";
+            }
             logger.error("The OpenTelemetry export did not start: " + reason);
         }
     }
@@ -1000,6 +1015,11 @@ void ServerController::stopService()
             m_prometheusExporter->stop();
             m_prometheusExporter.reset();
         }
+    }
+
+    if (m_otlpExporter)
+    {
+        m_otlpExporter->apply(OtlpConfig {});
     }
 
     // Keep the existing engine while shutting down. Retiring a configuration can reset the

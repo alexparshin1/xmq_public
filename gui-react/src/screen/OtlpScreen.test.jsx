@@ -64,7 +64,7 @@ function checkbox(name) {
 test("the page loads the server's OTLP settings and reports whether export runs", async () => {
     await renderScreen(() => ({result: {success: true}, settings: {
         enabled: true,
-        endpoint: "http://collector.example:43181",
+        endpoint: "http://collector.example:4318",
         interval_seconds: 30,
         username: "collector",
         password: "*****",
@@ -73,8 +73,8 @@ test("the page loads the server's OTLP settings and reports whether export runs"
         ca_file: "/etc/xmq/collector.pem"
     }, active: true}));
 
-    await waitFor(() => expect(screen.getByText("Exporting to http://collector.example:43181.")).toBeInTheDocument());
-    expect(field("Endpoint")).toHaveValue("http://collector.example:43181");
+    await waitFor(() => expect(screen.getByText("Exporting to http://collector.example:4318.")).toBeInTheDocument());
+    expect(field("Endpoint")).toHaveValue("http://collector.example:4318");
     expect(numberField("interval_seconds")).toHaveValue(30);
     expect(field("Username")).toHaveValue("collector");
     expect(field("CA file")).toHaveValue("/etc/xmq/collector.pem");

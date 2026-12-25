@@ -1712,13 +1712,13 @@ const ParameterHelp = {
     "otlp.endpoint": {
         title: "Endpoint",
         text: [
-            "The collector's OTLP/HTTP address, for example http://collector.example:43181. " +
+            "The collector's OTLP/HTTP address, for example http://collector.example:4318. " +
             "http:// sends the push, including any Basic credentials, in the clear; https:// " +
             "encrypts it.",
-            "The exporter appends the /v1/metrics and /v1/logs paths to the host, so a collector " +
-            "that serves OTLP/HTTP on a path of its own is reached through a pathless host."
+            "The exporter appends the /v1/metrics and /v1/logs paths to the endpoint, so a " +
+            "collector that serves OTLP/HTTP on a path of its own is reached by naming that path."
         ],
-        suggested: "http://collector.example:43181 on a private network"
+        suggested: "http://collector.example:4318 on a private network"
     },
 
     "otlp.interval_seconds": {

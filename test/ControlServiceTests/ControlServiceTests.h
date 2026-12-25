@@ -136,10 +136,16 @@ public:
 
     /// This double has no OTLP exporter of its own; the tests that need one use the real
     /// controller. The flag is kept so a control-service test can see what was asked for.
-    void applyOtlpSettings(std::string&) override
+    void applyOtlpSettings(std::string& reason) override
     {
         m_otlpActive = m_settings && !m_settings->m_otlp.isNull() &&
-                       m_settings->m_otlp.m_enabled.asBool();
+                       m_settings->m_otlp.m_enabled.asBool() &&
+                       !m_settings->m_otlp.m_endpoint.asString().empty();
+        if (m_settings && !m_settings->m_otlp.isNull() &&
+            m_settings->m_otlp.m_enabled.asBool() && !m_otlpActive)
+        {
+            reason = "otlp.enabled is set without an endpoint.";
+        }
     }
 
     [[nodiscard]] bool otlpActive() const override { return m_otlpActive; }

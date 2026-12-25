@@ -351,7 +351,7 @@ TEST_F(XMQ_ControlServiceTests, otlpSettingsAreReadAndAppliedThroughTheInterface
     COtlpControl otlpSet;
     otlpSet.m_action = "set";
     otlpSet.m_settings.m_enabled = true;
-    otlpSet.m_settings.m_endpoint = "http://127.0.0.1:43181";
+    otlpSet.m_settings.m_endpoint = "http://127.0.0.1:4318";
     otlpSet.m_settings.m_interval_seconds = 15;
     otlpSet.m_settings.m_username = "collector";
     otlpSet.m_settings.m_password = "secret";
@@ -366,6 +366,8 @@ TEST_F(XMQ_ControlServiceTests, otlpSettingsAreReadAndAppliedThroughTheInterface
     EXPECT_TRUE(applied.m_settings.m_logs_enabled.asBool());
     EXPECT_STREQ("notice", applied.m_settings.m_log_min_priority.asString().c_str());
     EXPECT_TRUE(applied.m_active.asBool());
+    EXPECT_STREQ("*****", applied.m_settings.m_password.asString().c_str());
+    EXPECT_STREQ("secret", settings->otlpSettings(false).m_password.asString().c_str());
 
     // A username without a password authenticates nobody; a password alone has nobody to be for.
     otlpSet.m_settings.m_username = "";
@@ -384,6 +386,14 @@ TEST_F(XMQ_ControlServiceTests, otlpSettingsAreReadAndAppliedThroughTheInterface
     EXPECT_NE(string::npos, string(noPassword.m_result.m_description.asString().c_str()).find("requires a password"))
         << noPassword.m_result.m_description.asString().c_str();
 
+    otlpSet.m_settings.m_password = "secret";
+    otlpSet.m_settings.m_username = "bad:name";
+    COtlpControlResponse badUsername;
+    m_controlService->OtlpControl(otlpSet, badUsername, &authentication);
+    EXPECT_FALSE(badUsername.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(badUsername.m_result.m_description.asString().c_str()).find("colon"))
+        << badUsername.m_result.m_description.asString().c_str();
+
     // The interface repeats the checks the configuration file carries, in the sentence the
     // operator needs.
     otlpSet.m_settings.m_username = "";
@@ -395,7 +405,7 @@ TEST_F(XMQ_ControlServiceTests, otlpSettingsAreReadAndAppliedThroughTheInterface
     EXPECT_NE(string::npos, string(badEndpoint.m_result.m_description.asString().c_str()).find("http:// or https://"))
         << badEndpoint.m_result.m_description.asString().c_str();
 
-    otlpSet.m_settings.m_endpoint = "http://127.0.0.1:43181";
+    otlpSet.m_settings.m_endpoint = "http://127.0.0.1:4318";
     otlpSet.m_settings.m_interval_seconds = 1;
     COtlpControlResponse badInterval;
     m_controlService->OtlpControl(otlpSet, badInterval, &authentication);
@@ -411,9 +421,69 @@ TEST_F(XMQ_ControlServiceTests, otlpSettingsAreReadAndAppliedThroughTheInterface
     EXPECT_NE(string::npos, string(badPriority.m_result.m_description.asString().c_str()).find("log priority"))
         << badPriority.m_result.m_description.asString().c_str();
 
-    // The failure path of a start that does not take: the stored values must come back.
+    // The failure path of a start that does not take: the stored values must come back, the
+    // password included - the mask must not leave the new one in place while restoring the rest.
+    otlpSet.m_settings.m_log_min_priority = "info";
+    otlpSet.m_settings.m_endpoint = "";
+    otlpSet.m_settings.m_username = "collector";
+    otlpSet.m_settings.m_password = "newsecret";
+    COtlpControlResponse failedStart;
+    m_controlService->OtlpControl(otlpSet, failedStart, &authentication);
+    EXPECT_FALSE(failedStart.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(failedStart.m_result.m_description.asString().c_str()).find("did not start"))
+        << failedStart.m_result.m_description.asString().c_str();
+    EXPECT_STREQ("http://127.0.0.1:4318", settings->otlpSettings(false).m_endpoint.asString().c_str());
+    EXPECT_STREQ("secret", settings->otlpSettings(false).m_password.asString().c_str());
+    EXPECT_TRUE(m_controller->otlpActive());
+
+    // A bracketed IPv6 literal is accepted and stored as sent.
+    otlpSet.m_settings.m_endpoint = "http://[::1]:4318";
+    COtlpControlResponse ipv6;
+    m_controlService->OtlpControl(otlpSet, ipv6, &authentication);
+    ASSERT_TRUE(ipv6.m_result.m_success.asBool()) << ipv6.m_result.m_description.asString();
+    EXPECT_STREQ("http://[::1]:4318", ipv6.m_settings.m_endpoint.asString().c_str());
+    EXPECT_TRUE(ipv6.m_active.asBool());
+
     settings->m_otlp = saved;
+    string ignored;
+    m_controller->applyOtlpSettings(ignored);
     EXPECT_FALSE(server()->getSettings()->otlpSettings().m_enabled.asBool());
+}
+
+TEST_F(XMQ_ControlServiceTests, otlpEnabledWithoutEndpointIsReportedInTheLog)
+{
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_otlp;
+    const auto savedLogTo = settings->m_logging.m_log_to;
+    const auto logPath = DirectoryNames::tempDirectory() / "xmq_otlp_empty_endpoint.log";
+    error_code ignoredError;
+    filesystem::remove(logPath, ignoredError);
+
+    COtlp values;
+    values.m_enabled = true;
+    values.m_endpoint = "";
+    settings->m_otlp = values;
+    settings->m_logging.m_log_to = logPath.string();
+
+    string reason;
+    {
+        ServerController controller(settings);
+        controller.applyOtlpSettings(reason);
+        EXPECT_FALSE(reason.empty());
+        EXPECT_FALSE(controller.otlpActive());
+    }
+
+    settings->m_otlp = saved;
+    settings->m_logging.m_log_to = savedLogTo;
+
+    // The controller's log engine drains and closes in its destructor, so the file is complete
+    // by the time the scope has ended.
+    Buffer logBuffer;
+    logBuffer.loadFromFile(logPath);
+    const String logged(logBuffer);
+    EXPECT_NE(logged.find("The OpenTelemetry export did not start: otlp.enabled is set without an endpoint."),
+              String::npos)
+        << logged.c_str();
 }
 
 TEST_F(XMQ_ControlServiceTests, prometheusEndpointStartsAndStopsWithoutRestartingTheBroker)

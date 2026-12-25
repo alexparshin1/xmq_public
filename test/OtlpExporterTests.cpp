@@ -5,6 +5,7 @@
  */
 
 #include "server/OtlpExporter.h"
+#include "server/OtlpEndpoint.h"
 
 #include <gtest/gtest.h>
 #include <sptk5/Base64.h>
@@ -234,15 +235,41 @@ public:
     {
     }
 
+    ~RecordingLogEngine() override
+    {
+        shutdown();
+    }
+
     vector<Logger::Message> messages;
 
     bool saveMessage(const Logger::Message& message) override
     {
+        const scoped_lock lock(m_messagesMutex);
         messages.push_back(message);
         return true;
     }
 
-    void clear() { messages.clear(); }
+    void clear()
+    {
+        const scoped_lock lock(m_messagesMutex);
+        messages.clear();
+    }
+
+    /// Stop the save thread and wait for every queued message to be recorded.
+    void stop()
+    {
+        shutdown();
+    }
+
+    /// A copy of the recorded messages, safe to read from another thread.
+    [[nodiscard]] vector<Logger::Message> snapshot() const
+    {
+        const scoped_lock lock(m_messagesMutex);
+        return messages;
+    }
+
+private:
+    mutable mutex m_messagesMutex; ///< Guards messages while the save thread and a test share it.
 };
 
 /**
@@ -903,4 +930,188 @@ TEST(OtlpExporterTests, PushesLogsToTheEndpoint)
     ASSERT_EQ(1U, records.size());
     EXPECT_EQ("Test log message", records.front().body);
     EXPECT_EQ(1234567890ULL, records.front().timeUnixNanos);
+}
+
+TEST(OtlpExporterTests, ParsesEndpointsWithIpv6DefaultPortAndPath)
+{
+    string error;
+    const auto plain = parseOtlpEndpoint(" http://collector.example/ ", error);
+    ASSERT_TRUE(plain.has_value()) << error;
+    EXPECT_FALSE(plain->encrypted);
+    EXPECT_EQ("collector.example", plain->host);
+    EXPECT_EQ(4318, plain->port);
+    EXPECT_EQ("", plain->basePath);
+
+    const auto ipv6 = parseOtlpEndpoint("https://[2001:db8::1]:8443/otel/", error);
+    ASSERT_TRUE(ipv6.has_value()) << error;
+    EXPECT_TRUE(ipv6->encrypted);
+    EXPECT_EQ("2001:db8::1", ipv6->host);
+    EXPECT_EQ(8443, ipv6->port);
+    EXPECT_EQ("/otel", ipv6->basePath);
+
+    EXPECT_FALSE(parseOtlpEndpoint("http://[2001:db8::1", error));
+    EXPECT_NE(string::npos, error.find("bracketed")) << error;
+    EXPECT_FALSE(parseOtlpEndpoint("http://collector.example:70000", error));
+    EXPECT_NE(string::npos, error.find("port")) << error;
+    EXPECT_FALSE(parseOtlpEndpoint("http://collector.example/path with space", error));
+    EXPECT_NE(string::npos, error.find("whitespace")) << error;
+    EXPECT_FALSE(parseOtlpEndpoint("ftp://collector.example", error));
+    EXPECT_NE(string::npos, error.find("http:// or https://")) << error;
+}
+
+TEST(OtlpExporterTests, ApplyUsesBasePathAndStaysInactiveForUnusableEndpoint)
+{
+    const auto port = freePort();
+    FakeCollector collector(port);
+
+    auto exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
+    OtlpConfig config;
+    config.enabled = true;
+    config.endpoint = "http://127.0.0.1:" + to_string(port) + "/otel/";
+    config.intervalSeconds = 1;
+    config.logsEnabled = true;
+    exporter->apply(config);
+    ASSERT_TRUE(exporter->active());
+    EXPECT_TRUE(exporter->acceptsLog(static_cast<int>(LogPriority::Info)));
+
+    this_thread::sleep_for(2500ms);
+    exporter->apply(OtlpConfig {});
+    EXPECT_FALSE(exporter->active());
+    EXPECT_FALSE(exporter->acceptsLog(static_cast<int>(LogPriority::Info)));
+
+    const auto requests = collector.requests();
+    ASSERT_FALSE(requests.empty());
+    EXPECT_EQ("POST /otel/v1/metrics HTTP/1.1", requests.front().requestLine);
+
+    // An endpoint the interface and loader both refuse still leaves the object inactive and
+    // stops the log bridge from queueing records nobody will flush.
+    OtlpConfig invalid = config;
+    invalid.endpoint = "http://127.0.0.1:70000";
+    invalid.logsEnabled = true;
+    exporter->apply(invalid);
+    EXPECT_FALSE(exporter->active());
+    EXPECT_FALSE(exporter->acceptsLog(static_cast<int>(LogPriority::Info)));
+
+    // Restarting after a stop works, including an endpoint that relies on the default port.
+    config.endpoint = "http://127.0.0.1";
+    config.intervalSeconds = 3600;
+    exporter->apply(config);
+    EXPECT_TRUE(exporter->active());
+    EXPECT_TRUE(exporter->acceptsLog(static_cast<int>(LogPriority::Info)));
+    exporter->apply(OtlpConfig {});
+    EXPECT_FALSE(exporter->active());
+    EXPECT_FALSE(exporter->acceptsLog(static_cast<int>(LogPriority::Info)));
+}
+
+TEST(OtlpExporterTests, LogBridgeDoesNotOwnTheExporter)
+{
+    auto exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
+    weak_ptr<OtlpExporter> weak = exporter;
+    auto recorder = make_shared<RecordingLogEngine>();
+    OtlpLogBridge bridge(recorder, exporter, "node");
+
+    exporter.reset();
+    EXPECT_TRUE(weak.expired());
+
+    Logger::Message message(LogPriority::Info, "Still written to the file log");
+    EXPECT_TRUE(bridge.saveMessage(message));
+    EXPECT_EQ(1U, recorder->messages.size());
+    EXPECT_EQ("Still written to the file log", recorder->messages.front().message);
+}
+
+TEST(OtlpExporterTests, LogQueueDropsOldestRecordsAndReportsTheOverflow)
+{
+    const auto port = freePort();
+    FakeCollector collector(port);
+
+    auto recorder = make_shared<RecordingLogEngine>();
+    auto exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
+    exporter->setLogEngine(recorder);
+
+    OtlpConfig config;
+    config.enabled = true;
+    config.endpoint = "http://127.0.0.1:" + to_string(port);
+    config.intervalSeconds = 3600;
+    config.logsEnabled = true;
+    config.logMinPriority = static_cast<int>(LogPriority::Info);
+    exporter->apply(config);
+    ASSERT_TRUE(exporter->active());
+
+    for (int i = 0; i < 4100; ++i)
+    {
+        OtlpLogRecord record;
+        record.timeUnixNanos = static_cast<uint64_t>(i);
+        record.severityNumber = 9;
+        record.severityText = "info";
+        record.body = "message " + to_string(i);
+        exporter->submitLog(record);
+    }
+
+    this_thread::sleep_for(6500ms);
+    exporter->apply(OtlpConfig {});
+    recorder->stop();
+
+    const auto requests = collector.requests();
+    ASSERT_EQ(1U, requests.size());
+    EXPECT_EQ("POST /v1/logs HTTP/1.1", requests.front().requestLine);
+
+    const auto records = decodeLogRecords(requests.front().body);
+    ASSERT_EQ(4096U, records.size());
+    EXPECT_EQ("message 4", records.front().body);
+    EXPECT_EQ(4099ULL, records.back().timeUnixNanos);
+
+    bool overflowReported = false;
+    int  overflowReports = 0;
+    for (const auto& message: recorder->snapshot())
+    {
+        if (message.message.find("The OTLP log queue is full; 1 record dropped.") != string::npos)
+        {
+            overflowReported = true;
+            ++overflowReports;
+        }
+    }
+    EXPECT_TRUE(overflowReported);
+    EXPECT_EQ(1, overflowReports);
+}
+
+TEST(OtlpExporterTests, ReportsFailedPushAndRecoveryToTheLogEngine)
+{
+    const auto port = freePort();
+    auto recorder = make_shared<RecordingLogEngine>();
+    auto exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
+    exporter->setLogEngine(recorder);
+
+    OtlpConfig config;
+    config.enabled = true;
+    config.endpoint = "http://127.0.0.1:" + to_string(port);
+    config.intervalSeconds = 1;
+    exporter->apply(config);
+    ASSERT_TRUE(exporter->active());
+
+    // Nothing listens on the port yet, so the first push fails and is reported.
+    this_thread::sleep_for(2500ms);
+    FakeCollector collector(port);
+    this_thread::sleep_for(2500ms);
+
+    exporter->apply(OtlpConfig {});
+    recorder->stop();
+
+    bool failureReported = false;
+    bool recoveryReported = false;
+    for (const auto& message: recorder->snapshot())
+    {
+        if (message.priority == LogPriority::Warning &&
+            message.message.find("The OTLP metrics export failed:") != string::npos)
+        {
+            failureReported = true;
+        }
+        if (message.priority == LogPriority::Info &&
+            message.message.find("The OTLP metrics export is working again.") != string::npos)
+        {
+            recoveryReported = true;
+        }
+    }
+    EXPECT_TRUE(failureReported);
+    EXPECT_TRUE(recoveryReported);
+    EXPECT_FALSE(collector.requests().empty());
 }

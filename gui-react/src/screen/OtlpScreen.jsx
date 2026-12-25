@@ -71,7 +71,7 @@ export default class OtlpScreen extends BasicScreen {
                 </p>
                 <p>
                     The endpoint is the collector's OTLP/HTTP address, for example
-                    <code> http://collector.example:43181</code>. A username and password make
+                    <code> http://collector.example:4318</code>. A username and password make
                     pushes carry HTTP Basic authentication; without one the endpoint needs none.
                     Each node answers for itself, with host and process figures as well as the
                     broker's own.

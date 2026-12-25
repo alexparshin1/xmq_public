@@ -6,6 +6,7 @@
 
 #include "OtlpExporter.h"
 
+#include "OtlpEndpoint.h"
 #include "base/xmq-config.h"
 #include "common/HostName.h"
 
@@ -14,7 +15,6 @@
 #include <sptk5/net/HttpConnect.h>
 #include <sptk5/net/SSLSocket.h>
 #include <sptk5/net/TCPSocket.h>
-#include <sptk5/net/URL.h>
 
 #include <algorithm>
 #include <chrono>
@@ -29,9 +29,6 @@ namespace {
 
 /// The prefix the exporter's own reports carry, so the log bridge does not queue them.
 constexpr auto exporterPrefix = "[OTLP] ";
-
-/// The OTLP HTTP default port, used when the endpoint names no port.
-constexpr uint16_t otlpDefaultPort = 4318;
 
 /**
  * @brief The subset of the protobuf wire format the OTLP messages need.
@@ -261,7 +258,7 @@ Buffer buildOtlpMetricsRequest(const optional<BrokerMetrics>& broker, const Host
     // xmq_up always, as on the Prometheus endpoint: a stopped broker reports zero rather than
     // disappearing, so the collector sees the gap instead of a stale series.
     appendMetric(scope, MetricValue {"xmq_up", "Whether the MQTT broker is running.", "", false, false,
-                                     broker ? 1 : 0, 0},
+                                     broker ? uint64_t {1} : uint64_t {0}, uint64_t {0}},
                  timeUnixNanos);
 
     if (broker)
@@ -412,7 +409,7 @@ void OtlpExporter::apply(const OtlpConfig& config)
     m_failureReported = false;
 
     m_config = config;
-    m_logsActive = config.enabled && config.logsEnabled;
+    m_logsActive = false;
     m_logMinPriority = config.logMinPriority;
 
     if (!config.enabled || config.endpoint.empty())
@@ -420,52 +417,33 @@ void OtlpExporter::apply(const OtlpConfig& config)
         return;
     }
 
-    try
+    string error;
+    const auto endpoint = parseOtlpEndpoint(config.endpoint, error);
+    if (!endpoint)
     {
-        const auto endpoint = String(config.endpoint).trim();
-        if (endpoint.starts_with("https://"))
-        {
-            m_encrypted = true;
-        }
-        else if (!endpoint.starts_with("http://"))
-        {
-            return;
-        }
-        else
-        {
-            m_encrypted = false;
-        }
-
-        const URL url(endpoint.c_str());
-        const auto [host, port] = url.hostAndPort();
-        if (host.empty())
-        {
-            return;
-        }
-
-        m_host = host;
-        m_port = port == 0 ? otlpDefaultPort : port;
-        m_caFile = config.caFile;
-        m_basePath = url.path();
-        const auto last = m_basePath.find_last_not_of(" \t\r\n/");
-        if (last == string::npos)
-        {
-            m_basePath.clear();
-        }
-        else
-        {
-            m_basePath.erase(last + 1);
-        }
-    }
-    catch (const Exception&)
-    {
-        // The endpoint the interface accepted is parsed here once more; one that cannot be
-        // parsed leaves the exporter inactive rather than throwing into the caller.
+        // The interface and the file loader both validate the endpoint; one that still cannot
+        // be used leaves the exporter inactive rather than throwing into the caller.
         return;
     }
 
+    m_encrypted = endpoint->encrypted;
+    m_host = endpoint->host;
+    m_port = endpoint->port;
+    m_caFile = config.caFile;
+    m_basePath = endpoint->basePath;
+
     m_running = true;
-    m_thread = thread(&OtlpExporter::run, this);
+    m_logsActive = config.logsEnabled;
+    try
+    {
+        m_thread = thread(&OtlpExporter::run, this);
+    }
+    catch (...)
+    {
+        m_running = false;
+        m_logsActive = false;
+        throw;
+    }
 }
 
 bool OtlpExporter::active() const
@@ -493,7 +471,8 @@ void OtlpExporter::submitLog(const OtlpLogRecord& record)
             {
                 Logger(*m_logEngine, exporterPrefix).warning(
                     "The OTLP log queue is full; " + to_string(m_droppedLogs) +
-                    " records dropped. The collector is not taking records fast enough.");
+                    (m_droppedLogs == 1 ? " record" : " records") +
+                    " dropped. The collector is not taking records fast enough.");
             }
         }
     }
@@ -502,9 +481,13 @@ void OtlpExporter::submitLog(const OtlpLogRecord& record)
 
 void OtlpExporter::stopThread()
 {
+    m_logsActive = false;
     if (m_thread.joinable())
     {
-        m_running = false;
+        {
+            const scoped_lock lock(m_waitMutex);
+            m_running = false;
+        }
         m_wakeup.notify_all();
         m_thread.join();
     }
@@ -662,38 +645,41 @@ bool OtlpLogBridge::saveMessage(const Logger::Message& message)
 {
     const bool saved = m_inner->saveMessage(message);
 
-    if (m_exporter && m_exporter->acceptsLog(static_cast<int>(message.priority)) &&
-        !message.message.starts_with(exporterPrefix))
+    if (!message.message.starts_with(exporterPrefix))
     {
-        OtlpLogRecord record;
-        record.timeUnixNanos = dateTimeToNanos(message.timestamp);
-        record.severityNumber = severityNumberFor(message.priority);
-        record.severityText = LogEngine::priorityName(message.priority).toLowerCase().c_str();
+        if (const auto exporter = m_exporter.lock();
+            exporter && exporter->acceptsLog(static_cast<int>(message.priority)))
+        {
+            OtlpLogRecord record;
+            record.timeUnixNanos = dateTimeToNanos(message.timestamp);
+            record.severityNumber = severityNumberFor(message.priority);
+            record.severityText = LogEngine::priorityName(message.priority).toLowerCase().c_str();
 
-        // The logger prefixes are what the JSON engine parses into fields; the same copy is
-        // reported as attributes, and the body carries the message on its own.
-        string text = message.message;
-        string prefix;
-        string subject;
-        string scope;
-        const bool hasComponentPrefix = takePrefix(text, '(', ')', prefix) && prefix != m_nodeName;
-        takePrefix(text, '<', '>', subject);
-        takePrefix(text, '[', ']', scope);
+            // The logger prefixes are what the JSON engine parses into fields; the same copy is
+            // reported as attributes, and the body carries the message on its own.
+            string text = message.message;
+            string prefix;
+            string subject;
+            string scope;
+            const bool hasComponentPrefix = takePrefix(text, '(', ')', prefix) && prefix != m_nodeName;
+            takePrefix(text, '<', '>', subject);
+            takePrefix(text, '[', ']', scope);
 
-        record.body = text;
-        if (hasComponentPrefix)
-        {
-            record.attributes.emplace_back("component", prefix);
+            record.body = text;
+            if (hasComponentPrefix)
+            {
+                record.attributes.emplace_back("component", prefix);
+            }
+            if (!subject.empty())
+            {
+                record.attributes.emplace_back("subject", subject);
+            }
+            if (!scope.empty())
+            {
+                record.attributes.emplace_back("scope", scope);
+            }
+            exporter->submitLog(record);
         }
-        if (!subject.empty())
-        {
-            record.attributes.emplace_back("subject", subject);
-        }
-        if (!scope.empty())
-        {
-            record.attributes.emplace_back("scope", scope);
-        }
-        m_exporter->submitLog(record);
     }
     return saved;
 }

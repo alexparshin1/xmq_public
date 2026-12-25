@@ -21,6 +21,7 @@
 #include "common/HostName.h"
 #include "common/IpWhitelist.h"
 #include "Cluster/NodeIdentity.h"
+#include "server/OtlpEndpoint.h"
 #include "server/SelfSignedCertificate.h"
 #include "server/TlsMaterial.h"
 #include "PasswordHash.h"
@@ -1292,76 +1293,6 @@ void collectUnknownKeys(const WSComplexType& type, const xdoc::SNode& node, cons
 }
 
 /**
- * @brief Check the otlp section's values whose range the field types cannot express.
- *
- * The interval and the priority name are checked against the names the rest of the server
- * accepts, and the endpoint against what the exporter can open: an http or https scheme, a
- * host, and a port the exporter can connect to when one is given.
- */
-void validateOtlpSection(const COtlp& otlp)
-{
-    if (!otlp.m_endpoint.isNull())
-    {
-        const string endpoint(otlp.m_endpoint.asString().c_str());
-        if (!endpoint.empty())
-        {
-            if (endpoint.find('\0') != string::npos)
-            {
-                throw invalid_argument("The configuration key 'otlp.endpoint' must not contain NUL characters.");
-            }
-            const bool encrypted = endpoint.starts_with("https://");
-            if (!encrypted && !endpoint.starts_with("http://"))
-            {
-                throw invalid_argument("The configuration key 'otlp.endpoint' must start with http:// or https://.");
-            }
-            const auto rest = endpoint.substr(encrypted ? 8 : 7);
-            const auto authority = rest.substr(0, rest.find('/'));
-            if (authority.empty() || authority.find_first_of(" \t\r\n@") != string::npos)
-            {
-                throw invalid_argument("The configuration key 'otlp.endpoint' must name a host, without a port "
-                                       "unless one is given, and without credentials.");
-            }
-            const auto colon = authority.find(':');
-            if (colon != string::npos)
-            {
-                const auto portText = authority.substr(colon + 1);
-                char* end = nullptr;
-                const long port = strtol(portText.c_str(), &end, 10);
-                if (portText.empty() || *end != '\0' || port < 1 || port > 65535)
-                {
-                    throw invalid_argument("The configuration key 'otlp.endpoint' names a port outside 1..65535.");
-                }
-            }
-        }
-    }
-
-    if (!otlp.m_interval_seconds.isNull())
-    {
-        const auto interval = otlp.m_interval_seconds.asInteger();
-        if (interval < 5 || interval > 86400)
-        {
-            throw invalid_argument("The configuration key 'otlp.interval_seconds' should be between 5 and 86400.");
-        }
-    }
-
-    if (!otlp.m_log_min_priority.isNull())
-    {
-        static const Strings names("debug|info|notice|warning|error|critical|alert|panic", "|");
-        const auto name = otlp.m_log_min_priority.asString().trim().toLowerCase();
-        if (names.indexOf(name) < 0)
-        {
-            throw invalid_argument("The configuration key 'otlp.log_min_priority' should be one of debug, info, "
-                                   "notice, warning, error, critical, alert or panic.");
-        }
-    }
-
-    if (!otlp.m_ca_file.isNull() && otlp.m_ca_file.asString().find('\0') != string::npos)
-    {
-        throw invalid_argument("The configuration key 'otlp.ca_file' must not contain NUL characters.");
-    }
-}
-
-/**
  * @brief Check the values whose range the field types cannot express.
  *
  * Throws on the first value that would stop the broker from serving, naming the key rather than
@@ -1467,7 +1398,7 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
 
     if (!configuration.m_otlp.isNull())
     {
-        validateOtlpSection(configuration.m_otlp);
+        Settings::validateOtlpSettings(configuration.m_otlp);
     }
 
     if (!configuration.m_audit.isNull())
@@ -1655,6 +1586,93 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
 }
 
 } // namespace
+
+namespace {
+
+template <typename Otlp>
+void validateOtlpValues(const Otlp& otlp)
+{
+    const auto textOf = [](const WSString& value)
+    {
+        if (value.isNull())
+        {
+            return string();
+        }
+        const String& text = value.asString();
+        return string(text.c_str(), text.length());
+    };
+
+    if (!otlp.m_endpoint.isNull())
+    {
+        const string endpoint = textOf(otlp.m_endpoint);
+        if (!endpoint.empty())
+        {
+            string error;
+            if (!parseOtlpEndpoint(endpoint, error))
+            {
+                throw invalid_argument("The OTLP endpoint (otlp.endpoint) " + error + ".");
+            }
+        }
+    }
+
+    if (!otlp.m_interval_seconds.isNull())
+    {
+        const auto interval = otlp.m_interval_seconds.asInteger();
+        if (interval < 5 || interval > 86400)
+        {
+            throw invalid_argument("The OTLP interval (otlp.interval_seconds) must be between 5 and 86400 seconds.");
+        }
+    }
+
+    const string username = textOf(otlp.m_username);
+    const string password = textOf(otlp.m_password);
+    if (username.empty())
+    {
+        if (!password.empty() && password != "*****")
+        {
+            throw invalid_argument("An OTLP password (otlp.password) requires a username.");
+        }
+    }
+    else
+    {
+        if (username.find_first_of(": \t\r\n") != string::npos || username.find('\0') != string::npos)
+        {
+            throw invalid_argument("The OTLP username (otlp.username) cannot contain a colon or whitespace.");
+        }
+        if (password.empty())
+        {
+            throw invalid_argument("An OTLP username (otlp.username) requires a password.");
+        }
+    }
+
+    if (!otlp.m_log_min_priority.isNull())
+    {
+        static const Strings names("debug|info|notice|warning|error|critical|alert|panic", "|");
+        const auto name = otlp.m_log_min_priority.asString().trim().toLowerCase();
+        if (names.indexOf(name) < 0)
+        {
+            throw invalid_argument("The OTLP log priority (otlp.log_min_priority) must be one of debug, info, "
+                                   "notice, warning, error, critical, alert or panic.");
+        }
+    }
+
+    if (!otlp.m_ca_file.isNull() && otlp.m_ca_file.asString().find('\0') != string::npos)
+    {
+        throw invalid_argument("The OTLP CA file (otlp.ca_file) must not contain NUL characters.");
+    }
+}
+
+} // namespace
+
+void Settings::validateOtlpSettings(const COtlp& otlp)
+{
+    validateOtlpValues(otlp);
+}
+
+void Settings::validateOtlpSettings(const COtlpSettings& otlp)
+{
+    validateOtlpValues(otlp);
+}
 
 void Settings::saveConfigurationUnlocked() const
 {
@@ -5043,7 +5061,7 @@ void Settings::setPrometheusSettings(const CPrometheusSettings& values)
     }
 }
 
-COtlpSettings Settings::otlpSettings() const
+COtlpSettings Settings::otlpSettings(const bool hideSecrets) const
 {
     const ReadLock lock(m_mutex);
 
@@ -5059,10 +5077,10 @@ COtlpSettings Settings::otlpSettings() const
                             ? m_otlp.m_username
                             : String();
     // The password is sent with every push, so it is kept as text; the mask only says that one
-    // is set, never what it is.
+    // is set, never what it is. An internal rollback asks for the stored text instead.
     values.m_password = !m_otlp.isNull() && !m_otlp.m_password.isNull() &&
                                 !m_otlp.m_password.asString().empty()
-                            ? String("*****")
+                            ? (hideSecrets ? String("*****") : m_otlp.m_password)
                             : String();
     values.m_logs_enabled = !m_otlp.isNull() && !m_otlp.m_logs_enabled.isNull() &&
                             m_otlp.m_logs_enabled.asBool();

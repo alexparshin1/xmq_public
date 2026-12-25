@@ -54,7 +54,7 @@ export default function OtlpDocumentation() {
 
             <pre className="userManualCode">{`"otlp": {
   "enabled": true,
-  "endpoint": "http://collector.example:43181",
+  "endpoint": "http://collector.example:4318",
   "interval_seconds": 60,
   "username": "",
   "password": "",
@@ -106,6 +106,11 @@ POST <endpoint>/v1/logs      ExportLogsServiceRequest   (only when logs are enab
                 against the system trust store, or against the private authority <code>ca_file</code>
                 names; verification is never skipped. <code>http://</code> sends the push,
                 credentials included, in the clear.
+            </p>
+
+            <p>
+                The endpoint may name a port; when it does not, 4318 is used. A literal IPv6 address
+                is enclosed in square brackets, as in <code>http://[::1]:4318</code>.
             </p>
 
             <p>

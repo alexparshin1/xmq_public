@@ -30,7 +30,7 @@ section can be edited in `xmq_server.conf` when the interface is not available:
 ```json
 "otlp": {
   "enabled": true,
-  "endpoint": "http://collector.example:43181",
+  "endpoint": "http://collector.example:4318",
   "interval_seconds": 60,
   "username": "",
   "password": "",
@@ -72,6 +72,9 @@ refused, because it would authenticate nobody.
 `https://` encrypts the push. The collector's certificate is verified against the system trust
 store, or against the private authority `ca_file` names; verification is never skipped.
 `http://` sends the push, credentials included, in the clear.
+
+The endpoint may name a port; when it does not, 4318 is used. A literal IPv6 address is enclosed
+in square brackets, as in `http://[::1]:4318`.
 
 The endpoint is parsed once when the exporter starts: an endpoint that cannot be parsed, or a
 host it cannot split into an address and a port, leaves the exporter inactive rather than

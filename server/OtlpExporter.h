@@ -105,8 +105,9 @@ XMQ_EXPORT sptk::Buffer buildOtlpLogsRequest(const std::vector<OtlpLogRecord>& r
  * Prometheus endpoint answers with, so the two exports cannot disagree.
  *
  * One object for the lifetime of the process, like the Prometheus endpoint: applying new
- * settings configures it and starts or stops its thread, and the log bridge holds it for as
- * long as the log engine lives. A collector that cannot be reached loses pushes, not the broker.
+ * settings configures it and starts or stops its thread, and the log bridge holds a weak
+ * reference so the two do not keep each other alive. A collector that cannot be reached loses
+ * pushes, not the broker.
  */
 class XMQ_EXPORT OtlpExporter final
 {
@@ -198,7 +199,6 @@ private:
     std::mutex                    m_logMutex;     ///< Guards the queue and the drop count.
     std::deque<OtlpLogRecord>     m_logQueue;
     uint64_t                      m_droppedLogs {0};
-    bool                          m_dropReported {false};
 
     uint64_t                      m_failures {0};     ///< Consecutive failed pushes; 0 means healthy.
     bool                          m_failureReported {false};
@@ -223,7 +223,8 @@ public:
     /**
      * @brief Constructor.
      * @param inner     The engine the messages are written to, unchanged.
-     * @param exporter  The export the records are queued to.
+     * @param exporter  The export the records are queued to; held weakly so the exporter and
+     *                  the bridge do not own each other.
      * @param nodeName  This node's name, so a "(name) " prefix is not a component.
      */
     OtlpLogBridge(std::shared_ptr<sptk::LogEngine> inner, std::shared_ptr<OtlpExporter> exporter,
@@ -241,7 +242,7 @@ public:
 
 private:
     std::shared_ptr<sptk::LogEngine> m_inner;
-    std::shared_ptr<OtlpExporter>    m_exporter;
+    std::weak_ptr<OtlpExporter>      m_exporter;
     std::string                      m_nodeName;
 };
 

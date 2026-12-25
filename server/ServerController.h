@@ -263,7 +263,7 @@ public:
      */
     explicit ServerController(const std::shared_ptr<Settings>& settings);
 
-    ~ServerController() override = default;
+    ~ServerController() override;
 
     /**
      * @return Server's log engine.

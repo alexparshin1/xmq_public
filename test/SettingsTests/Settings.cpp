@@ -2134,7 +2134,7 @@ TEST(XMQ_Settings, otlpSectionIsCheckedAndDefaultsWhenAbsent)
 
     // The section is carried through a load of the full test configuration with it filled in.
     auto text = String(g_testConfig);
-    text = text.replace(R"("cluster": {)", R"("otlp": {"enabled": true, "endpoint": "http://collector.example:43181",
+    text = text.replace(R"("cluster": {)", R"("otlp": {"enabled": true, "endpoint": "http://collector.example:4318",
         "interval_seconds": 30, "username": "collector", "password": "secret", "logs_enabled": true,
         "log_min_priority": "warning", "ca_file": "/etc/xmq/collector.pem"},
         "cluster": {)");
@@ -2142,13 +2142,24 @@ TEST(XMQ_Settings, otlpSectionIsCheckedAndDefaultsWhenAbsent)
     EXPECT_NO_THROW(loaded.loadConfiguration(Buffer(text)));
     const auto loadedValues = loaded.otlpSettings();
     EXPECT_TRUE(loadedValues.m_enabled.asBool());
-    EXPECT_STREQ("http://collector.example:43181", loadedValues.m_endpoint.asString().c_str());
+    EXPECT_STREQ("http://collector.example:4318", loadedValues.m_endpoint.asString().c_str());
     EXPECT_EQ(30, loadedValues.m_interval_seconds.asInteger());
     EXPECT_TRUE(loadedValues.m_logs_enabled.asBool());
     EXPECT_STREQ("warning", loadedValues.m_log_min_priority.asString().c_str());
     EXPECT_STREQ("/etc/xmq/collector.pem", loadedValues.m_ca_file.asString().c_str());
-    // The mask says that a password is set, never what it is.
+    // The mask says that a password is set, never what it is; the internal rollback view keeps it.
     EXPECT_STREQ("*****", loadedValues.m_password.asString().c_str());
+    EXPECT_STREQ("secret", loaded.otlpSettings(false).m_password.asString().c_str());
+    EXPECT_STREQ("*****", loaded.otlpSettings().m_password.asString().c_str());
+
+    // A bracketed IPv6 literal is a valid endpoint, with the default port supplied by the exporter.
+    {
+        auto text = String(g_testConfig);
+        text = text.replace(R"("cluster": {)", R"("otlp": {"endpoint": "http://[::1]:4318"}, "cluster": {)");
+        Settings ipv6;
+        EXPECT_NO_THROW(ipv6.loadConfiguration(Buffer(text)));
+        EXPECT_STREQ("http://[::1]:4318", ipv6.otlpSettings().m_endpoint.asString().c_str());
+    }
 
     // The values the field types cannot express are checked by name, in the sentence the
     // operator needs. The same configuration with one key replaced, so a refusal is about that
@@ -2178,6 +2189,12 @@ TEST(XMQ_Settings, otlpSectionIsCheckedAndDefaultsWhenAbsent)
         EXPECT_NE(message.find(fragment), string::npos) << fragment << " in: " << message;
     };
     expectRefusal(R"({"endpoint": "ftp://collector.example"})", "http:// or https://");
+    expectRefusal(R"({"endpoint": "http://collector.example:70000"})", "port outside 1..65535");
+    expectRefusal(R"({"endpoint": "http://[::1"})", "bracketed");
+    expectRefusal(R"({"endpoint": "http://collector.example/path with space"})", "whitespace");
     expectRefusal(R"({"interval_seconds": 1})", "between 5 and 86400");
     expectRefusal(R"({"log_min_priority": "silly"})", "log_min_priority");
+    expectRefusal(R"({"username": "collector"})", "requires a password");
+    expectRefusal(R"({"password": "secret"})", "requires a username");
+    expectRefusal(R"({"username": "bad:name", "password": "secret"})", "colon");
 }
