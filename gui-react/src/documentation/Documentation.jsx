@@ -18,6 +18,7 @@ import HttpAuthDocumentation from "./HttpAuthDocumentation";
 import WebhookDocumentation from "./WebhookDocumentation";
 import MosquittoImportDocumentation from "./MosquittoImportDocumentation";
 import PrometheusDocumentation from "./PrometheusDocumentation";
+import AuditDocumentation from "./AuditDocumentation";
 import SysTopicsDocumentation from "./SysTopicsDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
@@ -54,6 +55,7 @@ const screens = {
     webhook: WebhookDocumentation,
     "mosquitto-import": MosquittoImportDocumentation,
     prometheus: PrometheusDocumentation,
+    audit: AuditDocumentation,
     "sys-topics": SysTopicsDocumentation,
     cluster: ClusterDocumentation,
     sizing: SizingDocumentation,

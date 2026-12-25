@@ -25,6 +25,7 @@
 #include <sptk5/net/RedisConnect.h>
 
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 using namespace std;
@@ -199,6 +200,13 @@ protected:
         m_settings->setLogPriority(LogPriority::Panic);
         m_settings->loadConfiguration(m_configurationPath, usersPath);
 
+        // Each test's audit trail goes beside its own configuration, not into the shared logs
+        // directory a developer or farm host has.
+        m_auditPath = m_directory / "audit.log";
+        m_settings->m_audit.m_enabled = true;
+        m_settings->m_audit.m_path = m_auditPath.string().c_str();
+        m_settings->m_audit.m_keep_days = 0;
+
         m_controller = make_shared<TestServerController>(nullptr, m_settings);
         m_controlService = make_shared<xmq::ControlService>(m_controller.get());
     }
@@ -263,6 +271,7 @@ protected:
 
     filesystem::path                 m_directory;
     filesystem::path                 m_configurationPath;
+    filesystem::path                 m_auditPath;
     String                           m_databaseUri;
     shared_ptr<Settings>             m_settings;
     shared_ptr<TestServerController> m_controller;
@@ -606,6 +615,15 @@ TEST_F(XMQ_ClusterControlTests, enableMakesTheNodeTheFirstMemberOfACluster)
 
     // The previous configuration is kept: a start that cannot join goes back to it.
     EXPECT_TRUE(filesystem::exists(filesystem::path(m_configurationPath.string() + ".lastgood")));
+
+    // The cluster action was written to this node's audit file before the restart was asked for.
+    {
+        ifstream audit(m_auditPath);
+        string   contents((istreambuf_iterator<char>(audit)), istreambuf_iterator<char>());
+        EXPECT_NE(string::npos, contents.find("\"operation\":\"cluster.enable\"")) << contents;
+        EXPECT_NE(string::npos, contents.find("\"node\":\"control-node\"")) << contents;
+        EXPECT_NE(string::npos, contents.find("\"result\":\"success\"")) << contents;
+    }
 
     // Only MQTT is restarted; the process and the interface remain available.
     EXPECT_EQ(processRestartBefore, OSService::restartRequested());

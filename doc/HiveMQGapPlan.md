@@ -134,6 +134,25 @@ record naming time, user, source address, node, operation and target; records su
 broker restart; daily rotation leaves dated files; `--check-config` accepts the settings and
 refuses bad values; a unit test asserts each event and the failure policy.
 
+**Delivered (2026-12-25, in progress on the 1.2.4 tree):** `server/AuditLog.{h,cpp}` writes
+JSON lines through SPTK's `FileLogEngine` with daily rotation to timestamped archives, optional
+retention, and owner-only permissions (`audit.log` under the logs directory by default); the
+`audit` section and `AuditControl` (with the Configuration → Audit screen) manage `enabled`
+(default true), `path` and `keep_days` (default 0). `ControlService` records login success and
+failure, accounts, groups, permissions, listeners, server start/stop/reload, limits, persistence,
+logging, Prometheus, web interface, setup, extensions, bridges, TLS material and PSK entries,
+imports, account exports, audit settings and accepted cluster actions. The policy is fail-closed:
+the control service opens and rotates the audit file before a change and refuses the action when
+it cannot, and sign-in fails when its success record cannot be written. `AuditLogTests` and
+`XMQ_AuditLogTests` cover record shape/escaping, append across restart, daily rotation, retention,
+invalid destinations, login events, administrative actions and the fail-closed policy;
+`ConfigurationFileTests` covers defaults and `--check-config` refusals. One deviation from the
+text above is deliberate: storage is a local file only (no SQL table), matching the machine-local
+nature of the file path and HiveMQ's file log. The client socket address is available through
+SPTK's `HttpAuthentication` (the peer address, or the `Remote-Ip` header from a loopback proxy),
+and every record carries it as `source_address`, including failed sign-ins with no Authorization
+header; `node_address` remains the node's own advertised address.
+
 ---
 
 #### 2. Client administration actions

@@ -149,6 +149,7 @@ function buildGroups(connected, sections) {
         "/serverlimits": "Server Limits",
         "/logging": "Logging",
         "/prometheus": "Prometheus",
+        "/audit": "Audit",
         "/service": "Service"
     };
 

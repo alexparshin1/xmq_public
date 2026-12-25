@@ -487,6 +487,11 @@ SServer ServerTests_Suite::createServer(const uint16_t listenerPortTcp, const ui
 
         settings->loadConfiguration(configurationPath, usersPath);
 
+        // Keep the audit file of a test broker beside its configuration: the default logs
+        // directory belongs to the installed broker on the machine, and a test signing in must not
+        // write administrative events into that installation's audit trail.
+        settings->m_audit.m_path = (nodeDirectory / "audit.log").string().c_str();
+
         settings->m_connections.m_listener[0].m_port = listenerPortTcp;
         settings->m_connections.m_listener[1].m_port = listenerPortSsl;
         settings->m_web_service.m_listener_port = servicePortTcp;

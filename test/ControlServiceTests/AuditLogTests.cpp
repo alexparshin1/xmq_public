@@ -1,0 +1,580 @@
+/*
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/.
+ */
+
+#include "ControlServiceTests.h"
+#include "common/DirectoryNames.h"
+#include "server/AuditLog.h"
+
+#include <gtest/gtest.h>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <ranges>
+#include <sstream>
+
+using namespace std;
+using namespace sptk;
+using namespace xmq;
+
+namespace {
+
+filesystem::path testDirectory(const string& label)
+{
+    static atomic<unsigned long long> counter {0};
+    const auto stamp = chrono::steady_clock::now().time_since_epoch().count();
+    const auto directory = filesystem::temp_directory_path() /
+                           ("xmq_audit_" + label + "_" + to_string(stamp) + "_" + to_string(++counter));
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+    filesystem::create_directories(directory);
+    return directory;
+}
+
+string readText(const filesystem::path& path)
+{
+    ifstream input(path, ios::binary);
+    stringstream text;
+    text << input.rdbuf();
+    return text.str();
+}
+
+vector<string> readLines(const filesystem::path& path)
+{
+    ifstream input(path);
+    vector<string> lines;
+    string line;
+    while (getline(input, line))
+    {
+        if (!line.empty())
+        {
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+bool hasField(const string& line, const string& name, const string& value)
+{
+    return line.find("\"" + name + "\":\"" + value + "\"") != string::npos;
+}
+
+string joinLines(const vector<string>& lines)
+{
+    string joined;
+    for (const auto& line: lines)
+    {
+        joined += line;
+        joined += '\n';
+    }
+    return joined;
+}
+
+/// Events written after the current end of the file, for a test that runs operations in sequence.
+vector<string> newLines(const filesystem::path& path, const size_t start)
+{
+    const auto lines = readLines(path);
+    if (lines.size() <= start)
+    {
+        return {};
+    }
+    return {lines.begin() + static_cast<ptrdiff_t>(start), lines.end()};
+}
+
+} // namespace
+
+TEST(AuditLogTests, writesJsonRecordsAppendsAcrossRestartAndRotatesByDay)
+{
+    const auto directory = testDirectory("unit");
+    const auto path = directory / "audit.log";
+    string now = "2026-12-24T10:00:00.000+11:00";
+
+    AuditLog first([&now] { return now; });
+    first.write(path, 0, "admin", "user.add", "alice", true, "", "node-one", "localhost:8883", "control-api",
+                "203.0.113.7");
+    first.write(path, 0, "ad\"min", "user.modify", "ali\nce", false, "bad \"quote\" \\ newline\n", "node-one",
+                "localhost:8883", "control-api", "198.51.100.4");
+    first.close();
+
+    auto lines = readLines(path);
+    ASSERT_EQ(2U, lines.size());
+    EXPECT_TRUE(hasField(lines[0], "operation", "user.add"));
+    EXPECT_TRUE(hasField(lines[0], "target", "alice"));
+    EXPECT_TRUE(hasField(lines[0], "user", "admin"));
+    EXPECT_TRUE(hasField(lines[0], "result", "success"));
+    EXPECT_TRUE(hasField(lines[0], "node", "node-one"));
+    EXPECT_TRUE(hasField(lines[0], "node_address", "localhost:8883"));
+    EXPECT_TRUE(hasField(lines[0], "source", "control-api"));
+    EXPECT_TRUE(hasField(lines[0], "source_address", "203.0.113.7"));
+    EXPECT_NE(lines[0].find("\"timestamp\":\"2026-12-24T10:00:00.000+11:00\""), string::npos);
+    EXPECT_TRUE(hasField(lines[1], "source_address", "198.51.100.4"));
+    EXPECT_NE(lines[1].find("\"user\":\"ad\\\"min\""), string::npos);
+    EXPECT_NE(lines[1].find("\"target\":\"ali\\nce\""), string::npos);
+    EXPECT_NE(lines[1].find("\"detail\":\"bad \\\"quote\\\" \\\\ newline\\n\""), string::npos);
+    EXPECT_TRUE(hasField(lines[1], "result", "failure"));
+
+#ifndef _WIN32
+    const auto permissions = filesystem::status(path).permissions();
+    EXPECT_TRUE((permissions & filesystem::perms::owner_read) != filesystem::perms::none);
+    EXPECT_TRUE((permissions & filesystem::perms::owner_write) != filesystem::perms::none);
+    EXPECT_TRUE((permissions & filesystem::perms::group_read) == filesystem::perms::none);
+    EXPECT_TRUE((permissions & filesystem::perms::others_read) == filesystem::perms::none);
+#endif
+
+    // A new process, same day: the file is appended to, not replaced.
+    {
+        AuditLog second([&now] { return now; });
+        second.write(path, 0, "admin", "server.stop", "this node", true, "", "node-one",
+                     "localhost:8883", "control-api", "203.0.113.7");
+    }
+    EXPECT_EQ(3U, readLines(path).size());
+
+    // The next calendar day: the active file becomes a dated archive and a fresh active file
+    // receives the new record.
+    now = "2026-12-25T09:00:00.000+11:00";
+    {
+        AuditLog third([&now] { return now; });
+        third.write(path, 0, "admin", "server.start", "this node", true, "", "node-one",
+                    "localhost:8883", "control-api", "203.0.113.7");
+    }
+    lines = readLines(path);
+    ASSERT_EQ(1U, lines.size());
+    EXPECT_TRUE(hasField(lines[0], "operation", "server.start"));
+
+    size_t archives = 0;
+    filesystem::path archive;
+    for (const auto& entry: filesystem::directory_iterator(directory))
+    {
+        if (entry.path().filename().string().starts_with("audit.log."))
+        {
+            ++archives;
+            archive = entry.path();
+        }
+    }
+    EXPECT_EQ(1U, archives);
+    const auto archivedLines = readLines(archive);
+    ASSERT_EQ(3U, archivedLines.size());
+    EXPECT_TRUE(hasField(archivedLines.front(), "operation", "user.add"));
+    EXPECT_TRUE(hasField(archivedLines.back(), "operation", "server.stop"));
+
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+}
+
+TEST(AuditLogTests, rotatesAnExistingFileFromAnEarlierDay)
+{
+    const auto directory = testDirectory("restart");
+    const auto path = directory / "audit.log";
+    {
+        ofstream previous(path);
+        previous << R"({"timestamp":"2026-12-24T23:59:59.999+11:00","operation":"login","result":"success"})" << '\n';
+    }
+
+    string now = "2026-12-25T09:00:00.000+11:00";
+    AuditLog log([&now] { return now; });
+    log.write(path, 0, "admin", "server.start", "this node", true, "", "node", "localhost:8883", "control-api",
+              "203.0.113.7");
+
+    const auto lines = readLines(path);
+    ASSERT_EQ(1U, lines.size());
+    EXPECT_TRUE(hasField(lines[0], "operation", "server.start"));
+
+    bool archived = false;
+    for (const auto& entry: filesystem::directory_iterator(directory))
+    {
+        if (entry.path().filename().string().starts_with("audit.log."))
+        {
+            archived = true;
+            EXPECT_NE(readText(entry.path()).find("\"operation\":\"login\""), string::npos);
+        }
+    }
+    EXPECT_TRUE(archived);
+
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+}
+
+TEST(AuditLogTests, keepsOnlyTheConfiguredNumberOfDailyArchives)
+{
+    const auto directory = testDirectory("keep");
+    const auto path = directory / "audit.log";
+    string now = "2026-12-24T09:00:00.000+11:00";
+    AuditLog log([&now] { return now; });
+    log.write(path, 1, "admin", "user.add", "one", true, "", "node", "localhost:8883", "control-api", "203.0.113.7");
+    now = "2026-12-25T09:00:00.000+11:00";
+    log.write(path, 1, "admin", "user.add", "two", true, "", "node", "localhost:8883", "control-api", "203.0.113.7");
+    now = "2026-12-26T09:00:00.000+11:00";
+    log.write(path, 1, "admin", "user.add", "three", true, "", "node", "localhost:8883", "control-api", "203.0.113.7");
+
+    size_t archives = 0;
+    for (const auto& entry: filesystem::directory_iterator(directory))
+    {
+        if (entry.path().filename().string().starts_with("audit.log."))
+        {
+            ++archives;
+        }
+    }
+    EXPECT_EQ(1U, archives);
+
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+}
+
+TEST(AuditLogTests, refusesDestinationsItCannotWrite)
+{
+    const auto directory = testDirectory("invalid");
+    const auto path = directory / "audit.log";
+
+    AuditLog log;
+    EXPECT_THROW(log.prepare(directory, 0), Exception);
+
+    const auto blocker = directory / "blocker";
+    {
+        ofstream file(blocker);
+        file << "not a directory";
+    }
+    try
+    {
+        log.prepare(blocker / "audit.log", 0);
+        FAIL() << "a path below a regular file was accepted";
+    }
+    catch (const Exception& error)
+    {
+        EXPECT_NE(string(error.message().c_str()).find("blocker"), string::npos);
+    }
+
+    EXPECT_THROW(log.prepare(path, -1), Exception);
+
+    error_code ignored;
+    filesystem::remove_all(directory, ignored);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * @brief Audit events written through ControlService on a test broker.
+ */
+class XMQ_AuditLogTests : public XMQ_ControlServiceTests
+{
+protected:
+    CAudit            m_savedAudit;
+    filesystem::path  m_directory;
+    filesystem::path  m_auditPath;
+
+    void SetUp() override
+    {
+        XMQ_ControlServiceTests::SetUp();
+        const auto settings = server()->getSettings();
+        m_savedAudit = settings->m_audit;
+        m_directory = testDirectory("integration");
+        m_auditPath = m_directory / "audit.log";
+        settings->m_audit.m_enabled = true;
+        settings->m_audit.m_path = m_auditPath.string().c_str();
+        settings->m_audit.m_keep_days = 0;
+    }
+
+    void TearDown() override
+    {
+        const auto settings = server()->getSettings();
+        settings->m_audit = m_savedAudit;
+        error_code ignored;
+        filesystem::remove_all(m_directory, ignored);
+        XMQ_ControlServiceTests::TearDown();
+    }
+
+    HttpAuthentication signIn(const std::string& remoteAddress = {})
+    {
+        const auto token = Login("admin", "admin");
+        return HttpAuthentication("bearer " + token, remoteAddress.c_str());
+    }
+};
+
+TEST_F(XMQ_AuditLogTests, loginRecordsSuccessAndFailure)
+{
+    CLogin failed;
+    failed.m_username = "admin";
+    failed.m_password = "wrong-password";
+    CLoginResponse failedResponse;
+    HttpAuthentication failedAuthentication("", "203.0.113.9");
+    m_controlService->Login(failed, failedResponse, &failedAuthentication);
+    EXPECT_FALSE(failedResponse.m_result.m_success.asBool());
+
+    CLogin success;
+    success.m_username = "admin";
+    success.m_password = "admin";
+    CLoginResponse successResponse;
+    HttpAuthentication successAuthentication("", "203.0.113.10");
+    m_controlService->Login(success, successResponse, &successAuthentication);
+    ASSERT_TRUE(successResponse.m_result.m_success.asBool()) << successResponse.m_result.m_description.asString();
+    EXPECT_FALSE(successResponse.m_token.asString().empty());
+
+    const auto lines = readLines(m_auditPath);
+    ASSERT_EQ(2U, lines.size());
+    EXPECT_TRUE(hasField(lines[0], "operation", "login"));
+    EXPECT_TRUE(hasField(lines[0], "target", "admin"));
+    EXPECT_TRUE(hasField(lines[0], "user", "admin"));
+    EXPECT_TRUE(hasField(lines[0], "source", "control-api"));
+    EXPECT_TRUE(hasField(lines[0], "source_address", "203.0.113.9"));
+    EXPECT_TRUE(hasField(lines[0], "result", "failure"));
+    EXPECT_NE(lines[0].find("Invalid username or password"), string::npos);
+
+    EXPECT_TRUE(hasField(lines[1], "operation", "login"));
+    EXPECT_TRUE(hasField(lines[1], "result", "success"));
+    EXPECT_TRUE(hasField(lines[1], "node", "primary"));
+    EXPECT_TRUE(hasField(lines[1], "source", "control-api"));
+    EXPECT_TRUE(hasField(lines[1], "source_address", "203.0.113.10"));
+}
+
+TEST_F(XMQ_AuditLogTests, administrativeActionsAreRecorded)
+{
+    auto authentication = signIn("198.51.100.10");
+    const size_t start = readLines(m_auditPath).size();
+
+    // Accounts.
+    const string suffix = to_string(chrono::steady_clock::now().time_since_epoch().count());
+    const string userName = "audit-user-" + suffix;
+    CUser user;
+    user.m_id = 10;
+    user.m_username = userName.c_str();
+    user.m_password = "Password-1!";
+    user.m_is_enabled = true;
+
+    CUserControl userRequest;
+    CUserControlResponse userResponse;
+    userRequest.m_action = "add";
+    userRequest.m_user = user;
+    m_controlService->UserControl(userRequest, userResponse, &authentication);
+    ASSERT_TRUE(userResponse.m_result.m_success.asBool()) << userResponse.m_result.m_description.asString();
+
+    user.m_id = server()->getSettings()->userManager().findUser(userName).m_id;
+    userRequest.m_action = "modify";
+    userRequest.m_user = user;
+    userRequest.m_user.m_password = "Password-2!";
+    m_controlService->UserControl(userRequest, userResponse, &authentication);
+    ASSERT_TRUE(userResponse.m_result.m_success.asBool()) << userResponse.m_result.m_description.asString();
+
+    userRequest.m_action = "remove";
+    userRequest.m_user = user;
+    m_controlService->UserControl(userRequest, userResponse, &authentication);
+    ASSERT_TRUE(userResponse.m_result.m_success.asBool()) << userResponse.m_result.m_description.asString();
+
+    // Groups and topic permissions.
+    const string groupName = "audit_group_" + suffix;
+    CUserGroupControl groupRequest;
+    CUserGroupControlResponse groupResponse;
+    groupRequest.m_action = "add";
+    groupRequest.m_group.m_name = groupName.c_str();
+    m_controlService->UserGroupControl(groupRequest, groupResponse, &authentication);
+    ASSERT_TRUE(groupResponse.m_result.m_success.asBool()) << groupResponse.m_result.m_description.asString();
+
+    CPermissionsControl permissionRequest;
+    CPermissionsControlResponse permissionResponse;
+    permissionRequest.m_action = "add";
+    permissionRequest.m_rule.m_group = groupName.c_str();
+    permissionRequest.m_rule.m_action = "subscribe";
+    permissionRequest.m_rule.m_deny = false;
+    permissionRequest.m_rule.m_filter = "audit/#";
+    m_controlService->PermissionsControl(permissionRequest, permissionResponse, &authentication);
+    ASSERT_TRUE(permissionResponse.m_result.m_success.asBool())
+        << permissionResponse.m_result.m_description.asString();
+
+    int ruleId = 0;
+    for (const auto& rule: permissionResponse.m_rules)
+    {
+        if (rule.m_group.asString() == groupName && rule.m_filter.asString() == "audit/#")
+        {
+            ruleId = static_cast<int>(rule.m_id.asInteger());
+        }
+    }
+    ASSERT_NE(0, ruleId);
+    CPermissionsControl removePermission;
+    CPermissionsControlResponse removedPermission;
+    removePermission.m_action = "remove";
+    removePermission.m_rule_id = ruleId;
+    m_controlService->PermissionsControl(removePermission, removedPermission, &authentication);
+    ASSERT_TRUE(removedPermission.m_result.m_success.asBool())
+        << removedPermission.m_result.m_description.asString();
+
+    groupRequest.m_action = "remove";
+    m_controlService->UserGroupControl(groupRequest, groupResponse, &authentication);
+    ASSERT_TRUE(groupResponse.m_result.m_success.asBool()) << groupResponse.m_result.m_description.asString();
+
+    // A listener change: add and remove a temporary listener on a free port.
+    // Below the ephemeral range floor, as the other listener tests do.
+    constexpr uint16_t listenerPort = 9893;
+    CListenerControl listenerRequest;
+    CListenerControlResponse listenerResponse;
+    listenerRequest.m_action = "add";
+    listenerRequest.m_listener.m_name = "audit-listener";
+    listenerRequest.m_listener.m_protocol = "MQTT";
+    listenerRequest.m_listener.m_bind_ip = "127.0.0.1";
+    listenerRequest.m_listener.m_port = listenerPort;
+    listenerRequest.m_listener.m_threads = 1;
+    listenerRequest.m_listener.m_enable = true;
+    m_controlService->ListenerControl(listenerRequest, listenerResponse, &authentication);
+    ASSERT_TRUE(listenerResponse.m_result.m_success.asBool())
+        << listenerResponse.m_result.m_description.asString();
+
+    CListenerControl listRequest;
+    listRequest.m_action = "list";
+    CListenerControlResponse listed;
+    m_controlService->ListenerControl(listRequest, listed, &authentication);
+    const auto addedListener = ranges::find_if(listed.m_list, [listenerPort](const auto& listener)
+    {
+        return listener.m_port.asInteger() == listenerPort;
+    });
+    ASSERT_NE(addedListener, listed.m_list.end());
+    CListenerControl removeListener;
+    removeListener.m_action = "remove";
+    removeListener.m_listener = *addedListener;
+    m_controlService->ListenerControl(removeListener, listenerResponse, &authentication);
+    ASSERT_TRUE(listenerResponse.m_result.m_success.asBool())
+        << listenerResponse.m_result.m_description.asString();
+
+    // Starting and stopping the server.
+    CServerControl serverRequest;
+    CServerControlResponse serverResponse;
+    serverRequest.m_action = "stop";
+    m_controlService->ServerControl(serverRequest, serverResponse, &authentication);
+    ASSERT_TRUE(serverResponse.m_result.m_success.asBool());
+    serverRequest.m_action = "start";
+    m_controlService->ServerControl(serverRequest, serverResponse, &authentication);
+    ASSERT_TRUE(serverResponse.m_result.m_success.asBool());
+
+    const auto lines = newLines(m_auditPath, start);
+    const auto expectEvent = [&lines](const string& operation, const string& target, const string& result = "success")
+    {
+        const auto found = ranges::any_of(lines, [&](const string& line)
+        {
+            return hasField(line, "operation", operation) &&
+                   hasField(line, "target", target) &&
+                   hasField(line, "result", result) &&
+                   hasField(line, "user", "admin") &&
+                   hasField(line, "source_address", "198.51.100.10");
+        });
+        EXPECT_TRUE(found) << "missing audit event " << operation << " / " << target << " / " << result
+                           << " in:\n" << joinLines(lines);
+    };
+    expectEvent("user.add", userName);
+    expectEvent("user.modify", userName);
+    expectEvent("user.remove", userName);
+    expectEvent("group.add", groupName);
+    expectEvent("permissions.add", groupName + " subscribe audit/#");
+    expectEvent("permissions.remove", "rule " + to_string(ruleId));
+    expectEvent("group.remove", groupName);
+    expectEvent("listener.add", "audit-listener (port " + to_string(listenerPort) + ")");
+    expectEvent("listener.remove", "audit-listener (port " + to_string(listenerPort) + ")");
+    expectEvent("server.stop", "primary");
+    expectEvent("server.start", "primary");
+}
+
+TEST_F(XMQ_AuditLogTests, auditControlReadsValidatesAndSavesSettings)
+{
+    auto authentication = signIn("198.51.100.11");
+
+    CAuditControl getRequest;
+    getRequest.m_action = "get";
+    CAuditControlResponse current;
+    m_controlService->AuditControl(getRequest, current, &authentication);
+    ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
+    EXPECT_TRUE(current.m_settings.m_enabled.asBool());
+    EXPECT_STREQ(m_auditPath.string().c_str(), current.m_settings.m_path.asString().c_str());
+
+    CAuditControl invalid;
+    invalid.m_action = "set";
+    invalid.m_settings.m_enabled = true;
+    invalid.m_settings.m_path = m_auditPath.string().c_str();
+    invalid.m_settings.m_keep_days = -1;
+    CAuditControlResponse refused;
+    m_controlService->AuditControl(invalid, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool());
+    EXPECT_NE(refused.m_result.m_description.asString().find("audit.keep_days"), string::npos);
+
+    const auto newPath = m_directory / "moved" / "audit.log";
+    CAuditControl setRequest;
+    setRequest.m_action = "set";
+    setRequest.m_settings.m_enabled = true;
+    setRequest.m_settings.m_path = newPath.string().c_str();
+    setRequest.m_settings.m_keep_days = 3;
+    CAuditControlResponse applied;
+    m_controlService->AuditControl(setRequest, applied, &authentication);
+    ASSERT_TRUE(applied.m_result.m_success.asBool()) << applied.m_result.m_description.asString();
+    EXPECT_STREQ(newPath.string().c_str(), applied.m_settings.m_path.asString().c_str());
+    EXPECT_EQ(3, applied.m_settings.m_keep_days.asInteger());
+    EXPECT_STREQ(newPath.string().c_str(), server()->getSettings()->auditFilePath().string().c_str());
+    EXPECT_TRUE(filesystem::exists(newPath));
+
+    // The settings change itself is recorded in the new audit file and survives a reload.
+    const auto lines = readLines(newPath);
+    EXPECT_FALSE(lines.empty());
+    EXPECT_NE(lines.back().find("\"operation\":\"audit.set\""), string::npos);
+    EXPECT_TRUE(hasField(lines.back(), "source_address", "198.51.100.11"));
+
+    // Leave the shared fixture's configuration as this test found it.
+    CAuditControl restore;
+    restore.m_action = "set";
+    restore.m_settings = m_savedAudit;
+    CAuditControlResponse restored;
+    m_controlService->AuditControl(restore, restored, &authentication);
+    EXPECT_TRUE(restored.m_result.m_success.asBool());
+}
+
+TEST_F(XMQ_AuditLogTests, unavailableAuditLogRefusesChangesAndSignIn)
+{
+    auto authentication = signIn();
+    const auto settings = server()->getSettings();
+    const auto savedPath = settings->m_audit.m_path;
+
+    // A directory where the audit file should be cannot be written: the action must be refused
+    // before it changes anything, and the failure names the audit destination.
+    settings->m_audit.m_path = m_directory.string().c_str();
+    const string userName = "blocked-user";
+
+    CUser user;
+    user.m_username = userName.c_str();
+    user.m_password = "Password-1!";
+    user.m_is_enabled = true;
+    CUserControl input;
+    input.m_action = "add";
+    input.m_user = user;
+    CUserControlResponse output;
+    m_controlService->UserControl(input, output, &authentication);
+    EXPECT_FALSE(output.m_result.m_success.asBool());
+    const string refusal(output.m_result.m_description.asString().c_str());
+    EXPECT_NE(refusal.find("Audit log"), string::npos) << refusal;
+    EXPECT_NE(refusal.find(m_directory.string()), string::npos) << refusal;
+
+    bool created = false;
+    for (const auto& account: settings->userManager().getUsers("", false))
+    {
+        if (account.m_username.asString() == userName)
+        {
+            created = true;
+        }
+    }
+    EXPECT_FALSE(created) << "an action was applied although its audit record could not be written";
+
+    // Sign-in is fail-closed too: a session cannot start without its success record.
+    CLogin login;
+    login.m_username = "admin";
+    login.m_password = "admin";
+    CLoginResponse loginOutput;
+    m_controlService->Login(login, loginOutput, nullptr);
+    EXPECT_FALSE(loginOutput.m_result.m_success.asBool());
+    EXPECT_NE(loginOutput.m_result.m_description.asString().find("Audit log"), string::npos)
+        << loginOutput.m_result.m_description.asString().c_str();
+
+    // The restored destination accepts records again; the refused add was not applied, so this
+    // one creates the account.
+    settings->m_audit.m_path = savedPath;
+    input.m_action = "add";
+    m_controlService->UserControl(input, output, &authentication);
+    ASSERT_TRUE(output.m_result.m_success.asBool()) << output.m_result.m_description.asString();
+    input.m_action = "remove";
+    m_controlService->UserControl(input, output, &authentication);
+    ASSERT_TRUE(output.m_result.m_success.asBool()) << output.m_result.m_description.asString();
+}

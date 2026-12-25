@@ -55,6 +55,18 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
+namespace {
+/// Client network address carried by the request's authentication context, or empty if absent.
+std::string auditSourceAddress(const HttpAuthentication* authentication)
+{
+    if (!authentication)
+    {
+        return {};
+    }
+    return std::string(authentication->remoteAddress().c_str());
+}
+} // namespace
+
 ControlService::ControlService(IServerController* controller, SRedisStorage redisStorage)
     : m_controller(controller)
     , m_redisStorage(std::move(redisStorage))
@@ -236,7 +248,7 @@ void ControlService::prepareJwtState()
     }
 }
 
-void ControlService::authenticate(HttpAuthentication* authentication, CUser& /*user*/)
+void ControlService::authenticate(HttpAuthentication* authentication, CUser& user)
 {
     prepareJwtState();
     if (authentication && authentication->type() == HttpAuthentication::Type::BEARER)
@@ -258,6 +270,7 @@ void ControlService::authenticate(HttpAuthentication* authentication, CUser& /*u
         if (isUnconfiguredAdministrator(username, password) ||
             getSettings()->userManager().authenticate(username, password))
         {
+            user.m_username = username;
             return;
         }
     }
@@ -326,12 +339,42 @@ void ControlService::GetClientSessions(const CGetClientSessions& input, CGetClie
     }
 }
 
-void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuthentication*)
+void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuthentication* authentication)
 {
+    const auto username = input.m_username.asString();
+
+    const auto recordFailure = [this, &output, &username, authentication](const Exception& original)
+    {
+        std::string description(original.message().c_str());
+        try
+        {
+            auditEvent(username, "login", std::string(username.c_str()), authentication, false, description);
+        }
+        catch (const std::exception& auditError)
+        {
+            description = auditError.what();
+        }
+        output.m_result.m_success = false;
+        output.m_result.m_description = description.c_str();
+    };
+    const auto recordStandardFailure = [this, &output, &username, authentication](const std::exception& original)
+    {
+        std::string description(original.what());
+        try
+        {
+            auditEvent(username, "login", std::string(username.c_str()), authentication, false, description);
+        }
+        catch (const std::exception& auditError)
+        {
+            description = auditError.what();
+        }
+        output.m_result.m_success = false;
+        output.m_result.m_description = description.c_str();
+    };
+
     try
     {
         prepareJwtState();
-        const auto username = input.m_username.asString();
         const auto password = input.m_password.asString();
 
         if (!isUnconfiguredAdministrator(username, password) &&
@@ -355,7 +398,13 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
         CUser tempUser;
         tempUser.m_username = username;
         tempUser.m_password = password;
-        output.m_token = m_jwtManager.generateToken(tempUser);
+        const auto token = m_jwtManager.generateToken(tempUser);
+
+        // Written before the token is handed out: a login that cannot be audited is refused rather
+        // than granting a session that leaves no record.
+        auditEvent(username, "login", std::string(username.c_str()), authentication, true);
+
+        output.m_token = token;
 
         // Told at sign-in rather than left for a page to discover: it is what decides where the
         // browser goes next, and a server nobody has set up has one thing to do before anything
@@ -365,17 +414,150 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
     }
     catch (const Exception& e)
     {
-        output.m_result.m_description = e.message();
-        output.m_result.m_success = false;
+        recordFailure(e);
     }
     catch (const std::exception& e)
     {
         // Backstop: anything thrown here that is not an sptk::Exception would otherwise escape
         // the handler and leave the caller waiting for a response that never comes, rather than
         // showing the reason.
+        recordStandardFailure(e);
+    }
+}
+
+void ControlService::AuditControl(const CAuditControl& input, CAuditControlResponse& output,
+                                  HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        if (action == "get")
+        {
+            output.m_settings = settings->auditSettings();
+            output.m_result.m_success = true;
+            return;
+        }
+        if (action != "set")
+        {
+            throw Exception("Unknown audit action: " + action);
+        }
+        if (input.m_settings.isNull())
+        {
+            throw Exception("Audit settings are required.");
+        }
+
+        const auto previous = settings->auditSettings();
+        const bool previousEnabled = previous.m_enabled.isNull() || previous.m_enabled.asBool();
+        settings->setAuditSettings(input.m_settings);
+
+        try
+        {
+            if (settings->auditEnabled())
+            {
+                m_auditLog.prepare(settings->auditFilePath(), settings->auditKeepDays());
+            }
+        }
+        catch (...)
+        {
+            settings->setAuditSettings(previous);
+            if (previousEnabled)
+            {
+                try
+                {
+                    m_auditLog.prepare(settings->auditFilePath(), settings->auditKeepDays());
+                }
+                catch (...)
+                {
+                }
+            }
+            throw;
+        }
+
+        const auto applied = settings->auditSettings();
+        const std::string appliedPath(applied.m_path.asString().c_str());
+        const std::string target = std::string("enabled=") +
+                                   ((applied.m_enabled.isNull() || applied.m_enabled.asBool()) ? "true" : "false") +
+                                   ",path=" + appliedPath +
+                                   ",keep_days=" + std::to_string(applied.m_keep_days.asInteger());
+        try
+        {
+            if (applied.m_enabled.isNull() || applied.m_enabled.asBool())
+            {
+                auditEvent(user.m_username, "audit.set", target, authentication, true);
+            }
+            else if (previousEnabled)
+            {
+                const auto oldPath = Settings::resolveAuditPath(std::string(previous.m_path.asString().c_str()));
+                const auto node = std::string(settings->m_cluster.m_this_node.m_node_name.asString().c_str());
+                const auto nodeAddress = std::string(settings->m_cluster.m_this_node.m_host_port.asString().c_str());
+                m_auditLog.write(oldPath, static_cast<int>(previous.m_keep_days.asInteger()),
+                                 std::string(user.m_username.asString().c_str()), "audit.set", target, true, "",
+                                 node, nodeAddress, "control-api", auditSourceAddress(authentication));
+            }
+        }
+        catch (...)
+        {
+            settings->setAuditSettings(previous);
+            try
+            {
+                if (previousEnabled)
+                {
+                    m_auditLog.prepare(settings->auditFilePath(), settings->auditKeepDays());
+                }
+                else
+                {
+                    m_auditLog.close();
+                }
+            }
+            catch (...)
+            {
+            }
+            throw;
+        }
+
+        output.m_settings = applied;
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
         output.m_result.m_success = false;
         output.m_result.m_description = e.what();
     }
+}
+
+void ControlService::auditPrepare()
+{
+    const auto settings = getSettings();
+    if (!settings || !settings->auditEnabled())
+    {
+        return;
+    }
+    m_auditLog.prepare(settings->auditFilePath(), settings->auditKeepDays());
+}
+
+void ControlService::auditEvent(const sptk::String& user, const std::string& operation,
+                                const std::string& target, const HttpAuthentication* authentication,
+                                const bool success, const std::string& detail)
+{
+    const auto settings = getSettings();
+    if (!settings || !settings->auditEnabled())
+    {
+        return;
+    }
+    const auto node = std::string(settings->m_cluster.m_this_node.m_node_name.asString().c_str());
+    const auto nodeAddress = std::string(settings->m_cluster.m_this_node.m_host_port.asString().c_str());
+    m_auditLog.write(settings->auditFilePath(), settings->auditKeepDays(),
+                     std::string(user.c_str()), operation, target, success, detail,
+                     node, nodeAddress, "control-api", auditSourceAddress(authentication));
 }
 
 void ControlService::LoggingControl(const CLoggingControl& input, CLoggingControlResponse& output, HttpAuthentication* authentication)
@@ -392,6 +574,7 @@ void ControlService::LoggingControl(const CLoggingControl& input, CLoggingContro
 
         if (input.m_action.asString() == "set")
         {
+            auditPrepare();
             CLogging logging(input.m_logging);
             settings->loggingControl(input.m_action, logging);
             try
@@ -409,6 +592,7 @@ void ControlService::LoggingControl(const CLoggingControl& input, CLoggingContro
             {
                 throw Exception("Unknown error while resetting logger");
             }
+            auditEvent(user.m_username, "logging.set", "logging", authentication);
         }
         else if (input.m_action.asString() == "get")
         {
@@ -605,8 +789,22 @@ void ControlService::ExtensionControl(const CExtensionControl& input, CExtension
         // authenticate() already refuses anyone who is not an administrator.
         authenticate(authentication, caller);
 
-        if (const auto action = input.m_action.asString();
-            action == "enable" || action == "disable")
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "enable" || action == "disable" ||
+                              action == "add_instance" || action == "enable_extension" ||
+                              action == "disable_extension" || action == "set_configuration_enabled" ||
+                              action == "rename_instance" || action == "remove_instance" || action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        std::string auditTarget(input.m_name.asString().c_str());
+        if (!input.m_extension_instance.isNull() && !input.m_extension_instance.asString().empty())
+        {
+            auditTarget += "/" + std::string(input.m_extension_instance.asString().c_str());
+        }
+
+        if (action == "enable" || action == "disable")
         {
             const auto name = ExtensionHost::identityOf(input.m_name.asString(),
                                                         input.m_extension_instance.asString());
@@ -773,6 +971,10 @@ void ControlService::ExtensionControl(const CExtensionControl& input, CExtension
         // stands - which is the state the refusal preserved.
         if (report.failed())
         {
+            if (mutating)
+            {
+                auditEvent(caller.m_username, "extension." + std::string(action.c_str()), auditTarget, authentication, false);
+            }
             output.m_result.m_success = false;
             output.m_result.m_description = report.m_problems.join("\n");
             return;
@@ -780,6 +982,10 @@ void ControlService::ExtensionControl(const CExtensionControl& input, CExtension
 
         output.m_message = report.m_notes.empty() ? String("Changes are accepted")
                                                   : report.m_notes.join("\n");
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "extension." + std::string(action.c_str()), auditTarget, authentication);
+        }
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -804,6 +1010,11 @@ void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroup
 
         auto& groups = getSettings()->userManager();
         const auto action = input.m_action.asString();
+        const bool mutating = action == "add" || action == "remove";
+        if (mutating)
+        {
+            auditPrepare();
+        }
 
         if (action == "add")
         {
@@ -835,6 +1046,12 @@ void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroup
             }
         }
 
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "group." + action,
+                       std::string(input.m_group.m_name.asString().c_str()), authentication);
+        }
+
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -859,6 +1076,12 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
         authenticate(authentication, user);
 
         const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "add" || action == "modify" || action == "remove" || action == "import-apply";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         // Membership is sent whole by the screen; an older client that sends no group list means
         // "leave the membership alone" on modify, and the automatic Default membership on add.
         const auto groupNames = [](const CUser& account)
@@ -1018,6 +1241,23 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
                 static_cast<uint16_t>(settings->m_web_service.m_listener_port.asInteger()), reason);
         }
 
+        if (mutating)
+        {
+            if (action == "import-apply")
+            {
+                auditEvent(user.m_username, "users.import", "password file", authentication);
+            }
+            else if (!input.m_user.isNull())
+            {
+                auditEvent(user.m_username, "user." + action,
+                           std::string(input.m_user.m_username.asString().c_str()), authentication);
+            }
+            else if (!input.m_allow_anonymous.isNull())
+            {
+                auditEvent(user.m_username, "authentication.set", "allow_anonymous", authentication);
+            }
+        }
+
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -1041,6 +1281,7 @@ void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse
     {
         CUser user;
         authenticate(authentication, user);
+        auditPrepare();
 
         // The only operation that answers with verifiers. UserControl list masks them for the
         // screen; an export needs the stored value to write a file another XMQ node can import.
@@ -1058,6 +1299,7 @@ void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse
             output.m_list.push_back(account);
         }
         output.m_without_password_count = withoutPassword;
+        auditEvent(user.m_username, "users.export", "accounts", authentication);
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -1108,6 +1350,11 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
         authenticate(authentication, user);
 
         const auto   action = input.m_action.asString();
+        const bool   mutating = action == "add" || action == "modify" || action == "remove";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         const auto   settings = getSettings();
         auto         listener = input.m_listener;
         // The protocol is stored as the enumeration the schema says: MQTT, MQTT+SSL, MQTT+WS or
@@ -1243,6 +1490,14 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
         {
             output.m_list = getSettings()->m_connections.m_listener;
         }
+        if (mutating)
+        {
+            const std::string listenerName(listener.m_name.asString().c_str());
+            const std::string target = listenerName.empty()
+                                           ? std::string(listenerText.c_str())
+                                           : listenerName + " (" + std::string(listenerText.c_str()) + ")";
+            auditEvent(user.m_username, "listener." + action, target, authentication);
+        }
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -1340,6 +1595,36 @@ void ControlService::PermissionsControl(const CPermissionsControl& input, CPermi
         output.m_rules.clear();
 
         const auto action = input.m_action.asString();
+        const bool mutating = action == "add" || action == "remove" ||
+                              action == "replace-policy" || action == "set-policy" ||
+                              action == "import-apply";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        std::string auditTarget;
+        if (action == "add")
+        {
+            auditTarget = std::string(input.m_rule.m_group.asString().c_str()) + " " +
+                          std::string(input.m_rule.m_action.asString().c_str()) + " " +
+                          std::string(input.m_rule.m_filter.asString().c_str());
+        }
+        else if (action == "remove")
+        {
+            auditTarget = "rule " + std::to_string(input.m_rule_id.asInteger());
+        }
+        else if (action == "replace-policy")
+        {
+            auditTarget = std::string(input.m_subject.asString().c_str());
+        }
+        else if (action == "set-policy")
+        {
+            auditTarget = "default_deny";
+        }
+        else if (action == "import-apply")
+        {
+            auditTarget = std::string(input.m_format.asString().c_str()) + " import";
+        }
         if (action == "list")
         {
             for (const auto& rule: store.aclRules())
@@ -1639,6 +1924,10 @@ void ControlService::PermissionsControl(const CPermissionsControl& input, CPermi
                 }
             }
         }
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "permissions." + action, auditTarget, authentication);
+        }
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -1661,6 +1950,13 @@ void ControlService::MosquittoImportControl(const CMosquittoImportControl& input
     {
         CUser caller;
         authenticate(authentication, caller);
+
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "apply";
+        if (mutating)
+        {
+            auditPrepare();
+        }
 
         const auto settings = getSettings();
         const auto storePointer = settings->userManager().store();
@@ -1778,6 +2074,11 @@ void ControlService::MosquittoImportControl(const CMosquittoImportControl& input
             output.m_default_deny = store.defaultDeny();
         }
 
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "mosquitto_import.apply", "mosquitto import", authentication);
+        }
+
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -1800,6 +2101,11 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
         authenticate(authentication, user);
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
+        const bool mutating = action == "set" || action == "apply";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         const auto [pending, statusMessage] = settings->nodeSettingsStatus();
         if (action == "apply")
         {
@@ -2010,6 +2316,10 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
             output.m_pending = pending;
             output.m_message = statusMessage;
         }
+        if (mutating)
+        {
+            auditEvent(user.m_username, "persistence." + action, "persistence", authentication);
+        }
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -2065,6 +2375,11 @@ void ControlService::ClusterControl(const CClusterControl& input, CClusterContro
         authenticate(authentication, user);
 
         const String action = input.m_action.asString();
+        const bool mutating = action != "get";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         if (action == "get")
         {
             reportClusterState(output);
@@ -2149,6 +2464,23 @@ void ControlService::ClusterControl(const CClusterControl& input, CClusterContro
         else
         {
             throw Exception("Unknown ClusterControl action '" + action + "'.");
+        }
+
+        if (mutating)
+        {
+            std::string target = "this node";
+            if (!input.m_node.isNull())
+            {
+                if (const auto id = input.m_node.m_node_id.asString(); !id.empty())
+                {
+                    target = std::string(id.c_str());
+                }
+                else if (const auto name = input.m_node.m_name.asString(); !name.empty())
+                {
+                    target = std::string(name.c_str());
+                }
+            }
+            auditEvent(user.m_username, "cluster." + std::string(action.c_str()), target, authentication);
         }
 
         output.m_result.m_success = true;
@@ -2875,6 +3207,12 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
         auto& settings = *getSettings();
 
         const auto action = input.m_action.asString();
+        const bool mutating = action == "set" || action == "reissue" || action == "trust-peer" ||
+                              action == "distrust-peer" || action == "psk-set" || action == "psk-remove";
+        if (mutating)
+        {
+            auditPrepare();
+        }
 
         if (action == "get")
         {
@@ -3035,6 +3373,20 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
         reportWebServiceKeys(settings, output.m_web_service_keys);
         reportPeerCertificates(output);
         reportPskIdentities(settings, output);
+
+        if (mutating)
+        {
+            std::string target = "ssl_keys";
+            if (action == "trust-peer" || action == "distrust-peer")
+            {
+                target = std::string(input.m_peer.m_name.asString().c_str());
+            }
+            else if (action == "psk-set" || action == "psk-remove")
+            {
+                target = std::string(input.m_psk_identity.m_identity.asString().c_str());
+            }
+            auditEvent(user.m_username, "ssl_keys." + action, target, authentication);
+        }
 
         output.m_result.m_success = true;
     }
@@ -3280,7 +3632,13 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
     {
         CUser user;
         authenticate(authentication, user);
-        if (input.m_action.asString() == "set")
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        if (action == "set")
         {
             CServerLimits serverLimits(input.m_server_limits);
             CQueueLimits  queueLimits(input.m_queue_limits);
@@ -3300,9 +3658,13 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
                                              getSettings()->m_server_limits.m_set_tcp_nodelay.asBool());
             }
         }
-        else if (input.m_action.asString() == "get")
+        else if (action == "get")
         {
             getSettings()->limitsControl(input.m_action, output.m_server_limits, output.m_queue_limits);
+        }
+        if (mutating)
+        {
+            auditEvent(user.m_username, "limits.set", "server_limits,queue_limits", authentication);
         }
         output.m_result.m_success = true;
     }
@@ -3397,6 +3759,11 @@ void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometh
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         if (action == "set")
         {
             auto values = input.m_settings;
@@ -3476,6 +3843,10 @@ void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometh
 
         output.m_settings = settings->prometheusSettings();
         output.m_listening = m_controller->prometheusListening();
+        if (mutating)
+        {
+            auditEvent(user.m_username, "prometheus.set", "prometheus", authentication);
+        }
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -3703,8 +4074,16 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
         CUser user;
         authenticate(authentication, user);
 
-        if (const auto action = input.m_action.asString();
-            action == "start")
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "start" || action == "stop" || action == "reload-extensions";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        bool        auditSuccess = true;
+        std::string auditDetail;
+
+        if (action == "start")
         {
             // The dashboard asks before a start whether to discard this node's stored state, and
             // sends the answer here. Absent, persistence.clean_start decides, which is what every
@@ -3722,6 +4101,8 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
                 !m_controller->startServing(reason, cleanStart))
             {
                 output.m_message = reason;
+                auditSuccess = false;
+                auditDetail = reason;
             }
         }
         else if (action == "stop")
@@ -3742,6 +4123,8 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
             {
                 output.m_result.m_success = false;
                 output.m_result.m_description = report.m_problems.join("\n");
+                auditEvent(user.m_username, "server." + std::string(action.c_str()), "this node", authentication,
+                           false, std::string(report.m_problems.join("\n").c_str()));
                 return;
             }
 
@@ -3753,6 +4136,14 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
         else if (action != "status")
         {
             throw Exception("Unknown action: " + action);
+        }
+
+        if (mutating)
+        {
+            const std::string nodeName(getSettings()->m_cluster.m_this_node.m_node_name.asString().c_str());
+            auditEvent(user.m_username, "server." + std::string(action.c_str()),
+                       nodeName.empty() ? std::string("this node") : nodeName,
+                       authentication, auditSuccess, auditDetail);
         }
 
         output.m_running = m_controller->isServing();
@@ -3780,6 +4171,12 @@ void ControlService::ServiceControl(const CServiceControl& input, CServiceContro
         CUser user;
         authenticate(authentication, user);
 
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         const auto previousServicePort = getSettings()->m_web_service.m_listener_port.asInteger();
         const auto wasEncrypted = getSettings()->m_web_service.m_encrypted.asBool();
         const auto previousWhitelist = getSettings()->m_web_service.m_whitelist.asString();
@@ -3835,6 +4232,11 @@ void ControlService::ServiceControl(const CServiceControl& input, CServiceContro
             }
         }
 
+        if (mutating)
+        {
+            auditEvent(user.m_username, "service.set", "web_service", authentication);
+        }
+
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -3879,6 +4281,11 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
         if (action != "get" && action != "test" && action != "set") throw Exception("Unknown Settings action.");
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
         if (action != "get")
         {
             if (settings->nodeSettingsStatus().first) throw Exception("A Settings update is already pending.");
@@ -4079,6 +4486,10 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
         const auto [pending, message] = settings->nodeSettingsStatus();
         output.m_pending = pending;
         output.m_message = action == "test" ? "Connections and administrator access verified. No settings were changed." : message;
+        if (mutating)
+        {
+            auditEvent(user.m_username, "settings.set", std::string(values.m_node_name.asString().c_str()), authentication);
+        }
         output.m_result.m_success = true;
     }
     catch (const std::exception& error) { output.m_result.m_success = false; output.m_result.m_description = settingsError(error, values); }
@@ -4093,9 +4504,14 @@ void ControlService::InitialSetupControl(const CInitialSetupControl& input, CIni
         authenticate(authentication, user);
 
         const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
 
-        if (const auto action = input.m_action.asString();
-            action == "get")
+        if (action == "get")
         {
             output.m_setup = settings->initialSetup();
             output.m_running = m_controller->isServing();
@@ -4186,6 +4602,13 @@ void ControlService::InitialSetupControl(const CInitialSetupControl& input, CIni
             throw Exception("Unknown action: " + action);
         }
 
+        if (mutating)
+        {
+            const std::string target(input.m_setup.m_node_name.asString().c_str());
+            auditEvent(user.m_username, "initial_setup.set",
+                       target.empty() ? std::string("this node") : target, authentication);
+        }
+
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -4227,6 +4650,11 @@ void ControlService::BridgeControl(const CBridgeControl& input, CBridgeControlRe
 
         const auto action = input.m_action.asString();
         const auto settings = getSettings();
+        const bool mutating = action == "add" || action == "modify" || action == "remove" || action == "apply";
+        if (mutating)
+        {
+            auditPrepare();
+        }
 
         // Bridge definitions are saved whether or not MQTT is running; connecting to the peer is
         // what needs a server, and a stopped one connects what it finds configured when started.
@@ -4278,6 +4706,15 @@ void ControlService::BridgeControl(const CBridgeControl& input, CBridgeControlRe
             {
                 aServer->restartBridges();
             }
+        }
+        if (mutating)
+        {
+            std::string target(bridgeSettings.m_node_name.asString().c_str());
+            if (target.empty())
+            {
+                target = "bridge " + std::to_string(bridgeId);
+            }
+            auditEvent(user.m_username, "bridge." + action, target, authentication);
         }
         output.m_result.m_success = true;
     }

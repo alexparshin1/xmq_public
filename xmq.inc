@@ -5,6 +5,9 @@ SET (xmq_files
   service/CXmqServiceBase.cpp service/CXmqServiceBase.h
   service/CXmqWSDL.cpp service/CXmqWSDL.h
   service/CAclRule.cpp service/CAclRule.h
+  service/CAudit.cpp service/CAudit.h
+  service/CAuditControl.cpp service/CAuditControl.h
+  service/CAuditControlResponse.cpp service/CAuditControlResponse.h
   service/CAuthentication.cpp service/CAuthentication.h
   service/CBridge.cpp service/CBridge.h
   service/CBridgeControl.cpp service/CBridgeControl.h

@@ -14,6 +14,19 @@ Requires SPTK 5.6.26.
 
 ### Added
 
+- **Audit log of administrative actions.** The control API appends one JSON object per line to an
+  audit file for sign-in success and failure, account and group changes, topic permissions,
+  listeners, server start/stop/reload, limits, persistence, logging, Prometheus, web interface,
+  initial setup, extensions, bridges, TLS keys and pre-shared keys, imports, account exports,
+  audit settings and accepted cluster actions. The new `audit` configuration section and
+  `AuditControl` operation (with a Configuration → Audit page) choose `enabled` (default true),
+  `path` (default `audit.log` in the logs directory) and `keep_days` (default 0, keep all).
+  Records carry timestamp, node, node address, user, source channel, source address, operation,
+  target, result and detail. The active file is rotated daily to a timestamped archive and restricted to its owner on
+  Unix. Audit is fail-closed: an action is refused before changing configuration when the log
+  cannot be opened or written, and a sign-in whose success cannot be recorded fails. The section
+  stays in the configuration file when the other node settings live in a shared SQL database.
+
 - **SQL persistence backends and `persistence.uri`.** The storage URI now selects the backend by
   scheme: `sqlite3://` (embedded, single file), `postgresql://` (also `postgres://`) and
   `mysql://` (also `mariadb://`), alongside `redis://` and `rediss://`. The SQL backends use one

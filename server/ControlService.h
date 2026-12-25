@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "AuditLog.h"
 #include "HostMetrics.h"
 #include "JWTManager.h"
 #include "server/Server.h"
@@ -44,6 +45,7 @@ public:
     void ListenerControl(const CListenerControl& input, CListenerControlResponse& output, sptk::HttpAuthentication* authentication) override;
     void Login(const CLogin& input, CLoginResponse& output, sptk::HttpAuthentication*) override;
     void LoggingControl(const CLoggingControl& input, CLoggingControlResponse& output, sptk::HttpAuthentication* authentication) override;
+    void AuditControl(const CAuditControl& input, CAuditControlResponse& output, sptk::HttpAuthentication* authentication) override;
     void PersistenceControl(const CPersistenceControl& input, CPersistenceControlResponse& output, sptk::HttpAuthentication* authentication) override;
     void PermissionsControl(const CPermissionsControl& input, CPermissionsControlResponse& output, sptk::HttpAuthentication* authentication) override;
     void MosquittoImportControl(const CMosquittoImportControl& input, CMosquittoImportControlResponse& output, sptk::HttpAuthentication* authentication) override;
@@ -161,6 +163,16 @@ private:
     IServerController* m_controller;
     mutable SRedisStorage m_redisStorage;
     JWTManager m_jwtManager;
+    AuditLog   m_auditLog;
+
+    /// Opens and rotates the audit file before a change when audit is enabled; throws when the
+    /// destination cannot be used. No-op when audit is disabled.
+    void auditPrepare();
+
+    /// Appends one audit record when audit is enabled. Throws when the record cannot be written.
+    void auditEvent(const sptk::String& user, const std::string& operation,
+                    const std::string& target, const sptk::HttpAuthentication* authentication,
+                    bool success = true, const std::string& detail = {});
 
     /// The facade URI-scoped operations run through: the injected one, the running server's,
     /// or a URI-facade built without opening a connection.

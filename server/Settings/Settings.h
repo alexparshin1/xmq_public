@@ -24,6 +24,7 @@
 #include "LogSubjectPriorities.h"
 #include "UserManager.h"
 #include "service/CInitialSetup.h"
+#include "service/CAudit.h"
 #include "service/CPrometheusSettings.h"
 #include "service/CStartupSettings.h"
 #include "service/CServerConfiguration.h"
@@ -120,6 +121,34 @@ public:
 
     /// Stores the endpoint's settings and writes them to the configuration file.
     void setPrometheusSettings(const CPrometheusSettings& values);
+
+    /// The audit log settings as the interface edits them, with defaults filled in.
+    [[nodiscard]] CAudit auditSettings() const;
+
+    /// Stores the audit log settings and writes them to the configuration file.
+    void setAuditSettings(const CAudit& values);
+
+    /**
+     * @brief Whether administrative actions are written to the audit log.
+     */
+    [[nodiscard]] bool auditEnabled() const;
+
+    /**
+     * @brief The number of daily audit archives to keep; zero keeps all of them.
+     */
+    [[nodiscard]] int auditKeepDays() const;
+
+    /**
+     * @brief The configured audit log file path, resolved like the broker log path.
+     */
+    [[nodiscard]] std::filesystem::path auditFilePath() const;
+
+    /**
+     * @brief Resolve an audit log path: a bare name belongs in the logs directory.
+     * @param configured        Path from the configuration; empty selects audit.log.
+     * @return the resolved path.
+     */
+    [[nodiscard]] static std::filesystem::path resolveAuditPath(const std::string& configured);
 
     uint64_t     bridgeControl(const std::string& action, const CBridge& bridge);
     uint64_t     listenerControl(const std::string& action, const CListener& listener);

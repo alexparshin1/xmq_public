@@ -87,6 +87,11 @@
     "bind_ip": "0.0.0.0",
     "port": 9184
   },
+  "audit": {
+    "enabled": true,
+    "path": "audit.log",
+    "keep_days": 0
+  },
   "bridges": [],
   "cluster": {
     "this_node": {

@@ -1697,6 +1697,44 @@ const ParameterHelp = {
         suggested: "a generated secret, shared only with the scraper"
     },
 
+    "audit.enabled": {
+        title: "Audit log",
+        text: [
+            "Appends administrative and security-relevant actions to the audit file, one JSON " +
+            "object per line: sign-ins and failures, account and permission changes, listener and " +
+            "configuration changes, server start/stop, extension and bridge changes, and cluster " +
+            "operations.",
+            "On by default. When enabled and the file cannot be written, the administrated action " +
+            "is refused before it changes the configuration rather than applied without a record."
+        ]
+    },
+
+    "audit.path": {
+        title: "Audit file",
+        text: [
+            "Path of the active audit log file. A bare file name is placed in the broker's logs " +
+            "directory beside the server log; an empty value uses audit.log there.",
+            "Relative paths with a directory part are resolved against the process working " +
+            "directory. The file is created if missing and is written with owner-only permissions " +
+            "on Unix.",
+            "On the first write after the local day changes, the active file is rotated to a file " +
+            "whose name has a timestamp appended (audit.log.YYYYMMDD.HHMM)."
+        ],
+        suggested: "audit.log in the broker's logs directory"
+    },
+
+    "audit.keep_days": {
+        title: "Keep days",
+        text: [
+            "Number of daily rotated audit files to keep. Zero keeps every rotated file.",
+            "A positive number removes the oldest rotated files once more than this many exist; " +
+            "only files whose names look like this log's own timestamped archives are removed."
+        ],
+        range: "0 or more",
+        suggested: "30 or 365 according to your retention policy, or 0 to keep all",
+        min: 0
+    },
+
     "persistence.max_queued_writes": {
         title: "Max queued writes",
         text: [

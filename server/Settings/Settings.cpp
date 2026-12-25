@@ -265,6 +265,11 @@ const char* defaultConfigurationText()
     "bind_ip": "0.0.0.0",
     "port": 9184
   },
+  "audit": {
+    "enabled": true,
+    "path": "audit.log",
+    "keep_days": 0
+  },
   "bridges": [],
   "cluster": {
     "this_node": {
@@ -664,6 +669,12 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_prometheus = startup.m_prometheus;
     }
+    // The audit log file is local to this machine like the exporter, and stays in the file when
+    // the node's row holds the rest of the settings.
+    if (!startup.m_audit.isNull())
+    {
+        target.m_audit = startup.m_audit;
+    }
     if (!startup.m_database_uri.isNull())
     {
         target.m_cluster.m_database_uri = startup.m_database_uri;
@@ -1022,6 +1033,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_web_service.m_certfile = m_web_service.m_certfile;
     startup.m_web_service.m_keyfile = m_web_service.m_keyfile;
     startup.m_prometheus = m_prometheus;
+    startup.m_audit = m_audit;
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
     startup.unload(document.root());
@@ -1365,6 +1377,40 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     if (!configuration.m_prometheus.isNull())
     {
         checkPort(configuration.m_prometheus.m_port, "prometheus.port", false);
+    }
+
+    if (!configuration.m_audit.isNull())
+    {
+        if (!configuration.m_audit.m_keep_days.isNull() &&
+            configuration.m_audit.m_keep_days.asInteger() < 0)
+        {
+            throw invalid_argument("The configuration key 'audit.keep_days' should not be negative.");
+        }
+        if (!configuration.m_audit.m_path.isNull())
+        {
+            const string pathText(configuration.m_audit.m_path.asString().c_str());
+            if (pathText.find('\0') != string::npos)
+            {
+                throw invalid_argument("The configuration key 'audit.path' cannot contain a NUL character.");
+            }
+            const auto first = pathText.find_first_not_of(" \t\r\n");
+            const auto last = pathText.find_last_not_of(" \t\r\n");
+            const string trimmed = first == string::npos ? string() : pathText.substr(first, last - first + 1);
+            if (!trimmed.empty() && (trimmed.ends_with("/") || trimmed.ends_with("\\")))
+            {
+                throw invalid_argument("The configuration key 'audit.path' should name a file, not a directory.");
+            }
+            if (!trimmed.empty())
+            {
+                error_code errorCode;
+                const auto resolved = Settings::resolveAuditPath(trimmed);
+                if (filesystem::is_directory(resolved, errorCode))
+                {
+                    throw invalid_argument("The configuration key 'audit.path' names a directory: " +
+                                           resolved.string());
+                }
+            }
+        }
     }
 
     if (!configuration.m_logging.m_format.isNull())
@@ -2644,6 +2690,22 @@ void Settings::initialize()
     if (m_connections.m_ssl_keys.m_keyfile.asString().empty())
     {
         m_connections.m_ssl_keys.m_keyfile = nodeKey.string();
+    }
+
+    // The audit log is on unless the configuration turns it off: an administrator's actions
+    // should leave a record on an installation that never asked for one. The path defaults to
+    // audit.log in the logs directory, beside the broker log.
+    if (m_audit.m_enabled.isNull())
+    {
+        m_audit.m_enabled = true;
+    }
+    if (m_audit.m_path.isNull() || m_audit.m_path.asString().trim().empty())
+    {
+        m_audit.m_path = "audit.log";
+    }
+    if (m_audit.m_keep_days.isNull())
+    {
+        m_audit.m_keep_days = 0;
     }
 }
 
@@ -4886,6 +4948,105 @@ void Settings::setPrometheusSettings(const CPrometheusSettings& values)
     catch (...)
     {
         m_prometheus = previous;
+        throw;
+    }
+}
+
+namespace {
+std::string trimmedPath(const sptk::String& value)
+{
+    const std::string text(value.c_str());
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos)
+    {
+        return {};
+    }
+    const auto last = text.find_last_not_of(" \t\r\n");
+    return text.substr(first, last - first + 1);
+}
+} // namespace
+
+bool Settings::auditEnabled() const
+{
+    const ReadLock lock(m_mutex);
+    return m_audit.m_enabled.isNull() || m_audit.m_enabled.asBool();
+}
+
+int Settings::auditKeepDays() const
+{
+    const ReadLock lock(m_mutex);
+    return m_audit.m_keep_days.isNull() ? 0 : static_cast<int>(m_audit.m_keep_days.asInteger());
+}
+
+std::filesystem::path Settings::resolveAuditPath(const std::string& configured)
+{
+    if (configured.empty())
+    {
+        return DirectoryNames::logsDirectory() / "audit.log";
+    }
+    const std::filesystem::path path(configured);
+    if (!path.has_parent_path())
+    {
+        return DirectoryNames::logsDirectory() / (path.filename().empty() ? std::filesystem::path("audit.log") : path.filename());
+    }
+    return path;
+}
+
+std::filesystem::path Settings::auditFilePath() const
+{
+    const ReadLock lock(m_mutex);
+    return resolveAuditPath(m_audit.m_path.isNull() ? std::string() : trimmedPath(m_audit.m_path.asString()));
+}
+
+CAudit Settings::auditSettings() const
+{
+    const ReadLock lock(m_mutex);
+    CAudit values;
+    values.m_enabled = m_audit.m_enabled.isNull() || m_audit.m_enabled.asBool();
+    const auto path = m_audit.m_path.isNull() ? std::string() : trimmedPath(m_audit.m_path.asString());
+    values.m_path = path.empty() ? String("audit.log") : String(path.c_str());
+    values.m_keep_days = m_audit.m_keep_days.isNull() ? 0 : static_cast<int>(m_audit.m_keep_days.asInteger());
+    return values;
+}
+
+void Settings::setAuditSettings(const CAudit& values)
+{
+    const WriteLock lock(m_mutex);
+
+    const bool enabled = values.m_enabled.isNull() || values.m_enabled.asBool();
+    const auto keepDays = values.m_keep_days.isNull() ? 0 : static_cast<int>(values.m_keep_days.asInteger());
+    if (keepDays < 0)
+    {
+        throw std::invalid_argument("The configuration key 'audit.keep_days' should not be negative.");
+    }
+    const auto path = values.m_path.isNull() ? std::string() : trimmedPath(values.m_path.asString());
+    if (path.find('\0') != std::string::npos)
+    {
+        throw std::invalid_argument("The configuration key 'audit.path' cannot contain a NUL character.");
+    }
+    if (!path.empty() && (path.ends_with("/") || path.ends_with("\\")))
+    {
+        throw std::invalid_argument("The configuration key 'audit.path' should name a file, not a directory.");
+    }
+    const auto effectivePath = path.empty() ? std::string("audit.log") : path;
+    error_code errorCode;
+    if (filesystem::is_directory(resolveAuditPath(effectivePath), errorCode))
+    {
+        throw std::invalid_argument("The configuration key 'audit.path' names a directory: " +
+                                    resolveAuditPath(effectivePath).string());
+    }
+
+    const CAudit previous = m_audit;
+    m_audit.m_enabled = enabled;
+    m_audit.m_path = effectivePath.c_str();
+    m_audit.m_keep_days = keepDays;
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_audit = previous;
         throw;
     }
 }

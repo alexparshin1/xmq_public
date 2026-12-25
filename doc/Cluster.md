@@ -666,7 +666,8 @@ Likely after the 1.0.0 announcement rather than in it - but not optional:
 - [ ] Use the existing API to start and stop nodes, including controlled withdrawal and session
   handover before stopping a node. These operations change the node's operating state while
   the systemd service and management API remain running; they do not stop or start the service.
-- [ ] Provide administrative permissions, an audit trail, historical metrics and alerts.
+- [ ] Provide administrative permissions, historical metrics and alerts (the audit trail is
+  delivered in 1.2.4: `audit` section and `AuditControl`).
 - [ ] Keep the module optional: its absence or failure must not prevent cluster routing,
   coordinator election, session migration or automatic recovery.
 

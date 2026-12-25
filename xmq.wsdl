@@ -359,6 +359,11 @@
                          operator may want it reachable by a scraper that cannot reach the GUI. -->
                     <xsd:element name="prometheus"
                                  type="tns:Prometheus" maxOccurs="1" minOccurs="0"/>
+                    <!-- The administrative audit log, written by the control service. On by
+                         default; the file is local to this machine like the log and the web
+                         interface certificate. -->
+                    <xsd:element name="audit"
+                                 type="tns:Audit" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="bridges" type="tns:Bridge"
                                  maxOccurs="unbounded" minOccurs="0">
                     </xsd:element>
@@ -386,6 +391,10 @@
                          properties of this machine, like the certificates above. -->
                     <xsd:element name="prometheus" type="tns:Prometheus"
                                  maxOccurs="1" minOccurs="0"/>
+                    <!-- The audit log file is local to this machine, like the log file and the
+                         interface certificate, and stays in the file when the row holds the
+                         rest of the configuration. -->
+                    <xsd:element name="audit" type="tns:Audit" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="cluster" type="tns:StartupCluster"
                                  maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
@@ -459,6 +468,19 @@
                     <xsd:element name="log_level"
                                  type="tns:SubjectLogLevels">
                     </xsd:element>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:complexType name="Audit">
+                <xsd:sequence>
+                    <!-- Administrative and security actions are appended to the audit file as one
+                         JSON object per line. On by default; set false to turn it off. -->
+                    <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Audit file path. A bare file name is resolved in the logs directory; an
+                         empty value uses audit.log there. -->
+                    <xsd:element name="path" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Number of daily rotated audit files to keep; zero keeps all of them. -->
+                    <xsd:element name="keep_days" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -1635,6 +1657,33 @@
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
+            <xsd:element name="AuditControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="get"></xsd:enumeration>
+                                    <xsd:enumeration value="set"></xsd:enumeration>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="settings"
+                                     type="tns:Audit" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="AuditControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"></xsd:element>
+                        <xsd:element name="settings"
+                                     type="tns:Audit" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
             <xsd:element name="ServiceControl">
                 <xsd:complexType>
                     <xsd:sequence>
@@ -2770,6 +2819,12 @@
     <wsdl:message name="LoggingControlResponse">
         <wsdl:part name="parameters" element="tns:LoggingControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="AuditControlRequest">
+        <wsdl:part name="parameters" element="tns:AuditControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="AuditControlResponse">
+        <wsdl:part name="parameters" element="tns:AuditControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="ServiceControlRequest">
         <wsdl:part name="parameters" element="tns:ServiceControl"></wsdl:part>
     </wsdl:message>
@@ -2878,6 +2933,10 @@
         <wsdl:operation name="LoggingControl">
             <wsdl:input message="tns:LoggingControlRequest"></wsdl:input>
             <wsdl:output message="tns:LoggingControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="AuditControl">
+            <wsdl:input message="tns:AuditControlRequest"></wsdl:input>
+            <wsdl:output message="tns:AuditControlResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="ServiceControl">
             <wsdl:input message="tns:ServiceControlRequest"></wsdl:input>
@@ -3066,6 +3125,16 @@
         <wsdl:operation name="LoggingControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/LoggingControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="AuditControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/AuditControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>
