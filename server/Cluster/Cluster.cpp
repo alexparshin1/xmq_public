@@ -13,11 +13,13 @@
 */
 
 #include "Server.h"
+#include "ClusterEnvelope.h"
 #include "ClusterRegistry.h"
 #include "NodeIdentity.h"
 #include "server/Settings/UriSecret.h"
 #include "server/Settings/ClusterStore.h"
 #include "server/OSService.h"
+#include "base/MessageProperties.h"
 #include "common/mqtt/PublishMessage.h"
 #include "service/CServerNode.h"
 
@@ -198,12 +200,32 @@ Cluster::Cluster(Server* server)
     m_connectedNodes.storeNodeRecord(m_thisNode);
     m_subscriptionSender = thread([this] { sendSubscriptions(); });
     m_releaseWorker = thread([this] { releaseSessions(); });
+    m_batchSender = thread([this] { sendBatches(); });
 }
 
 Cluster::~Cluster()
 {
+    stopBatchSender();
     stopSubscriptionSender();
     stopReleaseWorker();
+}
+
+void Cluster::stopBatchSender()
+{
+    {
+        const scoped_lock lock(m_batchMutex);
+        m_stopBatchSender = true;
+    }
+    m_batchWorkAdded.notify_all();
+    if (m_batchSender.joinable() && m_batchSender.get_id() != this_thread::get_id())
+    {
+        m_batchSender.join();
+    }
+    {
+        // Release any queued sessions before the server tears its session manager down.
+        const scoped_lock lock(m_batchMutex);
+        m_batchQueues.clear();
+    }
 }
 
 void Cluster::stopReleaseWorker()
@@ -1031,6 +1053,7 @@ void Cluster::stop()
     {
         m_rejoinThread.join();
     }
+    stopBatchSender();
     stopSubscriptionSender();
     if (auto* retainedSync = m_retainedSyncView.load())
     {
@@ -1617,6 +1640,50 @@ void Cluster::onDisconnectClientRequest(const SPublishMessage& message, const st
     }
 }
 
+void Cluster::acceptForwardedPublish(const SPublishMessage& publishMessage, const string& sender)
+{
+    // Bridged message
+    publishMessage->setSender(sender);
+    publishMessage->setSourceNode(sender);
+    publishMessage->setFromCluster();
+
+    // The shared subscriptions the sending node assigned to this one. Taken off the message:
+    // they are for this node, not for the clients it delivers to.
+    if (const auto& properties = publishMessage->getProperties())
+    {
+        vector<string> shares;
+        vector<string> sessions;
+        properties->forEachUserProperty(
+            [&shares, &sessions](const string_view name, const string_view value)
+            {
+                if (name == PublishMessage::ClusterShareProperty)
+                {
+                    shares.emplace_back(value);
+                }
+                else if (name == PublishMessage::ClusterSessionProperty)
+                {
+                    sessions.emplace_back(value);
+                }
+            });
+        if (!shares.empty())
+        {
+            properties->removeUserProperty(PublishMessage::ClusterShareProperty);
+            publishMessage->setClusterShares(std::move(shares));
+        }
+        if (!sessions.empty())
+        {
+            properties->removeUserProperty(PublishMessage::ClusterSessionProperty);
+            publishMessage->setClusterSessions(std::move(sessions));
+        }
+    }
+    ++m_forwardedMessagesReceived;
+    if (auto* statistics = m_server->systemStatistics())
+    {
+        statistics->increment(SystemStatistics::SysTopicKind::BrokerClusterMessagesReceived);
+    }
+    m_server->publishMessage(publishMessage);
+}
+
 void Cluster::acceptClusterMessage(const SPublishMessage& publishMessage, const string& sender)
 {
     if (publishMessage->destination()->isCluster())
@@ -1626,46 +1693,42 @@ void Cluster::acceptClusterMessage(const SPublishMessage& publishMessage, const 
     }
     else
     {
-        // Bridged message
-        publishMessage->setSender(sender);
-        publishMessage->setSourceNode(sender);
-        publishMessage->setFromCluster();
+        acceptForwardedPublish(publishMessage, sender);
+    }
+}
 
-        // The shared subscriptions the sending node assigned to this one. Taken off the message:
-        // they are for this node, not for the clients it delivers to.
-        if (const auto& properties = publishMessage->getProperties())
+void Cluster::processEnvelope(const SPublishMessage& message, const string& sender)
+{
+    try
+    {
+        ClusterEnvelopeReader reader(message->payload());
+        EnvelopeOperation    operation;
+        ClusterEnvelopePublish publish;
+        while (reader.next(operation, publish))
         {
-            vector<string> shares;
-            vector<string> sessions;
-            properties->forEachUserProperty(
-                [&shares, &sessions](const string_view name, const string_view value)
-                {
-                    if (name == PublishMessage::ClusterShareProperty)
-                    {
-                        shares.emplace_back(value);
-                    }
-                    else if (name == PublishMessage::ClusterSessionProperty)
-                    {
-                        sessions.emplace_back(value);
-                    }
-                });
-            if (!shares.empty())
+            if (operation != EnvelopeOperation::Publish)
             {
-                properties->removeUserProperty(PublishMessage::ClusterShareProperty);
-                publishMessage->setClusterShares(std::move(shares));
+                continue;
             }
-            if (!sessions.empty())
+            const auto* topic = m_server->getTopic(publish.m_topicName);
+            auto        forwarded = make_shared<mqtt::PublishMessage>(topic, publish.m_payload);
+            forwarded->setQos(publish.m_qos);
+            forwarded->setRetain(publish.m_retain);
+            if (!publish.m_properties.empty())
             {
-                properties->removeUserProperty(PublishMessage::ClusterSessionProperty);
-                publishMessage->setClusterSessions(std::move(sessions));
+                auto properties = make_shared<MessageProperties>();
+                properties->read(reinterpret_cast<const uint8_t*>(publish.m_properties.data()), publish.m_properties.size());
+                forwarded->setProperties(properties);
             }
+            acceptForwardedPublish(forwarded, sender);
         }
-        ++m_forwardedMessagesReceived;
-        if (auto* statistics = m_server->systemStatistics())
-        {
-            statistics->increment(SystemStatistics::SysTopicKind::BrokerClusterMessagesReceived);
-        }
-        m_server->publishMessage(publishMessage);
+    }
+    catch (const Exception& e)
+    {
+        logMessage(LogPriority::Warning, [&sender, &e]
+                   {
+                       return format("Can't read cluster envelope from node '{}': {}.", sender, e.what());
+                   });
     }
 }
 
@@ -1694,6 +1757,153 @@ void Cluster::updateLocalSubscription(const string_view topicFilter, const bool 
         m_pendingSubscriptionChanges.push_back({subscribed, string(topicFilter)});
     }
     m_subscriptionWorkAdded.notify_one();
+}
+
+void Cluster::forwardPublish(const std::shared_ptr<ClientSession>& linkSession, const SPublishMessage& message, const Qos qos, const bool retain)
+{
+    if (!linkSession || !message)
+    {
+        return;
+    }
+
+    constexpr size_t maxPendingPerLink = 32768;
+    {
+        const scoped_lock lock(m_batchMutex);
+        if (m_stopBatchSender || m_stopping)
+        {
+            return;
+        }
+        if (!linkSession->isConnected())
+        {
+            return;
+        }
+        auto& batch = m_batchQueues[linkSession.get()];
+        if (!batch.m_session)
+        {
+            batch.m_session = linkSession;
+        }
+        if (batch.m_items.size() >= maxPendingPerLink)
+        {
+            if (auto* statistics = m_server->systemStatistics())
+            {
+                statistics->registerPublishDropped();
+            }
+            return;
+        }
+        batch.m_items.push_back({message, qos, retain});
+    }
+    m_batchWorkAdded.notify_one();
+}
+
+void Cluster::sendBatches()
+{
+    while (true)
+    {
+        vector<pair<shared_ptr<ClientSession>, deque<OutgoingPublish>>> ready;
+        {
+            unique_lock lock(m_batchMutex);
+            m_batchWorkAdded.wait(lock, [this]
+            {
+                if (m_stopBatchSender)
+                {
+                    return true;
+                }
+                for (const auto& [session, batch]: m_batchQueues)
+                {
+                    if (!batch.m_items.empty())
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            });
+            if (m_stopBatchSender)
+            {
+                break;
+            }
+
+            for (auto iterator = m_batchQueues.begin(); iterator != m_batchQueues.end();)
+            {
+                auto& batch = iterator->second;
+                if (!batch.m_session || !batch.m_session->isConnected())
+                {
+                    // A link that went away loses what it had not sent, as its MQTT session does.
+                    iterator = m_batchQueues.erase(iterator);
+                    continue;
+                }
+                if (!batch.m_items.empty())
+                {
+                    deque<OutgoingPublish> items;
+                    items.swap(batch.m_items);
+                    ready.emplace_back(batch.m_session, std::move(items));
+                }
+                ++iterator;
+            }
+        }
+
+        for (auto& [session, items]: ready)
+        {
+            try
+            {
+                sendPublishBatch(session, items);
+            }
+            catch (const Exception& e)
+            {
+                logMessage(LogPriority::Warning, [&session, &e]
+                           {
+                               return format("Can't send batch to link '{}': {}.", session ? session->getClientId() : "unknown", e.what());
+                           });
+            }
+        }
+    }
+}
+
+void Cluster::sendPublishBatch(const std::shared_ptr<ClientSession>& session, deque<OutgoingPublish>& items)
+{
+    if (!session || !session->isConnected())
+    {
+        return;
+    }
+
+    const auto nextSequence = [this]
+    {
+        return m_envelopeSequence.fetch_add(1, memory_order_relaxed) + 1;
+    };
+
+    ClusterEnvelopeWriter writer;
+    writer.reset(nextSequence());
+
+    const auto flush = [&]() -> bool
+    {
+        if (writer.empty())
+        {
+            return true;
+        }
+        auto payload = writer.takePayload();
+        writer.reset(nextSequence());
+        if (!session->isConnected())
+        {
+            return false;
+        }
+        auto envelope = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::Batch),
+                                                          string_view(payload.c_str(), payload.bytes()));
+        envelope->setQos(Qos::Qos1);
+        session->postMessage(envelope, Qos::Qos1, {}, false);
+        return true;
+    };
+
+    for (auto& item: items)
+    {
+        if (!writer.canAppendPublish(*item.m_message))
+        {
+            if (!flush())
+            {
+                return;
+            }
+        }
+        writer.appendPublish(*item.m_message, item.m_qos, item.m_retain);
+    }
+    flush();
 }
 
 void Cluster::publishRetained(const string& topicName, const RetainedMessages::Record& record) const
@@ -2126,6 +2336,9 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
             forgetCoveredMoves(sender);
             break;
         }
+        case Batch:
+            processEnvelope(message, sender);
+            break;
         case RetainedUpdate:
             if (!RetainedMessages::decode(message->payload(),
                                           [this](const string& topicName, const RetainedMessages::Record& record)

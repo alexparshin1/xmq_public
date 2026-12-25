@@ -36,6 +36,7 @@
 
 namespace xmq {
 class SubscriptionManager;
+class ClientSession;
 
 class Server;
 
@@ -302,6 +303,14 @@ public:
     void publishRetained(const std::string& topicName, const RetainedMessages::Record& record) const;
 
     /**
+     * @brief Queue a publication for another node into the link's outgoing envelope batch.
+     *
+     * A plain forwarded publication is packed together with whatever else is ready for the same
+     * cluster link into one batch PUBLISH; a batch is not delayed waiting for more work.
+     */
+    void forwardPublish(const std::shared_ptr<ClientSession>& linkSession, const SPublishMessage& message, Qos qos, bool retain);
+
+    /**
      * @brief The sessions that moved from this node whose subscriptions match the topic, and the
      *        nodes they moved to: a publication matching them goes there, naming them, until those
      *        nodes have subscribed for them. Each is (node name, client id).
@@ -438,6 +447,44 @@ private:
 
     /// Forget the moved sessions the node has now subscribed for, all of whose filters it advertises.
     void forgetCoveredMoves(const std::string& nodeName);
+
+    /// A forwarded publication waiting for the link's next outgoing batch.
+    struct OutgoingPublish
+    {
+        SPublishMessage m_message;
+        Qos             m_qos {Qos::Qos1};
+        bool            m_retain {false};
+    };
+
+    /// Work for one cluster link session, and the batch sender that drains it.
+    struct OutgoingBatch
+    {
+        std::shared_ptr<ClientSession> m_session;
+        std::deque<OutgoingPublish>    m_items;
+    };
+
+    /// Pack ready publications into envelopes and post them to their cluster link sessions.
+    void sendBatches();
+
+    /// Build and post the envelopes for one link's ready items.
+    void sendPublishBatch(const std::shared_ptr<ClientSession>& session, std::deque<OutgoingPublish>& items);
+
+    /// Stop the envelope sender and wait for it.
+    void stopBatchSender();
+
+    /// Accept one forwarded publication on this node, as a direct linked message would.
+    void acceptForwardedPublish(const SPublishMessage& publishMessage, const std::string& sender);
+
+    /// Decode and dispatch an incoming envelope from another node.
+    void processEnvelope(const SPublishMessage& message, const std::string& sender);
+
+    mutable std::mutex                   m_batchMutex;              ///< Guards outgoing envelope queues.
+    std::condition_variable              m_batchWorkAdded;          ///< Wakes the envelope sender.
+    std::map<ClientSession*, OutgoingBatch> m_batchQueues;          ///< Per-link ready items.
+    std::atomic<uint32_t>                m_envelopeSequence {0};    ///< Last envelope sequence number assigned.
+    bool                                 m_stopBatchSender {false}; ///< Guarded by m_batchMutex.
+    std::thread                          m_batchSender;             ///< Sends outgoing envelopes.
+
     std::set<std::string>                m_localSubscriptions;      ///< Effective local client filters.
 
     /// A change of this node's effective filters, waiting to be sent to the other nodes.

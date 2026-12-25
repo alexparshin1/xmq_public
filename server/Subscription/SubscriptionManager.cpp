@@ -156,7 +156,7 @@ size_t SubscriptionManager::publishMessage(const shared_ptr<PublishMessage>& mes
         return 0;
     }
 
-    const auto deliverCount = deliverShard(message, deliverToSessions, 0, 1, m_topicManager);
+    const auto deliverCount = deliverShard(message, deliverToSessions, 0, 1, m_topicManager, false, m_server);
 
     for (auto& clusterNode: deliverToBridges)
     {
@@ -335,7 +335,7 @@ void reassign(SubscriptionManager& manager, const vector<pair<weak_ptr<Subscript
         subscription->matchSessionsForDelivery(*publishMessage, deliverToSessions, notForwarded, dynamicRoute,
                                                MessageDomain::Server, allowed);
         deliverToSessions.finish();
-        manager.deliverShard(publishMessage, deliverToSessions, 0, 1, manager.topicManager());
+        manager.deliverShard(publishMessage, deliverToSessions, 0, 1, manager.topicManager(), false, manager.server());
     }
 }
 
@@ -374,7 +374,7 @@ void SubscriptionManager::countRetainedChange(const RetainedMessages::Change cha
 
 size_t SubscriptionManager::deliverShard(const std::shared_ptr<PublishMessage>& message, const mqtt::SubscriptionIds& deliverToSessions,
                                          const size_t shardIndex, const size_t shardCount, const STopicManager& topicManager,
-                                         const bool inlineSend)
+                                         const bool inlineSend, Server* server)
 {
     size_t deliverCount = 0;
 
@@ -424,6 +424,18 @@ size_t SubscriptionManager::deliverShard(const std::shared_ptr<PublishMessage>& 
         }
         else
         {
+            const auto cluster = server != nullptr ? server->getCluster() : nullptr;
+            const auto* destination = delivered->destination();
+            if (cluster != nullptr && info.m_session->isClusterLink() && !info.m_session->bridgeOrigin().empty() &&
+                info.m_ids.empty() && destination != nullptr && !destination->isCluster() && !destination->isSystem())
+            {
+                if (const auto linkSession = dynamic_pointer_cast<ClientSession>(info.m_session))
+                {
+                    cluster->forwardPublish(linkSession, delivered, info.m_qos, retain);
+                    ++deliverCount;
+                    continue;
+                }
+            }
             // Only the plain shape takes the hint: the cluster and shared shapes queue for a
             // reason of their own and are not what a small fan-out is.
             info.m_session->postMessage(delivered, info.m_qos, info.m_ids, retain, {}, inlineSend);

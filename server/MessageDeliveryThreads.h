@@ -121,6 +121,11 @@ public:
         return m_subscriptionManager.topicManager();
     }
 
+    [[nodiscard]] Server* server() const
+    {
+        return m_subscriptionManager.server();
+    }
+
     /**
      * @brief Total number of delivery tasks waiting across the pool.
      *

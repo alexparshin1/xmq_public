@@ -56,6 +56,11 @@ public:
         return m_topicManager;
     }
 
+    [[nodiscard]] Server* server() const
+    {
+        return m_server;
+    }
+
     void          find(const Topic* topic, const Subscriptions::Action& action, bool autoCreate = false, bool exactMatch = false);
     SSubscription find(int subscriptionRecordId);
     auto&         subscriptionIndex()
@@ -94,7 +99,8 @@ public:
      * @return Number of sessions delivered to.
      */
     static size_t deliverShard(const std::shared_ptr<PublishMessage>& message, const mqtt::SubscriptionIds& deliverToSessions,
-                               size_t shardIndex, size_t shardCount, const STopicManager& topicManager, bool inlineSend = false);
+                               size_t shardIndex, size_t shardCount, const STopicManager& topicManager, bool inlineSend = false,
+                               Server* server = nullptr);
 
     /**
      * @brief Stable session-to-shard mapping used by deliverShard().
