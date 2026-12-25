@@ -25,6 +25,49 @@
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
+            <xsd:element name="ClientControl">
+                <xsd:annotation>
+                    <xsd:documentation>Administrative actions on a client session: disconnect with or without
+                        its last will, delete its stored session, or list, add and remove its subscriptions.</xsd:documentation>
+                </xsd:annotation>
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="disconnect"/>
+                                    <xsd:enumeration value="delete_session"/>
+                                    <xsd:enumeration value="list_subscriptions"/>
+                                    <xsd:enumeration value="subscribe"/>
+                                    <xsd:enumeration value="unsubscribe"/>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="client_id" type="xsd:string"/>
+                        <!-- Disconnect: publish the client's last will instead of discarding it. -->
+                        <xsd:element name="publish_will" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                        <!-- Subscribe and unsubscribe. -->
+                        <xsd:element name="topic" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="qos" maxOccurs="1" minOccurs="0">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:int">
+                                    <xsd:minInclusive value="0"/>
+                                    <xsd:maxInclusive value="2"/>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="ClientControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="subscription" type="tns:Subscription" maxOccurs="unbounded"
+                                     minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
 
             <xsd:simpleType name="ActionType">
                 <xsd:restriction base="xsd:string">
@@ -2729,6 +2772,12 @@
     <wsdl:message name="GetClientSessionsResponse">
         <wsdl:part element="tns:GetClientSessionsResponse" name="parameters"/>
     </wsdl:message>
+    <wsdl:message name="ClientControlRequest">
+        <wsdl:part name="parameters" element="tns:ClientControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="ClientControlResponse">
+        <wsdl:part name="parameters" element="tns:ClientControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="Login">
         <wsdl:part name="parameters" element="tns:Login"/>
     </wsdl:message>
@@ -2874,6 +2923,10 @@
             <wsdl:input message="tns:GetClientSessions"/>
             <wsdl:output message="tns:GetClientSessionsResponse"/>
         </wsdl:operation>
+        <wsdl:operation name="ClientControl">
+            <wsdl:input message="tns:ClientControlRequest"/>
+            <wsdl:output message="tns:ClientControlResponse"/>
+        </wsdl:operation>
         <wsdl:operation name="Login">
             <wsdl:input message="tns:Login"/>
             <wsdl:output message="tns:LoginResponse"/>
@@ -2976,6 +3029,16 @@
         <wsdl:operation name="GetClientSessions">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetClientSessions"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="ClientControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/ClientControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

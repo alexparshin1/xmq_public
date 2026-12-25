@@ -2680,6 +2680,13 @@ void ClientSession::handlePingReq(const Message* message)
     autoAck(message);
 }
 
+void ClientSession::clearLastWill()
+{
+    discardLastWill();
+    const unique_lock lock(m_mutex);
+    cancelPendingWillUnlocked();
+}
+
 void ClientSession::disconnect(ReasonCode reasonCode, const std::string& reasonString)
 {
     const auto protocolVersion = getProtocolVersion();

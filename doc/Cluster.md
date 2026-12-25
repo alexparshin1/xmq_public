@@ -125,6 +125,7 @@ broker, for what the cluster must not make worse.
 | cluster-offline, and returning to service | unit: `nodeWithoutStorageServesNoClients`, `nodeWhoseStorageStopsAnsweringGoesOfflineAndReturns`; test cluster: `the-storage-goes-away-from-one-machine.json` |
 | in-flight shared-subscription deliveries across a failure | unit: `sharedQos1MessagesSurviveAMemberNodeStopping`, `sharedQos1MessagesANodeTookSurviveItStopping`, `sharedQos1MessagesForSeveralSubscriptionsSurviveAMemberNodeStopping`, `sharedQos1MessagesOfAnEndedSessionGoToAnotherMember` |
 | a message published as a session moves | unit: `messagePublishedAsASessionMovesReachesIt`, `messagesPublishedWhileASessionMovesArriveOnce` |
+| administrative client actions reach the session owner | unit: `clientActionsRouteToTheOwningNode` |
 | a load balancer in front | test cluster: `clients-through-a-load-balancer.json` through `test_cluster.sh lb up` |
 | the cluster as one broker in `$SYS` | not decided |
 

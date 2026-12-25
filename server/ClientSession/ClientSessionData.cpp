@@ -218,6 +218,21 @@ const SubscriptionMap& ClientSessionData::getSubscribedToUnlocked() const
     return m_subscribedTo;
 }
 
+std::vector<ClientSubscriptionDescription> ClientSessionData::subscriptionSnapshot() const
+{
+    const std::shared_lock lock(m_mutex);
+    std::vector<ClientSubscriptionDescription> result;
+    result.reserve(m_subscribedTo.size());
+    for (const auto& subscription: views::values(m_subscribedTo))
+    {
+        auto options = subscription.subscriptionOptions;
+        result.push_back({std::string(subscription.subscription->fullName()),
+                          static_cast<int>(subscription.qos),
+                          static_cast<int>(options.getByte())});
+    }
+    return result;
+}
+
 void ClientSessionData::unsubscribeAllUnlocked()
 {
     auto* clientSession = dynamic_cast<ClientSession*>(this);

@@ -158,6 +158,14 @@ public:
     void continueSession(const SConnectMessage& connectMessage);
 
     /**
+     * @brief Drop the last will and any pending delayed will publication.
+     *
+     * Used when an administrator disconnects without the will: the connection ends without a will
+     * even if it was configured at CONNECT and its delay has not passed yet.
+     */
+    void clearLastWill();
+
+    /**
      * @brief Disconnect session by sending a Disconnect message.
      * @param reasonCode        Disconnect reason's code.
      * @param reasonString      Disconnect reason's description (for logging).

@@ -28,6 +28,148 @@ using namespace sptk;
 using namespace xmq;
 using namespace cluster;
 
+namespace {
+
+string clientActionName(const ClientAction action)
+{
+    switch (action)
+    {
+        case ClientAction::Disconnect:
+            return "disconnect";
+        case ClientAction::DeleteSession:
+            return "delete_session";
+        case ClientAction::ListSubscriptions:
+            return "list_subscriptions";
+        case ClientAction::Subscribe:
+            return "subscribe";
+        case ClientAction::Unsubscribe:
+            return "unsubscribe";
+    }
+    return "list_subscriptions";
+}
+
+bool parseClientAction(const string& name, ClientAction& action)
+{
+    if (name == "disconnect")
+    {
+        action = ClientAction::Disconnect;
+    }
+    else if (name == "delete_session")
+    {
+        action = ClientAction::DeleteSession;
+    }
+    else if (name == "list_subscriptions")
+    {
+        action = ClientAction::ListSubscriptions;
+    }
+    else if (name == "subscribe")
+    {
+        action = ClientAction::Subscribe;
+    }
+    else if (name == "unsubscribe")
+    {
+        action = ClientAction::Unsubscribe;
+    }
+    else
+    {
+        return false;
+    }
+    return true;
+}
+
+Buffer encodeClientControlRequest(const string& requestId, const ClientControlRequest& request)
+{
+    xdoc::Document document;
+    const auto     root = document.root();
+    root->set("request_id", requestId);
+    root->set("action", clientActionName(request.action));
+    root->set("client_id", request.clientId);
+    root->set("publish_will", request.publishWill);
+    root->set("topic", request.topic);
+    root->set("qos", request.qos);
+    Buffer payload;
+    document.exportTo(xdoc::DataFormat::JSON, payload, false);
+    return payload;
+}
+
+bool decodeClientControlRequest(const string& text, string& requestId, ClientControlRequest& request, string& error)
+{
+    try
+    {
+        xdoc::Document document;
+        document.load(string(text));
+        const auto root = document.root();
+        requestId = root->getString("request_id").c_str();
+        if (!parseClientAction(root->getString("action").c_str(), request.action))
+        {
+            error = "unknown client action";
+            return false;
+        }
+        request.clientId = root->getString("client_id").c_str();
+        request.publishWill = root->findFirst("publish_will") ? root->getBoolean("publish_will") : false;
+        request.topic = root->getString("topic").c_str();
+        request.qos = root->findFirst("qos") ? static_cast<int>(root->getInteger("qos")) : 0;
+        return true;
+    }
+    catch (const std::exception& exception)
+    {
+        error = exception.what();
+        return false;
+    }
+}
+
+Buffer encodeClientControlReply(const string& requestId, const ClientControlResult& result)
+{
+    xdoc::Document document;
+    const auto     root = document.root();
+    root->set("request_id", requestId);
+    root->set("success", result.success);
+    root->set("error", result.error);
+    const auto subscriptions = root->pushNode("subscriptions", xdoc::Node::Type::Array);
+    for (const auto& subscription: result.subscriptions)
+    {
+        const auto item = subscriptions->pushNode("", xdoc::Node::Type::Object);
+        item->set("topic", subscription.topic);
+        item->set("qos", subscription.qos);
+        item->set("options", subscription.options);
+    }
+    Buffer payload;
+    document.exportTo(xdoc::DataFormat::JSON, payload, false);
+    return payload;
+}
+
+bool decodeClientControlReply(const string& text, string& requestId, ClientControlResult& result)
+{
+    try
+    {
+        xdoc::Document document;
+        document.load(string(text));
+        const auto root = document.root();
+        requestId = root->getString("request_id").c_str();
+        result.success = root->findFirst("success") && root->getBoolean("success");
+        result.error = root->getString("error").c_str();
+        result.subscriptions.clear();
+        if (const auto subscriptions = root->findFirst("subscriptions"))
+        {
+            for (const auto& node: subscriptions->nodes())
+            {
+                ClientSubscriptionDescription description;
+                description.topic = node->getString("topic").c_str();
+                description.qos = static_cast<int>(node->getInteger("qos"));
+                description.options = static_cast<int>(node->getInteger("options"));
+                result.subscriptions.push_back(std::move(description));
+            }
+        }
+        return true;
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
+} // namespace
+
 Cluster::Cluster(Server* server)
     : m_server(server)
     , m_settings(server->getSettings())
@@ -180,6 +322,229 @@ void Cluster::adoptSessions(const vector<string>& clientIds)
                {
                    return format("Adopted {} of {} session(s) of nodes that are gone.", adopted, clientIds.size());
                });
+}
+
+ClientControlResult Cluster::clientControl(const ClientControlRequest& request)
+{
+    ClientControlResult result;
+    if (request.clientId.empty())
+    {
+        result.error = "Client ID is required.";
+        return result;
+    }
+
+    auto* coordinator = m_coordinatorView.load();
+    if (coordinator == nullptr || !coordinator->isParticipating())
+    {
+        return m_server->applyClientControl(request);
+    }
+
+    try
+    {
+        auto ownerId = coordinator->sessionOwner(request.clientId);
+        if (!ownerId.empty() && ownerId != m_nodeId)
+        {
+            const auto ownerName = coordinator->nodeName(ownerId);
+            if (const auto node = findClusterNode(ownerName); node && node->isConnected())
+            {
+                return sendClientControl(ownerName, request);
+            }
+
+            if (!coordinator->claimOrphanSession(request.clientId))
+            {
+                result.error = "Session '" + request.clientId + "' is held by node '" +
+                               (ownerName.empty() ? ownerId : ownerName) + "', which is not reachable.";
+                return result;
+            }
+            if (request.action == ClientAction::Disconnect)
+            {
+                // No running node was serving a connection; do not keep an orphan claim for a
+                // request that has nothing to disconnect.
+                coordinator->releaseSessionOwnership(request.clientId);
+                result.error = "Client '" + request.clientId + "' is not connected.";
+                return result;
+            }
+            ownerId = m_nodeId;
+        }
+
+        const bool localSession = m_server->getClientSession(request.clientId) != nullptr;
+        if (!localSession && request.action != ClientAction::Disconnect)
+        {
+            if (!m_server->hasStoredClientSession(request.clientId))
+            {
+                coordinator->releaseSessionOwnership(request.clientId);
+                result.error = "Session '" + request.clientId + "' does not exist.";
+                return result;
+            }
+
+            if (ownerId.empty() && !coordinator->claimOrphanSession(request.clientId))
+            {
+                // Another node claimed the stored session between the lookup and the claim.
+                const auto racedOwner = coordinator->sessionOwner(request.clientId);
+                if (!racedOwner.empty() && racedOwner != m_nodeId)
+                {
+                    const auto racedName = coordinator->nodeName(racedOwner);
+                    if (const auto node = findClusterNode(racedName); node && node->isConnected())
+                    {
+                        return sendClientControl(racedName, request);
+                    }
+                    result.error = "Session '" + request.clientId + "' is held by node '" +
+                                   (racedName.empty() ? racedOwner : racedName) + "', which is not reachable.";
+                    return result;
+                }
+                result.error = "Session '" + request.clientId + "' changed owner while the request was being routed.";
+                return result;
+            }
+
+            if (request.action == ClientAction::DeleteSession)
+            {
+                return m_server->deleteStoredClientSession(request.clientId);
+            }
+            if (request.action == ClientAction::ListSubscriptions ||
+                request.action == ClientAction::Subscribe ||
+                request.action == ClientAction::Unsubscribe)
+            {
+                m_server->adoptSession(request.clientId);
+            }
+        }
+
+        return m_server->applyClientControl(request);
+    }
+    catch (const Exception& e)
+    {
+        result.error = e.message();
+        return result;
+    }
+    catch (const std::exception& e)
+    {
+        result.error = e.what();
+        return result;
+    }
+}
+
+ClientControlResult Cluster::sendClientControl(const string& nodeName, const ClientControlRequest& request)
+{
+    ClientControlResult result;
+    const auto         node = findClusterNode(nodeName);
+    if (!node || !node->isConnected())
+    {
+        result.error = "The node that owns session '" + request.clientId + "' ('" + nodeName + "') is not connected.";
+        return result;
+    }
+
+    const auto requestId = m_nodeId + "-" + to_string(++m_clientControlSerial);
+    auto       pending = make_shared<PendingClientControl>();
+    {
+        const scoped_lock lock(m_clientControlMutex);
+        m_clientControlPending[requestId] = pending;
+    }
+
+    const auto payload = encodeClientControlRequest(requestId, request);
+    auto       message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::ClientCommand),
+                                                           string_view(payload.c_str(), payload.bytes()));
+    message->setQos(Qos::Qos1);
+    if (node->publish(message) == 0)
+    {
+        const scoped_lock lock(m_clientControlMutex);
+        m_clientControlPending.erase(requestId);
+        result.error = "The node that owns session '" + request.clientId + "' ('" + nodeName + "') could not be reached.";
+        return result;
+    }
+
+    constexpr auto timeout = chrono::seconds(5);
+    const bool     answered = pending->ready.wait_for(timeout);
+    {
+        const scoped_lock lock(m_clientControlMutex);
+        m_clientControlPending.erase(requestId);
+    }
+    if (!answered)
+    {
+        result.error = "The node that owns session '" + request.clientId + "' ('" + nodeName + "') did not answer.";
+        return result;
+    }
+    return pending->result;
+}
+
+void Cluster::onClientControlRequest(const SPublishMessage& message, const string& sender)
+{
+    if (sender.empty() || sender == "incoming")
+    {
+        return;
+    }
+
+    string              requestId;
+    ClientControlRequest request;
+    string              parseError;
+    if (!decodeClientControlRequest(string(message->payload()), requestId, request, parseError))
+    {
+        ClientControlResult failure;
+        failure.error = "Invalid client control request: " + parseError;
+        if (!requestId.empty())
+        {
+            if (const auto node = findClusterNode(sender))
+            {
+                const auto payload = encodeClientControlReply(requestId, failure);
+                auto       response = make_shared<mqtt::PublishMessage>(
+                    m_clusterTopics.getTopic(Command::ClientCommandReply),
+                    string_view(payload.c_str(), payload.bytes()));
+                response->setQos(Qos::Qos1);
+                node->publish(response);
+            }
+        }
+        return;
+    }
+
+    queueSessionTask([this, sender, requestId, request = std::move(request)]() mutable
+                     {
+                         ClientControlResult result;
+                         try
+                         {
+                             result = m_server->applyClientControl(request);
+                         }
+                         catch (const Exception& e)
+                         {
+                             result.error = e.message();
+                         }
+                         catch (const std::exception& e)
+                         {
+                             result.error = e.what();
+                         }
+                         const auto node = findClusterNode(sender);
+                         if (!node || !node->isConnected())
+                         {
+                             return;
+                         }
+                         const auto payload = encodeClientControlReply(requestId, result);
+                         auto       response = make_shared<mqtt::PublishMessage>(
+                             m_clusterTopics.getTopic(Command::ClientCommandReply),
+                             string_view(payload.c_str(), payload.bytes()));
+                         response->setQos(Qos::Qos1);
+                         node->publish(response);
+                     });
+}
+
+void Cluster::onClientControlReply(const SPublishMessage& message)
+{
+    string              requestId;
+    ClientControlResult result;
+    if (!decodeClientControlReply(string(message->payload()), requestId, result))
+    {
+        return;
+    }
+
+    shared_ptr<PendingClientControl> pending;
+    {
+        const scoped_lock lock(m_clientControlMutex);
+        const auto       iterator = m_clientControlPending.find(requestId);
+        if (iterator == m_clientControlPending.end())
+        {
+            return;
+        }
+        pending = iterator->second;
+        m_clientControlPending.erase(iterator);
+    }
+    pending->result = std::move(result);
+    pending->ready.post();
 }
 
 void Cluster::releaseSessionOwnership(const string& clientId)
@@ -1686,6 +2051,12 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
             break;
         case DisconnectClient:
             onDisconnectClientRequest(message, sender);
+            break;
+        case ClientCommand:
+            onClientControlRequest(message, sender);
+            break;
+        case ClientCommandReply:
+            onClientControlReply(message);
             break;
         case ReleaseSession:
         {

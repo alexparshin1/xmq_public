@@ -9,5 +9,19 @@
 .sessionsTableWrap { overflow-x: auto; }
 .sessionsTable { width: 100%; border-collapse: collapse; text-align: left; }
 .sessionsTable th, .sessionsTable td { padding: 8px; border-bottom: 1px solid #ddd; }
-.sessionsTable th:nth-child(n+5), .sessionsTable td:nth-child(n+5) { text-align: right; }
+.sessionsTable th:nth-child(5), .sessionsTable td:nth-child(5),
+.sessionsTable th:nth-child(6), .sessionsTable td:nth-child(6) { text-align: right; }
 .sessionsTable td:first-child { overflow-wrap: anywhere; }
+.sessionsActions { white-space: nowrap; }
+.sessionsActionButton { margin-right: 4px; padding: 4px 9px; border: 1px solid #9bb8d3; border-radius: 4px; background: #f4f8fc; cursor: pointer; }
+.sessionsActionButton:disabled { opacity: 0.55; cursor: default; }
+.sessionsActionDanger { border-color: #d99aa5; background: #fff4f6; color: #8b1a2b; }
+.sessionsSubscriptionsDialog { width: min(760px, 92vw); height: auto; max-height: 85vh; }
+.sessionsDialogBody { padding: 8px 16px 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; text-align: left; }
+.sessionsSubscriptionsTable { width: 100%; }
+.sessionsSubscriptionsTable td:last-child { text-align: right; white-space: nowrap; }
+.sessionsSubscriptionAdd { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 4px; }
+.sessionsSubscriptionAdd label { display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.sessionsSubscriptionAdd input { width: min(40vw, 300px); padding: 6px; }
+.sessionsSubscriptionAdd select { width: 60px; padding: 6px; }
+.sessionsSubscriptionAdd button { padding: 7px 14px; cursor: pointer; }

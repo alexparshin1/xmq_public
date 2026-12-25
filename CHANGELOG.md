@@ -27,6 +27,14 @@ Requires SPTK 5.6.26.
   cannot be opened or written, and a sign-in whose success cannot be recorded fails. The section
   stays in the configuration file when the other node settings live in a shared SQL database.
 
+- **Client administration actions.** The control API adds `ClientControl` (and the Sessions
+  page adds confirmed row actions) to disconnect a connected client with or without publishing
+  its last will, delete a persistent session together with its record, queued messages and
+  ownership marker, and list, add or remove a session's subscriptions. A cluster node that does
+  not hold the session routes the action to the owner node over the cluster link; a stored
+  session whose owner is gone is claimed and handled through the shared storage. Every action
+  refuses non-administrators and is recorded in the audit log.
+
 - **SQL persistence backends and `persistence.uri`.** The storage URI now selects the backend by
   scheme: `sqlite3://` (embedded, single file), `postgresql://` (also `postgres://`) and
   `mysql://` (also `mariadb://`), alongside `redis://` and `rediss://`. The SQL backends use one
