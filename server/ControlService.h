@@ -58,6 +58,10 @@ public:
                            sptk::HttpAuthentication* auth) override;
     void OtlpControl(const COtlpControl& input, COtlpControlResponse& output,
                      sptk::HttpAuthentication* auth) override;
+    void HistoryControl(const CHistoryControl& input, CHistoryControlResponse& output,
+                        sptk::HttpAuthentication* auth) override;
+    void GetMetricsHistory(const CGetMetricsHistory& input, CGetMetricsHistoryResponse& output,
+                           sptk::HttpAuthentication* auth) override;
     void GetStatistics(const CGetStatistics& input, CGetStatisticsResponse& output, sptk::HttpAuthentication* auth) override;
     void CountState(const CCountState& input, CCountStateResponse& output, sptk::HttpAuthentication* auth) override;
     sptk::String findBridgePassword(int bridgeId) const;

@@ -36,10 +36,16 @@ SET (xmq_files
   service/CExtensionSettingValue.cpp service/CExtensionSettingValue.h
   service/CGetClientSessions.cpp service/CGetClientSessions.h
   service/CGetClientSessionsResponse.cpp service/CGetClientSessionsResponse.h
+  service/CGetMetricsHistory.cpp service/CGetMetricsHistory.h
+  service/CGetMetricsHistoryResponse.cpp service/CGetMetricsHistoryResponse.h
   service/CGetStatistics.cpp service/CGetStatistics.h
   service/CGetStatisticsResponse.cpp service/CGetStatisticsResponse.h
   service/CGetSubscriptions.cpp service/CGetSubscriptions.h
   service/CGetSubscriptionsResponse.cpp service/CGetSubscriptionsResponse.h
+  service/CHistory.cpp service/CHistory.h
+  service/CHistoryControl.cpp service/CHistoryControl.h
+  service/CHistoryControlResponse.cpp service/CHistoryControlResponse.h
+  service/CHistorySettings.cpp service/CHistorySettings.h
   service/CHost.cpp service/CHost.h
   service/CHostStatistics.cpp service/CHostStatistics.h
   service/CInitialSetup.cpp service/CInitialSetup.h
@@ -56,6 +62,7 @@ SET (xmq_files
   service/CLogin.cpp service/CLogin.h
   service/CLoginResponse.cpp service/CLoginResponse.h
   service/CMessageProperty.cpp service/CMessageProperty.h
+  service/CMetricsSample.cpp service/CMetricsSample.h
   service/CMosquittoImportControl.cpp service/CMosquittoImportControl.h
   service/CMosquittoImportControlResponse.cpp service/CMosquittoImportControlResponse.h
   service/CNodeSettings.cpp service/CNodeSettings.h

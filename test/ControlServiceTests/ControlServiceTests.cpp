@@ -2962,4 +2962,118 @@ TEST_F(XMQ_ControlServiceTests, countStateRefusesRowsAndWritesAndReportsAStopped
     EXPECT_TRUE(m_controller->startServing(reason)) << reason;
 }
 
+TEST_F(XMQ_ControlServiceTests, historySettingsAreReadAndSetThroughTheInterface)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_history;
+
+    // Absent section: off, keeping the defaults the loader fills in.
+    CHistoryControl get;
+    get.m_action = "get";
+    CHistoryControlResponse current;
+    m_controlService->HistoryControl(get, current, &authentication);
+    ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
+    EXPECT_FALSE(current.m_settings.m_enabled.asBool());
+    EXPECT_EQ(72, current.m_settings.m_keep_hours.asInteger());
+    EXPECT_FALSE(current.m_active.asBool());
+
+    // Setting: on, with a path in the node's own configuration directory. The double has no
+    // sampler of its own, so "active" is what the double reports back - what was asked for.
+    const auto path = settings->configurationPath().parent_path() / "metrics-history.jsonl";
+    CHistoryControl set;
+    set.m_action = "set";
+    set.m_settings.m_enabled = true;
+    set.m_settings.m_path = path.string().c_str();
+    set.m_settings.m_keep_hours = 48;
+    CHistoryControlResponse applied;
+    m_controlService->HistoryControl(set, applied, &authentication);
+    ASSERT_TRUE(applied.m_result.m_success.asBool()) << applied.m_result.m_description.asString();
+    EXPECT_TRUE(applied.m_settings.m_enabled.asBool());
+    EXPECT_STREQ(path.string().c_str(), applied.m_settings.m_path.asString().c_str());
+    EXPECT_EQ(48, applied.m_settings.m_keep_hours.asInteger());
+    EXPECT_TRUE(applied.m_active.asBool());
+    EXPECT_EQ(48, settings->historySettings().m_keep_hours.asInteger());
+
+    // A negative retention is refused with the key named, and nothing is written.
+    CHistoryControl invalid;
+    invalid.m_action = "set";
+    invalid.m_settings.m_enabled = true;
+    invalid.m_settings.m_keep_hours = -1;
+    CHistoryControlResponse refused;
+    m_controlService->HistoryControl(invalid, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(refused.m_result.m_description.asString().c_str()).find("history.keep_hours"))
+        << refused.m_result.m_description.asString().c_str();
+    EXPECT_EQ(48, settings->historySettings().m_keep_hours.asInteger());
+
+    // A path naming a directory is refused with the key and the resolved path.
+    CHistoryControl directorySet;
+    directorySet.m_action = "set";
+    directorySet.m_settings.m_enabled = true;
+    directorySet.m_settings.m_path = settings->configurationPath().parent_path().string().c_str();
+    CHistoryControlResponse directoryRefused;
+    m_controlService->HistoryControl(directorySet, directoryRefused, &authentication);
+    EXPECT_FALSE(directoryRefused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(directoryRefused.m_result.m_description.asString().c_str()).find("history.path"))
+        << directoryRefused.m_result.m_description.asString().c_str();
+
+    settings->m_history = saved;
+    string ignored;
+    m_controller->applyHistorySettings(ignored);
+    EXPECT_FALSE(server()->getSettings()->historySettings().m_enabled.asBool());
+}
+
+TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_history;
+
+    // A file with two samples: two hours old and thirty minutes old. The window of three hours
+    // must answer with both of them, oldest first; the window of one hour with the newest.
+    const auto now = chrono::system_clock::now();
+    const auto historyPath = settings->configurationPath().parent_path() / "metrics-history.jsonl";
+    ofstream output(historyPath, ios::binary | ios::trunc);
+    output << "{\"timestamp\":" << (static_cast<uint64_t>(now.time_since_epoch().count()) / 1000000000ULL - 2 * 3600)
+           << ",\"clients_connected\":1,\"messages_sent\":2,\"cpu_percent_total\":1.00,"
+              "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
+              "\"memory_used_by_process\":5}\n";
+    output << "{\"timestamp\":" << (static_cast<uint64_t>(now.time_since_epoch().count()) / 1000000000ULL - 30 * 60)
+           << ",\"clients_connected\":6,\"messages_sent\":7,\"cpu_percent_total\":1.00,"
+              "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
+              "\"memory_used_by_process\":5}\n";
+    output.close();
+    settings->m_history.m_path = historyPath.string().c_str();
+
+    CGetMetricsHistory input;
+    input.m_hours = 3;
+    CGetMetricsHistoryResponse output3;
+    m_controlService->GetMetricsHistory(input, output3, &authentication);
+    ASSERT_TRUE(output3.m_result.m_success.asBool()) << output3.m_result.m_description.asString();
+    ASSERT_EQ(2U, output3.m_samples.size());
+    EXPECT_EQ(1, output3.m_samples[0].m_clients_connected.asInteger());
+    EXPECT_EQ(6, output3.m_samples[1].m_clients_connected.asInteger());
+
+    // The default window is a day; both samples are inside it.
+    CGetMetricsHistory all;
+    CGetMetricsHistoryResponse outputAll;
+    m_controlService->GetMetricsHistory(all, outputAll, &authentication);
+    ASSERT_TRUE(outputAll.m_result.m_success.asBool()) << outputAll.m_result.m_description.asString();
+    EXPECT_EQ(2U, outputAll.m_samples.size());
+
+    // An hour of zero is refused with the key named.
+    CGetMetricsHistory zero;
+    zero.m_hours = 0;
+    CGetMetricsHistoryResponse zeroResponse;
+    m_controlService->GetMetricsHistory(zero, zeroResponse, &authentication);
+    EXPECT_FALSE(zeroResponse.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(zeroResponse.m_result.m_description.asString().c_str()).find("hours"))
+        << zeroResponse.m_result.m_description.asString().c_str();
+
+    settings->m_history = saved;
+    error_code ignored;
+    filesystem::remove(historyPath, ignored);
+}
+
 } // namespace xmq

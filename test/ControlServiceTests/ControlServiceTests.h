@@ -150,6 +150,16 @@ public:
 
     [[nodiscard]] bool otlpActive() const override { return m_otlpActive; }
 
+    /// This double has no history sampler of its own; the tests that need one use the real
+    /// controller. The flag is kept so a control-service test can see what was asked for.
+    void applyHistorySettings(std::string&) override
+    {
+        m_historyActive = m_settings && !m_settings->m_history.isNull() &&
+                          m_settings->m_history.m_enabled.asBool();
+    }
+
+    [[nodiscard]] bool historyActive() const override { return m_historyActive; }
+
     [[nodiscard]] bool isServing() const override { return m_serving && m_server != nullptr; }
 
     /// What the last start and stop were asked to do with the stored state, for the tests that ask.
@@ -269,6 +279,7 @@ private:
     uint16_t                         m_controlServicePort {0};
     bool                             m_prometheusListening {false};
     bool                             m_otlpActive {false};
+    bool                             m_historyActive {false};
     SControlServiceListener          m_controlServiceListener;
     std::shared_ptr<sptk::SSLKeys>   m_webServiceKeys;
     std::string                      m_webServiceWhitelist;

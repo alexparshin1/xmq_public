@@ -25,6 +25,7 @@
 #include "UserManager.h"
 #include "service/CInitialSetup.h"
 #include "service/CAudit.h"
+#include "service/CHistorySettings.h"
 #include "service/CPrometheusSettings.h"
 #include "service/COtlpSettings.h"
 #include "service/CStartupSettings.h"
@@ -162,6 +163,24 @@ public:
      * @return the resolved path.
      */
     [[nodiscard]] static std::filesystem::path resolveAuditPath(const std::string& configured);
+
+    /// The metric history settings as the interface edits them, with the defaults filled in.
+    [[nodiscard]] CHistorySettings historySettings() const;
+
+    /// Stores the history settings and writes them to the configuration file.
+    void setHistorySettings(const CHistorySettings& values);
+
+    /**
+     * @brief The configured metric history file path, resolved like the audit log path.
+     */
+    [[nodiscard]] std::filesystem::path historyFilePath() const;
+
+    /**
+     * @brief Resolve a history path: a bare name belongs in the data directory.
+     * @param configured        Path from the configuration; empty selects metrics-history.jsonl.
+     * @return the resolved path.
+     */
+    [[nodiscard]] static std::filesystem::path resolveHistoryPath(const std::string& configured);
 
     uint64_t     bridgeControl(const std::string& action, const CBridge& bridge);
     uint64_t     listenerControl(const std::string& action, const CListener& listener);

@@ -691,6 +691,12 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_audit = startup.m_audit;
     }
+    // The metric history file is local to this machine too: it is what this node recorded about
+    // itself, and the row holds no history.
+    if (!startup.m_history.isNull())
+    {
+        target.m_history = startup.m_history;
+    }
     if (!startup.m_database_uri.isNull())
     {
         target.m_cluster.m_database_uri = startup.m_database_uri;
@@ -1051,6 +1057,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_prometheus = m_prometheus;
     startup.m_otlp = m_otlp;
     startup.m_audit = m_audit;
+    startup.m_history = m_history;
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
     startup.unload(document.root());
@@ -1429,6 +1436,40 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                 if (filesystem::is_directory(resolved, errorCode))
                 {
                     throw invalid_argument("The configuration key 'audit.path' names a directory: " +
+                                           resolved.string());
+                }
+            }
+        }
+    }
+
+    if (!configuration.m_history.isNull())
+    {
+        if (!configuration.m_history.m_keep_hours.isNull() &&
+            configuration.m_history.m_keep_hours.asInteger() < 0)
+        {
+            throw invalid_argument("The configuration key 'history.keep_hours' should not be negative.");
+        }
+        if (!configuration.m_history.m_path.isNull())
+        {
+            const string pathText(configuration.m_history.m_path.asString().c_str());
+            if (pathText.find('\0') != string::npos)
+            {
+                throw invalid_argument("The configuration key 'history.path' cannot contain a NUL character.");
+            }
+            const auto first = pathText.find_first_not_of(" \t\r\n");
+            const auto last = pathText.find_last_not_of(" \t\r\n");
+            const string trimmed = first == string::npos ? string() : pathText.substr(first, last - first + 1);
+            if (!trimmed.empty() && (trimmed.ends_with("/") || trimmed.ends_with("\\")))
+            {
+                throw invalid_argument("The configuration key 'history.path' should name a file, not a directory.");
+            }
+            if (!trimmed.empty())
+            {
+                error_code errorCode;
+                const auto resolved = Settings::resolveHistoryPath(trimmed);
+                if (filesystem::is_directory(resolved, errorCode))
+                {
+                    throw invalid_argument("The configuration key 'history.path' names a directory: " +
                                            resolved.string());
                 }
             }
@@ -2815,6 +2856,23 @@ void Settings::initialize()
     if (m_audit.m_keep_days.isNull())
     {
         m_audit.m_keep_days = 0;
+    }
+
+    // The metric history is off unless the configuration turns it on: recording is a standing
+    // cost of disk and a write per interval, so it is an administrator's choice, not a default.
+    // The path defaults to metrics-history.jsonl in the data directory, and the retention to
+    // three days - the window the dashboard's charts ask over.
+    if (m_history.m_enabled.isNull())
+    {
+        m_history.m_enabled = false;
+    }
+    if (m_history.m_path.isNull() || m_history.m_path.asString().trim().empty())
+    {
+        m_history.m_path = "metrics-history.jsonl";
+    }
+    if (m_history.m_keep_hours.isNull())
+    {
+        m_history.m_keep_hours = 72;
     }
 }
 
@@ -5250,6 +5308,84 @@ void Settings::setAuditSettings(const CAudit& values)
         m_audit = previous;
         throw;
     }
+}
+
+CHistorySettings Settings::historySettings() const
+{
+    const ReadLock lock(m_mutex);
+    CHistorySettings values;
+    values.m_enabled = m_history.m_enabled.isNull() || m_history.m_enabled.asBool();
+    const auto path = m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString());
+    values.m_path = path.empty() ? String("metrics-history.jsonl") : String(path.c_str());
+    values.m_keep_hours = m_history.m_keep_hours.isNull()
+                             ? 72
+                             : static_cast<int>(m_history.m_keep_hours.asInteger());
+    return values;
+}
+
+void Settings::setHistorySettings(const CHistorySettings& values)
+{
+    const WriteLock lock(m_mutex);
+
+    const bool enabled = values.m_enabled.isNull() || values.m_enabled.asBool();
+    const auto keepHours = values.m_keep_hours.isNull()
+                              ? 72
+                              : static_cast<int>(values.m_keep_hours.asInteger());
+    if (keepHours < 0)
+    {
+        throw std::invalid_argument("The configuration key 'history.keep_hours' should not be negative.");
+    }
+    const auto path = values.m_path.isNull() ? std::string() : trimmedPath(values.m_path.asString());
+    if (path.find('\0') != std::string::npos)
+    {
+        throw std::invalid_argument("The configuration key 'history.path' cannot contain a NUL character.");
+    }
+    if (!path.empty() && (path.ends_with("/") || path.ends_with("\\")))
+    {
+        throw std::invalid_argument("The configuration key 'history.path' should name a file, not a directory.");
+    }
+    const auto effectivePath = path.empty() ? std::string("metrics-history.jsonl") : path;
+    error_code errorCode;
+    if (filesystem::is_directory(resolveHistoryPath(effectivePath), errorCode))
+    {
+        throw std::invalid_argument("The configuration key 'history.path' names a directory: " +
+                                    resolveHistoryPath(effectivePath).string());
+    }
+
+    const CHistory previous = m_history;
+    m_history.m_enabled = enabled;
+    m_history.m_path = effectivePath.c_str();
+    m_history.m_keep_hours = keepHours;
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_history = previous;
+        throw;
+    }
+}
+
+std::filesystem::path Settings::historyFilePath() const
+{
+    const ReadLock lock(m_mutex);
+    return resolveHistoryPath(m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString()));
+}
+
+std::filesystem::path Settings::resolveHistoryPath(const std::string& configured)
+{
+    if (configured.empty())
+    {
+        return DirectoryNames::dataDirectory() / "metrics-history.jsonl";
+    }
+    const std::filesystem::path path(configured);
+    if (!path.has_parent_path())
+    {
+        return DirectoryNames::dataDirectory() / (path.filename().empty() ? std::filesystem::path("metrics-history.jsonl")
+                                                                          : path.filename());
+    }
+    return path;
 }
 
 std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)

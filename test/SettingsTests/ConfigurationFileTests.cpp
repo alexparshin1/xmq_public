@@ -619,3 +619,64 @@ TEST(XMQ_ConfigurationFile, auditSettingsAreDefaultedCheckedAndRoundTripped)
 
     { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
+
+TEST(XMQ_ConfigurationFile, historySettingsAreDefaultedCheckedAndRoundTripped)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    const auto usersPath = directory / "xmq_users.conf";
+    Strings    warnings;
+
+    // Absent section: history is off, writing metrics-history.jsonl in the data directory,
+    // keeping three days - the window the dashboard's charts ask over.
+    Buffer(configurationText()).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty());
+    Settings defaults;
+    defaults.loadConfiguration(path, usersPath);
+    EXPECT_FALSE(defaults.historySettings().m_enabled.asBool());
+    EXPECT_EQ(72, defaults.historySettings().m_keep_hours.asInteger());
+    EXPECT_EQ(DirectoryNames::dataDirectory() / "metrics-history.jsonl", defaults.historyFilePath());
+
+    const auto replaceOnce = [](std::string& text, const std::string& from, const std::string& to)
+    {
+        const auto at = text.find(from);
+        ASSERT_NE(std::string::npos, at) << "missing text: " << from;
+        text.replace(at, from.size(), to);
+    };
+    const std::string bridges = R"("bridges": [],)";
+    const std::string base(configurationText().c_str());
+
+    std::string text = base;
+    replaceOnce(text, bridges, R"("history": {"enabled": true, "path": "metrics.jsonl", "keep_hours": 48}, "bridges": [],)");
+    Buffer(text).saveToFile(path);
+    EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty()) << text;
+
+    Settings settings;
+    settings.loadConfiguration(path, usersPath);
+    EXPECT_TRUE(settings.historySettings().m_enabled.asBool());
+    EXPECT_EQ(48, settings.historySettings().m_keep_hours.asInteger());
+    EXPECT_EQ(DirectoryNames::dataDirectory() / "metrics.jsonl", settings.historyFilePath());
+
+    // Negative retention is refused before a restart, naming the key.
+    std::string negative = text;
+    replaceOnce(negative, R"("keep_hours": 48)", R"("keep_hours": -1)");
+    Buffer(negative).saveToFile(path);
+    EXPECT_NE(Settings::checkConfiguration(path, warnings).find("history.keep_hours"), String::npos);
+
+    // A path naming a directory is refused with the key and the resolved path.
+    std::string directoryText = base;
+    replaceOnce(directoryText, bridges,
+                R"("history": {"enabled": true, "path": ")" + directory.generic_string() + R"("}, )" + bridges);
+    Buffer(directoryText).saveToFile(path);
+    const auto directoryError = Settings::checkConfiguration(path, warnings);
+    EXPECT_NE(directoryError.find("history.path"), String::npos) << directoryError.c_str();
+    EXPECT_NE(directoryError.find(directory.generic_string().c_str()), String::npos) << directoryError.c_str();
+
+    // A trailing separator cannot name a file either.
+    std::string slashText = base;
+    replaceOnce(slashText, bridges, R"("history": {"path": "metrics.jsonl/"}, "bridges": [],)");
+    Buffer(slashText).saveToFile(path);
+    EXPECT_NE(Settings::checkConfiguration(path, warnings).find("history.path"), String::npos);
+
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
+}

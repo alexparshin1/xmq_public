@@ -24,6 +24,34 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
+namespace {
+
+/// Trims the spaces around a configuration string; empty when it is all whitespace.
+string trimmedConfigurationText(const String& value)
+{
+    return String(value).trim().c_str();
+}
+
+/// The history file path the configuration names: a bare name is a name, not a place, and
+/// belongs in the data directory; a name with a directory in it is taken as given. Empty
+/// selects the default file there.
+string resolveHistoryPath(const string& configured)
+{
+    if (configured.empty())
+    {
+        return DirectoryNames::dataDirectory() / "metrics-history.jsonl";
+    }
+    const filesystem::path path(configured);
+    if (!path.has_parent_path())
+    {
+        return DirectoryNames::dataDirectory() / (path.filename().empty() ? filesystem::path("metrics-history.jsonl")
+                                                                          : path.filename());
+    }
+    return path;
+}
+
+} // namespace
+
 filesystem::path ServerController::logFilePath(const Settings& settings)
 {
     const auto configured = filesystem::path(settings.m_logging.m_log_to.asString().c_str());
@@ -111,9 +139,15 @@ ServerController::ServerController(const shared_ptr<Settings>& settings)
                 return brokerMetrics();
             },
             settings->m_cluster.m_this_node.m_node_name.asString()))
+      , m_history(make_shared<MetricsHistory>(
+            [this]
+            {
+                return brokerMetrics();
+            }))
       , m_logEngine(makeLogEngine(settings, m_otlpExporter))
 {
     m_otlpExporter->setLogEngine(m_logEngine);
+    m_history->setLogEngine(m_logEngine);
 }
 
 ServerController::~ServerController()
@@ -126,6 +160,13 @@ ServerController::~ServerController()
     {
         m_otlpExporter->apply(OtlpConfig {});
         m_otlpExporter->setLogEngine(nullptr);
+    }
+    // The history's thread calls back into brokerMetrics() on this object too, so it is stopped
+    // before the members are destroyed.
+    if (m_history)
+    {
+        m_history->apply(HistoryConfig {});
+        m_history->setLogEngine(nullptr);
     }
 }
 
@@ -271,6 +312,10 @@ void ServerController::startService()
     // The same lifetime for the push export: a collector must be able to see the gap when the
     // broker is down, and the exporter is built once with the controller.
     startOtlp();
+
+    // The same lifetime for the recorded history: the figures of a stopped node are what a chart
+    // of the last hours is made of, and the sampler is built once with the controller.
+    startHistory();
 
     if (string reason;
         !startServing(reason))
@@ -536,6 +581,63 @@ bool ServerController::otlpActive() const
 {
     // The exporter object is built once with the controller; active() is an atomic read.
     return m_otlpExporter && m_otlpExporter->active();
+}
+
+void ServerController::startHistory()
+{
+    string reason;
+    applyHistorySettings(reason);
+}
+
+void ServerController::applyHistorySettings(std::string& reason)
+{
+    HistoryConfig config;
+    const auto& configuration = m_settings->m_history;
+    if (!configuration.isNull())
+    {
+        config.enabled = !configuration.m_enabled.isNull() && configuration.m_enabled.asBool();
+        config.path = resolveHistoryPath(
+            configuration.m_path.isNull() ? string() : trimmedConfigurationText(configuration.m_path.asString()));
+        config.keepHours = configuration.m_keep_hours.isNull()
+                               ? 72
+                               : static_cast<int>(configuration.m_keep_hours.asInteger());
+    }
+
+    const auto wasActive = m_history->active();
+    m_history->apply(config);
+
+    if (!m_logEngine)
+    {
+        return;
+    }
+    const Logger logger(*m_logEngine, "[Startup] ");
+    if (config.enabled)
+    {
+        if (m_history->active())
+        {
+            logger.info("Recording the metric history to " + config.path + ".");
+        }
+        else
+        {
+            // The interface and the file loader both refuse a path the sampler cannot open, so
+            // this is the belt-and-braces case: a configuration written by hand.
+            if (reason.empty())
+            {
+                reason = config.path + ": the history file could not be opened.";
+            }
+            logger.error("The metric history did not start: " + reason);
+        }
+    }
+    else if (wasActive)
+    {
+        logger.info("The metric history is stopped.");
+    }
+}
+
+bool ServerController::historyActive() const
+{
+    // The history object is built once with the controller; active() is an atomic read.
+    return m_history && m_history->active();
 }
 
 Readiness ServerController::readiness() const
