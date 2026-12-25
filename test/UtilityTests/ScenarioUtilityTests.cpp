@@ -49,6 +49,30 @@ private:
     filesystem::path m_previousDirectory = filesystem::current_path();
 };
 
+// The environment setters the tests need. MSVC has no setenv()/unsetenv(); _putenv_s() sets an
+// empty string, which removes the variable - the same effect unsetenv() has on POSIX.
+#ifdef _WIN32
+void setTestEnvironmentVariable(const string& name, const string& value)
+{
+    _putenv_s(name.c_str(), value.c_str());
+}
+
+void removeTestEnvironmentVariable(const string& name)
+{
+    _putenv_s(name.c_str(), "");
+}
+#else
+void setTestEnvironmentVariable(const string& name, const string& value)
+{
+    ::setenv(name.c_str(), value.c_str(), 1);
+}
+
+void removeTestEnvironmentVariable(const string& name)
+{
+    ::unsetenv(name.c_str());
+}
+#endif
+
 // Restores an environment variable on scope exit, even when an ASSERT_* returns early.
 class EnvironmentVariableGuard
 {
@@ -66,11 +90,11 @@ public:
     {
         if (m_saved.has_value())
         {
-            setenv(m_name.c_str(), m_saved->c_str(), 1);
+            setTestEnvironmentVariable(m_name, *m_saved);
         }
         else
         {
-            unsetenv(m_name.c_str());
+            removeTestEnvironmentVariable(m_name);
         }
     }
 
@@ -792,7 +816,7 @@ TEST(ServerSettingsTests, SettingsFileRespectsXDG_CONFIG_HOME)
 {
     const auto tempDir = makeEmptyTempDirectory("xdg-settings");
     EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
-    setenv("XDG_CONFIG_HOME", tempDir.c_str(), 1);
+    setTestEnvironmentVariable("XDG_CONFIG_HOME", tempDir.string());
 
     EXPECT_EQ(ServerSettings::settingsFile(), (tempDir / "xmq" / "xmq_scn.settings"));
     EXPECT_EQ(ServerSettings::userScenarioDirectory(), (tempDir / "xmq" / "xmq_runner"));
@@ -862,11 +886,11 @@ TEST(ServerSettingsTests, ResolvePrefersEnvironmentThenSettingsThenDefault)
 
     // Environment wins over the file - including an empty environment value.
     EnvironmentVariableGuard envGuard("FROM_FILE");
-    setenv("FROM_FILE", "env-value", 1);
+    setTestEnvironmentVariable("FROM_FILE", "env-value");
     EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or(""), "env-value");
-    setenv("FROM_FILE", "", 1);
+    setTestEnvironmentVariable("FROM_FILE", "");
     EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or("fallback"), "");
-    unsetenv("FROM_FILE");
+    removeTestEnvironmentVariable("FROM_FILE");
 
     // Without the environment the file value stands.
     EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or(""), "file-value");
@@ -1146,7 +1170,7 @@ TEST(ServerSettingsTests, UndefinedVariableInPublisherServerNamesFullPath)
     }
 
     EnvironmentVariableGuard hostGuard("SERVER1_HOST");
-    unsetenv("SERVER1_HOST");
+    removeTestEnvironmentVariable("SERVER1_HOST");
     sptk::Buffer buffer;
     buffer.loadFromFile(scenarioFile);
     sptk::xdoc::Document doc;
@@ -1198,7 +1222,7 @@ TEST(ServerSettingsTests, NumericOverflowAndBadPortThrowSptkException)
 TEST(ServerSettingsTests, BadServerUriErrorNamesSettingsFileAndVariable)
 {
     EnvironmentVariableGuard serverGuard("SERVER1");
-    unsetenv("SERVER1");
+    removeTestEnvironmentVariable("SERVER1");
     const map<string, string> settings {{"SERVER1", "user@host"}};
     try
     {
@@ -1260,7 +1284,7 @@ TEST(ServerSettingsTests, LoadMalformedJsonMessageNamesFileWithoutSourceSuffix)
 TEST(ServerSettingsTests, ApplySubstitutesOneCharacterVariable)
 {
     EnvironmentVariableGuard aGuard("A");
-    unsetenv("A");
+    removeTestEnvironmentVariable("A");
     const auto tempDir = makeEmptyTempDirectory("apply-one-char");
     const auto scenarioFile = tempDir / "t.scn";
     {
@@ -1292,7 +1316,7 @@ TEST(ServerSettingsTests, ApplySubstitutesOneCharacterVariable)
 TEST(ServerSettingsTests, ApplyHonoursEmptyDefault)
 {
     EnvironmentVariableGuard prefixGuard("MAP_PREFIX");
-    unsetenv("MAP_PREFIX");
+    removeTestEnvironmentVariable("MAP_PREFIX");
     const auto tempDir = makeEmptyTempDirectory("apply-empty-default");
     const auto scenarioFile = tempDir / "t.scn";
     {
@@ -1324,7 +1348,7 @@ TEST(ServerSettingsTests, ApplyHonoursEmptyDefault)
 TEST(ServerSettingsTests, ExpandServerUriAlwaysHasAllFourHostFields)
 {
     EnvironmentVariableGuard serverGuard("SERVER1");
-    unsetenv("SERVER1");
+    removeTestEnvironmentVariable("SERVER1");
 
     for (const string uri: {"localhost:1883", "user@localhost:1883", "user:@localhost:1883"})
     {
@@ -1347,7 +1371,7 @@ TEST(ScenarioUtilityTests, ResolveScenarioFileFindsFileInUserScenarioDirectory)
     filesystem::create_directories(executableDirectory);
     const auto emptyCwd = makeEmptyTempDirectory("user-scenario-cwd");
     EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
-    setenv("XDG_CONFIG_HOME", tempDir.c_str(), 1);
+    setTestEnvironmentVariable("XDG_CONFIG_HOME", tempDir.string());
 
     const auto userDirectory = tempDir / "xmq" / "xmq_runner";
     writeFile(userDirectory / "My" / "custom.scn");
@@ -1372,7 +1396,7 @@ TEST(ScenarioUtilityTests, ListScenariosAddsUserGroup)
     filesystem::create_directories(executableDirectory);
     const auto emptyCwd = makeEmptyTempDirectory("list-user-group-cwd");
     EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
-    setenv("XDG_CONFIG_HOME", tempDir.c_str(), 1);
+    setTestEnvironmentVariable("XDG_CONFIG_HOME", tempDir.string());
 
     const auto userDirectory = tempDir / "xmq" / "xmq_runner";
     writeFile(userDirectory / "zeta.scn");
