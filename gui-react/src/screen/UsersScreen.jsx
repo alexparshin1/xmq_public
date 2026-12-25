@@ -20,10 +20,11 @@ export default class UsersScreen extends React.Component {
                 headerName: "Id", field: "id", hide: true,
                 context: {hide: true, inputType: 'hidden'}
             },
-            {headerName: "Username", field: "username", width: 180, cellClass: "ViewCellLeftAligned"},
+            {headerName: "Username", field: "username", width: 180, cellClass: "ViewCellLeftAligned",
+                context: {autoComplete: "off"}},
             {
                 headerName: "Password", field: "password", width: 140, cellClass: "ViewCellLeftAligned",
-                context: {inputType: "password"}
+                context: {inputType: "password", autoComplete: "new-password"}
             },
             {
                 headerName: "Enabled", field: "is_enabled", width: 100, cellClass: "ViewCellLeftAligned",

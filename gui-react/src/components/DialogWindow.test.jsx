@@ -86,6 +86,27 @@ test("A name that does not exist is not offered at all", () => {
     expect(screen.getByText("user:alice")).toBeInTheDocument();
 });
 
+test("A new user dialog opens empty and does not invite browser credential autofill", () => {
+    const {container} = render(<DialogWindow
+        windowTitle="Add New User"
+        fields={[
+            {headerName: "Username", field: "username", context: {autoComplete: "off"}},
+            {headerName: "Password", field: "password", context: {inputType: "password", autoComplete: "new-password"}},
+            {headerName: "Enabled", field: "is_enabled", context: {inputType: "select", options: ["true", "false"]}}
+        ]}
+        values={{}}
+        onSubmit={() => {}}
+        closeModal={() => {}}/>);
+
+    const username = container.querySelector('input[name="username"]');
+    const password = container.querySelector('input[name="password"]');
+    expect(username).toHaveValue("");
+    expect(password).toHaveValue("");
+    expect(username).toHaveAttribute("autocomplete", "off");
+    expect(password).toHaveAttribute("autocomplete", "new-password");
+    expect(container.querySelector("form")).toHaveAttribute("autocomplete", "off");
+});
+
 test("A field with a help key carries its own (?) button", () => {
     render(<DialogWindow
         windowTitle="Edit Listener"

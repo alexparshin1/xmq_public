@@ -324,8 +324,11 @@ export default class DialogWindow extends React.Component {
         if (context.inputType === "password") {
             // Its own widget rather than an input type: the field carries a button that shows what
             // has been typed, and a password set from a dialog is one nobody gets to check twice.
+            // The browser password manager must not mistake these configuration fields for a
+            // sign-in form and fill them with the administrator's saved credentials.
             return <PasswordInput name={field.field}
-                                  value={this.state.values[field.field]}
+                                  value={this.state.values[field.field] ?? ""}
+                                  autoComplete={context.autoComplete ?? "new-password"}
                                   onChange={(e) => this.previewValueChange(field, e.target.value)}
                                   style={{width: this.inputWidth(field)}}
                                   required/>
@@ -346,6 +349,7 @@ export default class DialogWindow extends React.Component {
         return <input type={inputType}
                       name={field.field}
                       value={this.state.values[field.field] ?? ""}
+                      autoComplete={context.autoComplete ?? "off"}
                       onChange={(e) => this.previewValueChange(field, e.target.value)}
                       style={{width: this.inputWidth(field)}}
                       required={context.required !== false}/>
@@ -357,7 +361,7 @@ export default class DialogWindow extends React.Component {
             <div key={this.windowRef + "-container"} className="modalContainer"
                  style={{width: this.state.windowWidth, height: this.state.windowHeight}}>
                 <div key="modalTitle" className="title">{this.windowTitle}</div>
-                <form className="modalContainerRow">
+                <form className="modalContainerRow" autoComplete="off">
                     {
                         this.state.fields.filter(field => this.fieldIsVisible(field))
                             .map(field => <div key={field.field}>
