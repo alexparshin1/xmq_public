@@ -42,7 +42,8 @@ filesystem::path ServerController::logFilePath(const Settings& settings)
     return configured;
 }
 
-shared_ptr<LogEngine> ServerController::makeLogEngine(const std::shared_ptr<Settings>& settings)
+shared_ptr<LogEngine> ServerController::makeLogEngine(const std::shared_ptr<Settings>& settings,
+                                                      const std::shared_ptr<OtlpExporter>& otlpExporter)
 {
     using enum LogEngine::Option;
     const auto serverLogPath = logFilePath(*settings);
@@ -61,27 +62,37 @@ shared_ptr<LogEngine> ServerController::makeLogEngine(const std::shared_ptr<Sett
 
         const auto json = !settings->m_logging.m_format.isNull() &&
                           settings->m_logging.m_format.asString().toLowerCase() == "json";
+        const auto nodeName = settings->m_cluster.m_this_node.m_node_name.asString();
+        shared_ptr<LogEngine> engine;
         if (json)
         {
             // The file engine only writes what the wrapper formats. Its own DATE/TIME/PRIORITY
             // prefixes would make the line invalid JSON, so it is left with ENABLE alone; the
             // wrapper's stdout option prints the same object to the console.
             logEngine->options({ENABLE});
-            auto jsonEngine = make_shared<JsonLogEngine>(logEngine,
-                                                        settings->m_cluster.m_this_node.m_node_name.asString());
+            auto jsonEngine = make_shared<JsonLogEngine>(logEngine, nodeName);
             // The file engine writes the JSON; the wrapper prints the same line to stdout itself.
             // The base engine's STDOUT option would print the original text beside it.
             jsonEngine->options({ENABLE});
             jsonEngine->setStdout(true);
-            return jsonEngine;
+            engine = jsonEngine;
+        }
+        else
+        {
+            logEngine->option(STDOUT, true);
+            logEngine->option(DATE, true);
+            logEngine->option(TIME, true);
+            logEngine->option(MILLISECONDS, true);
+            engine = logEngine;
         }
 
-        logEngine->option(STDOUT, true);
-        logEngine->option(DATE, true);
-        logEngine->option(TIME, true);
-        logEngine->option(MILLISECONDS, true);
-
-        return logEngine;
+        if (otlpExporter)
+        {
+            // The export sits outside the file: it sees the message with the logger prefixes
+            // still on it, which is what it parses into attributes.
+            engine = make_shared<OtlpLogBridge>(engine, otlpExporter, nodeName);
+        }
+        return engine;
     }
     catch (const Exception& exception)
     {
@@ -94,8 +105,28 @@ shared_ptr<LogEngine> ServerController::makeLogEngine(const std::shared_ptr<Sett
 
 ServerController::ServerController(const shared_ptr<Settings>& settings)
     : m_settings(settings)
-      , m_logEngine(makeLogEngine(settings))
+      , m_otlpExporter(make_shared<OtlpExporter>(
+            [this]
+            {
+                return brokerMetrics();
+            },
+            settings->m_cluster.m_this_node.m_node_name.asString()))
+      , m_logEngine(makeLogEngine(settings, m_otlpExporter))
 {
+    m_otlpExporter->setLogEngine(m_logEngine);
+}
+
+ServerController::~ServerController()
+{
+    // Stop the exporter while the controller and its log engine are still alive: its thread
+    // calls back into brokerMetrics() on this object and reports failures through m_logEngine.
+    // Clearing the log engine also breaks the exporter's reference to the bridge before the
+    // members are destroyed.
+    if (m_otlpExporter)
+    {
+        m_otlpExporter->apply(OtlpConfig {});
+        m_otlpExporter->setLogEngine(nullptr);
+    }
 }
 
 const std::shared_ptr<LogEngine>& ServerController::getLogEngine() const
@@ -236,6 +267,10 @@ void ServerController::startService()
     // Like the interface, for the lifetime of the process rather than the broker's: a scrape
     // must be able to say that the broker is down.
     startPrometheus();
+
+    // The same lifetime for the push export: a collector must be able to see the gap when the
+    // broker is down, and the exporter is built once with the controller.
+    startOtlp();
 
     if (string reason;
         !startServing(reason))
@@ -430,6 +465,77 @@ bool ServerController::prometheusListening() const
 {
     const scoped_lock lock(m_prometheusMutex);
     return m_prometheusExporter != nullptr;
+}
+
+void ServerController::startOtlp()
+{
+    string reason;
+    applyOtlpSettings(reason);
+}
+
+void ServerController::applyOtlpSettings(std::string& reason)
+{
+    OtlpConfig config;
+    const auto& configuration = m_settings->m_otlp;
+    if (!configuration.isNull())
+    {
+        config.enabled = !configuration.m_enabled.isNull() && configuration.m_enabled.asBool();
+        config.endpoint = configuration.m_endpoint.isNull() ? string() : configuration.m_endpoint.asString();
+        config.intervalSeconds = configuration.m_interval_seconds.isNull()
+                                     ? 60
+                                     : static_cast<int>(configuration.m_interval_seconds.asInteger());
+        config.username = configuration.m_username.isNull() ? string() : configuration.m_username.asString();
+        config.password = configuration.m_password.isNull() ? string() : configuration.m_password.asString();
+        config.logsEnabled = !configuration.m_logs_enabled.isNull() && configuration.m_logs_enabled.asBool();
+        config.logMinPriority = static_cast<int>(configuration.m_log_min_priority.isNull()
+                                                     ? LogEngine::priorityFromName(String("info"))
+                                                     : LogEngine::priorityFromName(configuration.m_log_min_priority.asString()));
+        config.caFile = configuration.m_ca_file.isNull() ? string() : configuration.m_ca_file.asString();
+    }
+
+    const auto wasActive = m_otlpExporter->active();
+    if (config.enabled && config.endpoint.empty())
+    {
+        reason = "otlp.enabled is set without an endpoint.";
+        m_otlpExporter->apply(OtlpConfig {});
+    }
+    else
+    {
+        m_otlpExporter->apply(config);
+    }
+
+    if (!m_logEngine)
+    {
+        return;
+    }
+    const Logger logger(*m_logEngine, "[Startup] ");
+    if (config.enabled)
+    {
+        if (m_otlpExporter->active())
+        {
+            logger.info("Exporting OpenTelemetry to " + config.endpoint + ".");
+        }
+        else
+        {
+            // The interface and the file loader both refuse an endpoint the exporter cannot
+            // open, so this is the belt-and-braces case: a configuration written by hand.
+            if (reason.empty())
+            {
+                reason = config.endpoint + ": the endpoint could not be used.";
+            }
+            logger.error("The OpenTelemetry export did not start: " + reason);
+        }
+    }
+    else if (wasActive)
+    {
+        logger.info("The OpenTelemetry export is stopped.");
+    }
+}
+
+bool ServerController::otlpActive() const
+{
+    // The exporter object is built once with the controller; active() is an atomic read.
+    return m_otlpExporter && m_otlpExporter->active();
 }
 
 Readiness ServerController::readiness() const
@@ -909,6 +1015,11 @@ void ServerController::stopService()
             m_prometheusExporter->stop();
             m_prometheusExporter.reset();
         }
+    }
+
+    if (m_otlpExporter)
+    {
+        m_otlpExporter->apply(OtlpConfig {});
     }
 
     // Keep the existing engine while shutting down. Retiring a configuration can reset the

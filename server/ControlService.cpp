@@ -3973,6 +3973,78 @@ void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometh
     }
 }
 
+void ControlService::OtlpControl(const COtlpControl& input, COtlpControlResponse& output,
+                                 HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        if (action == "set")
+        {
+            auto values = input.m_settings;
+
+            // Normalise what the interface allows to be sent with padding, then let the shared
+            // validator refuse the values the exporter and configuration loader both reject.
+            values.m_endpoint = String(values.m_endpoint.asString()).trim();
+
+            const auto interval = static_cast<int>(
+                values.m_interval_seconds.isNull() ? 60 : values.m_interval_seconds.asInteger());
+            values.m_interval_seconds = interval;
+
+            values.m_username = String(values.m_username.asString()).trim();
+            values.m_log_min_priority = String(values.m_log_min_priority.asString()).trim().toLowerCase();
+
+            Settings::validateOtlpSettings(values);
+
+            const auto previous = settings->otlpSettings(false);
+            settings->setOtlpSettings(values);
+            string reason;
+            m_controller->applyOtlpSettings(reason);
+            if (values.m_enabled.asBool() && !m_controller->otlpActive())
+            {
+                // The setting was written before the exporter was replaced. Put back what was
+                // there and say why, rather than leaving a file that promises an export which
+                // is not running.
+                settings->setOtlpSettings(previous);
+                string ignored;
+                m_controller->applyOtlpSettings(ignored);
+                throw Exception("The OTLP exporter did not start: " + reason);
+            }
+        }
+        else if (action != "get")
+        {
+            throw Exception("Unknown OTLP action: " + action);
+        }
+
+        output.m_settings = settings->otlpSettings();
+        output.m_active = m_controller->otlpActive();
+        if (mutating)
+        {
+            auditEvent(user.m_username, "otlp.set", "otlp", authentication);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse& output, HttpAuthentication* authentication)
 {
     try

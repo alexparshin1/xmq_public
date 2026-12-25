@@ -14,6 +14,7 @@
 
 #include "Server.h"
 #include "PrometheusExporter.h"
+#include "OtlpExporter.h"
 
 #include <sptk5/cutils>
 
@@ -215,6 +216,22 @@ public:
     [[nodiscard]] virtual bool prometheusListening() const = 0;
 
     /**
+     * @brief Apply the OpenTelemetry export settings now in force.
+     *
+     * Stops the exporter if it is running and starts it again from the configuration, the way
+     * the Prometheus endpoint takes a new port. Called after the interface has written the
+     * section, and again on a start.
+     *
+     * @param reason        Receives why the export is not running, when it should be.
+     */
+    virtual void applyOtlpSettings(std::string& reason) = 0;
+
+    /**
+     * @return true while the exporter is configured and its thread is running.
+     */
+    [[nodiscard]] virtual bool otlpActive() const = 0;
+
+    /**
      * @brief The running broker's counters, or nothing while MQTT is stopped.
      *
      * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
@@ -246,7 +263,7 @@ public:
      */
     explicit ServerController(const std::shared_ptr<Settings>& settings);
 
-    ~ServerController() override = default;
+    ~ServerController() override;
 
     /**
      * @return Server's log engine.
@@ -300,6 +317,8 @@ public:
     bool                             moveControlService(uint16_t port, std::string& reason) override;
     bool                             applyPrometheusSettings(std::string& reason) override;
     [[nodiscard]] bool               prometheusListening() const override;
+    void                             applyOtlpSettings(std::string& reason) override;
+    [[nodiscard]] bool               otlpActive() const override;
     bool                             updateControlServiceKeys(const std::filesystem::path& certificateFile,
                                                               const std::filesystem::path& privateKeyFile,
                                                               std::string&                 reason) override;
@@ -323,6 +342,7 @@ public:
 private:
     mutable std::mutex               m_mutex;     ///< Guards the server instance against concurrent start/stop.
     std::shared_ptr<Settings>        m_settings;  ///< Server settings.
+    std::shared_ptr<OtlpExporter>    m_otlpExporter; ///< The OpenTelemetry export, built before the log engine.
     std::shared_ptr<sptk::LogEngine> m_logEngine; ///< Server log engine.
 
     /**
@@ -383,6 +403,14 @@ private:
     void startPrometheus();
 
     /**
+     * @brief Bring up the OpenTelemetry export, once, for the lifetime of the process.
+     *
+     * The exporter is built with the controller and configured here; a collector that cannot
+     * be reached costs pushes, not the broker.
+     */
+    void startOtlp();
+
+    /**
      * @brief Whether this broker can serve clients, for /readyz.
      *
      * Under the same lock as brokerMetrics(): a probe must not name a server that is being
@@ -413,9 +441,12 @@ private:
     /**
      * @brief Create a log engine based on the server settings.
      * @param settings          Server settings.
+     * @param otlpExporter      The OpenTelemetry export, when log export is to wrap the engine;
+     *                          may be null, in which case no export is wrapped.
      * @return Log engine.
      */
-    static std::shared_ptr<sptk::LogEngine> makeLogEngine(const std::shared_ptr<Settings>& settings);
+    static std::shared_ptr<sptk::LogEngine> makeLogEngine(const std::shared_ptr<Settings>& settings,
+                                                          const std::shared_ptr<OtlpExporter>& otlpExporter);
 
 };
 

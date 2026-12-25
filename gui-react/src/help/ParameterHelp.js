@@ -1697,6 +1697,98 @@ const ParameterHelp = {
         suggested: "a generated secret, shared only with the scraper"
     },
 
+    "otlp.enabled": {
+        title: "OpenTelemetry export",
+        text: [
+            "Pushes the broker's counters to an OpenTelemetry collector over OTLP/HTTP, and the " +
+            "broker's log lines as they are written.",
+            "It is off by default, and also off, whatever this says, while the endpoint or " +
+            "interval is missing: a setting that works until the process ends is not a setting.",
+            "The Prometheus listener stays as it is: it is the pull side, this is the push side, " +
+            "and the two carry the same counters."
+        ]
+    },
+
+    "otlp.endpoint": {
+        title: "Endpoint",
+        text: [
+            "The collector's OTLP/HTTP address, for example http://collector.example:4318. " +
+            "http:// sends the push, including any Basic credentials, in the clear; https:// " +
+            "encrypts it.",
+            "The exporter appends the /v1/metrics and /v1/logs paths to the endpoint, so a " +
+            "collector that serves OTLP/HTTP on a path of its own is reached by naming that path."
+        ],
+        suggested: "http://collector.example:4318 on a private network"
+    },
+
+    "otlp.interval_seconds": {
+        title: "Interval",
+        text: [
+            "Seconds between two metric pushes. The first push comes one interval after the " +
+            "exporter starts, not immediately.",
+            "The log side is not on this interval: log lines are flushed on their own, within " +
+            "five seconds of being written, whatever this says."
+        ],
+        range: "5 .. 86400",
+        suggested: "60",
+        min: 5,
+        max: 86400
+    },
+
+    "otlp.username": {
+        title: "Username",
+        text: [
+            "Username for HTTP Basic authentication on the collector. Leave it empty to leave the " +
+            "endpoint open, as it is by default.",
+            "A username requires a password; a password on its own is refused, because it would " +
+            "authenticate nobody. It cannot contain a colon or whitespace."
+        ]
+    },
+
+    "otlp.password": {
+        title: "Password",
+        text: [
+            "Password for HTTP Basic authentication. It is kept as text, because the collector " +
+            "needs it with every push; the field shows a mask once one is set, and the mask " +
+            "means unchanged - leave it as it is to keep the password, or clear the username to " +
+            "remove the password.",
+            "Basic authentication sends the password with every push, so use https:// or a " +
+            "private network."
+        ],
+        suggested: "a generated secret, shared only with the collector"
+    },
+
+    "otlp.logs_enabled": {
+        title: "Send log lines",
+        text: [
+            "Pushes the broker's log lines to the collector as OTLP log records, at most 4096 of " +
+            "them queued, the oldest dropped first when the queue is full.",
+            "Each line carries its severity as an OTLP severity number and its text as the body; " +
+            "the node and the log file are resource attributes, so a collector can tell where a " +
+            "line came from."
+        ]
+    },
+
+    "otlp.log_min_priority": {
+        title: "Minimum priority",
+        text: [
+            "Log lines at or above this priority are sent; the quieter ones stay on disk only.",
+            "The priority is the syslog severity the line was written with, so a line set to " +
+            "ERROR is sent while the minimum is WARNING."
+        ],
+        suggested: "info"
+    },
+
+    "otlp.ca_file": {
+        title: "CA file",
+        text: [
+            "PEM file with the certificate authorities the collector's https:// certificate is " +
+            "checked against. Leave it empty to use the system trust store.",
+            "It is only read when the endpoint is https://; an http:// endpoint ignores it."
+        ],
+        suggested: "empty for a collector signed by a well-known authority"
+    },
+
     "audit.enabled": {
         title: "Audit log",
         text: [

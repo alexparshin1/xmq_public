@@ -31,6 +31,7 @@ import InstalledExtensionsScreen from "./screen/InstalledExtensionsScreen";
 import DataIntegrationsScreen from "./screen/DataIntegrationsScreen";
 import AuthenticationScreen from "./screen/AuthenticationScreen";
 import PrometheusScreen from "./screen/PrometheusScreen";
+import OtlpScreen from "./screen/OtlpScreen";
 import AuditScreen from "./screen/AuditScreen";
 import ConfigurationsScreen from "./screen/ConfigurationsScreen";
 import {humanName} from "./extensionGroups";
@@ -114,6 +115,7 @@ class App extends React.Component {
                                     <Route path="/serverlimits" element={<RequireAuth><ServerLimitsScreen/></RequireAuth>}/>
                                     <Route path="/logging" element={<RequireAuth><LoggingScreen/></RequireAuth>}/>
                                     <Route path="/prometheus" element={<RequireAuth><PrometheusScreen/></RequireAuth>}/>
+                                    <Route path="/otlp" element={<RequireAuth><OtlpScreen/></RequireAuth>}/>
                                     <Route path="/audit" element={<RequireAuth><AuditScreen/></RequireAuth>}/>
                                     <Route path="/service" element={<RequireAuth><XmqServiceScreen/></RequireAuth>}/>
                                     <Route path="/bridges" element={<RequireAuth><BridgesScreen/></RequireAuth>}/>

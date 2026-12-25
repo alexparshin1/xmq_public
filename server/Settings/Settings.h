@@ -26,6 +26,7 @@
 #include "service/CInitialSetup.h"
 #include "service/CAudit.h"
 #include "service/CPrometheusSettings.h"
+#include "service/COtlpSettings.h"
 #include "service/CStartupSettings.h"
 #include "service/CServerConfiguration.h"
 #include <sptk5/cdatabase>
@@ -121,6 +122,18 @@ public:
 
     /// Stores the endpoint's settings and writes them to the configuration file.
     void setPrometheusSettings(const CPrometheusSettings& values);
+
+    /// The OpenTelemetry export as the interface edits it, with the defaults filled in.
+    /// @param hideSecrets  True (the default) replaces a stored password with the mask; false
+    ///                     keeps the stored password for an internal rollback.
+    [[nodiscard]] COtlpSettings otlpSettings(bool hideSecrets = true) const;
+
+    /// Stores the export's settings and writes them to the configuration file.
+    void setOtlpSettings(const COtlpSettings& values);
+
+    /// Refuses OTLP values the exporter cannot use; throws invalid_argument naming the key.
+    static void validateOtlpSettings(const COtlp& otlp);
+    static void validateOtlpSettings(const COtlpSettings& otlp);
 
     /// The audit log settings as the interface edits them, with defaults filled in.
     [[nodiscard]] CAudit auditSettings() const;

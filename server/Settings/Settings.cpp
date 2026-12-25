@@ -21,6 +21,7 @@
 #include "common/HostName.h"
 #include "common/IpWhitelist.h"
 #include "Cluster/NodeIdentity.h"
+#include "server/OtlpEndpoint.h"
 #include "server/SelfSignedCertificate.h"
 #include "server/TlsMaterial.h"
 #include "PasswordHash.h"
@@ -264,6 +265,16 @@ const char* defaultConfigurationText()
     "enabled": false,
     "bind_ip": "0.0.0.0",
     "port": 9184
+  },
+  "otlp": {
+    "enabled": false,
+    "endpoint": "",
+    "interval_seconds": 60,
+    "username": "",
+    "password": "",
+    "logs_enabled": false,
+    "log_min_priority": "info",
+    "ca_file": ""
   },
   "audit": {
     "enabled": true,
@@ -669,6 +680,11 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_prometheus = startup.m_prometheus;
     }
+    // The collector address is a property of this machine, like the Prometheus endpoint.
+    if (!startup.m_otlp.isNull())
+    {
+        target.m_otlp = startup.m_otlp;
+    }
     // The audit log file is local to this machine like the exporter, and stays in the file when
     // the node's row holds the rest of the settings.
     if (!startup.m_audit.isNull())
@@ -1033,6 +1049,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_web_service.m_certfile = m_web_service.m_certfile;
     startup.m_web_service.m_keyfile = m_web_service.m_keyfile;
     startup.m_prometheus = m_prometheus;
+    startup.m_otlp = m_otlp;
     startup.m_audit = m_audit;
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
@@ -1379,6 +1396,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         checkPort(configuration.m_prometheus.m_port, "prometheus.port", false);
     }
 
+    if (!configuration.m_otlp.isNull())
+    {
+        Settings::validateOtlpSettings(configuration.m_otlp);
+    }
+
     if (!configuration.m_audit.isNull())
     {
         if (!configuration.m_audit.m_keep_days.isNull() &&
@@ -1564,6 +1586,93 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
 }
 
 } // namespace
+
+namespace {
+
+template <typename Otlp>
+void validateOtlpValues(const Otlp& otlp)
+{
+    const auto textOf = [](const WSString& value)
+    {
+        if (value.isNull())
+        {
+            return string();
+        }
+        const String& text = value.asString();
+        return string(text.c_str(), text.length());
+    };
+
+    if (!otlp.m_endpoint.isNull())
+    {
+        const string endpoint = textOf(otlp.m_endpoint);
+        if (!endpoint.empty())
+        {
+            string error;
+            if (!parseOtlpEndpoint(endpoint, error))
+            {
+                throw invalid_argument("The OTLP endpoint (otlp.endpoint) " + error + ".");
+            }
+        }
+    }
+
+    if (!otlp.m_interval_seconds.isNull())
+    {
+        const auto interval = otlp.m_interval_seconds.asInteger();
+        if (interval < 5 || interval > 86400)
+        {
+            throw invalid_argument("The OTLP interval (otlp.interval_seconds) must be between 5 and 86400 seconds.");
+        }
+    }
+
+    const string username = textOf(otlp.m_username);
+    const string password = textOf(otlp.m_password);
+    if (username.empty())
+    {
+        if (!password.empty() && password != "*****")
+        {
+            throw invalid_argument("An OTLP password (otlp.password) requires a username.");
+        }
+    }
+    else
+    {
+        if (username.find_first_of(": \t\r\n") != string::npos || username.find('\0') != string::npos)
+        {
+            throw invalid_argument("The OTLP username (otlp.username) cannot contain a colon or whitespace.");
+        }
+        if (password.empty())
+        {
+            throw invalid_argument("An OTLP username (otlp.username) requires a password.");
+        }
+    }
+
+    if (!otlp.m_log_min_priority.isNull())
+    {
+        static const Strings names("debug|info|notice|warning|error|critical|alert|panic", "|");
+        const auto name = otlp.m_log_min_priority.asString().trim().toLowerCase();
+        if (names.indexOf(name) < 0)
+        {
+            throw invalid_argument("The OTLP log priority (otlp.log_min_priority) must be one of debug, info, "
+                                   "notice, warning, error, critical, alert or panic.");
+        }
+    }
+
+    if (!otlp.m_ca_file.isNull() && otlp.m_ca_file.asString().find('\0') != string::npos)
+    {
+        throw invalid_argument("The OTLP CA file (otlp.ca_file) must not contain NUL characters.");
+    }
+}
+
+} // namespace
+
+void Settings::validateOtlpSettings(const COtlp& otlp)
+{
+    validateOtlpValues(otlp);
+}
+
+void Settings::validateOtlpSettings(const COtlpSettings& otlp)
+{
+    validateOtlpValues(otlp);
+}
 
 void Settings::saveConfigurationUnlocked() const
 {
@@ -4948,6 +5057,98 @@ void Settings::setPrometheusSettings(const CPrometheusSettings& values)
     catch (...)
     {
         m_prometheus = previous;
+        throw;
+    }
+}
+
+COtlpSettings Settings::otlpSettings(const bool hideSecrets) const
+{
+    const ReadLock lock(m_mutex);
+
+    COtlpSettings values;
+    values.m_enabled = !m_otlp.isNull() && !m_otlp.m_enabled.isNull() && m_otlp.m_enabled.asBool();
+    values.m_endpoint = !m_otlp.isNull() && !m_otlp.m_endpoint.isNull()
+                            ? m_otlp.m_endpoint
+                            : String();
+    values.m_interval_seconds = !m_otlp.isNull() && !m_otlp.m_interval_seconds.isNull()
+                                    ? m_otlp.m_interval_seconds.asInteger()
+                                    : 60;
+    values.m_username = !m_otlp.isNull() && !m_otlp.m_username.isNull()
+                            ? m_otlp.m_username
+                            : String();
+    // The password is sent with every push, so it is kept as text; the mask only says that one
+    // is set, never what it is. An internal rollback asks for the stored text instead.
+    values.m_password = !m_otlp.isNull() && !m_otlp.m_password.isNull() &&
+                                !m_otlp.m_password.asString().empty()
+                            ? (hideSecrets ? String("*****") : m_otlp.m_password)
+                            : String();
+    values.m_logs_enabled = !m_otlp.isNull() && !m_otlp.m_logs_enabled.isNull() &&
+                            m_otlp.m_logs_enabled.asBool();
+    values.m_log_min_priority = !m_otlp.isNull() && !m_otlp.m_log_min_priority.isNull()
+                                    ? m_otlp.m_log_min_priority
+                                    : String("info");
+    values.m_ca_file = !m_otlp.isNull() && !m_otlp.m_ca_file.isNull()
+                           ? m_otlp.m_ca_file
+                           : String();
+    return values;
+}
+
+void Settings::setOtlpSettings(const COtlpSettings& values)
+{
+    const WriteLock lock(m_mutex);
+
+    const COtlp previous = m_otlp;
+    m_otlp.m_enabled = values.m_enabled.asBool();
+    m_otlp.m_endpoint = values.m_endpoint.asString();
+    m_otlp.m_interval_seconds = values.m_interval_seconds.asInteger();
+    m_otlp.m_username = values.m_username.asString();
+    m_otlp.m_logs_enabled = values.m_logs_enabled.asBool();
+    m_otlp.m_log_min_priority = values.m_log_min_priority.asString();
+    m_otlp.m_ca_file = values.m_ca_file.asString();
+
+    const String password = values.m_password.asString();
+    if (m_otlp.m_username.asString().empty())
+    {
+        // No username is the documented way to have no authentication; a password left behind
+        // would be a secret nobody can use and nobody remembers setting.
+        m_otlp.m_password = "";
+    }
+    else if (password == "*****")
+    {
+        // The mask means "unchanged"; the text already in place stays.
+    }
+    else
+    {
+        m_otlp.m_password = password;
+    }
+
+    if (m_otlp.m_username.asString().empty() && !password.empty() && password != "*****")
+    {
+        m_otlp = previous;
+        throw std::invalid_argument("An OTLP password requires a username.");
+    }
+    if (!m_otlp.m_username.asString().empty() && m_otlp.m_password.asString().empty())
+    {
+        m_otlp = previous;
+        throw std::invalid_argument("An OTLP username requires a password.");
+    }
+
+    const auto interval = m_otlp.m_interval_seconds.asInteger();
+    if (interval < 5 || interval > 86400)
+    {
+        m_otlp = previous;
+        throw std::invalid_argument("The OTLP interval should be between 5 and 86400 seconds.");
+    }
+
+    // Written here rather than left to the next start, for the reason the Prometheus settings
+    // give: a setting that works until the process ends is not a setting.
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_otlp = previous;
         throw;
     }
 }
