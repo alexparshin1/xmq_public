@@ -251,6 +251,10 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
 
     if (!destination->isSystem())
     {
+        if (const auto cluster = m_server ? m_server->getCluster() : nullptr)
+        {
+            cluster->matchExactSubscriptions(destination->fullName(), msg, deliverToSessions);
+        }
         matchMovedSessions(message, deliverToSessions);
     }
 

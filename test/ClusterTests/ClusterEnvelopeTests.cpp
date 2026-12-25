@@ -37,10 +37,10 @@ TEST(ClusterEnvelopeTests, roundTripsPublicationsWithProperties)
     EXPECT_EQ(42U, reader.sequence());
     EXPECT_EQ(1U, reader.itemCount());
 
-    EnvelopeOperation operation {};
-    ClusterEnvelopePublish item;
-    ASSERT_TRUE(reader.next(operation, item));
-    EXPECT_EQ(EnvelopeOperation::Publish, operation);
+    ClusterEnvelopeEntry entry;
+    ASSERT_TRUE(reader.next(entry));
+    EXPECT_EQ(EnvelopeOperation::Publish, entry.m_operation);
+    const auto& item = entry.m_publish;
     EXPECT_EQ("envelope/topic", item.m_topicName);
     EXPECT_EQ("payload-123", item.m_payload);
     EXPECT_EQ(Qos::Qos1, item.m_qos);
@@ -54,7 +54,33 @@ TEST(ClusterEnvelopeTests, roundTripsPublicationsWithProperties)
     EXPECT_TRUE(decoded->getProperty(Property::ContentType, contentType));
     EXPECT_EQ("text/plain", contentType);
 
-    EXPECT_FALSE(reader.next(operation, item));
+    EXPECT_FALSE(reader.next(entry));
+}
+
+TEST(ClusterEnvelopeTests, roundTripsSubscriptionsAndSnapshotMarker)
+{
+    ClusterEnvelopeWriter writer;
+    writer.reset(7);
+    ASSERT_TRUE(writer.canAppendSnapshotMarker());
+    writer.appendSnapshotMarker();
+    ASSERT_TRUE(writer.canAppendSubscription("sensors/#"));
+    writer.appendSubscribe("sensors/#");
+    ASSERT_TRUE(writer.canAppendSubscription("sensors/temp"));
+    writer.appendUnsubscribe("sensors/temp");
+
+    const auto payload = writer.takePayload();
+    ClusterEnvelopeReader reader(string_view(payload.c_str(), payload.bytes()));
+    ClusterEnvelopeEntry  entry;
+
+    ASSERT_TRUE(reader.next(entry));
+    EXPECT_EQ(EnvelopeOperation::SubscriptionSnapshot, entry.m_operation);
+    ASSERT_TRUE(reader.next(entry));
+    EXPECT_EQ(EnvelopeOperation::Subscribe, entry.m_operation);
+    EXPECT_EQ("sensors/#", entry.m_filter);
+    ASSERT_TRUE(reader.next(entry));
+    EXPECT_EQ(EnvelopeOperation::Unsubscribe, entry.m_operation);
+    EXPECT_EQ("sensors/temp", entry.m_filter);
+    EXPECT_FALSE(reader.next(entry));
 }
 
 TEST(ClusterEnvelopeTests, splitsByPayloadBound)
@@ -95,11 +121,10 @@ TEST(ClusterEnvelopeTests, rejectsUnsupportedOperation)
     const uint8_t one[4] {1, 0, 0, 0};
     buffer.append(zero, sizeof(zero));
     buffer.append(one, sizeof(one));
-    buffer.append(static_cast<uint8_t>(EnvelopeOperation::Subscribe));
+    buffer.append(static_cast<uint8_t>(99));
 
     const string_view wire(buffer.c_str(), buffer.bytes());
     ClusterEnvelopeReader reader(wire);
-    EnvelopeOperation     operation {};
-    ClusterEnvelopePublish item;
-    EXPECT_THROW(reader.next(operation, item), Exception);
+    ClusterEnvelopeEntry  entry;
+    EXPECT_THROW(reader.next(entry), Exception);
 }

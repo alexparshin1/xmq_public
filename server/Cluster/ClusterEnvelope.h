@@ -34,7 +34,10 @@ enum class EnvelopeOperation : uint8_t
 {
     Publish = 1,
     Subscribe = 2,
-    Unsubscribe = 3
+    Unsubscribe = 3,
+    /// Clear every subscription advertised by the sender; the following Subscribe entries
+    /// rebuild its snapshot.
+    SubscriptionSnapshot = 4
 };
 
 /**
@@ -72,10 +75,16 @@ public:
     }
 
     static size_t publishEntrySize(const PublishMessage& message);
+    static size_t subscriptionEntrySize(std::string_view filter);
 
     [[nodiscard]] bool canAppendPublish(const PublishMessage& message) const;
+    [[nodiscard]] bool canAppendSubscription(std::string_view filter) const;
+    [[nodiscard]] bool canAppendSnapshotMarker() const;
 
     void appendPublish(const PublishMessage& message, Qos qos, bool retain);
+    void appendSubscribe(std::string_view filter);
+    void appendUnsubscribe(std::string_view filter);
+    void appendSnapshotMarker();
 
     [[nodiscard]] sptk::Buffer takePayload();
 
@@ -99,6 +108,13 @@ struct ClusterEnvelopePublish
     bool             m_retain {false};
 };
 
+struct ClusterEnvelopeEntry
+{
+    EnvelopeOperation      m_operation {EnvelopeOperation::Publish};
+    ClusterEnvelopePublish m_publish;
+    std::string_view       m_filter;
+};
+
 /**
  * @brief Reads entries from a cluster envelope payload.
  *
@@ -119,7 +135,7 @@ public:
         return m_itemCount;
     }
 
-    bool next(EnvelopeOperation& operation, ClusterEnvelopePublish& publish);
+    bool next(ClusterEnvelopeEntry& entry);
 
 private:
     std::string_view m_payload;

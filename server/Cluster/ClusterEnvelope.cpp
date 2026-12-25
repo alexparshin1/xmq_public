@@ -75,11 +75,26 @@ size_t ClusterEnvelopeWriter::publishEntrySize(const PublishMessage& message)
     return 1 + 1 + 2 + topicSize + 4 + propertiesSize + 4 + message.payloadSize();
 }
 
+size_t ClusterEnvelopeWriter::subscriptionEntrySize(const string_view filter)
+{
+    return 1 + 2 + filter.size();
+}
+
 bool ClusterEnvelopeWriter::canAppendPublish(const PublishMessage& message) const
 {
     // A single entry larger than the batch bound still goes out on its own; the bound exists to
     // keep the common case bounded, not to refuse a legal large publication.
     return empty() || m_buffer.bytes() + publishEntrySize(message) <= MaxPayloadSize;
+}
+
+bool ClusterEnvelopeWriter::canAppendSubscription(const string_view filter) const
+{
+    return empty() || m_buffer.bytes() + subscriptionEntrySize(filter) <= MaxPayloadSize;
+}
+
+bool ClusterEnvelopeWriter::canAppendSnapshotMarker() const
+{
+    return empty() || m_buffer.bytes() + 1 <= MaxPayloadSize;
 }
 
 void ClusterEnvelopeWriter::appendPublish(const PublishMessage& message, const Qos qos, const bool retain)
@@ -124,6 +139,39 @@ void ClusterEnvelopeWriter::appendPublish(const PublishMessage& message, const Q
     {
         m_buffer.append(message.payloadData(), message.payloadSize());
     }
+    ++m_itemCount;
+}
+
+void ClusterEnvelopeWriter::appendSubscribe(const string_view filter)
+{
+    if (filter.empty() || filter.size() > UINT16_MAX)
+    {
+        throw Exception("Cluster envelope subscription filter is invalid");
+    }
+    m_buffer.reserve(m_buffer.bytes() + subscriptionEntrySize(filter));
+    appendU8(m_buffer, static_cast<uint8_t>(EnvelopeOperation::Subscribe));
+    appendU16(m_buffer, static_cast<uint16_t>(filter.size()));
+    m_buffer.append(filter.data(), filter.size());
+    ++m_itemCount;
+}
+
+void ClusterEnvelopeWriter::appendUnsubscribe(const string_view filter)
+{
+    if (filter.empty() || filter.size() > UINT16_MAX)
+    {
+        throw Exception("Cluster envelope subscription filter is invalid");
+    }
+    m_buffer.reserve(m_buffer.bytes() + subscriptionEntrySize(filter));
+    appendU8(m_buffer, static_cast<uint8_t>(EnvelopeOperation::Unsubscribe));
+    appendU16(m_buffer, static_cast<uint16_t>(filter.size()));
+    m_buffer.append(filter.data(), filter.size());
+    ++m_itemCount;
+}
+
+void ClusterEnvelopeWriter::appendSnapshotMarker()
+{
+    m_buffer.reserve(m_buffer.bytes() + 1);
+    appendU8(m_buffer, static_cast<uint8_t>(EnvelopeOperation::SubscriptionSnapshot));
     ++m_itemCount;
 }
 
@@ -196,39 +244,57 @@ string_view ClusterEnvelopeReader::readBytes(const size_t bytes)
     return result;
 }
 
-bool ClusterEnvelopeReader::next(EnvelopeOperation& operation, ClusterEnvelopePublish& publish)
+bool ClusterEnvelopeReader::next(ClusterEnvelopeEntry& entry)
 {
     if (m_remaining == 0)
     {
         return false;
     }
 
+    entry = {};
     const auto rawOperation = readU8();
-    if (rawOperation != static_cast<uint8_t>(EnvelopeOperation::Publish))
+    entry.m_operation = static_cast<EnvelopeOperation>(rawOperation);
+    switch (entry.m_operation)
     {
-        throw Exception(format("Cluster envelope operation {} is not supported", static_cast<unsigned>(rawOperation)));
-    }
-    operation = EnvelopeOperation::Publish;
+        case EnvelopeOperation::Publish:
+        {
+            const auto flags = readU8();
+            const auto rawQos = static_cast<Qos>((flags >> 1) & 0x3);
+            if (rawQos > Qos::Qos2)
+            {
+                throw Exception("Cluster envelope has an invalid QoS");
+            }
+            entry.m_publish.m_qos = rawQos;
+            entry.m_publish.m_retain = (flags & 0x1) != 0;
 
-    const auto flags = readU8();
-    const auto rawQos = static_cast<Qos>((flags >> 1) & 0x3);
-    if (rawQos > Qos::Qos2)
-    {
-        throw Exception("Cluster envelope has an invalid QoS");
+            const auto topicSize = readU16();
+            entry.m_publish.m_topicName = readBytes(topicSize);
+            if (entry.m_publish.m_topicName.empty())
+            {
+                throw Exception("Cluster envelope publication has an empty topic");
+            }
+            const auto propertiesSize = readU32();
+            entry.m_publish.m_properties = readBytes(propertiesSize);
+            const auto payloadSize = readU32();
+            entry.m_publish.m_payload = readBytes(payloadSize);
+            break;
+        }
+        case EnvelopeOperation::Subscribe:
+        case EnvelopeOperation::Unsubscribe:
+        {
+            const auto filterSize = readU16();
+            entry.m_filter = readBytes(filterSize);
+            if (entry.m_filter.empty())
+            {
+                throw Exception("Cluster envelope subscription has an empty filter");
+            }
+            break;
+        }
+        case EnvelopeOperation::SubscriptionSnapshot:
+            break;
+        default:
+            throw Exception(format("Cluster envelope operation {} is not supported", static_cast<unsigned>(rawOperation)));
     }
-    publish.m_qos = rawQos;
-    publish.m_retain = (flags & 0x1) != 0;
-
-    const auto topicSize = readU16();
-    publish.m_topicName = readBytes(topicSize);
-    if (publish.m_topicName.empty())
-    {
-        throw Exception("Cluster envelope publication has an empty topic");
-    }
-    const auto propertiesSize = readU32();
-    publish.m_properties = readBytes(propertiesSize);
-    const auto payloadSize = readU32();
-    publish.m_payload = readBytes(payloadSize);
 
     --m_remaining;
     return true;

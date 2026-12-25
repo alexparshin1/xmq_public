@@ -30,7 +30,10 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <shared_mutex>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 #include <sptk5/threads/Semaphore.h>
 
@@ -42,6 +45,28 @@ class Server;
 
 namespace cluster {
 class ServerNode;
+
+struct ClusterStringHash
+{
+    using is_transparent = void;
+
+    size_t operator()(const std::string_view value) const noexcept
+    {
+        return std::hash<std::string_view>{}(value);
+    }
+};
+
+struct ClusterStringEqual
+{
+    using is_transparent = void;
+
+    bool operator()(const std::string_view left, const std::string_view right) const noexcept
+    {
+        return left == right;
+    }
+};
+
+using ClusterFilterSet = std::unordered_set<std::string, ClusterStringHash, ClusterStringEqual>;
 /**
  * @brief Server nodes connected to this server.
  */
@@ -378,6 +403,15 @@ public:
      * @param nodeName          Name of the local node or a peer.
      * @return Local filters or the latest peer snapshot; an empty set for an unknown node.
      */
+    /**
+     * @brief Add exact-topic subscriptions advertised by peer nodes to a delivery match.
+     *
+     * Exact filters are not installed in the peer broker's Subscription tree: the advertised
+     * filter sets are the routing table for them, and a match goes straight to the link that
+     * carries the topic. Wildcard and shared filters still use the subscription tree.
+     */
+    void matchExactSubscriptions(std::string_view topicName, const PublishMessage& message, mqtt::SubscriptionIds& deliverToSessions) const;
+
     [[nodiscard]] std::set<std::string> getNodeSubscriptions(std::string_view nodeName) const;
 
     /**
@@ -421,8 +455,8 @@ public:
 
 private:
     mutable std::shared_mutex            m_mutex;                  ///< Mutex that protects access to internal data
-    mutable std::mutex                   m_subscriptionMutex;      ///< Protects effective subscription snapshots.
-    std::map<std::string, std::set<std::string>> m_nodeSubscriptions; ///< Effective filters advertised by each node.
+    mutable std::shared_mutex            m_subscriptionMutex;      ///< Protects effective subscription snapshots.
+    std::map<std::string, ClusterFilterSet> m_nodeSubscriptions;   ///< Effective filters advertised by each node.
 
     /// A session that moved from this node, until the node it went to has subscribed for it.
     struct MovedSession
@@ -447,6 +481,9 @@ private:
 
     /// Forget the moved sessions the node has now subscribed for, all of whose filters it advertises.
     void forgetCoveredMoves(const std::string& nodeName);
+
+    /// Apply advertised filter changes to the cluster link sessions from a peer.
+    void applyNodeSubscriptions(const std::string& sender, const std::vector<std::pair<bool, std::string>>& changes);
 
     /// A forwarded publication waiting for the link's next outgoing batch.
     struct OutgoingPublish
@@ -485,7 +522,7 @@ private:
     bool                                 m_stopBatchSender {false}; ///< Guarded by m_batchMutex.
     std::thread                          m_batchSender;             ///< Sends outgoing envelopes.
 
-    std::set<std::string>                m_localSubscriptions;      ///< Effective local client filters.
+    ClusterFilterSet                     m_localSubscriptions;      ///< Effective local client filters.
 
     /// A change of this node's effective filters, waiting to be sent to the other nodes.
     struct SubscriptionChange
@@ -495,7 +532,7 @@ private:
     };
     std::vector<SubscriptionChange> m_pendingSubscriptionChanges; ///< Guarded by m_subscriptionMutex.
     std::vector<SNode>              m_pendingSnapshots;           ///< Nodes owed a full snapshot; guarded by m_subscriptionMutex.
-    std::condition_variable         m_subscriptionWorkAdded;      ///< Wakes the subscription sender.
+    std::condition_variable_any       m_subscriptionWorkAdded;      ///< Wakes the subscription sender.
     bool                            m_stopSubscriptionSender {false}; ///< Guarded by m_subscriptionMutex.
     std::thread                     m_subscriptionSender;         ///< Sends snapshots and changes to the other nodes.
     std::atomic<uint64_t>           m_forwardedMessagesReceived {0}; ///< Publications other nodes forwarded here.

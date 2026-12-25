@@ -1702,25 +1702,91 @@ void Cluster::processEnvelope(const SPublishMessage& message, const string& send
     try
     {
         ClusterEnvelopeReader reader(message->payload());
-        EnvelopeOperation    operation;
-        ClusterEnvelopePublish publish;
-        while (reader.next(operation, publish))
+        ClusterEnvelopeEntry  entry;
+        vector<pair<bool, string>> pendingChanges;
+        bool subscriptionTouched = false;
+
+        const auto flushChanges = [&]
         {
-            if (operation != EnvelopeOperation::Publish)
+            if (!pendingChanges.empty())
             {
-                continue;
+                applyNodeSubscriptions(sender, pendingChanges);
+                pendingChanges.clear();
             }
-            const auto* topic = m_server->getTopic(publish.m_topicName);
-            auto        forwarded = make_shared<mqtt::PublishMessage>(topic, publish.m_payload);
-            forwarded->setQos(publish.m_qos);
-            forwarded->setRetain(publish.m_retain);
-            if (!publish.m_properties.empty())
+        };
+
+        while (reader.next(entry))
+        {
+            switch (entry.m_operation)
             {
-                auto properties = make_shared<MessageProperties>();
-                properties->read(reinterpret_cast<const uint8_t*>(publish.m_properties.data()), publish.m_properties.size());
-                forwarded->setProperties(properties);
+                case EnvelopeOperation::Publish:
+                {
+                    const auto& publish = entry.m_publish;
+                    const auto* topic = m_server->getTopic(publish.m_topicName);
+                    auto        forwarded = make_shared<mqtt::PublishMessage>(topic, publish.m_payload);
+                    forwarded->setQos(publish.m_qos);
+                    forwarded->setRetain(publish.m_retain);
+                    if (!publish.m_properties.empty())
+                    {
+                        auto properties = make_shared<MessageProperties>();
+                        properties->read(reinterpret_cast<const uint8_t*>(publish.m_properties.data()), publish.m_properties.size());
+                        forwarded->setProperties(properties);
+                    }
+                    acceptForwardedPublish(forwarded, sender);
+                    break;
+                }
+                case EnvelopeOperation::Subscribe:
+                case EnvelopeOperation::Unsubscribe:
+                {
+                    const auto subscribed = entry.m_operation == EnvelopeOperation::Subscribe;
+                    string     filter(entry.m_filter);
+                    bool       changed = false;
+                    {
+                        const scoped_lock lock(m_subscriptionMutex);
+                        auto&             filters = m_nodeSubscriptions[sender];
+                        if (subscribed)
+                        {
+                            changed = filters.emplace(filter).second;
+                        }
+                        else
+                        {
+                            changed = filters.erase(filter) != 0;
+                        }
+                    }
+                    if (changed)
+                    {
+                        pendingChanges.emplace_back(subscribed, std::move(filter));
+                        subscriptionTouched = true;
+                    }
+                    break;
+                }
+                case EnvelopeOperation::SubscriptionSnapshot:
+                {
+                    flushChanges();
+                    ClusterFilterSet old;
+                    {
+                        const scoped_lock lock(m_subscriptionMutex);
+                        m_nodeSubscriptions[sender].swap(old);
+                    }
+                    vector<pair<bool, string>> removals;
+                    for (const auto& filter: old)
+                    {
+                        if (filter.starts_with("$share/") || filter.find_first_of("+#") != string::npos)
+                        {
+                            removals.emplace_back(false, filter);
+                        }
+                    }
+                    applyNodeSubscriptions(sender, removals);
+                    subscriptionTouched = true;
+                    break;
+                }
             }
-            acceptForwardedPublish(forwarded, sender);
+        }
+
+        flushChanges();
+        if (subscriptionTouched)
+        {
+            forgetCoveredMoves(sender);
         }
     }
     catch (const Exception& e)
@@ -1729,6 +1795,117 @@ void Cluster::processEnvelope(const SPublishMessage& message, const string& send
                    {
                        return format("Can't read cluster envelope from node '{}': {}.", sender, e.what());
                    });
+    }
+}
+
+void Cluster::applyNodeSubscriptions(const string& sender, const vector<pair<bool, string>>& changes)
+{
+    const auto base = "node_" + sender + "_" + m_server->getNodeName();
+    const auto first = m_server->getClientSession(base);
+    if (!first || changes.empty())
+    {
+        return;
+    }
+
+    size_t count = first->clusterLinkCount();
+    if (count == 0)
+    {
+        count = 1;
+    }
+    vector<SClientSession> sessions(count);
+    sessions[0] = first;
+    for (size_t link = 1; link < count; ++link)
+    {
+        sessions[link] = m_server->getClientSession(base + "#" + to_string(link));
+    }
+
+    for (const auto& [subscribed, filter]: changes)
+    {
+        // Exact non-shared filters are routed through m_nodeSubscriptions directly (see
+        // matchExactSubscriptions): installing them in the subscription tree on every node was
+        // the expensive part of subscription setup and snapshot replay at cluster scale.
+        if (!filter.starts_with("$share/") && filter.find_first_of("+#") == string::npos)
+        {
+            continue;
+        }
+        try
+        {
+            vector<size_t> links;
+            if (filter.starts_with("$share/"))
+            {
+                links.push_back(0);
+            }
+            else if (filter.find_first_of("+#") != string::npos)
+            {
+                links.reserve(count);
+                for (size_t link = 0; link < count; ++link)
+                {
+                    links.push_back(link);
+                }
+            }
+
+            const auto* topic = m_server->getTopic(filter);
+            if (!topic)
+            {
+                continue;
+            }
+            if (subscribed)
+            {
+                const Destination destination(topic, SubscriptionOptions(Qos::Qos1, SubscribeRetainHandling::DoNotRetain, true));
+                for (const auto link: links)
+                {
+                    if (sessions[link])
+                    {
+                        m_server->subscribeClient(sessions[link], destination);
+                    }
+                }
+            }
+            else
+            {
+                const Destination destination(topic);
+                for (const auto link: links)
+                {
+                    if (sessions[link])
+                    {
+                        m_server->unsubscribeClient(sessions[link].get(), destination);
+                    }
+                }
+            }
+        }
+        catch (const Exception& e)
+        {
+            logMessage(LogPriority::Warning, [&filter, &sender, subscribed, &e]
+                       {
+                           return format("Can't {} '{}' for node '{}': {}.", subscribed ? "subscribe" : "unsubscribe", filter, sender, e.what());
+                       });
+        }
+    }
+}
+
+void Cluster::matchExactSubscriptions(const string_view topicName, const PublishMessage& message, mqtt::SubscriptionIds& deliverToSessions) const
+{
+    // A message that came from another node is delivered locally only: sending it back out over a
+    // cluster link would loop it through the cluster (the same rule the subscription tree uses).
+    if (!message.getSourceNode().empty() || message.destination()->isSystem() || message.destination()->isCluster())
+    {
+        return;
+    }
+
+    const auto upgradeOutgoingQos = m_server->getSettings()->m_server_limits.m_upgrade_outgoing_qos.asBool();
+    const auto qos = !upgradeOutgoingQos && Qos::Qos1 > message.getQos() ? message.getQos() : Qos::Qos1;
+    const auto options = SubscriptionOptions(Qos::Qos1, SubscribeRetainHandling::DoNotRetain, true);
+
+    const shared_lock lock(m_subscriptionMutex);
+    for (const auto& [nodeName, filters]: m_nodeSubscriptions)
+    {
+        if (nodeName == m_server->getNodeName() || !filters.contains(topicName))
+        {
+            continue;
+        }
+        if (const auto link = linkFrom(nodeName, topicName))
+        {
+            deliverToSessions.add(link, qos, 0, options);
+        }
     }
 }
 
@@ -1943,7 +2120,12 @@ void Cluster::publishSubscriptionSnapshot(const SNode& node)
         {
             return;
         }
-        m_pendingSnapshots.push_back(node);
+        // A flapping link can reconnect many times before the sender thread drains its queue; one
+        // snapshot per node is enough, the latest set is taken when it is actually sent.
+        if (ranges::find(m_pendingSnapshots, node) == m_pendingSnapshots.end())
+        {
+            m_pendingSnapshots.push_back(node);
+        }
     }
     m_subscriptionWorkAdded.notify_one();
 }
@@ -1954,11 +2136,16 @@ void Cluster::sendSubscriptions()
     // reconnecting with thousands of them, or thousands of clients - then goes out as a few messages.
     constexpr auto gatherTime = 5ms;
 
+    const auto nextSequence = [this]
+    {
+        return m_envelopeSequence.fetch_add(1, memory_order_relaxed) + 1;
+    };
+
     while (true)
     {
         vector<SubscriptionChange> changes;
         vector<SNode>              snapshotNodes;
-        set<string>                snapshot;
+        ClusterFilterSet           snapshot;
         {
             unique_lock lock(m_subscriptionMutex);
             m_subscriptionWorkAdded.wait(lock, [this]
@@ -1984,11 +2171,6 @@ void Cluster::sendSubscriptions()
             }
         }
 
-        string snapshotPayload;
-        for (const auto& filter: snapshot)
-        {
-            snapshotPayload.append(filter).push_back('\n');
-        }
         for (const auto& node: snapshotNodes)
         {
             if (!node->isConnected())
@@ -2001,13 +2183,40 @@ void Cluster::sendSubscriptions()
             // must not take the sender, or the snapshot to the other nodes, with it.
             try
             {
+                ClusterEnvelopeWriter writer;
+                writer.reset(nextSequence());
+                auto flush = [&]() -> bool
+                {
+                    if (writer.empty())
+                    {
+                        return true;
+                    }
+                    auto payload = writer.takePayload();
+                    writer.reset(nextSequence());
+                    auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::Batch),
+                                                                     string_view(payload.c_str(), payload.bytes()));
+                    message->setQos(Qos::Qos1);
+                    return node->publish(message) != 0;
+                };
+
+                writer.appendSnapshotMarker();
+                bool ok = true;
                 for (const auto& filter: snapshot)
                 {
-                    node->subscribe(filter);
+                    if (!writer.canAppendSubscription(filter))
+                    {
+                        if (!flush())
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    writer.appendSubscribe(filter);
                 }
-                auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::SubscriptionSnapshot), snapshotPayload);
-                message->setQos(Qos::Qos1);
-                node->publish(message);
+                if (ok)
+                {
+                    flush();
+                }
             }
             catch (const Exception& e)
             {
@@ -2021,13 +2230,6 @@ void Cluster::sendSubscriptions()
         if (changes.empty())
         {
             continue;
-        }
-
-        string changesPayload;
-        for (const auto& [subscribed, filter]: changes)
-        {
-            changesPayload.push_back(subscribed ? '+' : '-');
-            changesPayload.append(filter).push_back('\n');
         }
 
         vector<SNode> nodes;
@@ -2045,20 +2247,46 @@ void Cluster::sendSubscriptions()
             // escaping this thread ends the process instead of failing one update.
             try
             {
+                ClusterEnvelopeWriter writer;
+                writer.reset(nextSequence());
+                auto flush = [&]() -> bool
+                {
+                    if (writer.empty())
+                    {
+                        return true;
+                    }
+                    auto payload = writer.takePayload();
+                    writer.reset(nextSequence());
+                    auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::Batch),
+                                                                     string_view(payload.c_str(), payload.bytes()));
+                    message->setQos(Qos::Qos1);
+                    return node->publish(message) != 0;
+                };
+
+                bool ok = true;
                 for (const auto& [subscribed, filter]: changes)
                 {
+                    if (!writer.canAppendSubscription(filter))
+                    {
+                        if (!flush())
+                        {
+                            ok = false;
+                            break;
+                        }
+                    }
                     if (subscribed)
                     {
-                        node->subscribe(filter);
+                        writer.appendSubscribe(filter);
                     }
                     else
                     {
-                        node->unsubscribe(filter);
+                        writer.appendUnsubscribe(filter);
                     }
                 }
-                auto message = make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(Command::SubscriptionUpdate), changesPayload);
-                message->setQos(Qos::Qos1);
-                node->publish(message);
+                if (ok)
+                {
+                    flush();
+                }
             }
             catch (const Exception& e)
             {
@@ -2190,9 +2418,24 @@ void Cluster::sessionArrived(const string& clientId, const shared_ptr<ISubscript
 
 void Cluster::forgetCoveredMoves(const string& nodeName)
 {
-    set<string> advertised;
+    // The common case: no session has moved, so there is nothing to look for. Copying the
+    // advertised filter set on every subscription batch was O(cluster topics) per batch and held
+    // m_subscriptionMutex while copying, starving every subscription update as the set grew.
+    if (!m_hasMovedSessions.load(memory_order_acquire))
     {
-        const scoped_lock lock(m_subscriptionMutex);
+        return;
+    }
+    {
+        const scoped_lock lock(m_movedMutex);
+        if (m_movedSessions.empty())
+        {
+            m_hasMovedSessions.store(false, memory_order_release);
+            return;
+        }
+    }
+    ClusterFilterSet advertised;
+    {
+        const shared_lock lock(m_subscriptionMutex);
         if (const auto found = m_nodeSubscriptions.find(nodeName); found != m_nodeSubscriptions.end())
         {
             advertised = found->second;
@@ -2211,15 +2454,19 @@ void Cluster::forgetCoveredMoves(const string& nodeName)
 
 set<string> Cluster::getNodeSubscriptions(const string_view nodeName) const
 {
-    const scoped_lock lock(m_subscriptionMutex);
+    const shared_lock lock(m_subscriptionMutex);
+    const auto        convert = [](const ClusterFilterSet& filters)
+    {
+        return set<string>(filters.begin(), filters.end());
+    };
     if (nodeName == m_server->getNodeName())
     {
-        return m_localSubscriptions;
+        return convert(m_localSubscriptions);
     }
     if (const auto it = m_nodeSubscriptions.find(string(nodeName));
         it != m_nodeSubscriptions.end())
     {
-        return it->second;
+        return convert(it->second);
     }
     return {};
 }
@@ -2284,8 +2531,8 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
         }
         case SubscriptionSnapshot:
         {
-            set<string> filters;
-            string_view payload = message->payload();
+            ClusterFilterSet filters;
+            string_view      payload = message->payload();
             while (!payload.empty())
             {
                 const auto separator = payload.find('\n');
@@ -2320,7 +2567,7 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
                     const auto line = payload.substr(0, separator);
                     if (line.size() > 1 && line[0] == '+')
                     {
-                        filters.emplace(line.substr(1));
+                        filters.emplace(string(line.substr(1)));
                     }
                     else if (line.size() > 1 && line[0] == '-')
                     {
