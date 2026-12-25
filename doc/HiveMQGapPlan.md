@@ -47,7 +47,7 @@ XMQ 1.1.1 tree). Verified against the 1.2.4 tree, these claims were wrong or too
 | XMQ clustering is "in progress", or a masterless cluster | Outdated wording. The cluster is implemented (`doc/Cluster.md`, `server/Cluster`): one active coordinator elected through the shared Redis, leases, TLS links, session migration, shared subscriptions and retained replication, up to 50 nodes, L4 load balancer without affinity. Its limits (shared Redis/SQL dependency, no mixed-version links) are real and listed below. |
 | XMQ persistence is Redis only | Outdated. 1.2.4 adds SQLite, PostgreSQL and MySQL backends through the same `StorageBackend` interface (`storage/SQLStorage.cpp`); Redis remains the cluster backend. Persistence is off by default. |
 | XMQ is limited to under 500K connections | Too strong. 500K is the scenario size in the published benchmark; the project docs state up to one million concurrent clients on one node. The 500K/1M figures are project claims and benchmarks, not a guarantee for this plan. |
-| Control Center and REST API are simply absent from XMQ | Too broad. XMQ has a web interface for configuration and live monitoring and a JSON-over-HTTPS control API (including `GetClientSessions`, `CountState`, `GetStatistics`). Missing are historical analytics, trace recordings, backup/restore, client actions, granular admin roles, an OpenAPI/REST description and the operations named in items 2–7. |
+| Control Center and REST API are simply absent from XMQ | Too broad. XMQ has a web interface for configuration and live monitoring and a JSON-over-HTTPS control API (including `GetClientSessions`, `CountState`, `GetStatistics`). Historical analytics, trace recordings, backup/restore, granular admin roles and an OpenAPI/REST description remain missing (items 3–7); client actions are delivered as item 2. |
 | XMQ has no Data Hub | Partly wrong. Ingress JSON Schema validation (`xmq_publish_schemas.json`) and export-side SQL rules with schema validation exist; there is no policy engine (data/behaviour policies), Protobuf, transformations or modules (item 8). |
 | HiveMQ has Sparkplug "out of the box" | Overstated. Sparkplug-aware broker behaviour is a separate Apache-2.0 **Sparkplug Aware Extension**, and the Sparkplug validation/fan-out module belongs to HiveMQ Data Hub, which needs a Data Hub licence for modules. The base broker claims Sparkplug compatibility. |
 | HiveMQ features apply to its Community Edition | Must be split by edition. CE is a single-node Apache-2.0 broker without clustering, Control Center or Enterprise Extensions. LDAP/AD, RBAC, audit log, cloud connectors and MQTT add-ons belong to the commercial Platform or Enterprise tiers; Cloud Starter and Lab plans have narrower sets (`hivemq.com/pricing`). |
@@ -69,7 +69,7 @@ These are present on both sides, with the XMQ caveat named. Do not re-list them 
 | Cluster | Up to 50 nodes; coordinator election/leases in shared Redis; TLS-only internode links; session migration on reconnect; shared subscriptions across nodes per MQTT rules; retained replication with revisions; cluster-offline state on storage loss; L4 load balancer without session affinity | Requires shared Redis and shared PostgreSQL/MySQL accounts DB; a node cannot fall back to its own Redis; mixed-version links refused. |
 | Authentication | SQL user database; LDAP/Active Directory; JWT/OIDC token validation (`jwks_url`); HTTP auth service; mTLS with `identity_field`; TLS-PSK; CRL file | No token introspection/revocation (item 12); no OCSP (item 13). |
 | Authorisation | Groups + ordered allow/deny topic rules per subject (user, group, anonymous), wildcard filters, template filters; Mosquitto ACL import | No per-listener ACL rules (documented limitation). |
-| Management UI | React web interface on 18883: dashboard, sessions list, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, import from Mosquitto; JSON control API with bearer token | Read-only session view; no audit, history, trace, backup or granular admin roles. |
+| Management UI | React web interface on 18883: dashboard, sessions with actions, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, import from Mosquitto; JSON control API with bearer token | No audit viewer, history, trace, backup or granular admin roles. |
 | Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability` | Node-local and current-state only; no history, alerts, OTel or tracing. |
 | Data integration | `message_export` / `log_export`; SQL filters/projections; HTTP(S), DB and Kafka sinks; Kafka source; persistent SQLite queue; dead-letter topic; ingress JSON Schema validation (`xmq_publish_schemas.json`); export schema validation | Export side is not a broker policy engine; ingress schema config is file-based and needs a restart; no Protobuf. |
 | Extensions | C ABI: observer, authenticator, authorizer, message tap, log tap, sink, source; shipped LDAP, JWT, HTTP auth, user DB, webhook/data integration; SDK helper `new-extension.py` | Extensions are shared libraries loaded into the broker process (crash/blocking caveat documented). |
@@ -192,6 +192,24 @@ closes and its will is published when requested; deleting a persistent session r
 record and queued messages and a clean reconnect creates a fresh session; an action sent to
 a non-owner node of a two-node cluster acts on the owning session; every action is refused
 for a non-administrator and recorded in the audit log (once item 1 is in).
+
+**Delivered (2026-12-25, on the 1.2.4 tree):** `xmq.wsdl` and `ControlService` add
+`ClientControl` with `disconnect` (optional `publish_will`), `delete_session`,
+`list_subscriptions`, `subscribe` and `unsubscribe`; `SessionsScreen.jsx` adds confirmed
+Disconnect / Disconnect with will / Delete / Subscriptions actions and a subscription editor.
+`server/ClientControl.h` and `Server::applyClientControl` implement the local actions on
+`ClientSession`/`ClientSessionManager`/`StorageBackend`: disconnect closes the TCP connection
+and publishes or suppresses the will; session deletion clears the queue, subscriptions and
+session record, queued message records, QoS 2 ids, owner marker and node link; subscriptions
+update the live session and persistent record. In a cluster `Cluster::clientControl` routes
+through the `$CLUSTER/request/client_control` request/response path to the owner named by the
+session ownership key, or claims an orphan session and applies the action to its stored
+session/record when the owner is gone. `ControlService::authenticate` now refuses non-admin
+and disabled accounts for every operation, and mutating client actions are audited as
+`client.disconnect`, `client.delete_session`, `client.subscribe` and
+`client.unsubscribe`. Coverage: `XMQ_ClientControlTests` (disconnect with/without will,
+persistent session deletion offline and connected, subscription actions, audit records,
+non-admin refusal) and `XMQ_ClusterTests.clientActionsRouteToTheOwningNode`.
 
 ---
 

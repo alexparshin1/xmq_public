@@ -30,6 +30,8 @@ constexpr string_view SubscriptionSnapshot = "$CLUSTER/request/subscription_snap
 constexpr string_view SubscriptionUpdate = "$CLUSTER/request/subscription_update";
 constexpr string_view RetainedUpdate = "$CLUSTER/request/retained";
 constexpr string_view ReleaseSession = "$CLUSTER/request/release_session";
+constexpr string_view ClientCommand = "$CLUSTER/request/client_control";
+constexpr string_view ClientCommandReply = "$CLUSTER/request/client_control_reply";
 constexpr string_view AccountsChanged = "$CLUSTER/request/accounts_changed";
 constexpr string_view PskKeysChanged = "$CLUSTER/request/psk_keys_changed";
 } // namespace
@@ -46,6 +48,8 @@ Topics::Topics(const STopicManager& topicManager)
           {SubscriptionUpdate, Command::SubscriptionUpdate},
           {RetainedUpdate, Command::RetainedUpdate},
           {ReleaseSession, Command::ReleaseSession},
+          {ClientCommand, Command::ClientCommand},
+          {ClientCommandReply, Command::ClientCommandReply},
           {AccountsChanged, Command::AccountsChanged},
           {PskKeysChanged, Command::PskKeysChanged},
       }
@@ -60,6 +64,8 @@ Topics::Topics(const STopicManager& topicManager)
           {Command::SubscriptionUpdate, topicManager->getTopic(SubscriptionUpdate)},
           {Command::RetainedUpdate, topicManager->getTopic(RetainedUpdate)},
           {Command::ReleaseSession, topicManager->getTopic(ReleaseSession)},
+          {Command::ClientCommand, topicManager->getTopic(ClientCommand)},
+          {Command::ClientCommandReply, topicManager->getTopic(ClientCommandReply)},
           {Command::AccountsChanged, topicManager->getTopic(AccountsChanged)},
           {Command::PskKeysChanged, topicManager->getTopic(PskKeysChanged)},
       }

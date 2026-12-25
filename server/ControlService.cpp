@@ -267,14 +267,126 @@ void ControlService::authenticate(HttpAuthentication* authentication, CUser& use
         }
         const auto username = userData->getString("username");
         const auto password = userData->getString("password");
-        if (isUnconfiguredAdministrator(username, password) ||
-            getSettings()->userManager().authenticate(username, password))
+        if (isUnconfiguredAdministrator(username, password))
         {
             user.m_username = username;
             return;
         }
+
+        auto& users = getSettings()->userManager();
+        if (!users.authenticate(username, password))
+        {
+            throw Exception("Not authenticated");
+        }
+        if (!users.isAdministrator(username))
+        {
+            throw Exception("User doesn't have administrative privileges");
+        }
+        if (!users.findUser(username).m_is_enabled.asBool())
+        {
+            throw Exception("User access is disabled");
+        }
+        user.m_username = username;
+        return;
     }
     throw Exception("Not authenticated");
+}
+
+void ControlService::ClientControl(const CClientControl& input, CClientControlResponse& output,
+                                   HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto            action = input.m_action.asString();
+        const std::string     actionName(action.c_str());
+        ClientControlRequest request;
+        request.clientId = input.m_client_id.asString().c_str();
+        if (request.clientId.empty())
+        {
+            throw Exception("Client ID is required.");
+        }
+
+        if (actionName == "disconnect")
+        {
+            request.action = ClientAction::Disconnect;
+            request.publishWill = !input.m_publish_will.isNull() && input.m_publish_will.asBool();
+        }
+        else if (actionName == "delete_session")
+        {
+            request.action = ClientAction::DeleteSession;
+        }
+        else if (actionName == "list_subscriptions")
+        {
+            request.action = ClientAction::ListSubscriptions;
+        }
+        else if (actionName == "subscribe")
+        {
+            request.action = ClientAction::Subscribe;
+            if (input.m_topic.isNull() || input.m_topic.asString().empty())
+            {
+                throw Exception("A topic filter is required for subscribe.");
+            }
+            request.topic = input.m_topic.asString().c_str();
+            request.qos = input.m_qos.isNull() ? 0 : static_cast<int>(input.m_qos.asInteger());
+        }
+        else if (actionName == "unsubscribe")
+        {
+            request.action = ClientAction::Unsubscribe;
+            if (input.m_topic.isNull() || input.m_topic.asString().empty())
+            {
+                throw Exception("A topic filter is required for unsubscribe.");
+            }
+            request.topic = input.m_topic.asString().c_str();
+        }
+        else
+        {
+            throw Exception("Unknown client action: " + actionName);
+        }
+
+        const bool mutating = request.action != ClientAction::ListSubscriptions;
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        const auto result = requireServer().clientControl(request);
+        if (mutating)
+        {
+            const std::string target = request.action == ClientAction::Subscribe ||
+                                               request.action == ClientAction::Unsubscribe
+                                           ? request.clientId + " " + request.topic
+                                           : request.clientId;
+            auditEvent(user.m_username, "client." + actionName, target, authentication,
+                       result.success, result.error);
+        }
+        if (!result.success)
+        {
+            output.m_result.m_success = false;
+            output.m_result.m_description = result.error.c_str();
+            return;
+        }
+        for (const auto& description: result.subscriptions)
+        {
+            CSubscription subscription;
+            subscription.m_topic = description.topic.c_str();
+            subscription.m_qos = description.qos;
+            subscription.m_options = description.options;
+            output.m_subscription.push_back(std::move(subscription));
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
 }
 
 void ControlService::GetClientSessions(const CGetClientSessions& input, CGetClientSessionsResponse& output, HttpAuthentication* authentication)

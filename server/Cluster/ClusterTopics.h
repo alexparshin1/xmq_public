@@ -31,6 +31,8 @@ enum class Command
     SubscriptionUpdate,
     RetainedUpdate,
     ReleaseSession,
+    ClientCommand,
+    ClientCommandReply,
     AccountsChanged,
     /// Pre-shared keys changed in the shared table; the message carries the database
     /// clock of the change, so a node already at that stamp has nothing to read.

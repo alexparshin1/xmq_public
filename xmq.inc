@@ -14,6 +14,8 @@ SET (xmq_files
   service/CBridgeControlResponse.cpp service/CBridgeControlResponse.h
   service/CBridgeTopic.cpp service/CBridgeTopic.h
   service/CBrokerStatistics.cpp service/CBrokerStatistics.h
+  service/CClientControl.cpp service/CClientControl.h
+  service/CClientControlResponse.cpp service/CClientControlResponse.h
   service/CClientSessionInfo.cpp service/CClientSessionInfo.h
   service/CClientSubscription.cpp service/CClientSubscription.h
   service/CCluster.cpp service/CCluster.h

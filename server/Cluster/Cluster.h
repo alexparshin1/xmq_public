@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "../ClientControl.h"
 #include "../Settings/Settings.h"
 #include "../Subscription/RetainedMessages.h"
 #include "RetainedSync.h"
@@ -27,9 +28,11 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <set>
 #include <thread>
 #include <vector>
+#include <sptk5/threads/Semaphore.h>
 
 namespace xmq {
 class SubscriptionManager;
@@ -116,6 +119,19 @@ public:
      * @param clientId          Client id.
      */
     void releaseSessionOwnership(const std::string& clientId);
+
+    /**
+     * @brief Perform an administrative action on a client session, routing it to its owner.
+     *
+     * The session ownership key names the node that serves the session. A request for another
+     * node is sent over the cluster link as a client control request and waits for that node's
+     * reply. When the named owner is not a live member, the session is claimed as an orphan and
+     * the action is applied here to the stored session or its shared record.
+     *
+     * @param request           Action and parameters.
+     * @return Outcome of the action, or an error naming the unreachable owner.
+     */
+    ClientControlResult clientControl(const ClientControlRequest& request);
 
     /**
      * @return This node's GUID.
@@ -460,6 +476,15 @@ private:
 
     /// A session another node asked for, to be let go of: client id and the asking node's GUID.
     using ReleaseRequest = std::pair<std::string, std::string>;
+    /// One outstanding cluster client control request.
+    struct PendingClientControl
+    {
+        sptk::Semaphore    ready;
+        ClientControlResult result;
+    };
+    mutable std::mutex                                         m_clientControlMutex;
+    std::map<std::string, std::shared_ptr<PendingClientControl>> m_clientControlPending; ///< Guarded by m_clientControlMutex.
+    std::atomic_uint64_t                                       m_clientControlSerial {0}; ///< Request id serial.
     std::mutex                           m_releaseMutex;           ///< Guards the release queue.
     std::condition_variable              m_releaseAdded;           ///< Wakes the release worker.
     std::deque<ReleaseRequest>           m_releaseRequests;        ///< Guarded by m_releaseMutex.
@@ -617,6 +642,20 @@ private:
      * @param sender            Message sender.
      */
     void onDisconnectClientRequest(const SPublishMessage& message, const std::string& sender) const;
+
+    /**
+     * @brief Send a client control request to another node and wait for its reply.
+     * @param nodeName          Owner node name.
+     * @param request           Action and parameters.
+     * @return Reply from the owner, or an error when the node is unreachable or silent.
+     */
+    ClientControlResult sendClientControl(const std::string& nodeName, const ClientControlRequest& request);
+
+    /// Incoming client control request from another node; executed on the owner and answered.
+    void onClientControlRequest(const SPublishMessage& message, const std::string& sender);
+
+    /// Reply to an outstanding sendClientControl() request.
+    void onClientControlReply(const SPublishMessage& message);
 
     /**
      * @brief Accept the incoming cluster message.

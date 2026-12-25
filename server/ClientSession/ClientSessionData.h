@@ -22,6 +22,7 @@
 #include "../Subscription/Subscription.h"
 #include "ClientSessionSerial.h"
 #include "common/BaseClientSession.h"
+#include "../ClientControl.h"
 
 namespace xmq {
 
@@ -281,6 +282,12 @@ public:
         const std::shared_lock lock(m_mutex);
         return m_subscribedTo.size();
     }
+
+    /**
+     * @brief Copy the session's subscriptions for the client administration API.
+     * @return One entry per subscription, with its filter, QoS and option bits.
+     */
+    [[nodiscard]] std::vector<ClientSubscriptionDescription> subscriptionSnapshot() const;
 
     /**
      * @brief Add the subscription to the client.

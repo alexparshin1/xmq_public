@@ -65,6 +65,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -4147,6 +4148,351 @@ void Server::adoptSession(const string& clientId)
     // factory() persists the session: it loads the record, restores its subscriptions and messages,
     // and moves it to this node's set - as a restoring node does with its own.
     getClientSessionManager()->add(ClientSession::factory(this, parameters));
+}
+
+namespace {
+
+std::string subscriptionFilterError(const std::string_view filter)
+{
+    if (filter.empty())
+    {
+        return "the topic filter is empty";
+    }
+    if (filter.size() > 65535)
+    {
+        return "the topic filter is too long";
+    }
+    if (filter.find('\0') != std::string_view::npos)
+    {
+        return "the topic filter contains a NUL character";
+    }
+    if (String(filter.data(), filter.size()).toLowerCase().starts_with("$cluster/"))
+    {
+        return "cluster control topics cannot be subscribed to";
+    }
+
+    size_t start = 0;
+    for (;;)
+    {
+        const auto end = filter.find('/', start);
+        const auto level = filter.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start);
+        const bool last = end == std::string_view::npos;
+        if (const auto hash = level.find('#'); hash != std::string_view::npos && (level != "#" || !last))
+        {
+            return "the '#' wildcard must be the whole last level";
+        }
+        if (const auto plus = level.find('+'); plus != std::string_view::npos && level != "+")
+        {
+            return "the '+' wildcard must occupy a whole level";
+        }
+        if (last)
+        {
+            break;
+        }
+        start = end + 1;
+    }
+    return {};
+}
+
+/// The first packed string of a session record is the node name it was written under.
+std::string packedSessionNodeName(const RecordData& record)
+{
+    if (record.bytes() < 5 || record.c_str()[0] != 's')
+    {
+        return {};
+    }
+    uint32_t length = 0;
+    std::memcpy(&length, record.c_str() + 1, sizeof(length));
+    if (length > record.bytes() - 5)
+    {
+        return {};
+    }
+    return std::string(record.c_str() + 5, length);
+}
+
+} // namespace
+
+ClientControlResult Server::clientControl(const ClientControlRequest& request)
+{
+    if (const auto cluster = m_cluster.load())
+    {
+        return cluster->clientControl(request);
+    }
+    return applyClientControl(request);
+}
+
+ClientControlResult Server::applyClientControl(const ClientControlRequest& request)
+{
+    ClientControlResult result;
+    if (request.clientId.empty())
+    {
+        result.error = "Client ID is required.";
+        return result;
+    }
+
+    const auto session = getClientSession(request.clientId);
+    const auto target = [&request] { return "'" + request.clientId + "'"; };
+    if (session && session->isClusterSession())
+    {
+        result.error = "Session " + target() + " is a cluster link and cannot be managed as a client session.";
+        return result;
+    }
+
+    switch (request.action)
+    {
+        case ClientAction::Disconnect:
+        {
+            if (!session || !session->isConnected())
+            {
+                result.error = "Client " + target() + " is not connected.";
+                return result;
+            }
+            const auto connection = session->getConnection();
+            if (!connection)
+            {
+                result.error = "Client " + target() + " is not connected.";
+                return result;
+            }
+            if (request.publishWill)
+            {
+                session->publishLastWill();
+            }
+            else
+            {
+                session->clearLastWill();
+            }
+            connection->setHangup(false);
+            closeSession(session, false, connection);
+            result.success = true;
+            return result;
+        }
+
+        case ClientAction::DeleteSession:
+        {
+            bool existed = session != nullptr;
+            if (session)
+            {
+                if (session->isConnected())
+                {
+                    if (const auto connection = session->getConnection())
+                    {
+                        // Deleting a session is not a client will event.
+                        session->clearLastWill();
+                        connection->setHangup(false);
+                        closeSession(session, false, connection);
+                    }
+                }
+                // A reconnect may have taken over the id while the old connection was closing.
+                // Its session is not ours to delete.
+                if (const auto current = getClientSession(request.clientId);
+                    current && current.get() != session.get())
+                {
+                    result.error = "Client " + target() + " reconnected while its session was being deleted.";
+                    return result;
+                }
+                session->markReleased();
+                if (const auto current = getClientSessionManager()->find(request.clientId);
+                    current.get() == session.get())
+                {
+                    session->clearProtocol();
+                    session->clearSession();
+                    getClientSessionManager()->remove(session);
+                }
+            }
+            MessageDelivery::flushPendingWrites();
+            const bool stored = purgeClientSessionStorage(request.clientId, session ? session->getNodeName() : string());
+            if (const auto cluster = m_cluster.load())
+            {
+                cluster->releaseSessionOwnership(request.clientId);
+            }
+            if (!existed && !stored)
+            {
+                result.error = "Session " + target() + " does not exist.";
+                return result;
+            }
+            result.success = true;
+            return result;
+        }
+
+        case ClientAction::ListSubscriptions:
+        {
+            if (!session)
+            {
+                result.error = "Session " + target() + " does not exist.";
+                return result;
+            }
+            result.subscriptions = session->subscriptionSnapshot();
+            result.success = true;
+            return result;
+        }
+
+        case ClientAction::Subscribe:
+        {
+            if (!session)
+            {
+                result.error = "Session " + target() + " does not exist.";
+                return result;
+            }
+            if (request.qos < 0 || request.qos > 2)
+            {
+                result.error = "QoS must be 0, 1 or 2.";
+                return result;
+            }
+            if (const auto filterError = subscriptionFilterError(request.topic); !filterError.empty())
+            {
+                result.error = "Topic filter '" + request.topic + "' is invalid: " + filterError + ".";
+                return result;
+            }
+            const Topic* topic = nullptr;
+            try
+            {
+                topic = getTopicManager()->getTopic(request.topic);
+            }
+            catch (const Exception& e)
+            {
+                result.error = "Topic filter '" + request.topic + "' is invalid: " + string(e.what()) + ".";
+                return result;
+            }
+            if (!topic)
+            {
+                result.error = "Topic filter '" + request.topic + "' is invalid.";
+                return result;
+            }
+            if (session->isSubscribed(request.topic))
+            {
+                unsubscribeClient(session.get(), Destination(topic));
+            }
+            subscribeClient(session, Destination(topic, SubscriptionOptions(static_cast<Qos>(request.qos))));
+            result.subscriptions = session->subscriptionSnapshot();
+            result.success = true;
+            return result;
+        }
+
+        case ClientAction::Unsubscribe:
+        {
+            if (!session)
+            {
+                result.error = "Session " + target() + " does not exist.";
+                return result;
+            }
+            if (!session->isSubscribed(request.topic))
+            {
+                result.error = "Client " + target() + " is not subscribed to '" + request.topic + "'.";
+                return result;
+            }
+            const auto* topic = getTopicManager()->getTopic(request.topic);
+            if (!topic)
+            {
+                result.error = "Topic filter '" + request.topic + "' is invalid.";
+                return result;
+            }
+            unsubscribeClient(session.get(), Destination(topic));
+            result.subscriptions = session->subscriptionSnapshot();
+            result.success = true;
+            return result;
+        }
+    }
+    result.error = "Unknown client action.";
+    return result;
+}
+
+bool Server::hasStoredClientSession(const std::string& clientId) const
+{
+    const auto backend = getStorageBackend();
+    if (!backend || !backend->persistent())
+    {
+        return false;
+    }
+    bool found = false;
+    backend->forEach(storage::key(RecordKind::Session, {clientId}),
+                     [&found](const RecordKey&, const RecordData&)
+                     {
+                         found = true;
+                     });
+    return found;
+}
+
+ClientControlResult Server::deleteStoredClientSession(const std::string& clientId)
+{
+    ClientControlResult result;
+    if (clientId.empty())
+    {
+        result.error = "Client ID is required.";
+        return result;
+    }
+
+    if (const auto session = getClientSession(clientId))
+    {
+        return applyClientControl({ClientAction::DeleteSession, clientId});
+    }
+    const bool stored = purgeClientSessionStorage(clientId, {});
+    if (const auto cluster = m_cluster.load())
+    {
+        cluster->releaseSessionOwnership(clientId);
+    }
+    if (!stored)
+    {
+        result.error = "Session '" + clientId + "' does not exist.";
+        return result;
+    }
+    result.success = true;
+    return result;
+}
+
+bool Server::purgeClientSessionStorage(const std::string& clientId, const std::string& nodeNameHint)
+{
+    const auto backend = getStorageBackend();
+    if (!backend || !backend->persistent())
+    {
+        return false;
+    }
+
+    bool   found = false;
+    bool   ownerFound = false;
+    string nodeName = nodeNameHint;
+    backend->forEach(storage::key(RecordKind::Session, {clientId}),
+                     [&found, &nodeName](const RecordKey&, const RecordData& data)
+                     {
+                         found = true;
+                         if (nodeName.empty())
+                         {
+                             nodeName = packedSessionNodeName(data);
+                         }
+                     });
+    backend->forEach(storage::key(RecordKind::SessionOwner, {clientId}),
+                     [&ownerFound](const RecordKey&, const RecordData&)
+                     {
+                         ownerFound = true;
+                     });
+    vector<RecordKey> keys;
+    keys.push_back(storage::key(RecordKind::Session, {clientId}));
+    keys.push_back(storage::key(RecordKind::SessionOwner, {clientId}));
+    backend->forEach(storage::keyPrefix(RecordKind::SessionQos2, {clientId}),
+                     [&found, &keys](const RecordKey& key, const RecordData&)
+                     {
+                         found = true;
+                         keys.push_back(key);
+                     });
+    backend->forEach(storage::keyPrefix(RecordKind::SessionMessage, {clientId}),
+                     [&found, &keys](const RecordKey& key, const RecordData&)
+                     {
+                         found = true;
+                         keys.push_back(key);
+                     });
+    if (!nodeName.empty())
+    {
+        keys.push_back(storage::key(RecordKind::NodeSession, {nodeName, clientId}));
+    }
+    if (!found && !ownerFound)
+    {
+        return false;
+    }
+    backend->eraseBatch(keys);
+    if (const auto redis = getRedisStorage())
+    {
+        redis->waitForWrites(chrono::seconds(2));
+    }
+    return true;
 }
 
 bool Server::releaseSession(const string& clientId)

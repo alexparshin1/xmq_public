@@ -25,6 +25,7 @@
 
 #include <sptk5/net/ProxyProtocol.h>
 #include <sptk5/threads/SynchronizedQueue.h>
+#include "ClientControl.h"
 #include "ServerData.h"
 #include "common/AtomicSharedPtr.h"
 #include "common/IpWhitelist.h"
@@ -367,6 +368,47 @@ public:
     void adoptSession(const std::string& clientId);
 
     /**
+     * @brief Perform an administrative action on one client session.
+     *
+     * In a cluster the request is routed to the node that owns the session, or applied locally
+     * after the session has been claimed when its owner is gone. The action itself runs on the
+     * node holding the session; see applyClientControl().
+     *
+     * @param request           Action and its parameters.
+     * @return Outcome, with the error naming the client or topic when it failed.
+     */
+    ClientControlResult clientControl(const ClientControlRequest& request);
+
+    /**
+     * @brief Perform an administrative action on a session this node holds, without cluster routing.
+     *
+     * A missing session is an error except for deleteSession, which reports whether a stored record
+     * existed. Disconnect publishes the will immediately when asked and suppresses it otherwise.
+     *
+     * @param request           Action and its parameters.
+     * @return Outcome, with the error naming the client or topic when it failed.
+     */
+    ClientControlResult applyClientControl(const ClientControlRequest& request);
+
+    /**
+     * @brief Whether the shared store holds a saved session record for the client id.
+     * @param clientId          Client id.
+     * @return True when a session record exists in persistent storage.
+     */
+    [[nodiscard]] bool hasStoredClientSession(const std::string& clientId) const;
+
+    /**
+     * @brief Remove a saved session, its queued messages and its subscription data from storage.
+     *
+     * Used when the session is not loaded in this node's memory; a local session is deleted through
+     * applyClientControl(), which disconnects the client and clears the in-memory state first.
+     *
+     * @param clientId          Client id.
+     * @return Outcome; fails when no stored session or queued data existed.
+     */
+    ClientControlResult deleteStoredClientSession(const std::string& clientId);
+
+    /**
      * @brief Grant topic subscription to a client ID.
      * @param client            Client ID.
      * @param topic             Destination topic.
@@ -674,6 +716,14 @@ protected:
                               sockaddr_storage peer, uint16_t listenerPort);
 
 private:
+    /**
+     * @brief Delete a session's record, queued messages, QoS 2 ids, owner marker and node link.
+     * @param clientId          Client id.
+     * @param nodeNameHint      Node name from an in-memory session, or empty to read it from storage.
+     * @return True when a session record or owner marker existed.
+     */
+    bool purgeClientSessionStorage(const std::string& clientId, const std::string& nodeNameHint);
+
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
     AtomicSharedPtr<sptk::Timer>         m_sessionTimer; ///< Session events timer; see getTimer().
     sptk::Flag                           m_isStopped;    ///< True if the server is stopped.

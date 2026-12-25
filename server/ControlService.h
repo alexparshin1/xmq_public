@@ -39,6 +39,7 @@ public:
     ~ControlService() override = default;
 
     void GetClientSessions(const CGetClientSessions& input, CGetClientSessionsResponse& output, sptk::HttpAuthentication* authentication) override;
+    void ClientControl(const CClientControl& input, CClientControlResponse& output, sptk::HttpAuthentication* authentication) override;
     void GetSubscriptions(const CGetSubscriptions& input, CGetSubscriptionsResponse& output, sptk::HttpAuthentication* authentication) override;
     void SSLKeysControl(const CSSLKeysControl& input, CSSLKeysControlResponse& output, sptk::HttpAuthentication* auth) override;
     void LimitsControl(const CLimitsControl& input, CLimitsControlResponse& output, sptk::HttpAuthentication* authentication) override;
