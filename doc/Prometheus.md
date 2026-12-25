@@ -4,6 +4,9 @@ XMQ can expose its counters to Prometheus on a listener of its own. It is off un
 configuration enables it, because a new listening port is not something a broker should open
 without being asked.
 
+For pushing the same figures to an OpenTelemetry collector instead of waiting to be scraped,
+see `doc/OpenTelemetry.md`.
+
 ## Configuration
 
 The endpoint is configured on the **Prometheus** page of the configuration interface. Saving
@@ -233,7 +236,8 @@ The complete `$SYS` tree is described in the in-app and website `$SYS Topics` ma
 
 ## What it does not do
 
-- No OpenTelemetry export, traces or logs. Only the text exposition format over HTTP.
+- No traces, and no log lines over the scrape endpoint. Only the text exposition format over
+  HTTP; log lines go to an OpenTelemetry collector through `doc/OpenTelemetry.md`.
 - No TLS and no per-metric filtering. HTTP Basic authentication is available; TLS is expected to
   be provided by a proxy or a private network.
 - No cluster-wide aggregation: each node answers for itself.

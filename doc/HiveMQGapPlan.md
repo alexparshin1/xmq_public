@@ -42,7 +42,7 @@ XMQ 1.1.1 tree). Verified against the 1.2.4 tree, these claims were wrong or too
 | XMQ has no LDAP / JWT / HTTP auth integrations | Wrong for 1.2.4. Optional extensions ship: `extension/ldap` (LDAP/Active Directory), `extension/jwt` (RS256/ES256/HS256, `jwks_url`, OIDC-style claims, group mapping), `extension/http-auth`, `extension/user-database`. |
 | XMQ has no OAuth/OIDC beyond JWT | Partly wrong. `extension/jwt` verifies tokens issued by OIDC providers via JWKS and maps claims to groups; it is not an OAuth authorization server. What is missing is token introspection/revocation and federation of the management login (items 6 and 12). |
 | XMQ has no ready-made Kafka / database connectors | Outdated. `extension/webhook` exports through SQL rules to `http_sink`, `db_sink` (PostgreSQL, MySQL, Oracle, SQLite, MSSQL) and `kafka_sink`; `kafka_source` imports Kafka records to MQTT; optional SQLite-backed persistent delivery, dead-letter topic, sink JSON Schema validation. |
-| XMQ has no Prometheus / observability adapter | Partly wrong. Prometheus `/metrics`, `/healthz`, `/readyz`, JSON logs and `$SYS` exist (`doc/Prometheus.md`). The missing parts are history, cluster aggregation, alerts, OpenTelemetry and tracing. |
+| XMQ has no Prometheus / observability adapter | Partly wrong. Prometheus `/metrics`, `/healthz`, `/readyz`, JSON logs and `$SYS` exist (`doc/Prometheus.md`). OpenTelemetry metrics/logs export is delivered as item 3(a) (`doc/OpenTelemetry.md`); the missing parts are history, cluster aggregation, alerts and tracing. |
 | XMQ has no Kubernetes operator / Helm tooling | Wrong for 1.2.4. `operator/` is a Kubernetes operator with CRD, cert-manager support, certificate-rotation rollout and a Helm chart (`operator/chart/`); it does not do mixed-version rolling upgrades (item 11). |
 | XMQ clustering is "in progress", or a masterless cluster | Outdated wording. The cluster is implemented (`doc/Cluster.md`, `server/Cluster`): one active coordinator elected through the shared Redis, leases, TLS links, session migration, shared subscriptions and retained replication, up to 50 nodes, L4 load balancer without affinity. Its limits (shared Redis/SQL dependency, no mixed-version links) are real and listed below. |
 | XMQ persistence is Redis only | Outdated. 1.2.4 adds SQLite, PostgreSQL and MySQL backends through the same `StorageBackend` interface (`storage/SQLStorage.cpp`); Redis remains the cluster backend. Persistence is off by default. |
@@ -256,6 +256,20 @@ messages over a selectable window (at least 24 h); stopping a node does not lose
 history; an OTel collector receives XMQ metrics and logs and a Grafana/Loki stack renders
 them; a configured threshold creates a visible active alert and a clear event when it
 resolves; the Prometheus scrape output remains compatible.
+
+**Delivered (2026-12-25, on the 1.2.4 tree), item (a) only:** `server/OtlpExporter.{h,cpp}`
+pushes the same `SystemStatistics` and host figures the Prometheus endpoint answers to a
+collector's `/v1/metrics`, and, when the log side is on, the broker's log lines as OTLP log
+records to `/v1/logs`, protobuf-encoded, with no protobuf dependency: the encoder is a small
+writer in the exporter. `OtlpLogBridge` sits in front of the log engine and takes the lines at
+or above `log_min_priority`; the `[OTLP] ` self-skip keeps the exporter's own failure lines out
+of the push. The `otlp` configuration section and `OtlpControl` (with the Configuration →
+OpenTelemetry screen) manage `enabled`, `endpoint` (`http://`/`https://`, CA file verified,
+never skipped), `interval_seconds` (5–86400, first push one interval after start), Basic
+`username`/`password` (kept as text, masked in the interface), `logs_enabled` and
+`log_min_priority`; log lines flush on their own five-second cadence from a 4096-record queue
+that drops the oldest first. The Prometheus listener is untouched: pull stays pull, push is
+additive. Items (b) history and (c) alert rules remain open.
 
 ---
 

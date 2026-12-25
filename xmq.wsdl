@@ -402,6 +402,10 @@
                          operator may want it reachable by a scraper that cannot reach the GUI. -->
                     <xsd:element name="prometheus"
                                  type="tns:Prometheus" maxOccurs="1" minOccurs="0"/>
+                    <!-- The OpenTelemetry export, off unless configured: the broker pushes
+                         metrics and, when asked, logs to an OTLP collector over HTTP. -->
+                    <xsd:element name="otlp"
+                                 type="tns:Otlp" maxOccurs="1" minOccurs="0"/>
                     <!-- The administrative audit log, written by the control service. On by
                          default; the file is local to this machine like the log and the web
                          interface certificate. -->
@@ -433,6 +437,10 @@
                     <!-- Kept in the file rather than the node's row: the address and port are
                          properties of this machine, like the certificates above. -->
                     <xsd:element name="prometheus" type="tns:Prometheus"
+                                 maxOccurs="1" minOccurs="0"/>
+                    <!-- Kept in the file rather than the node's row, like the Prometheus
+                         endpoint: the collector address is a property of this machine. -->
+                    <xsd:element name="otlp" type="tns:Otlp"
                                  maxOccurs="1" minOccurs="0"/>
                     <!-- The audit log file is local to this machine, like the log file and the
                          interface certificate, and stays in the file when the row holds the
@@ -878,6 +886,46 @@
                     <xsd:element name="username" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
                     <xsd:element name="password" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                </xsd:sequence>
+            </xsd:complexType>
+            <!-- The OpenTelemetry export. The broker is the pusher: every interval_seconds it
+                 sends the metrics to <endpoint>/v1/metrics, and, when logs_enabled is true, the
+                 log records to <endpoint>/v1/logs. The endpoint is an OTLP/HTTP base URL: an
+                 http or https scheme, a host, an optional port - 4318, the OTLP HTTP default,
+                 when none is given - and an optional path the collector serves under. -->
+            <xsd:complexType name="Otlp">
+                <xsd:sequence>
+                    <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="endpoint" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="interval_seconds" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="5"/>
+                                <xsd:maxInclusive value="86400"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- HTTP Basic authentication for the collector. Both empty means no
+                         authentication. Unlike the Prometheus password this one is stored as
+                         text: it is sent with every push, so there is nothing to verify it
+                         against. -->
+                    <xsd:element name="username" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <xsd:element name="password" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Whether log records are exported as well as metrics. -->
+                    <xsd:element name="logs_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- The lowest log priority exported, by the names the Logging section
+                         accepts: debug, info, notice, warning, error, critical, alert, panic. -->
+                    <xsd:element name="log_min_priority" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- A private certificate authority the collector's certificate chains to,
+                         when the system trust does not carry it. Empty means the system trust. -->
+                    <xsd:element name="ca_file" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
@@ -2094,6 +2142,47 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- The OpenTelemetry export as the interface edits it, with the defaults filled
+                 in. The password is never sent back: a set one reads as "*****". -->
+            <xsd:complexType name="OtlpSettings">
+                <xsd:sequence>
+                    <xsd:element name="enabled" type="xsd:boolean"/>
+                    <xsd:element name="endpoint" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="interval_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="username" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="password" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="logs_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="log_min_priority" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="ca_file" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+            <xsd:element name="OtlpControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="get"/>
+                                    <xsd:enumeration value="set"/>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="settings" type="tns:OtlpSettings" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="OtlpControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="settings" type="tns:OtlpSettings" minOccurs="0"/>
+                        <!-- Whether the exporter is configured and pushing after the action.
+                             Separate from enabled because a bad endpoint leaves it off. -->
+                        <xsd:element name="active" type="xsd:boolean"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:complexType name="Bridge">
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1"
@@ -2900,6 +2989,12 @@
     <wsdl:message name="PrometheusControlResponse">
         <wsdl:part name="parameters" element="tns:PrometheusControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="OtlpControlRequest">
+        <wsdl:part name="parameters" element="tns:OtlpControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="OtlpControlResponse">
+        <wsdl:part name="parameters" element="tns:OtlpControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3009,6 +3104,10 @@
         <wsdl:operation name="PrometheusControl">
             <wsdl:input message="tns:PrometheusControlRequest"></wsdl:input>
             <wsdl:output message="tns:PrometheusControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="OtlpControl">
+            <wsdl:input message="tns:OtlpControlRequest"></wsdl:input>
+            <wsdl:output message="tns:OtlpControlResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3242,6 +3341,16 @@
         <wsdl:operation name="PrometheusControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/PrometheusControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="OtlpControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/OtlpControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

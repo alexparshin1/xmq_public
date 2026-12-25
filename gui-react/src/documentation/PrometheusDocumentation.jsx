@@ -288,7 +288,7 @@ sum by (subject) (count_over_time({job="xmq", level="error"}[5m]))`}</pre>
             <h4 id="prometheus-limits">What it does not do</h4>
 
             <ul>
-                <li>No OpenTelemetry export and no traces. Logs are separate: <code>logging.format=json</code> and a log shipper, not this endpoint.</li>
+                <li>No traces, and no log lines over the scrape endpoint. Log lines and the same metrics go to an OpenTelemetry collector through <Link to="/xmq_doc_otlp">OpenTelemetry export</Link>.</li>
                 <li>No TLS and no per-metric filtering. HTTP Basic authentication is available; TLS is expected to be provided by a proxy or a private network.</li>
                 <li>No cluster-wide aggregation: each node answers for itself.</li>
                 <li>No historical samples. Prometheus is expected to keep them.</li>

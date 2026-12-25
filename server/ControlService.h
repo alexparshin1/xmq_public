@@ -56,6 +56,8 @@ public:
     void ServerControl(const CServerControl& input, CServerControlResponse& output, sptk::HttpAuthentication* auth) override;
     void PrometheusControl(const CPrometheusControl& input, CPrometheusControlResponse& output,
                            sptk::HttpAuthentication* auth) override;
+    void OtlpControl(const COtlpControl& input, COtlpControlResponse& output,
+                     sptk::HttpAuthentication* auth) override;
     void GetStatistics(const CGetStatistics& input, CGetStatisticsResponse& output, sptk::HttpAuthentication* auth) override;
     void CountState(const CCountState& input, CCountStateResponse& output, sptk::HttpAuthentication* auth) override;
     sptk::String findBridgePassword(int bridgeId) const;

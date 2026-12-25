@@ -46,6 +46,20 @@ Requires SPTK 5.6.26.
   remain accepted aliases for `persistence.uri` and `persistence.max_storage_connections`, while a
   configuration naming both URI keys is refused by `--check-config` and at start.
 
+- **OpenTelemetry OTLP export.** The new `otlp` configuration section and `OtlpControl`
+  operation (with a Configuration → OpenTelemetry page) push the broker's counters to an
+  OpenTelemetry collector over OTLP/HTTP: the same `SystemStatistics` and host figures the
+  Prometheus endpoint answers, encoded as metrics on `/v1/metrics`, and, when the log side is
+  on, the broker's log lines as log records on `/v1/logs`, at or above a chosen syslog
+  priority. Metrics are pushed on `interval_seconds` (5–86400, default 60; the first push comes
+  one interval after start), log lines flush on their own five-second cadence from a 4096-record
+  queue that drops the oldest first. Pushes carry `Content-Type: application/x-protobuf` and,
+  with `username` and `password`, HTTP Basic authentication; `https://` verifies the collector's
+  certificate against the system trust or the `ca_file` authority. The exporter's own failure
+  lines carry an `[OTLP] ` prefix that keeps them out of the push. The password is kept as text,
+  unlike the Prometheus verifier, because the collector needs it with every push; the interface
+  masks it and never sends it back. The Prometheus listener is unchanged: pull stays pull.
+
 ### Changed
 
 - **One storage contract for Redis and SQL.** Redis operations, connection lanes, key builders and

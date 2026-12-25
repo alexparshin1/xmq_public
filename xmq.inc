@@ -59,6 +59,10 @@ SET (xmq_files
   service/CMosquittoImportControl.cpp service/CMosquittoImportControl.h
   service/CMosquittoImportControlResponse.cpp service/CMosquittoImportControlResponse.h
   service/CNodeSettings.cpp service/CNodeSettings.h
+  service/COtlp.cpp service/COtlp.h
+  service/COtlpControl.cpp service/COtlpControl.h
+  service/COtlpControlResponse.cpp service/COtlpControlResponse.h
+  service/COtlpSettings.cpp service/COtlpSettings.h
   service/CPeerCertificate.cpp service/CPeerCertificate.h
   service/CPermissionsControl.cpp service/CPermissionsControl.h
   service/CPermissionsControlResponse.cpp service/CPermissionsControlResponse.h

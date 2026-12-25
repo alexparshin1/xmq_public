@@ -3973,6 +3973,144 @@ void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometh
     }
 }
 
+void ControlService::OtlpControl(const COtlpControl& input, COtlpControlResponse& output,
+                                 HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        if (action == "set")
+        {
+            auto values = input.m_settings;
+
+            // The endpoint is what the exporter opens, so it is checked here with the sentence
+            // the operator needs; the same checks guard the configuration file at load.
+            const auto endpoint = String(values.m_endpoint.asString()).trim();
+            values.m_endpoint = endpoint;
+            if (!endpoint.empty())
+            {
+                const bool encrypted = endpoint.starts_with("https://");
+                if (!encrypted && !endpoint.starts_with("http://"))
+                {
+                    throw Exception("The OTLP endpoint must start with http:// or https://.");
+                }
+                const auto rest = endpoint.substr(encrypted ? 8 : 7);
+                const auto authority = rest.substr(0, rest.find('/'));
+                if (authority.empty() || authority.find_first_of(" \t\r\n@") != String::npos)
+                {
+                    throw Exception("The OTLP endpoint must name a host, without a port unless one is given, "
+                                    "and without credentials.");
+                }
+                const auto colon = authority.find(':');
+                if (colon != String::npos)
+                {
+                    const auto portText = authority.substr(colon + 1);
+                    char* end = nullptr;
+                    const long port = strtol(portText.c_str(), &end, 10);
+                    if (portText.empty() || *end != '\0' || port < 1 || port > 65535)
+                    {
+                        throw Exception("The OTLP endpoint names a port outside 1..65535.");
+                    }
+                }
+            }
+
+            const auto interval = static_cast<int>(
+                values.m_interval_seconds.isNull() ? 60 : values.m_interval_seconds.asInteger());
+            if (interval < 5 || interval > 86400)
+            {
+                throw Exception("The OTLP interval must be between 5 and 86400 seconds.");
+            }
+            values.m_interval_seconds = interval;
+
+            const auto username = String(values.m_username.asString()).trim();
+            const auto password = values.m_password.asString();
+            values.m_username = username;
+            if (username.empty())
+            {
+                // No username means no authentication; a password on its own would be a secret
+                // that authenticates nobody.
+                if (!password.empty() && password != "*****")
+                {
+                    throw Exception("An OTLP password requires a username.");
+                }
+                values.m_password = "";
+            }
+            else
+            {
+                if (username.find_first_of(": \t\r\n") != String::npos)
+                {
+                    throw Exception("The OTLP username cannot contain a colon or whitespace.");
+                }
+                if (password.empty())
+                {
+                    throw Exception("An OTLP username requires a password.");
+                }
+                // No minimum length: what a collector accepts is the collector's decision.
+            }
+
+            static const Strings priorityNames("debug|info|notice|warning|error|critical|alert|panic", "|");
+            const auto minPriority = String(values.m_log_min_priority.asString()).trim().toLowerCase();
+            if (priorityNames.indexOf(minPriority) < 0)
+            {
+                throw Exception("The OTLP log priority must be one of debug, info, notice, warning, "
+                                "error, critical, alert or panic.");
+            }
+            values.m_log_min_priority = minPriority;
+
+            if (values.m_ca_file.asString().find('\0') != String::npos)
+            {
+                throw Exception("The OTLP CA file cannot contain NUL characters.");
+            }
+
+            const auto previous = settings->otlpSettings();
+            settings->setOtlpSettings(values);
+            string reason;
+            m_controller->applyOtlpSettings(reason);
+            if (values.m_enabled.asBool() && !m_controller->otlpActive())
+            {
+                // The setting was written before the exporter was replaced. Put back what was
+                // there and say why, rather than leaving a file that promises an export which
+                // is not running.
+                settings->setOtlpSettings(previous);
+                string ignored;
+                m_controller->applyOtlpSettings(ignored);
+                throw Exception("The OTLP exporter did not start: " + reason);
+            }
+        }
+        else if (action != "get")
+        {
+            throw Exception("Unknown OTLP action: " + action);
+        }
+
+        output.m_settings = settings->otlpSettings();
+        output.m_active = m_controller->otlpActive();
+        if (mutating)
+        {
+            auditEvent(user.m_username, "otlp.set", "otlp", authentication);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse& output, HttpAuthentication* authentication)
 {
     try
