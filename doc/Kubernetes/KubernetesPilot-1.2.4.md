@@ -1,7 +1,7 @@
-# XMQ 1.2.1 — Kubernetes cluster on a fresh Ubuntu VM
+# XMQ 1.2.4 — Kubernetes cluster on a fresh Ubuntu VM
 
-This guide builds a three-node XMQ 1.2.1 cluster on Kubernetes with one shared certificate
-authority. It uses plain manifests and the scripts in `doc/k8s-pilot/`. It does not install a
+This guide builds a three-node XMQ 1.2.4 cluster on Kubernetes with one shared certificate
+authority. It uses plain manifests and the scripts in `doc/Kubernetes/`. It does not install a
 Helm chart or operator: those are a separate, productised layer.
 
 ## Scope and limits
@@ -27,18 +27,20 @@ These are differences from a commercial Kubernetes operator, not defects of the 
 ## 0. Deployment values
 
 Put the deployment-specific values in a file with restricted permissions and source it before
-running any command in this guide. Choose your own passwords; the examples are placeholders.
+running any command in this guide. Choose your own passwords; the examples are placeholders and
+meet XMQ's policy: at least 8 characters with lowercase and uppercase letters, a digit and a
+punctuation character.
 
 ```bash
 cat > ~/xmq-k8s.env <<'EOF'
-export XMQ_VERSION=1.2.1
-export XMQ_SPTK_VERSION=5.6.23
+export XMQ_VERSION=1.2.4
+export XMQ_SPTK_VERSION=5.6.26
 export XMQ_NAMESPACE=xmq
 export XMQ_DB_USER=xmq
-export XMQ_DB_PASSWORD='change-this-database-password'
+export XMQ_DB_PASSWORD='Change-This-Database-Password1'
 export XMQ_DB_NAME=xmq
-export XMQ_ADMIN_PASSWORD='change-this-admin-password'
-export XMQ_CLUSTER_PASSWORD='change-this-cluster-password'
+export XMQ_ADMIN_PASSWORD='Change-This-Admin-Password1'
+export XMQ_CLUSTER_PASSWORD='Change-This-Cluster-Password1'
 EOF
 chmod 600 ~/xmq-k8s.env
 set -a; . ~/xmq-k8s.env; set +a
@@ -85,7 +87,7 @@ The image installs the published `.deb`, so its binaries are exactly the release
 cd ~/workspace/xmq_public
 docker build --no-cache --pull \
   --build-arg XMQ_VERSION="$XMQ_VERSION" \
-  --build-arg XMQ_SPTK_VERSION="$XMQ_SPTK_VERSION" \
+  --build-arg SPTK_VERSION="$XMQ_SPTK_VERSION" \
   -t "alexeyparshin/xmq:$XMQ_VERSION" docker
 ```
 
@@ -93,16 +95,16 @@ docker build --no-cache --pull \
 
 ```bash
 docker run --rm --entrypoint xmq_server "alexeyparshin/xmq:$XMQ_VERSION" --version
-# XMQ server 1.2.1
+# XMQ server 1.2.4
 ```
 
 ## 3. Create the Kubernetes cluster
 
-`doc/k8s-pilot/kind-config.yaml` describes one control-plane node and three workers. It also maps
+`doc/Kubernetes/kind-config.yaml` describes one control-plane node and three workers. It also maps
 host ports: `11883 → MQTT`, `18884 → MQTT+SSL`, `19184 → metrics`, `18885 → web interface`.
 
 ```bash
-kind create cluster --config doc/k8s-pilot/kind-config.yaml --wait 180s
+kind create cluster --config doc/Kubernetes/kind-config.yaml --wait 180s
 ```
 
 **Check.** All four nodes must be `Ready`:
@@ -137,7 +139,7 @@ One CA signs a certificate for each pod. The SANs include the pod DNS name, the 
 port-forward. The script creates Secrets `xmq-ca` and `xmq-tls-0..2`.
 
 ```bash
-bash doc/k8s-pilot/gen-certs.sh
+bash doc/Kubernetes/gen-certs.sh
 ```
 
 **Check.**
@@ -150,7 +152,7 @@ openssl x509 -in ~/k8s-certs/xmq-0.crt -noout -text | grep -A1 'Subject Alternat
 
 ## 6. Deploy the cluster
 
-`doc/k8s-pilot/deploy.py` creates:
+`doc/Kubernetes/deploy.py` creates:
 
 - `xmq-configs` — one broker configuration per pod. Each has `cluster.enabled=true`,
   `this_node.host_port = xmq-N.<namespace>.svc.cluster.local:8883`, `cafile` pointing at the
@@ -165,7 +167,7 @@ openssl x509 -in ~/k8s-certs/xmq-0.crt -noout -text | grep -A1 'Subject Alternat
 Start with one replica so the first broker creates the SQL schema, then scale to three:
 
 ```bash
-python3 doc/k8s-pilot/deploy.py
+python3 doc/Kubernetes/deploy.py
 kubectl -n "$XMQ_NAMESPACE" scale statefulset xmq --replicas=1
 sleep 60
 kubectl -n "$XMQ_NAMESPACE" scale statefulset xmq --replicas=3
@@ -215,7 +217,7 @@ curl -s -o /dev/null -w 'readyz=%{http_code}\n'  http://127.0.0.1:19184/readyz
 curl -s http://127.0.0.1:19184/metrics | head -5
 ```
 
-Both probes must answer `200`; the metrics must name version 1.2.1. The pod protection is checked
+Both probes must answer `200`; the metrics must name version 1.2.4. The pod protection is checked
 the same way:
 
 ```bash
@@ -245,11 +247,11 @@ handshake — that is the negative test.
 
 ## 9. Check delivery between brokers
 
-`doc/k8s-pilot/crossnode-test.sh` subscribes on `xmq-0`, publishes on `xmq-2`, and prints the
+`doc/Kubernetes/crossnode-test.sh` subscribes on `xmq-0`, publishes on `xmq-2`, and prints the
 subscriber's output. The `-v` flag of `xmq_sub` prints the received payload.
 
 ```bash
-bash doc/k8s-pilot/crossnode-test.sh
+bash doc/Kubernetes/crossnode-test.sh
 ```
 
 **Check.** The subscriber log contains the published payload, for example:
@@ -278,7 +280,7 @@ per-pod PVC the restarted broker would be refused as a different node.
 
 ## Result
 
-After step 10 you have a three-node XMQ 1.2.1 cluster on Kubernetes with one shared CA, stable
+After step 10 you have a three-node XMQ 1.2.4 cluster on Kubernetes with one shared CA, stable
 node identities, working inter-node delivery, and known verification commands for each property.
 The remaining differences from a commercial operator are the ones listed under **Scope and
 limits**: automation of these steps, HA of the dependencies, certificate rotation, upgrades and

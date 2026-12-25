@@ -190,19 +190,21 @@ Expected: a Docker server version, Helm `v3.19.0...`, Go `go1.27...`, kubectl ve
 ## 4. Build the images and load them into all nodes
 
 Create a private values file on `xmq-cp`. Change the three passwords if you like; they are used
-in the next steps:
+in the next steps. XMQ's password policy requires at least 8 characters with lowercase and
+uppercase letters, a digit and a punctuation character; the setup Job fails with
+`Can't set the password` if the admin or cluster password does not meet it:
 
 ```bash
 cat > ~/xmq-vm.env <<'EOF'
-export XMQ_VERSION=1.2.1
-export XMQ_SPTK_VERSION=5.6.23
+export XMQ_VERSION=1.2.4
+export XMQ_SPTK_VERSION=5.6.26
 export XMQ_NAMESPACE=xmq
 export XMQ_OPERATOR_NS=xmq-operator-system
 export XMQ_DB_USER=xmq
 export XMQ_DB_NAME=xmq
-export XMQ_DB_PASSWORD='change-this-database-password'
-export XMQ_ADMIN_PASSWORD='change-this-admin-password'
-export XMQ_CLUSTER_PASSWORD='change-this-cluster-password'
+export XMQ_DB_PASSWORD='Change-This-Database-Password1'
+export XMQ_ADMIN_PASSWORD='Change-This-Admin-Password1'
+export XMQ_CLUSTER_PASSWORD='Change-This-Cluster-Password1'
 EOF
 chmod 600 ~/xmq-vm.env
 set -a; . ~/xmq-vm.env; set +a
@@ -272,7 +274,7 @@ done
 **Proof of success.** On each of the three VMs:
 
 ```bash
-sudo k3s ctr -n k8s.io images ls -q | grep -E 'alexeyparshin/xmq:1.2.1|xmq-operator:1.2.1|redis:8-alpine|postgres:16-alpine|alpine:3.20'
+sudo k3s ctr -n k8s.io images ls -q | grep -E 'alexeyparshin/xmq:1.2.4|xmq-operator:1.2.4|redis:8-alpine|postgres:16-alpine|alpine:3.20'
 ```
 
 Expected: five lines, one for each image. If `ssh` is not configured, copy the tarballs by any
@@ -292,7 +294,7 @@ kubectl -n "$XMQ_NAMESPACE" create secret generic xmq-credentials \
   --from-literal=cluster="$XMQ_CLUSTER_PASSWORD" \
   --from-literal=database="$XMQ_DB_PASSWORD"
 
-bash doc/k8s-pilot/gen-certs.sh
+bash doc/Kubernetes/gen-certs.sh
 ```
 
 `gen-certs.sh` creates `xmq-ca` and `xmq-tls-0`, `xmq-tls-1`, `xmq-tls-2` in the `xmq` namespace.
@@ -314,7 +316,8 @@ subject and fingerprint.
 set -a; . ~/xmq-vm.env; set +a
 cd ~/xmq_public
 helm install xmq-operator operator/chart \
-  --namespace "$XMQ_OPERATOR_NS" --create-namespace
+  --namespace "$XMQ_OPERATOR_NS" --create-namespace \
+  --set image.tag="$XMQ_VERSION"
 ```
 
 **Proof of success.**
@@ -379,7 +382,7 @@ Expected conditions, all `True`:
 
 ```text
 StatefulSetReady=True 3 of 3 brokers ready
-UpgradeComplete=True all brokers run XMQ 1.2.1
+UpgradeComplete=True all brokers run XMQ 1.2.4
 SetupComplete=True initial accounts password setup
 ClusterCredentialReady=True outgoing cluster links use the configured password
 Ready=True cluster is serving clients with working cluster links
@@ -417,7 +420,7 @@ the `xmq-nodeport` Service prints `false`.
 
 ```bash
 set -a; . ~/xmq-vm.env; set +a
-bash doc/k8s-pilot/crossnode-test.sh
+bash doc/Kubernetes/crossnode-test.sh
 ```
 
 **Proof of success:** the subscriber output at the end contains `hello-from-pod2`.
@@ -539,11 +542,13 @@ kubectl -n xmq-cert get secret xmq-tls-0
 
 **Proof of success:** `xmq-tls-0` exists again, and `before` and `after` differ.
 
-## 10. Optional: version upgrade
+## 10. Optional: full-stop version change
 
 The broker must be stopped before a different XMQ version starts because it refuses cluster
-links between different versions. Build and load XMQ `1.2.3` (SPTK `5.6.25`), then change
-`spec.version` on the first cluster.
+links between different versions. The cluster from section 7 already runs the current 1.2.4;
+to exercise the same stop-then-start path, build and load the previous XMQ `1.2.3`
+(SPTK `5.6.25`), then change `spec.version` on the first cluster. A version change in either
+direction uses the same full-stop sequence.
 
 On `xmq-cp`:
 

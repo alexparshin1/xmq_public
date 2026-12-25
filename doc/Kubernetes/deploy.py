@@ -4,6 +4,8 @@ DB_PASSWORD = os.environ.get("XMQ_DB_PASSWORD")
 if not DB_PASSWORD:
     raise SystemExit("set XMQ_DB_PASSWORD before running deploy.py")
 
+XMQ_VERSION = os.environ.get("XMQ_VERSION", "1.2.4")
+
 D = pathlib.Path.home() / "k8s-model"
 D.mkdir(parents=True, exist_ok=True)
 
@@ -227,7 +229,7 @@ spec:
         - {name: tls2, mountPath: /tls/2}
       containers:
       - name: xmq
-        image: alexeyparshin/xmq:1.2.1
+        image: alexeyparshin/xmq:__XMQ_VERSION__
         imagePullPolicy: IfNotPresent
         ports:
         - {name: mqtt, containerPort: 1883}
@@ -288,5 +290,6 @@ spec:
       storageClassName: standard
       resources: {requests: {storage: 1Gi}}
 """
+sts = sts.replace("__XMQ_VERSION__", XMQ_VERSION)
 apply(sts)
 print("manifests applied")

@@ -1,12 +1,12 @@
 # XMQ Kubernetes operator (MVP)
 
 The step-by-step guide for creating an `XMQCluster` in kind, with verification after every step,
-is `doc/OperatorPilot-1.2.1.md`; for a lab on three Ubuntu VMs with k3s see
-`doc/OperatorPilot-VMs.md`. The Helm chart under `chart/` installs the operator as one
+is `doc/Kubernetes/OperatorPilot-1.2.4.md`; for a lab on three Ubuntu VMs with k3s see
+`doc/Kubernetes/OperatorPilot-VMs.md`. The Helm chart under `chart/` installs the operator as one
 release instead of applying the manifests by hand.
 
 This directory contains the first half of the operator discussed in
-`doc/KubernetesPilot-1.2.1.md`. It automates the steps that the runbook performs by hand:
+`doc/Kubernetes/KubernetesPilot-1.2.4.md`. It automates the steps that the runbook performs by hand:
 CRD, workloads, certificates and initial setup. Redis and PostgreSQL are **external by
 default**; setting `spec.redis` or `spec.postgres` lets the operator deploy single-instance
 StatefulSets with PersistentVolumeClaims for them.
@@ -56,7 +56,7 @@ control-plane binaries (`etcd`, `kube-apiserver`).
 Before applying an `XMQCluster`, create:
 
 - a Secret with a common CA (`ca.crt`) and one Secret per pod (`node.crt`, `node.key`) — see
-  `doc/k8s-pilot/gen-certs.sh`, or set `spec.certManager`;
+  `doc/Kubernetes/gen-certs.sh`, or set `spec.certManager`;
 - a Secret with keys `admin` and `cluster` for the passwords, plus `database` when
   `spec.postgres` is set;
 - externally reachable Redis and PostgreSQL, and the `postgres` Go driver can connect via

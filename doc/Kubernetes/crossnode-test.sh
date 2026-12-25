@@ -5,7 +5,7 @@ set -uo pipefail
 NS=${XMQ_NAMESPACE:-xmq}
 
 kubectl -n "$NS" delete pod xmq-sub-check --ignore-not-found >/dev/null 2>&1
-kubectl -n "$NS" run xmq-sub-check --image=alexeyparshin/xmq:1.2.1 --restart=Never \
+kubectl -n "$NS" run xmq-sub-check --image="alexeyparshin/xmq:${XMQ_VERSION:-1.2.4}" --restart=Never \
   --command -- xmq_sub -h "xmq-0.xmq.$NS.svc" -p 1883 -t model/test \
   -C 1 -W 60 -v -i xmq-check-sub >/dev/null 2>&1
 sleep 4
