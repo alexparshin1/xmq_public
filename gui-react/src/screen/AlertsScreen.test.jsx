@@ -11,7 +11,7 @@ jest.mock("../components/MessageWindow", () => ({
 const currentSettings = {
     enabled: true,
     rules: [
-        {name: "cpu-high", metric: "cpu_percent_total", condition: "above", threshold: 80, duration_seconds: 0},
+        {name: "cpu-high", metric: "cpu_percent_total", condition: "above", threshold: 80, duration_seconds: 5},
         {name: "memory-low", metric: "memory_available", condition: "below", threshold: 1024, duration_seconds: 60}
     ]
 };
@@ -66,7 +66,7 @@ test("the page loads the rules, their settings and which are firing", async () =
     expect(screen.getByLabelText("Rule 1 metric")).toHaveValue("cpu_percent_total");
     expect(screen.getByLabelText("Rule 1 condition")).toHaveValue("above");
     expect(screen.getByLabelText("Rule 1 threshold")).toHaveValue(80);
-    expect(screen.getByLabelText("Rule 1 duration seconds")).toHaveValue(0);
+    expect(screen.getByLabelText("Rule 1 duration seconds")).toHaveValue(5);
     expect(screen.getByLabelText("Rule 2 name")).toHaveValue("memory-low");
     expect(screen.getByLabelText("Rule 2 metric")).toHaveValue("memory_available");
     expect(screen.getByLabelText("Rule 2 condition")).toHaveValue("below");
@@ -99,6 +99,8 @@ test("adding, editing and removing rules sends what the form holds and reports t
 
     fireEvent.click(screen.getByRole("checkbox", {name: /^Enabled:$/}));
     fireEvent.click(screen.getByRole("button", {name: "Add rule"}));
+    // A new rule starts at the minimum duration, the 5-second check interval.
+    expect(screen.getByLabelText("Rule 1 duration seconds")).toHaveValue(5);
     fireEvent.change(screen.getByLabelText("Rule 1 name"), {target: {value: "clients-high"}});
     fireEvent.change(screen.getByLabelText("Rule 1 metric"), {target: {value: "clients_connected"}});
     fireEvent.change(screen.getByLabelText("Rule 1 threshold"), {target: {value: "25"}});
@@ -135,6 +137,21 @@ test("a refusal is reported and nothing is claimed saved", async () => {
     fireEvent.click(screen.getByRole("button", {name: "Save"}));
     await waitFor(() => expect(errorWindow).toHaveBeenCalledWith(
         "Can't change the alert rules: The configuration key 'alerts.rules.name' repeats the rule 'cpu-high'."));
+    expect(informationWindow).not.toHaveBeenCalled();
+});
+
+test("a duration below the 5-second check interval is refused before the server is asked", async () => {
+    const api = await renderScreen();
+    await waitFor(() => expect(screen.getByLabelText("Rule 1 duration seconds")).toHaveValue(5));
+
+    fireEvent.change(screen.getByLabelText("Rule 1 duration seconds"), {target: {value: "4"}});
+    fireEvent.click(screen.getByRole("button", {name: "Save"}));
+
+    await waitFor(() => expect(errorWindow).toHaveBeenCalledWith(
+        "Each alert rule needs a duration of at least 5 seconds.", "Alert rules"));
+    const setCalls = api.mock.calls.filter(([method, request]) =>
+        method === "AlertControl" && request.action === "set");
+    expect(setCalls).toHaveLength(0);
     expect(informationWindow).not.toHaveBeenCalled();
 });
 

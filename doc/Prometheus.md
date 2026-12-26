@@ -241,9 +241,10 @@ The three `xmq_alert_*` gauges appear only when the node has alert rules configu
 a node without rules sees the same output as before. The rules are set on the Alerts page of the
 configuration interface and stored only in the node's row in the configuration database
 (`xmq_node` column `alerts_json`); the configuration file never carries them. A rule names a
-metric, a condition (`above` or `below`) and a threshold, with an optional `duration_seconds` the
-condition must hold for before the alert fires. A rule clears when the condition stops holding or
-its metric is no longer measured; firing and clearing each write one line to the log.
+metric, a condition (`above` or `below`) and a threshold, with a `duration_seconds` of at least
+5 seconds (the check interval) the condition must hold for before the alert fires; rules are
+checked every 5 seconds. A rule clears when the condition stops holding or its metric is no
+longer measured; firing and clearing each write one line to the log.
 
 ## What it does not do
 

@@ -647,7 +647,7 @@ void ServerController::applyAlertsSettings()
         resolved.condition = std::string(rule.m_condition.asString().c_str());
         resolved.threshold = rule.m_threshold.asFloat();
         resolved.durationSeconds = rule.m_duration_seconds.isNull()
-                                      ? 0
+                                      ? AlertEngine::IntervalSeconds
                                       : static_cast<int>(rule.m_duration_seconds.asInteger());
         config.rules.push_back(std::move(resolved));
     }

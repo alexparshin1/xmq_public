@@ -216,9 +216,10 @@ readinessProbe:
                 stored only in the node's row in the configuration database (<code>xmq_node</code>
                 column <code>alerts_json</code>); the configuration file never carries them. A rule
                 names a metric, a condition (<code>above</code> or <code>below</code>) and a
-                threshold, with an optional <code>duration_seconds</code> the condition must hold
-                for before the alert fires. A rule clears when the condition stops holding or its
-                metric is no longer measured; firing and clearing each write one line to the log.
+                threshold, with a <code>duration_seconds</code> of at least 5 seconds (the check
+                interval) the condition must hold for before the alert fires; rules are checked
+                every 5 seconds. A rule clears when the condition stops holding or its metric is
+                no longer measured; firing and clearing each write one line to the log.
             </p>
 
             <p>

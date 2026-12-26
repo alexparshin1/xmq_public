@@ -1792,7 +1792,7 @@ const ParameterHelp = {
     "alerts.enabled": {
         title: "Alert rules",
         text: [
-            "Evaluates the threshold rules on this node once a minute against the same figures " +
+            "Evaluates the threshold rules on this node every 5 seconds against the same figures " +
             "the metrics history records and the Prometheus endpoint answers with.",
             "A rule that breaches its condition for its duration fires: the Dashboard shows it " +
             "in Active alerts, the Prometheus endpoint reports xmq_alert_state, xmq_alert_value " +
@@ -1822,9 +1822,11 @@ const ParameterHelp = {
             "The figure the rule watches. Broker counters - clients, publishes, queue depths - " +
             "are absent while MQTT is stopped: a rule on them stays quiet then, and one that was " +
             "firing clears.",
-            "Publish rates are measured per second between two samples, so they need a minute " +
-            "to appear after the node starts. CPU and memory figures are read on the host and " +
-            "are always present."
+            "Publish rates are measured per second between two samples, so they need one " +
+            "5-second check interval to appear after the node starts. CPU and memory figures " +
+            "are read on the host and are always present. Host CPU is the whole machine " +
+            "(cpu_percent_total); XMQ server process CPU is this broker's own share only " +
+            "(cpu_percent_process), so a build or other program on the host will not raise it."
         ]
     },
 
@@ -1855,12 +1857,12 @@ const ParameterHelp = {
             "Seconds the breach must hold before the rule fires. A condition that drops back " +
             "before the duration passes raises nothing, and a later breach starts the duration " +
             "over.",
-            "Zero fires on the first sample that breaches the condition. The figure is sampled " +
-            "once a minute, so a duration shorter than a minute still needs the next sample to " +
-            "fire."
+            "The rule is checked every 5 seconds and the duration must be at least that check " +
+            "interval: 5 seconds fires on the next check after the first breach, and a shorter " +
+            "value is refused."
         ],
-        range: "0 or more",
-        suggested: "0 for immediate, 300 for a sustained breach"
+        range: "5 or more, seconds",
+        suggested: "5 for the fastest alert, 300 for a sustained breach"
     },
 
     "audit.enabled": {

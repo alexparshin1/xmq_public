@@ -23,8 +23,8 @@ namespace {
 
 constexpr auto alertPrefix = "[Alerts] ";
 
-/// The sampling interval, the same fixed one the history uses.
-constexpr auto interval = 60s;
+/// The interval between two evaluations; also the minimum duration a rule may declare.
+constexpr auto interval = chrono::seconds(AlertEngine::IntervalSeconds);
 
 /**
  * @brief Resolves one metric name to the value it carries in this sample.
@@ -116,8 +116,9 @@ string describe(const AlertRuleConfig& rule)
 
 } // namespace
 
-AlertEngine::AlertEngine(BrokerMetricsProvider brokerMetrics)
+AlertEngine::AlertEngine(BrokerMetricsProvider brokerMetrics, ClockProvider clock)
     : m_brokerMetrics(std::move(brokerMetrics))
+    , m_clock(std::move(clock))
 {
 }
 
@@ -219,7 +220,7 @@ void AlertEngine::stopThread()
     {
         // The flag is set under the wait mutex: without it a notify_all can land before the
         // thread reaches its wait, the wakeup is lost, and the join waits out the whole
-        // interval - a stop that takes a minute reads like a hang.
+        // interval - a stop that waits for the next check reads like a hang.
         const scoped_lock lock(m_waitMutex);
         m_running = false;
     }
@@ -317,17 +318,11 @@ void AlertEngine::evaluateRules(const AlertSample& sampleData)
             continue;
         }
 
-        const auto now = chrono::steady_clock::now();
+        const auto now = m_clock ? m_clock() : chrono::steady_clock::now();
         if (!state.haveCondition)
         {
             state.conditionSince = now;
             state.haveCondition = true;
-            // A rule with no duration fires on the first breach; one with a duration waits
-            // for the condition to hold that long.
-            if (state.rule.durationSeconds > 0)
-            {
-                continue;
-            }
         }
 
         const auto heldFor = chrono::duration_cast<chrono::seconds>(now - state.conditionSince).count();

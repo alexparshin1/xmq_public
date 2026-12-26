@@ -280,9 +280,10 @@ chart of the last hours shows what a stopped node recorded before it stopped. `H
 and `GetMetricsHistory` carry the settings and the samples; the dashboard's Metrics history
 section charts CPU, memory, clients, publishes per second and the queues over a 6/24/72 h
 window the reader picks. `AlertEngine` watches the same
-figures: rules name a metric, a condition (`above`/`below`) and a threshold, with an optional
-`duration_seconds` the condition must hold for; a rule fires on its first breach when the
-duration is zero, writes a warning to the log, and clears - writing an info line, both prefixed
+figures: rules name a metric, a condition (`above`/`below`) and a threshold, with a required
+`duration_seconds` of at least 5 seconds (the check interval) the condition must hold for; the
+figures are checked every 5 seconds, a rule fires once the duration has held, writes a warning
+to the log, and clears - writing an info line, both prefixed
 `[Alerts] ` - when the condition stops holding or its figure is no longer measured. `AlertControl`
 (with the Configuration → Alerts screen) and `GetAlerts` carry the rules and the states; the
 dashboard shows the firing rules in an Active alerts section, and the Prometheus endpoint gains

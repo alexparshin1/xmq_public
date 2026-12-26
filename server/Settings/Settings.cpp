@@ -21,6 +21,7 @@
 #include "common/HostName.h"
 #include "common/IpWhitelist.h"
 #include "Cluster/NodeIdentity.h"
+#include "server/AlertEngine.h"
 #include "server/OtlpEndpoint.h"
 #include "server/SelfSignedCertificate.h"
 #include "server/TlsMaterial.h"
@@ -2140,6 +2141,14 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (row->m_alerts && !row->m_alerts->empty())
             {
                 applyAlertsJson(*row->m_alerts, m_alerts);
+                try
+                {
+                    validateAlertsSettings(m_alerts);
+                }
+                catch (const std::invalid_argument& e)
+                {
+                    throw Exception(e.what());
+                }
             }
 
             // Write this node's certificate to the shared database so other nodes find it
@@ -5543,9 +5552,12 @@ void Settings::validateAlertsSettings(const CAlerts& alerts)
         {
             throw std::invalid_argument("The configuration key 'alerts.rules.threshold' should be a finite number.");
         }
-        if (!rule.m_duration_seconds.isNull() && rule.m_duration_seconds.asInteger() < 0)
+        if (rule.m_duration_seconds.isNull() ||
+            rule.m_duration_seconds.asInteger() < AlertEngine::IntervalSeconds)
         {
-            throw std::invalid_argument("The configuration key 'alerts.rules.duration_seconds' should not be negative.");
+            throw std::invalid_argument("The configuration key 'alerts.rules.duration_seconds' should be at least " +
+                                        std::to_string(AlertEngine::IntervalSeconds) +
+                                        " seconds (the alert check interval).");
         }
     }
 }

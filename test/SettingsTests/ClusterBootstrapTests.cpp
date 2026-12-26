@@ -1452,7 +1452,7 @@ TEST(XMQ_ClusterBootstrapTests, alertsAreReadFromTheNodeRowAndTheFileSectionIsIg
     const auto clusterAt = text.find(marker);
     ASSERT_NE(std::string::npos, clusterAt);
     const std::string alerts =
-        R"("alerts": {"enabled": true, "rules": [{"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above", "threshold": 80, "duration_seconds": 0}]},
+        R"("alerts": {"enabled": true, "rules": [{"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above", "threshold": 80, "duration_seconds": 5}]},
         )";
     text.insert(clusterAt, alerts);
     Buffer(text).saveToFile(configurationPath);
@@ -1492,7 +1492,7 @@ TEST(XMQ_ClusterBootstrapTests, alertsAreReadFromTheNodeRowAndTheFileSectionIsIg
             DirectoryNames::sqliteUri(directory / "xmq_users.db"), 2));
         auto row = store.node(nodeId);
         ASSERT_TRUE(row.has_value());
-        row->m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"memory-low","metric":"memory_available","condition":"below","threshold":1024}]}})";
+        row->m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"memory-low","metric":"memory_available","condition":"below","threshold":1024,"duration_seconds":5}]}})";
         store.updateNode(*row);
     }
     {

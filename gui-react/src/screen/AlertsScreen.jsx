@@ -13,6 +13,9 @@ import {errorWindow, informationWindow} from "../components/MessageWindow";
  * The same list the WSDL restricts AlertRule.metric to; the unit is what the threshold is
  * compared in, which is the unit the history records and the Prometheus endpoint reports.
  */
+/// Seconds between two alert evaluations; a rule's duration may not be shorter.
+const CHECK_INTERVAL_SECONDS = 5;
+
 const METRICS = [
     {value: "clients_connected", label: "Clients connected", unit: "count"},
     {value: "publish_received_rate", label: "Publishes received", unit: "per second"},
@@ -20,8 +23,8 @@ const METRICS = [
     {value: "publish_dropped_rate", label: "Publishes dropped", unit: "per second"},
     {value: "queue_send", label: "Send queue depth", unit: "messages"},
     {value: "queue_delivery", label: "Delivery queue depth", unit: "messages"},
-    {value: "cpu_percent_total", label: "CPU, whole machine", unit: "percent"},
-    {value: "cpu_percent_process", label: "CPU, XMQ process", unit: "percent of one core"},
+    {value: "cpu_percent_total", label: "Host CPU, whole machine", unit: "percent"},
+    {value: "cpu_percent_process", label: "XMQ server process CPU", unit: "percent of one core"},
     {value: "memory_used", label: "Memory in use", unit: "bytes"},
     {value: "memory_available", label: "Memory available", unit: "bytes"},
     {value: "memory_used_by_process", label: "Memory, XMQ process", unit: "bytes"}
@@ -40,7 +43,7 @@ function ruleFromServer(rule, key)
         condition: rule.condition || "above",
         threshold: (rule.threshold === undefined || rule.threshold === null) ? "" : String(rule.threshold),
         duration_seconds: (rule.duration_seconds === undefined || rule.duration_seconds === null)
-            ? "0" : String(rule.duration_seconds)
+            ? String(CHECK_INTERVAL_SECONDS) : String(rule.duration_seconds)
     };
 }
 
@@ -63,10 +66,10 @@ function statesByName(reply)
 /**
  * Alerts screen: the node's threshold rules and whether each is firing now.
  *
- * The settings match the alerts section of the node's configuration and the Alerts type in
- * xmq.wsdl. The rules are evaluated on this node once a minute against the same figures the
- * metrics history records; a firing rule shows on the Dashboard and in the Prometheus alert
- * gauges. Saving replaces the rule set at once, so an edit needs no broker restart.
+ * The settings match the Alerts type in xmq.wsdl and the xmq_node row that holds them. The
+ * rules are evaluated on this node every 5 seconds against the same figures the metrics history
+ * records; a firing rule shows on the Dashboard and in the Prometheus alert gauges. Saving
+ * replaces the rule set at once, so an edit needs no broker restart.
  */
 export default class AlertsScreen extends BasicScreen {
     state = {
@@ -129,7 +132,7 @@ export default class AlertsScreen extends BasicScreen {
                 metric: "cpu_percent_total",
                 condition: "above",
                 threshold: "",
-                duration_seconds: "0"
+                duration_seconds: String(CHECK_INTERVAL_SECONDS)
             }]
         }));
     }
@@ -144,6 +147,13 @@ export default class AlertsScreen extends BasicScreen {
                 errorWindow("Each alert rule needs a numeric threshold.", "Alert rules");
                 return Promise.resolve(false);
             }
+            const duration = Number(rule.duration_seconds);
+            if (rule.duration_seconds === "" || Number.isNaN(duration) ||
+                !Number.isInteger(duration) || duration < CHECK_INTERVAL_SECONDS) {
+                errorWindow("Each alert rule needs a duration of at least " +
+                            CHECK_INTERVAL_SECONDS + " seconds.", "Alert rules");
+                return Promise.resolve(false);
+            }
         }
 
         const settings = {
@@ -153,7 +163,7 @@ export default class AlertsScreen extends BasicScreen {
                 metric: rule.metric,
                 condition: rule.condition,
                 threshold: Number(rule.threshold),
-                duration_seconds: rule.duration_seconds === "" ? 0 : parseInt(rule.duration_seconds, 10)
+                duration_seconds: parseInt(rule.duration_seconds, 10)
             }))
         };
 
@@ -216,10 +226,11 @@ export default class AlertsScreen extends BasicScreen {
             <div className="inputScreenIntro">
                 <p>
                     Threshold rules over the same figures the metrics history records and the
-                    Prometheus endpoint answers with, evaluated on this node once a minute. A rule
-                    that breaches its condition for its duration fires an alert, shown on the
+                    Prometheus endpoint answers with, evaluated on this node every 5 seconds. A
+                    rule that breaches its condition for its duration fires an alert, shown on the
                     Dashboard and in the Prometheus alert gauges; firing writes a warning to the
-                    log and clearing writes an info line. It is off unless enabled here.
+                    log and clearing writes an info line. The duration must be at least the
+                    5-second check interval. It is off unless enabled here.
                 </p>
                 <p>
                     The rules are local to this node and stored in its row in the configuration
@@ -288,7 +299,8 @@ export default class AlertsScreen extends BasicScreen {
                             </td>
                             <td>
                                 <input aria-label={`Rule ${index + 1} duration seconds`} name="duration_seconds"
-                                       type="number" min="0" className="alertsNumberInput"
+                                       type="number" min={CHECK_INTERVAL_SECONDS} step="1"
+                                       className="alertsNumberInput"
                                        value={rule.duration_seconds}
                                        onChange={event => this.updateRule(rule.key, "duration_seconds", event.target.value)}/>
                             </td>
