@@ -1789,6 +1789,78 @@ const ParameterHelp = {
         suggested: "empty for a collector signed by a well-known authority"
     },
 
+    "alerts.enabled": {
+        title: "Alert rules",
+        text: [
+            "Evaluates the threshold rules on this node once a minute against the same figures " +
+            "the metrics history records and the Prometheus endpoint answers with.",
+            "A rule that breaches its condition for its duration fires: the Dashboard shows it " +
+            "in Active alerts, the Prometheus endpoint reports xmq_alert_state, xmq_alert_value " +
+            "and xmq_alert_since_seconds, and the log gets a [Alerts] warning. Clearing writes " +
+            "one info line.",
+            "Off by default. Rules are local to this node and stored in the alerts section of " +
+            "its configuration. Enabled with no rules is accepted and watches nothing."
+        ]
+    },
+
+    "alerts.rules.name": {
+        title: "Rule name",
+        text: [
+            "A name unique among this node's rules. It appears in the [Alerts] log events, on " +
+            "the Dashboard's Active alerts and as the rule label of the Prometheus alert gauges.",
+            "Renaming a rule starts a new alert: the state of the old name is gone, and a " +
+            "firing rule under the new name fires again."
+        ],
+        suggested: "a short name naming the figure, e.g. cpu-high"
+    },
+
+    "alerts.rules.metric": {
+        title: "Metric",
+        text: [
+            "The figure the rule watches. Broker counters - clients, publishes, queue depths - " +
+            "are absent while MQTT is stopped: a rule on them stays quiet then, and one that was " +
+            "firing clears.",
+            "Publish rates are measured per second between two samples, so they need a minute " +
+            "to appear after the node starts. CPU and memory figures are read on the host and " +
+            "are always present."
+        ]
+    },
+
+    "alerts.rules.condition": {
+        title: "Condition",
+        text: [
+            "above fires when the figure is greater than the threshold; below fires when it is " +
+            "less. The comparison is strict: a figure equal to the threshold has not breached it.",
+            "A rule clears as soon as the comparison stops holding for one sample, or when its " +
+            "figure is no longer measured."
+        ]
+    },
+
+    "alerts.rules.threshold": {
+        title: "Threshold",
+        text: [
+            "The value the figure is compared with, in the figure's own unit: a count for the " +
+            "counts, publishes per second for the rates, a percent for the CPU figures, bytes " +
+            "for the memory figures.",
+            "Memory thresholds are in bytes: 2 GiB is 2147483648. The CPU of the XMQ process is " +
+            "percent of one core and may exceed 100 on a multi-core machine."
+        ]
+    },
+
+    "alerts.rules.duration_seconds": {
+        title: "Duration",
+        text: [
+            "Seconds the breach must hold before the rule fires. A condition that drops back " +
+            "before the duration passes raises nothing, and a later breach starts the duration " +
+            "over.",
+            "Zero fires on the first sample that breaches the condition. The figure is sampled " +
+            "once a minute, so a duration shorter than a minute still needs the next sample to " +
+            "fire."
+        ],
+        range: "0 or more",
+        suggested: "0 for immediate, 300 for a sustained breach"
+    },
+
     "audit.enabled": {
         title: "Audit log",
         text: [

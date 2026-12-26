@@ -222,6 +222,9 @@ up.
 | `xmq_process_cpu_percent` | gauge | This process's CPU use, percent of one core. |
 | `xmq_process_resident_memory_bytes` | gauge | Resident memory of this process. |
 | `xmq_process_uptime_seconds` | gauge | Seconds since this process started. |
+| `xmq_alert_state` | gauge | One per configured alert rule: `1` while the rule is firing, `0` otherwise. Labels: `rule`, `metric`, `condition`. |
+| `xmq_alert_value` | gauge | The metric's value at the rule's last evaluation, for every rule. Same labels as `xmq_alert_state`. |
+| `xmq_alert_since_seconds` | gauge | Epoch seconds the rule began firing, emitted only while the rule is firing. Same labels as `xmq_alert_state`. |
 
 The process figures are also published on `$SYS`, for a client that already has a session with the
 broker and would rather not open a second port:
@@ -234,6 +237,13 @@ broker and would rather not open a second port:
 Both are read once a second, from the same sampler that produces the gauges above, so the two agree.
 The complete `$SYS` tree is described in the in-app and website `$SYS Topics` manual page.
 
+The three `xmq_alert_*` gauges appear only when the node has alert rules configured; a scraper of
+a node without rules sees the same output as before. The rules are set on the Alerts page of the
+configuration interface and stored in the node's own `alerts` section: a rule names a metric, a
+condition (`above` or `below`) and a threshold, with an optional `duration_seconds` the condition
+must hold for before the alert fires. A rule clears when the condition stops holding or its metric
+is no longer measured; firing and clearing each write one line to the log.
+
 ## What it does not do
 
 - No traces, and no log lines over the scrape endpoint. Only the text exposition format over
@@ -241,4 +251,6 @@ The complete `$SYS` tree is described in the in-app and website `$SYS Topics` ma
 - No TLS and no per-metric filtering. HTTP Basic authentication is available; TLS is expected to
   be provided by a proxy or a private network.
 - No cluster-wide aggregation: each node answers for itself.
-- No historical samples. Prometheus is expected to keep them.
+- No historical samples over this endpoint: Prometheus keeps the scrape series. The broker's own
+  recorded history (the Dashboard's Metrics history, `metrics-history.jsonl` in the data
+  directory) is a local file, not part of a scrape.

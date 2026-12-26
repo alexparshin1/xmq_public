@@ -280,13 +280,15 @@ and `GetMetricsHistory` carry the settings and the samples; the dashboard's Metr
 section charts CPU, memory, clients, publishes per second and the queues over a 6/24/72 h
 window the reader picks. The `alerts` configuration section and `AlertEngine` watch the same
 figures: rules name a metric, a condition (`above`/`below`) and a threshold, with an optional
-`duration_seconds` the condition must hold for; a rule that fires writes a warning to the log
-and one that clears writes an info line, both prefixed `[Alerts] `. `AlertControl` and
-`GetAlerts` carry the rules and the states; the dashboard shows the firing rules in an Active
-alerts section, and the Prometheus endpoint gains additive `xmq_alert_state`,
-`xmq_alert_value` and `xmq_alert_since_seconds` gauges when rules are configured - one HELP
-and TYPE per family, and a scraper without rules parses unchanged output. Both
-history and alerts are off by default; `$SYS` stays node-local and the pull endpoint's
+`duration_seconds` the condition must hold for; a rule fires on its first breach when the
+duration is zero, writes a warning to the log, and clears - writing an info line, both prefixed
+`[Alerts] ` - when the condition stops holding or its figure is no longer measured. `AlertControl`
+(with the Configuration → Alerts screen) and `GetAlerts` carry the rules and the states; the
+dashboard shows the firing rules in an Active alerts section, and the Prometheus endpoint gains
+additive `xmq_alert_state`, `xmq_alert_value` and `xmq_alert_since_seconds` gauges when rules
+are configured - one HELP and TYPE per family, and a scraper without rules parses unchanged
+output. Rules and history are local to the node and stored in its configuration section, not in
+the accounts database; both are off by default, `$SYS` stays node-local and the pull endpoint's
 existing metrics are untouched.
 
 ---
