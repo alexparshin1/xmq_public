@@ -121,6 +121,11 @@ public:
         /// row predates it, and the file decides.
         std::optional<sptk::String> m_logging;
 
+        /// The alerts section as the JSON the configuration file would hold for it: the switch
+        /// and the rule list, which changes with every rule an operator adds. Null when the row
+        /// predates it, and the file decides for that row.
+        std::optional<sptk::String> m_alerts;
+
         /// The protocol-policy choices as one JSON object. Six booleans and numbers in one column:
         /// a column per choice would be a schema change every time the policy grows. Null when the
         /// row predates them, and the file decides.

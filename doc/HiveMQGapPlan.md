@@ -287,9 +287,11 @@ duration is zero, writes a warning to the log, and clears - writing an info line
 dashboard shows the firing rules in an Active alerts section, and the Prometheus endpoint gains
 additive `xmq_alert_state`, `xmq_alert_value` and `xmq_alert_since_seconds` gauges when rules
 are configured - one HELP and TYPE per family, and a scraper without rules parses unchanged
-output. Rules and history are local to the node and stored in its configuration section, not in
-the accounts database; both are off by default, `$SYS` stays node-local and the pull endpoint's
-existing metrics are untouched.
+output. Rules and history are local to the node: the history is `metrics-history.jsonl` in the
+data directory, and the alert rules are stored in the node's row in the configuration database
+(`xmq_node.alerts_json`), or in the node's configuration file when no database answers for it.
+Both are off by default, `$SYS` stays node-local and the pull endpoint's existing metrics are
+untouched.
 
 ---
 

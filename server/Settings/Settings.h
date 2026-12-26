@@ -563,6 +563,9 @@ private:
      */
     void saveLoggingToNodeRow(const CLogging& logging);
 
+    /// Writes the alerts section into this node's row, as JSON, under the write lock.
+    void saveAlertsToNodeRow();
+
     /// Writes the listener array into this node's row, under the configuration's write lock.
     void saveListenersToNodeRow();
 

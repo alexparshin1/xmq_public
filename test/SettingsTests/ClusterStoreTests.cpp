@@ -265,6 +265,7 @@ ClusterStore::Node sampleNode(const String& nodeId)
     node.m_maxKeepAlive = 900;
     node.m_messageSizeLimit = 524'288;
     node.m_logging = R"({"log_to":"xmq_server.log","min_log_level":"DEBUG","log_level":{"publish":"DEBUG"}})";
+    node.m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"cpu-high","metric":"cpu_percent_total","condition":"above","threshold":80,"duration_seconds":60}]}})";
     return node;
 }
 
@@ -398,6 +399,8 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(524'288, *stored->m_messageSizeLimit) << name;
         ASSERT_TRUE(stored->m_logging.has_value()) << name;
         EXPECT_NE(String::npos, stored->m_logging->find("DEBUG")) << name << ": the logging section was not stored";
+        ASSERT_TRUE(stored->m_alerts.has_value()) << name << ": the alerts section was not stored";
+        EXPECT_NE(String::npos, stored->m_alerts->find("cpu-high")) << name;
 
         // What the interface edits is written back through the same row.
         auto changed = *stored;
@@ -408,6 +411,7 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         changed.m_queueMaxSize = 64;
         changed.m_globalMaxClients = 9;
         changed.m_messageSizeLimit = 65'536;
+        changed.m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"memory-low","metric":"memory_available","condition":"below","threshold":1024}]}})";
         store.updateNode(changed);
 
         const auto reread = store.node(nodeId);
@@ -435,6 +439,8 @@ TEST_F(XMQ_ClusterStoreTests, aNodeRowKeepsEverySetting)
         EXPECT_EQ(900, *reread->m_maxKeepAlive) << name << ": an untouched field lost its value";
         ASSERT_TRUE(reread->m_messageSizeLimit.has_value()) << name << ": message_size_limit lost its value";
         EXPECT_EQ(65'536, *reread->m_messageSizeLimit) << name << ": the edited message_size_limit was not written back";
+        ASSERT_TRUE(reread->m_alerts.has_value()) << name << ": the alerts section did not come back";
+        EXPECT_NE(String::npos, reread->m_alerts->find("memory-low")) << name << ": the edited alerts were not written back";
 
         // One row per node, one node per name: the second declaration of a name is refused by the
         // database, which is the only place that can decide it for every node at once.
@@ -466,6 +472,8 @@ TEST_F(XMQ_ClusterStoreTests, aRowSurvivesBeingReadAndWrittenBackUnchanged)
         ASSERT_TRUE(read.has_value()) << name;
         ASSERT_TRUE(read->m_logging.has_value()) << name << ": the logging section did not come back";
         EXPECT_EQ(*inserted.m_logging, *read->m_logging) << name << ": the section changed on the way out";
+        ASSERT_TRUE(read->m_alerts.has_value()) << name << ": the alerts section did not come back";
+        EXPECT_EQ(*inserted.m_alerts, *read->m_alerts) << name << ": the alerts section changed on the way out";
 
         EXPECT_EQ(inserted.m_certificate, read->m_certificate) << name << ": the certificate was truncated";
         ASSERT_TRUE(read->m_globalMaxClients.has_value()) << name << ": global_max_clients did not come back";
@@ -485,6 +493,8 @@ TEST_F(XMQ_ClusterStoreTests, aRowSurvivesBeingReadAndWrittenBackUnchanged)
         ASSERT_TRUE(again.has_value()) << name;
         ASSERT_TRUE(again->m_logging.has_value()) << name;
         EXPECT_EQ(*inserted.m_logging, *again->m_logging) << name << ": writing the row back changed it";
+        ASSERT_TRUE(again->m_alerts.has_value()) << name << ": the alerts section did not survive";
+        EXPECT_EQ(*inserted.m_alerts, *again->m_alerts) << name << ": writing the row back changed the alerts";
         EXPECT_EQ(inserted.m_certificate, again->m_certificate) << name << ": the certificate changed";
         ASSERT_TRUE(again->m_globalMaxClients.has_value()) << name << ": global_max_clients did not survive";
         EXPECT_EQ(7, *again->m_globalMaxClients) << name;

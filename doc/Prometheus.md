@@ -239,10 +239,12 @@ The complete `$SYS` tree is described in the in-app and website `$SYS Topics` ma
 
 The three `xmq_alert_*` gauges appear only when the node has alert rules configured; a scraper of
 a node without rules sees the same output as before. The rules are set on the Alerts page of the
-configuration interface and stored in the node's own `alerts` section: a rule names a metric, a
-condition (`above` or `below`) and a threshold, with an optional `duration_seconds` the condition
-must hold for before the alert fires. A rule clears when the condition stops holding or its metric
-is no longer measured; firing and clearing each write one line to the log.
+configuration interface and stored in the node's row in the configuration database (`xmq_node`
+column `alerts_json`), or in its `alerts` section when no database answers for the node: a rule
+names a metric, a condition (`above` or `below`) and a threshold, with an optional
+`duration_seconds` the condition must hold for before the alert fires. A rule clears when the
+condition stops holding or its metric is no longer measured; firing and clearing each write one
+line to the log.
 
 ## What it does not do
 

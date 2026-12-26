@@ -1424,3 +1424,113 @@ TEST(XMQ_ClusterBootstrapTests, theRowSpellsOutTheDefaultsAnOlderBuildValidates)
 
     filesystem::remove_all(directory);
 }
+
+/**
+ * The alert rules live in the node's row in xmq_node once the configuration database answers
+ * for the node: a config carrying them migrates once, the bootstrap file drops the section, the
+ * row decides what the next start runs with, and the interface writes the row rather than only
+ * the file.
+ */
+TEST(XMQ_ClusterBootstrapTests, alertsAreKeptInTheNodeRowAndNotInTheBootstrapFile)
+{
+    const auto directory = test::uniqueTestPath("xmq_alerts_row");
+    test::removeAllQuietly(directory);
+    filesystem::create_directories(directory);
+
+    const auto configurationPath = directory / "xmq_server.conf";
+    std::string text(configurationText().c_str());
+    const std::string from = TestServers::sharedDatabaseUri("dbhost_pg").c_str();
+    const auto at = text.find(from);
+    ASSERT_NE(std::string::npos, at);
+    std::string sqliteUri(DirectoryNames::sqliteUri(directory / "xmq_users.db").c_str());
+    for (auto pos = sqliteUri.find('\\'); pos != std::string::npos; pos = sqliteUri.find('\\', pos + 2))
+    {
+        sqliteUri.replace(pos, 1, "\\\\");
+    }
+    text.replace(at, from.size(), sqliteUri);
+
+    const std::string marker = R"("cluster": {)";
+    const auto clusterAt = text.find(marker);
+    ASSERT_NE(std::string::npos, clusterAt);
+    const std::string alerts =
+        R"("alerts": {"enabled": true, "rules": [{"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above", "threshold": 80, "duration_seconds": 0}]},
+        )";
+    text.insert(clusterAt, alerts);
+    Buffer(text).saveToFile(configurationPath);
+
+    String nodeId;
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        const auto values = settings.alertsSettings();
+        EXPECT_TRUE(values.m_enabled.asBool());
+        ASSERT_EQ(1U, values.m_rules.size());
+        EXPECT_STREQ("cpu-high", values.m_rules[0].m_name.asString().c_str());
+
+        nodeId = cluster::NodeIdentity::load(directory / cluster::NodeIdentity::FileName);
+        ClusterStore store(make_shared<DatabaseConnectionPool>(settings.userDatabaseUri(), 2));
+        const auto row = store.node(nodeId);
+        ASSERT_TRUE(row.has_value());
+        ASSERT_TRUE(row->m_alerts.has_value()) << "the first start did not store the alerts in the node row";
+        EXPECT_NE(String::npos, row->m_alerts->find("cpu-high")) << row->m_alerts->c_str();
+    }
+
+    // The bootstrap file no longer carries the rules, while the sections it still decides stay.
+    {
+        Buffer written;
+        written.loadFromFile(configurationPath);
+        const String stub(written.c_str(), written.bytes());
+        EXPECT_EQ(String::npos, stub.find("\"alerts\"")) << stub.c_str();
+        EXPECT_NE(String::npos, stub.find("\"connections\"")) << stub.c_str();
+        EXPECT_NE(String::npos, stub.find("\"database_uri\"")) << stub.c_str();
+    }
+
+    // The row decides: changing it there changes what the next start runs with.
+    {
+        ClusterStore store(make_shared<DatabaseConnectionPool>(
+            DirectoryNames::sqliteUri(directory / "xmq_users.db"), 2));
+        auto row = store.node(nodeId);
+        ASSERT_TRUE(row.has_value());
+        row->m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"memory-low","metric":"memory_available","condition":"below","threshold":1024}]}})";
+        store.updateNode(*row);
+    }
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        const auto values = settings.alertsSettings();
+        EXPECT_TRUE(values.m_enabled.asBool());
+        ASSERT_EQ(1U, values.m_rules.size());
+        EXPECT_STREQ("memory-low", values.m_rules[0].m_name.asString().c_str());
+    }
+
+    // And what the interface sets is written to the row, not only to the file.
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        CAlerts updated = settings.alertsSettings();
+        updated.m_rules[0].m_name = "memory-critical";
+        updated.m_rules[0].m_threshold = 512;
+        settings.setAlertsSettings(updated);
+
+        ClusterStore store(make_shared<DatabaseConnectionPool>(settings.userDatabaseUri(), 2));
+        const auto row = store.node(nodeId);
+        ASSERT_TRUE(row.has_value());
+        ASSERT_TRUE(row->m_alerts.has_value());
+        EXPECT_NE(String::npos, row->m_alerts->find("memory-critical")) << row->m_alerts->c_str();
+        EXPECT_NE(String::npos, row->m_alerts->find("512")) << row->m_alerts->c_str();
+    }
+    {
+        Settings settings;
+        settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
+        ASSERT_EQ(1U, settings.alertsSettings().m_rules.size());
+        EXPECT_STREQ("memory-critical", settings.alertsSettings().m_rules[0].m_name.asString().c_str());
+    }
+    {
+        Buffer written;
+        written.loadFromFile(configurationPath);
+        const String stub(written.c_str(), written.bytes());
+        EXPECT_EQ(String::npos, stub.find("\"alerts\"")) << stub.c_str();
+    }
+
+    test::removeAllQuietly(directory);
+}

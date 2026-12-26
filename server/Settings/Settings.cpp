@@ -410,6 +410,30 @@ void applyBridgesJson(const String& text, WSArray<CBridge>& bridges)
     }
 }
 
+/// The alerts section as JSON: `{"alerts":{"enabled":...,"rules":[...]}}`, the shape the
+/// configuration file holds it in. One column for the switch and the rules together, since a
+/// rule carries several fields and the set of them changes with the release.
+String alertsJson(const CAlerts& alerts)
+{
+    xdoc::Document document;
+    document.load(String("{}"));
+    alerts.exportTo(document.root(), "alerts");
+    Buffer buffer;
+    document.exportTo(xdoc::DataFormat::JSON, buffer, false);
+    return String(buffer.c_str(), buffer.bytes());
+}
+
+/// Reads that JSON back into the alerts section.
+void applyAlertsJson(const String& text, CAlerts& alerts)
+{
+    xdoc::Document document;
+    document.load(text);
+    if (const auto node = document.root()->findFirst("alerts"))
+    {
+        alerts.load(node);
+    }
+}
+
 /// Reads that JSON back: the listeners, and nothing else - see listenersJson().
 void applyListenersJson(const String& text, CConnections& connections)
 {
@@ -1065,7 +1089,8 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_otlp = m_otlp;
     startup.m_audit = m_audit;
     startup.m_history = m_history;
-    startup.m_alerts = m_alerts;
+    // The alert rules are the node row's once the database answers for this node; the stub
+    // leaves the section out like queue limits and logging, so a file cannot disagree with the row.
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
     startup.unload(document.root());
@@ -2119,6 +2144,19 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                 m_logging.load(document.root()->findFirst("logging"));
             }
 
+            // The alert rules, stored whole in the node's row like the logging section. A row
+            // written before the column existed has none, and the file's section is migrated
+            // once; after that the row decides and the bootstrap file carries no alerts.
+            if (row->m_alerts && !row->m_alerts->empty())
+            {
+                applyAlertsJson(*row->m_alerts, m_alerts);
+            }
+            else
+            {
+                updated.m_alerts = alertsJson(m_alerts);
+                changed = true;
+            }
+
             // Write this node's certificate to the shared database so other nodes find it
             // there. Kept up to date on every start, so a reissued certificate is picked up.
             const auto configuredCertificate = m_connections.m_ssl_keys.m_certfile.asString();
@@ -2183,6 +2221,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (!updated.m_webEncrypted) updated.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
             if (!updated.m_webWhitelist.has_value()) updated.m_webWhitelist = m_web_service.m_whitelist.asString();
             if (!updated.m_logging) updated.m_logging = m_logging.toString(true, false);
+            if (!updated.m_alerts) updated.m_alerts = alertsJson(m_alerts);
             if (!updated.m_sendThreads) updated.m_sendThreads = threadCountFrom(m_server_limits.m_send_threads.asString());
             if (!updated.m_receiveThreads) updated.m_receiveThreads = threadCountFrom(m_server_limits.m_receive_threads.asString());
             if (!updated.m_deliveryThreads) updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
@@ -2260,6 +2299,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
         row.m_persistMaxQueuedWrites = static_cast<int>(m_persistence.m_max_queued_writes.asInteger());
         row.m_bridges = bridgesJson(*this);
         row.m_logging = m_logging.toString(true, false);
+        row.m_alerts = alertsJson(m_alerts);
         row.m_sendThreads = threadCountFrom(m_server_limits.m_send_threads.asString());
         row.m_receiveThreads = threadCountFrom(m_server_limits.m_receive_threads.asString());
         row.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
@@ -3646,6 +3686,37 @@ void Settings::saveLoggingToNodeRow(const CLogging& logging)
 
     // Only this column: the row is written by several paths, and each says what it owns.
     store.updateLogging(nodeId, logging.isNull() ? std::nullopt : std::optional<String>(logging.toString(true, false)));
+}
+
+void Settings::saveAlertsToNodeRow()
+{
+    if (!m_accountsPool || m_configurationPath.empty())
+    {
+        return;
+    }
+
+    const auto nodeId = cluster::NodeIdentity::load(
+        filesystem::path(m_configurationPath).replace_filename(cluster::NodeIdentity::FileName));
+    if (nodeId.empty())
+    {
+        return;
+    }
+
+    ClusterStore store(m_accountsPool);
+    if (!store.isLocalSettingsDatabase())
+    {
+        return;
+    }
+
+    const auto row = store.node(nodeId);
+    if (!row)
+    {
+        return;
+    }
+
+    auto updated = *row;
+    updated.m_alerts = alertsJson(m_alerts);
+    store.updateNode(updated);
 }
 
 void Settings::loggingControl(const std::string& action, CLogging& logging)
@@ -5428,11 +5499,22 @@ void Settings::setAlertsSettings(const CAlerts& values)
     }
     try
     {
+        // The node's row first when there is one, then the file, the way logging is written: a
+        // row that refuses the change leaves the previous rules in force and throws the reason.
+        saveAlertsToNodeRow();
         saveConfigurationUnlocked();
     }
     catch (...)
     {
         m_alerts = previous;
+        try
+        {
+            saveAlertsToNodeRow();
+        }
+        catch (const Exception&)
+        {
+            // Best effort: the failure being reported is the one that stopped the save.
+        }
         throw;
     }
 }

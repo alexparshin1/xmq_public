@@ -65,7 +65,7 @@ constexpr string_view nodeColumns =
     " limits_protocol_policy_json, listeners_json,"
     " web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
     " persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections, persist_max_queued_writes,"
-    " bridges_json";
+    " bridges_json, alerts_json";
 
 /// How this driver spells "the current time in milliseconds". Taken from the database, because the
 /// pre-shared key cursor is compared against stamps the database writes: one clock, one answer.
@@ -242,6 +242,7 @@ ClusterStore::Node readNode(Query& query)
     if (!query["persist_max_redis_connections"].isNull()) node.m_persistMaxRedisConnections = static_cast<int>(query["persist_max_redis_connections"].asInteger());
     if (!query["persist_max_queued_writes"].isNull()) node.m_persistMaxQueuedWrites = static_cast<int>(query["persist_max_queued_writes"].asInteger());
     if (!query["bridges_json"].isNull()) node.m_bridges = query["bridges_json"].asString();
+    if (!query["alerts_json"].isNull()) node.m_alerts = query["alerts_json"].asString();
     return node;
 }
 
@@ -496,6 +497,10 @@ void bindQueueLimits(Query& query, const ClusterStore::Node& node)
     auto& bridges = query.param("bridges_json");
     if (node.m_bridges) bridges = *node.m_bridges;
     else bridges.setNull(VariantDataType::VAR_TEXT);
+
+    auto& alerts = query.param("alerts_json");
+    if (node.m_alerts) alerts = *node.m_alerts;
+    else alerts.setNull(VariantDataType::VAR_TEXT);
 }
 
 } // namespace
@@ -752,6 +757,7 @@ void ClusterStore::createSchemaOnce()
                 "  persist_max_redis_connections int,"
                 "  persist_max_queued_writes int,"
                 "  bridges_json          TEXT,"
+                "  alerts_json           TEXT,"
                 "  updated_at            varchar(40),"
                 "  CONSTRAINT pk_xmq_node PRIMARY KEY (node_id),"
                 "  CONSTRAINT uq_xmq_node_name UNIQUE (name))" + tableSuffix());
@@ -899,7 +905,7 @@ void ClusterStore::createSchemaOnce()
                                     "web_settings_json text",
                                     "persist_enabled int", "persist_ack_after_store int", "persist_clean_start int",
                                     "persist_max_redis_connections int", "persist_max_queued_writes int",
-                                    "bridges_json text"})
+                                    "bridges_json text", "alerts_json text"})
     {
         try {
             const AutoDatabaseConnection connection(*m_database);
@@ -1045,7 +1051,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  limits_protocol_policy_json, listeners_json,"
                  "  web_listener_port, web_encrypted, web_whitelist, web_settings_json,"
                  "  persist_enabled, persist_ack_after_store, persist_clean_start, persist_max_redis_connections,"
-                 "  persist_max_queued_writes, bridges_json, updated_at)"
+                 "  persist_max_queued_writes, bridges_json, alerts_json, updated_at)"
                  " VALUES (:node_id, :name, :host_port, :state, :last_error, :redis_uri, :database_uri,"
                  "  :cluster_enabled, :cluster_lease_seconds, :cluster_links, :certificate,"
                  "  :queue_max_size, :queue_max_inflight, :queue_max_inflight_bytes, :queue_max_bytes, :logging_json,"
@@ -1057,7 +1063,7 @@ void ClusterStore::insertNode(const Node& node)
                  "  :limits_protocol_policy_json, :listeners_json,"
                  "  :web_listener_port, :web_encrypted, :web_whitelist, :web_settings_json,"
                  "  :persist_enabled, :persist_ack_after_store, :persist_clean_start, :persist_max_redis_connections,"
-                 "  :persist_max_queued_writes, :bridges_json, :updated_at)");
+                 "  :persist_max_queued_writes, :bridges_json, :alerts_json, :updated_at)");
 
     insert.param("node_id") = node.m_nodeId;
     insert.param("name") = node.m_name;
@@ -1166,6 +1172,7 @@ void ClusterStore::writeNode(const std::shared_ptr<AutoDatabaseConnection>& conn
                  "  persist_max_redis_connections = :persist_max_redis_connections,"
                  "  persist_max_queued_writes = :persist_max_queued_writes,"
                  "  bridges_json = :bridges_json,"
+                 "  alerts_json = :alerts_json,"
                  "  updated_at = :updated_at"
                  " WHERE node_id = :node_id");
 
