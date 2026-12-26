@@ -185,12 +185,24 @@ export default class DashboardScreen extends BasicScreen {
                 }
             }
         }, this.state.pollSeconds * 1000);
+
+        // The sampler writes one history row every five minutes, so the chart rereads the
+        // recorded window on the same cadence while the page is visible.
+        this.historyTimer = setInterval(() => {
+            if (document.visibilityState === "visible") {
+                this.readHistory();
+            }
+        }, 5 * 60 * 1000);
     }
 
     stopPolling() {
         if (this.timer) {
             clearInterval(this.timer);
             this.timer = null;
+        }
+        if (this.historyTimer) {
+            clearInterval(this.historyTimer);
+            this.historyTimer = null;
         }
     }
 

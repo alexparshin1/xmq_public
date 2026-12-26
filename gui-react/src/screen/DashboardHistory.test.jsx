@@ -1,5 +1,5 @@
 import React from "react";
-import {render, fireEvent, waitFor} from "@testing-library/react";
+import {act, render, fireEvent, waitFor} from "@testing-library/react";
 import ControlAPI from "../ControlAPI";
 import DashboardScreen from "./DashboardScreen";
 
@@ -142,6 +142,30 @@ describe("dashboard metric history", () => {
         await waitFor(() => expect(view.container.textContent).toContain(
             "Nothing recorded: switch history on"));
         expect(view.container.querySelectorAll("polyline").length).toBe(0);
+    });
+
+
+    it("refreshes the recorded window every five minutes while the page is visible", async () => {
+        samples = [sample(0), sample(1)];
+        const spy = jest.spyOn(globalThis, "setInterval");
+        try {
+            const view = render(<DashboardScreen/>);
+            await waitFor(() => expect(view.container.querySelectorAll("polyline").length).toBe(1));
+            const historyCall = spy.mock.calls.find(call => call[1] === 5 * 60 * 1000);
+            expect(historyCall).toBeDefined();
+            ControlAPI.asyncMakeAPICall.mockClear();
+            const callback = historyCall[0];
+            await act(async () => {
+                callback();
+                await Promise.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith(
+                "GetMetricsHistory", {hours: 24}, true));
+        } finally {
+            spy.mockRestore();
+        }
     });
 
     it("keeps a chart's time axis inside the recorded span", async () => {
