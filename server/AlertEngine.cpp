@@ -107,11 +107,36 @@ bool breaches(double value, const string& condition, double threshold)
 }
 
 /**
+ * @brief A number as the log message shows it: the fixed six decimals to_string() writes, with
+ * the trailing zeros and a bare decimal point dropped.
+ */
+string formatNumber(const double value)
+{
+    string text = to_string(value);
+    if (text.find('.') != string::npos)
+    {
+        while (!text.empty() && text.back() == '0')
+        {
+            text.pop_back();
+        }
+        if (!text.empty() && text.back() == '.')
+        {
+            text.pop_back();
+        }
+    }
+    if (text == "-0")
+    {
+        text = "0";
+    }
+    return text;
+}
+
+/**
  * @brief A metric name as the log and the interface carry it.
  */
 string describe(const AlertRuleConfig& rule)
 {
-    return rule.metric + " " + rule.condition + " " + to_string(rule.threshold);
+    return rule.metric + " " + rule.condition + " " + formatNumber(rule.threshold);
 }
 
 } // namespace
@@ -346,7 +371,7 @@ void AlertEngine::logEvent(const RuleState& state, bool firing, double value)
     if (firing)
     {
         const string text = "Rule '" + state.rule.name + "' is firing: " + description +
-                            ", measured " + to_string(value) + ".";
+                            ", measured " + formatNumber(value) + ".";
         logger.warning(text);
     }
     else

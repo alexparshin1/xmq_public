@@ -379,7 +379,7 @@ TEST(AlertEngineTests, LogsFireAndClearEventsOncePerChange)
     {
         const auto messages = recorder->snapshot();
         return hasMessage(messages, LogPriority::Warning, "Rule 'cpu-high' is firing") &&
-               hasMessage(messages, LogPriority::Warning, "measured 90");
+               hasMessage(messages, LogPriority::Warning, "above 80, measured 90");
     }, 5s)) << "the fire event was not logged";
 
     // A second breach while firing writes nothing more.
