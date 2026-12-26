@@ -28,6 +28,29 @@ XMQ_ScenarioTests::ScenarioMap XMQ_ScenarioTests::m_encryptedTestScenarios;
 
 namespace {
 
+// MSVC has no setenv()/unsetenv(); _putenv_s() removes a variable when given an empty string.
+#ifdef _WIN32
+void setScenarioTestEnvironmentVariable(const string& name, const string& value)
+{
+    _putenv_s(name.c_str(), value.c_str());
+}
+
+void removeScenarioTestEnvironmentVariable(const string& name)
+{
+    _putenv_s(name.c_str(), "");
+}
+#else
+void setScenarioTestEnvironmentVariable(const string& name, const string& value)
+{
+    ::setenv(name.c_str(), value.c_str(), 1);
+}
+
+void removeScenarioTestEnvironmentVariable(const string& name)
+{
+    ::unsetenv(name.c_str());
+}
+#endif
+
 // The shipped scenarios name broker variables (${BROKER_HOST}, ${PUBLISHER_ID_PREFIX}, ...).
 // Unit tests load them expecting the defaults written in the files, not the developer's
 // environment or ~/.config/xmq/xmq_scn.settings: a BROKER_PORT set for a real broker would
@@ -52,11 +75,11 @@ public:
                 saved = value;
             }
             m_saved.emplace_back(name, saved);
-            unsetenv(name);
+            removeScenarioTestEnvironmentVariable(name);
         }
         const auto unique = to_string(chrono::steady_clock::now().time_since_epoch().count());
         const auto isolatedConfig = std::filesystem::temp_directory_path() / ("xmq_scenario_tests_no_config_" + unique);
-        setenv("XDG_CONFIG_HOME", isolatedConfig.c_str(), 1);
+        setScenarioTestEnvironmentVariable("XDG_CONFIG_HOME", isolatedConfig.string());
     }
 
     ~ScenarioEnvironmentIsolation()
@@ -65,11 +88,11 @@ public:
         {
             if (saved.has_value())
             {
-                setenv(name.c_str(), saved->c_str(), 1);
+                setScenarioTestEnvironmentVariable(name, *saved);
             }
             else
             {
-                unsetenv(name.c_str());
+                removeScenarioTestEnvironmentVariable(name);
             }
         }
     }
