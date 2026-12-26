@@ -2474,6 +2474,25 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- One diagnostic archive: a ZIP with redacted configuration, node identity,
+                 version, logs, current statistics, cluster membership, extension settings and
+                 recent metric history. content is Base64 of the ZIP bytes. -->
+            <xsd:element name="GetDiagnosticArchive">
+                <xsd:complexType>
+                    <xsd:sequence/>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="GetDiagnosticArchiveResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="file_name" type="xsd:string"/>
+                        <xsd:element name="content" type="xsd:string"/>
+                        <xsd:element name="size_bytes" type="xsd:int"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:complexType name="Bridge">
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1"
@@ -3316,6 +3335,12 @@
     <wsdl:message name="TraceControlResponse">
         <wsdl:part name="parameters" element="tns:TraceControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="GetDiagnosticArchiveRequest">
+        <wsdl:part name="parameters" element="tns:GetDiagnosticArchive"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetDiagnosticArchiveResponse">
+        <wsdl:part name="parameters" element="tns:GetDiagnosticArchiveResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3449,6 +3474,10 @@
         <wsdl:operation name="TraceControl">
             <wsdl:input message="tns:TraceControlRequest"></wsdl:input>
             <wsdl:output message="tns:TraceControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetDiagnosticArchive">
+            <wsdl:input message="tns:GetDiagnosticArchiveRequest"></wsdl:input>
+            <wsdl:output message="tns:GetDiagnosticArchiveResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3742,6 +3771,16 @@
         <wsdl:operation name="TraceControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/TraceControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetDiagnosticArchive">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/GetDiagnosticArchive"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

@@ -31,7 +31,9 @@
 
 #include <openssl/rand.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <functional>
 #include <ranges>
 #include <set>
 #include <sptk5/JWT.h>
@@ -1178,6 +1180,67 @@ void Settings::saveFullConfigurationUnlocked(Buffer& config) const
     }
 
     document.exportTo(xdoc::DataFormat::JSON, config, true);
+}
+
+std::string Settings::redactedConfigurationJson() const
+{
+    Buffer full;
+    saveFullConfigurationUnlocked(full);
+    xdoc::Document document;
+    document.load(String(full.c_str(), full.bytes()));
+
+    const std::function<void(const xdoc::SNode&, const std::string&)> redact =
+        [&](const xdoc::SNode& node, const std::string& name)
+        {
+            const auto type = node->type();
+            if (type == xdoc::Node::Type::Object || type == xdoc::Node::Type::DocumentRoot ||
+                type == xdoc::Node::Type::Array)
+            {
+                for (const auto& child: node->nodes())
+                {
+                    const std::string childName(child->getName());
+                    redact(child, type == xdoc::Node::Type::Array ? name : childName);
+                }
+                return;
+            }
+            if (type != xdoc::Node::Type::Text && type != xdoc::Node::Type::CData)
+            {
+                return;
+            }
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](const unsigned char character)
+                           {
+                               return static_cast<char>(std::tolower(character));
+                           });
+            const std::string text(node->getText());
+            if (text.empty())
+            {
+                return;
+            }
+            const bool sensitive =
+                lower == "password" || lower == "secret" || lower == "token" || lower == "psk_key" ||
+                lower.find("password") != std::string::npos || lower.find("secret") != std::string::npos ||
+                (lower.size() >= 5 && lower.ends_with("token")) || lower.find("api_key") != std::string::npos;
+            if (sensitive)
+            {
+                node->set(String("*****"));
+                return;
+            }
+            if (lower == "database_uri" || lower == "redis_uri" || lower == "uri")
+            {
+                const auto hidden = UriSecret::hidden(text);
+                if (hidden != text)
+                {
+                    node->set(String(hidden.c_str()));
+                }
+            }
+        };
+    redact(document.root(), "");
+
+    Buffer output;
+    document.exportTo(xdoc::DataFormat::JSON, output, true);
+    return std::string(output.c_str(), output.bytes());
 }
 
 void Settings::rewriteConfigurationFromRowUnlocked() const

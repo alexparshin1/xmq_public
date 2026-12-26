@@ -34,6 +34,8 @@
 #include "extension/webhook/SqlEngine.h"
 #include "TlsMaterial.h"
 
+#include <sptk5/Base64.h>
+
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -4402,6 +4404,54 @@ void ControlService::TraceControl(const CTraceControl& input, CTraceControlRespo
             }
             throw;
         }
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiagnosticArchiveResponse& output,
+                                          HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        auditPrepare();
+
+        std::string fileName;
+        std::string bytes;
+        try
+        {
+            bytes = m_controller->createDiagnosticArchive(fileName);
+        }
+        catch (const Exception& e)
+        {
+            auditEvent(user.m_username, "diagnostic.download", fileName, authentication, false,
+                       e.message().c_str());
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            auditEvent(user.m_username, "diagnostic.download", fileName, authentication, false, e.what());
+            throw;
+        }
+
+        Buffer source(bytes.c_str(), bytes.size());
+        String encoded;
+        Base64::encode(encoded, source);
+        output.m_file_name = String(fileName.c_str());
+        output.m_content = encoded;
+        output.m_size_bytes = static_cast<int>(bytes.size());
+        output.m_result.m_success = true;
+        auditEvent(user.m_username, "diagnostic.download", fileName, authentication);
     }
     catch (const Exception& e)
     {

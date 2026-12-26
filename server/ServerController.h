@@ -278,6 +278,15 @@ public:
     [[nodiscard]] virtual std::shared_ptr<TraceManager> traceManager() const = 0;
 
     /**
+     * @brief Build a diagnostic archive as one ZIP and name the file.
+     *
+     * Redacted configuration, node identity, version, logs, current statistics, cluster
+     * membership, extension settings and recent metric history, with secrets masked. Never a
+     * copy of a password, private key, token or raw database.
+     */
+    [[nodiscard]] virtual std::string createDiagnosticArchive(std::string& fileName) = 0;
+
+    /**
      * @brief The running broker's counters, or nothing while MQTT is stopped.
      *
      * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
@@ -371,6 +380,7 @@ public:
     [[nodiscard]] bool               alertsActive() const override;
     [[nodiscard]] std::vector<AlertStateView> alertStates() const override;
     [[nodiscard]] std::shared_ptr<TraceManager> traceManager() const override;
+    [[nodiscard]] std::string        createDiagnosticArchive(std::string& fileName) override;
     bool                             updateControlServiceKeys(const std::filesystem::path& certificateFile,
                                                               const std::filesystem::path& privateKeyFile,
                                                               std::string&                 reason) override;

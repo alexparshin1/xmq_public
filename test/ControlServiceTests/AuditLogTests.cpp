@@ -8,6 +8,8 @@
 #include "common/DirectoryNames.h"
 #include "server/AuditLog.h"
 
+#include <sptk5/Base64.h>
+
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <atomic>
@@ -651,4 +653,30 @@ TEST_F(XMQ_AuditLogTests, traceActionsAreRecorded)
     EXPECT_TRUE(hasEvent("trace.download", id, "success"));
     EXPECT_TRUE(hasEvent("trace.delete", id, "success"));
     EXPECT_TRUE(hasEvent("trace.stop", "trace-missing", "failure"));
+}
+
+TEST_F(XMQ_AuditLogTests, diagnosticArchiveIsBase64EncodedAndAudited)
+{
+    auto authentication = signIn();
+    const string payload("PK\x03\x04payload", 11);
+    m_controller->setDiagnosticArchive(payload, "diagnostics-node-a.zip");
+
+    CGetDiagnosticArchive query;
+    CGetDiagnosticArchiveResponse response;
+    m_controlService->GetDiagnosticArchive(query, response, &authentication);
+    ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+    EXPECT_STREQ("diagnostics-node-a.zip", response.m_file_name.asString().c_str());
+    EXPECT_EQ(11, response.m_size_bytes.asInteger());
+
+    Buffer decoded;
+    Base64::decode(decoded, response.m_content.asString());
+    EXPECT_EQ(payload, string(decoded.c_str(), decoded.bytes()));
+
+    const auto lines = readLines(m_auditPath);
+    EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
+    {
+        return hasField(line, "operation", "diagnostic.download") &&
+               hasField(line, "target", "diagnostics-node-a.zip") &&
+               hasField(line, "result", "success");
+    }));
 }

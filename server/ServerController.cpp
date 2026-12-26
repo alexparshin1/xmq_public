@@ -15,10 +15,22 @@
 #include "OSService.h"
 #include "SystemdNotifier.h"
 
+#include "DiagnosticArchive.h"
+#include "HostMetrics.h"
 #include "SelfSignedCertificate.h"
+#include "Settings/ClusterStore.h"
+#include "Settings/UriSecret.h"
+#include "Cluster/NodeIdentity.h"
 #include "common/DirectoryNames.h"
 #include "common/ListenerPort.h"
 #include "MessageDelivery.h"
+
+#include <sptk5/DateTime.h>
+#include <sptk5/xdoc/Document.h>
+
+#include <algorithm>
+#include <cctype>
+#include <ctime>
 
 using namespace std;
 using namespace sptk;
@@ -688,6 +700,310 @@ std::vector<AlertStateView> ServerController::alertStates() const
 std::shared_ptr<TraceManager> ServerController::traceManager() const
 {
     return m_trace;
+}
+
+std::string ServerController::createDiagnosticArchive(std::string& fileName)
+{
+    const auto settings = m_settings;
+    if (!settings)
+    {
+        throw Exception("The node settings are not available.");
+    }
+
+    const auto now = DateTime::Now();
+    const std::string createdAt(now.isoDateTimeString(DateTime::PrintAccuracy::MILLISECONDS, true).c_str());
+    const std::string nodeName(settings->m_cluster.m_this_node.m_node_name.asString().c_str());
+    const std::string nodeHost(settings->m_cluster.m_this_node.m_host_port.asString().c_str());
+    const std::string version(Server::getVersion().c_str());
+    const auto configurationPath = settings->configurationPath();
+    std::string nodeId;
+    if (!configurationPath.empty())
+    {
+        try
+        {
+            nodeId = std::string(cluster::NodeIdentity::load(
+                filesystem::path(configurationPath).replace_filename(cluster::NodeIdentity::FileName)).c_str());
+        }
+        catch (const std::exception&)
+        {
+        }
+    }
+    bool serverRunning = false;
+    {
+        const scoped_lock lock(m_mutex);
+        serverRunning = m_xmqServer != nullptr;
+    }
+
+    auto safeNode = nodeName.empty() ? string("node") : nodeName;
+    for (auto& character: safeNode)
+    {
+        if (!isalnum(static_cast<unsigned char>(character)) && character != '-' && character != '_')
+        {
+            character = '_';
+        }
+    }
+    auto safeStamp = createdAt;
+    for (auto& character: safeStamp)
+    {
+        if (character == ':' || character == '.')
+        {
+            character = '-';
+        }
+    }
+    fileName = "diagnostics-" + safeNode + "-" + safeStamp + ".zip";
+
+    const auto toJson = [](xdoc::Document& document)
+    {
+        Buffer output;
+        document.exportTo(xdoc::DataFormat::JSON, output, true);
+        return std::string(output.c_str(), output.bytes());
+    };
+
+    std::vector<DiagnosticFile> files;
+
+    files.push_back({"configuration.json", settings->redactedConfigurationJson()});
+
+    {
+        xdoc::Document document;
+        const auto root = document.root();
+        root->set("name", nodeName);
+        root->set("node_id", nodeId);
+        root->set("host_port", nodeHost);
+        root->set("server_version", version);
+        root->set("configuration_file", configurationPath.string());
+        root->set("server_running", serverRunning);
+        root->set("created_at", createdAt);
+        files.push_back({"node.json", toJson(document)});
+    }
+
+    {
+        xdoc::Document document;
+        const auto root = document.root();
+        root->set("created_at", createdAt);
+        root->set("server_running", serverRunning);
+        if (const auto broker = brokerMetrics())
+        {
+            const auto node = root->pushNode("broker");
+            node->set("clients_connected", static_cast<int64_t>(broker->clientsConnected));
+            node->set("clients_disconnected", static_cast<int64_t>(broker->clientsDisconnected));
+            node->set("clients_maximum", static_cast<int64_t>(broker->clientsMaximum));
+            node->set("clients_total", static_cast<int64_t>(broker->clientsTotal));
+            node->set("messages_received", static_cast<int64_t>(broker->messagesReceived));
+            node->set("messages_sent", static_cast<int64_t>(broker->messagesSent));
+            node->set("publish_received", static_cast<int64_t>(broker->publishReceived));
+            node->set("publish_sent", static_cast<int64_t>(broker->publishSent));
+            node->set("publish_dropped", static_cast<int64_t>(broker->publishDropped));
+            node->set("messages_retained", static_cast<int64_t>(broker->messagesRetained));
+            node->set("messages_stored", static_cast<int64_t>(broker->messagesStored));
+            node->set("bytes_received", static_cast<int64_t>(broker->bytesReceived));
+            node->set("bytes_sent", static_cast<int64_t>(broker->bytesSent));
+            node->set("subscriptions", static_cast<int64_t>(broker->subscriptions));
+            node->set("cluster_messages_received", static_cast<int64_t>(broker->clusterMessagesReceived));
+            node->set("queue_receive", static_cast<int64_t>(broker->queueReceive));
+            node->set("queue_send", static_cast<int64_t>(broker->queueSend));
+            node->set("queue_delivery", static_cast<int64_t>(broker->queueDelivery));
+            node->set("write_capacity_pauses", static_cast<int64_t>(broker->writeCapacityPauses));
+            node->set("write_capacity_paused_sessions", static_cast<int64_t>(broker->writeCapacityPausedSessions));
+            node->set("cluster_enabled", static_cast<int64_t>(broker->clusterEnabled));
+            node->set("cluster_nodes", static_cast<int64_t>(broker->clusterNodes));
+            node->set("cluster_connected_peers", static_cast<int64_t>(broker->clusterConnectedPeers));
+            node->set("cluster_links", static_cast<int64_t>(broker->clusterLinks));
+            node->set("uptime_seconds", static_cast<int64_t>(broker->uptimeSeconds));
+        }
+        HostMetrics hostMetrics;
+        const auto host = hostMetrics.read();
+        if (host.m_available)
+        {
+            const auto node = root->pushNode("host");
+            node->set("available", true);
+            node->set("cpu_percent_total", host.m_cpuPercentTotal);
+            node->set("cpu_percent_process", host.m_cpuPercentProcess);
+            node->set("cpu_cores", static_cast<int64_t>(host.m_cpuCores));
+            node->set("memory_used", static_cast<int64_t>(host.m_memoryUsed));
+            node->set("memory_available", static_cast<int64_t>(host.m_memoryAvailable));
+            node->set("memory_total", static_cast<int64_t>(host.m_memoryTotal));
+            node->set("memory_used_by_process", static_cast<int64_t>(host.m_memoryUsedByProcess));
+            node->set("process_uptime_seconds", static_cast<int64_t>(host.m_processUptimeSeconds));
+        }
+        files.push_back({"statistics.json", toJson(document)});
+    }
+
+    {
+        xdoc::Document document;
+        const auto root = document.root();
+        root->set("cluster_enabled",
+                  !settings->m_cluster.m_enabled.isNull() && settings->m_cluster.m_enabled.asBool());
+        root->set("this_node_name", nodeName);
+        root->set("this_node_host", nodeHost);
+        root->set("this_node_id", nodeId);
+        try
+        {
+            const auto store = settings->clusterStore();
+            if (!store)
+            {
+                root->set("database_available", false);
+            }
+            else
+            {
+                root->set("database_available", true);
+                const auto nodes = root->pushNode("nodes", xdoc::Node::Type::Array);
+                for (const auto& stored: store->nodes())
+                {
+                    const auto item = nodes->pushNode("", xdoc::Node::Type::Object);
+                    item->set("node_id", std::string(stored.m_nodeId.c_str()));
+                    item->set("name", std::string(stored.m_name.c_str()));
+                    item->set("host_port", std::string(stored.m_hostPort.c_str()));
+                    item->set("state", std::string(stored.m_state.c_str()));
+                    item->set("last_error", std::string(stored.m_lastError.c_str()));
+                    item->set("cluster_enabled", stored.m_clusterEnabled);
+                    item->set("lease_seconds", stored.m_leaseSeconds);
+                    item->set("links", stored.m_links);
+                    item->set("redis_uri", UriSecret::hidden(std::string(stored.m_redisUri.c_str())));
+                    item->set("database_uri", UriSecret::hidden(std::string(stored.m_databaseUri.c_str())));
+                }
+            }
+        }
+        catch (const std::exception& error)
+        {
+            root->set("database_available", false);
+            root->set("error", std::string(error.what()));
+        }
+        files.push_back({"cluster.json", toJson(document)});
+    }
+
+    {
+        xdoc::Document document;
+        const auto root = document.root();
+        root->set("server_running", serverRunning);
+        const auto list = root->pushNode("extensions", xdoc::Node::Type::Array);
+        const auto redactValue = [](const ExtensionHost::SettingDescription& setting)
+        {
+            if (setting.m_value.empty())
+            {
+                return std::string();
+            }
+            std::string lower = setting.m_name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](const unsigned char character)
+                           {
+                               return static_cast<char>(tolower(character));
+                           });
+            if (setting.m_type == XMQ_SETTING_SECRET ||
+                lower.find("password") != std::string::npos ||
+                lower.find("secret") != std::string::npos ||
+                (lower.size() >= 5 && lower.ends_with("token")) ||
+                lower.find("api_key") != std::string::npos)
+            {
+                return std::string("*****");
+            }
+            if (setting.m_value.find("://") != std::string::npos)
+            {
+                return UriSecret::hidden(setting.m_value);
+            }
+            return setting.m_value;
+        };
+        for (const auto& extension: describeExtensions())
+        {
+            const auto item = list->pushNode("", xdoc::Node::Type::Object);
+            item->set("name", extension.m_name);
+            item->set("instance", extension.m_extensionInstance);
+            item->set("display_name", extension.m_displayName);
+            item->set("version", extension.m_version);
+            item->set("group", extension.m_group);
+            item->set("page", extension.m_page);
+            item->set("running", extension.m_running);
+            item->set("enabled", extension.m_extensionEnabled);
+            item->set("configuration_enabled", extension.m_configurationEnabled);
+            item->set("required", extension.m_required);
+            item->set("capabilities", static_cast<int>(extension.m_capabilities));
+            item->set("events_delivered", static_cast<int64_t>(extension.m_eventsDelivered));
+            item->set("messages_delivered", static_cast<int64_t>(extension.m_messagesDelivered));
+            item->set("messages_dropped", static_cast<int64_t>(extension.m_messagesDropped));
+            item->set("logs_delivered", static_cast<int64_t>(extension.m_logsDelivered));
+            item->set("logs_dropped", static_cast<int64_t>(extension.m_logsDropped));
+            const auto settingsNode = item->pushNode("settings", xdoc::Node::Type::Array);
+            for (const auto& setting: extension.m_settings)
+            {
+                const auto field = settingsNode->pushNode("", xdoc::Node::Type::Object);
+                field->set("name", setting.m_name);
+                field->set("type", static_cast<int>(setting.m_type));
+                field->set("value", redactValue(setting));
+            }
+        }
+        files.push_back({"extensions.json", toJson(document)});
+    }
+
+    error_code errorCode;
+    const auto logPath = logFilePath(*settings);
+    if (filesystem::is_regular_file(logPath, errorCode))
+    {
+        const auto logName = logPath.filename().string();
+        files.push_back({"logs/" + logName, readDiagnosticFileTail(logPath, 5U * 1024U * 1024U)});
+        const auto logsDirectory = logPath.parent_path();
+        if (!logsDirectory.empty() && filesystem::is_directory(logsDirectory, errorCode))
+        {
+            std::vector<std::pair<filesystem::file_time_type, filesystem::path>> rotated;
+            for (const auto& entry: filesystem::directory_iterator(logsDirectory, errorCode))
+            {
+                if (errorCode || !entry.is_regular_file(errorCode))
+                {
+                    continue;
+                }
+                const auto name = entry.path().filename().string();
+                if (name.starts_with(logName + "."))
+                {
+                    rotated.emplace_back(filesystem::last_write_time(entry.path(), errorCode), entry.path());
+                }
+            }
+            std::sort(rotated.begin(), rotated.end(), [](const auto& left, const auto& right)
+            {
+                return left.first > right.first;
+            });
+            for (size_t index = 0; index < rotated.size() && index < 2; ++index)
+            {
+                files.push_back({"logs/" + rotated[index].second.filename().string(),
+                                 readDiagnosticFileTail(rotated[index].second, 2U * 1024U * 1024U)});
+            }
+        }
+    }
+    const auto auditPath = settings->auditFilePath();
+    if (!auditPath.empty() && filesystem::is_regular_file(auditPath, errorCode) &&
+        auditPath != logPath)
+    {
+        files.push_back({"logs/" + auditPath.filename().string(),
+                         readDiagnosticFileTail(auditPath, 1024U * 1024U)});
+    }
+    const auto historyPath = settings->historyFilePath();
+    if (!historyPath.empty() && filesystem::is_regular_file(historyPath, errorCode))
+    {
+        files.push_back({"metrics-history.jsonl",
+                         readDiagnosticFileTail(historyPath, 10U * 1024U * 1024U)});
+    }
+
+    {
+        xdoc::Document document;
+        const auto root = document.root();
+        root->set("format", "xmq-diagnostic-archive");
+        root->set("version", 1);
+        root->set("created_at", createdAt);
+        root->set("node_name", nodeName);
+        root->set("node_id", nodeId);
+        root->set("server_version", version);
+        root->set("configuration_file", configurationPath.string());
+        root->set("configuration_database",
+                  "Redacted configuration and cluster membership are included as JSON; the accounts "
+                  "database itself is not copied, because it holds password verifiers and tokens.");
+        const auto contents = root->pushNode("contents", xdoc::Node::Type::Array);
+        for (const auto& file: files)
+        {
+            const auto item = contents->pushNode("", xdoc::Node::Type::Object);
+            item->set("path", file.path);
+            item->set("size_bytes", static_cast<int64_t>(file.content.size()));
+        }
+        files.insert(files.begin(), {"manifest.json", toJson(document)});
+    }
+
+    return buildDiagnosticZip(files);
 }
 
 Readiness ServerController::readiness() const

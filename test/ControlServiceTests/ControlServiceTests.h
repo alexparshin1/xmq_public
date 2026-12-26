@@ -178,6 +178,19 @@ public:
     /// Makes the double answer trace operations with this manager.
     void setTraceManager(std::shared_ptr<TraceManager> trace) { m_trace = std::move(trace); }
 
+    [[nodiscard]] std::string createDiagnosticArchive(std::string& fileName) override
+    {
+        fileName = m_diagnosticFileName;
+        return m_diagnosticArchive;
+    }
+
+    /// Makes the double answer GetDiagnosticArchive with this ZIP payload and file name.
+    void setDiagnosticArchive(std::string content, std::string fileName)
+    {
+        m_diagnosticArchive = std::move(content);
+        m_diagnosticFileName = std::move(fileName);
+    }
+
     /// Makes the double answer GetAlerts with these rule states.
     void setAlertStates(std::vector<AlertStateView> states) { m_alertStates = std::move(states); }
 
@@ -304,6 +317,8 @@ private:
     bool                             m_alertsActive {false};
     std::vector<AlertStateView>      m_alertStates;
     std::shared_ptr<TraceManager>    m_trace;
+    std::string                      m_diagnosticArchive;
+    std::string                      m_diagnosticFileName {"diagnostics-test.zip"};
     SControlServiceListener          m_controlServiceListener;
     std::shared_ptr<sptk::SSLKeys>   m_webServiceKeys;
     std::string                      m_webServiceWhitelist;

@@ -34,6 +34,7 @@ import PrometheusScreen from "./screen/PrometheusScreen";
 import OtlpScreen from "./screen/OtlpScreen";
 import AlertsScreen from "./screen/AlertsScreen";
 import TracesScreen from "./screen/TracesScreen";
+import DiagnosticArchiveScreen from "./screen/DiagnosticArchiveScreen";
 import AuditScreen from "./screen/AuditScreen";
 import ConfigurationsScreen from "./screen/ConfigurationsScreen";
 import {humanName} from "./extensionGroups";
@@ -108,6 +109,7 @@ class App extends React.Component {
                                     <Route path="/dashboard" element={<RequireAuth><DashboardScreen/></RequireAuth>}/>
                                     <Route path="/sessions" element={<RequireAuth><SessionsScreen/></RequireAuth>}/>
                                     <Route path="/traces" element={<RequireAuth><TracesScreen/></RequireAuth>}/>
+                                    <Route path="/diagnostic" element={<RequireAuth><DiagnosticArchiveScreen/></RequireAuth>}/>
                                     <Route path="/users" element={<RequireAuth><UsersScreen/></RequireAuth>}/>
                                     <Route path="/usergroups" element={<RequireAuth><UserGroupsScreen/></RequireAuth>}/>
                                     <Route path="/permissions" element={<RequireAuth><PermissionsScreen/></RequireAuth>}/>

@@ -175,7 +175,7 @@ function buildGroups(connected, sections) {
     // different activity from editing what it will do when it next starts.
     return [
         {title: "System", items: {"/": "Logout"}},
-        {title: "Operation", items: {"/dashboard": "Dashboard", "/sessions": "Sessions", "/traces": "Trace recordings"}},
+        {title: "Operation", items: {"/dashboard": "Dashboard", "/sessions": "Sessions", "/traces": "Trace recordings", "/diagnostic": "Diagnostic archive"}},
         {title: "Configuration", items: configurationItems},
         {title: "Extensions", items: extensionItems},
         {

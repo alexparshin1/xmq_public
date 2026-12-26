@@ -62,6 +62,15 @@ public:
                            const std::filesystem::path& usersFile = {});
 
     /**
+     * @brief The full configuration as JSON, with passwords and URI credentials masked.
+     *
+     * What a diagnostic archive carries: the settings this node runs with, in the complete
+     * shape regardless of whether the file or the database row holds them, with every secret
+     * replaced before it leaves the process.
+     */
+    [[nodiscard]] std::string redactedConfigurationJson() const;
+
+    /**
      * @brief Load a configuration from the last good copy, keeping the path it will be saved to.
      *
      * Used by the start when the configured file cannot be read: the broker runs on the copy it
