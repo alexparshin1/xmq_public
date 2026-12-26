@@ -14,6 +14,7 @@
 
 #include "SocketWriteBuffer.h"
 #include "ClientSession.h"
+#include "base/ReasonCode.h"
 #include "server/Server.h"
 
 #include <iterator>
@@ -183,6 +184,13 @@ bool SocketWriteBuffer::appendMessageToBuffer(const Message& message, const Mess
         m_outboundTopicAliases.erase(aliasedTopic);
         m_nextOutboundTopicAlias = topicAlias.alias;
     }
+    if (rc && m_clientSession)
+    {
+        if (auto* trace = m_clientSession->server().traceManager(); trace && trace->tracing())
+        {
+            trace->recordMessage(TraceDirection::Outbound, m_clientSession->getClientId(), message);
+        }
+    }
     queueMessageIfBufferWasEmpty(bufferWasEmpty, notifySendWorker);
     ++m_messageCount;
     if (message.is(Message::Type::Publish))
@@ -198,6 +206,13 @@ void SocketWriteBuffer::appendAckToBuffer(const Message* message, const ReasonCo
     std::scoped_lock lock(m_mutex);
     const auto       bufferWasEmpty = m_buffer->empty();
     m_writer->appendAckToBuffer(*m_buffer, message, reasonCode);
+    if (m_clientSession)
+    {
+        if (auto* trace = m_clientSession->server().traceManager(); trace && trace->tracing())
+        {
+            trace->recordOutboundAck(m_clientSession->getClientId(), message, reasonCode);
+        }
+    }
     queueMessageIfBufferWasEmpty(bufferWasEmpty);
     ++m_messageCount;
 }
@@ -207,6 +222,14 @@ void SocketWriteBuffer::appendDisconnectToBuffer(const ReasonCode reasonCode)
     std::scoped_lock lock(m_mutex);
     const auto       bufferWasEmpty = m_buffer->empty();
     m_writer->appendDisconnectToBuffer(*m_buffer, reasonCode);
+    if (m_clientSession)
+    {
+        if (auto* trace = m_clientSession->server().traceManager(); trace && trace->tracing())
+        {
+            trace->recordSimple(TraceDirection::Outbound, m_clientSession->getClientId(),
+                                Message::Type::Disconnect, "reason=" + xmq::toString(reasonCode));
+        }
+    }
     queueMessageIfBufferWasEmpty(bufferWasEmpty);
     ++m_messageCount;
 }

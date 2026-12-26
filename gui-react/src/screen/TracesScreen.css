@@ -1,0 +1,83 @@
+.tracesTable {
+    border-collapse: collapse;
+    margin: 8px 0 4px 10px;
+    width: calc(100% - 10px);
+}
+
+.tracesTable th {
+    text-align: left;
+    padding: 4px 8px;
+    color: #555;
+    font-weight: normal;
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+
+.tracesTable td {
+    padding: 4px 8px;
+    vertical-align: top;
+    border-top: 1px solid #ececec;
+}
+
+.tracePacketTypes {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    max-width: 640px;
+    vertical-align: middle;
+}
+
+.tracePacketType {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 0.85em;
+    white-space: nowrap;
+}
+
+.tracePacketList {
+    max-width: 240px;
+    overflow-wrap: anywhere;
+    font-size: 0.85em;
+}
+
+.traceId {
+    font-family: monospace;
+    font-size: 0.85em;
+}
+
+.traceStateActive {
+    color: #c62828;
+    font-weight: bold;
+}
+
+.traceStateStopped {
+    color: #555;
+}
+
+.traceQuiet {
+    color: #888;
+}
+
+.traceDropped {
+    color: #c62828;
+}
+
+.traceActions {
+    white-space: nowrap;
+}
+
+.traceActionButton {
+    background: none;
+    border: 1px solid #1565c0;
+    color: #1565c0;
+    border-radius: 4px;
+    padding: 3px 8px;
+    margin-right: 4px;
+    cursor: pointer;
+}
+
+.traceDeleteButton {
+    border-color: #c62828;
+    color: #c62828;
+}

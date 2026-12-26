@@ -16,6 +16,7 @@
 #include "ClientSession/ClientSession.h"
 #include "ClientSession/ClientSessionManager.h"
 #include "Settings/Settings.h"
+#include "TraceManager.h"
 
 #include <sptk5/net/FastTCPServer.h>
 
@@ -33,7 +34,14 @@ public:
      * @param logEngine         Log engine.
      * @param triggerMode       Socket pool trigger mode.
      */
-    ServerData(const std::shared_ptr<Settings>& settings, const std::shared_ptr<sptk::LogEngine>& logEngine, sptk::SocketPoolTriggerMode triggerMode);
+    ServerData(const std::shared_ptr<Settings>& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
+               sptk::SocketPoolTriggerMode triggerMode, TraceManager* trace = nullptr);
+
+    /// The trace recordings of this node, when the controller passed one.
+    [[nodiscard]] TraceManager* traceManager() const { return m_trace; }
+
+    /// One relaxed load while no trace recording is active; the packet paths check this first.
+    [[nodiscard]] bool tracing() const { return m_trace != nullptr && m_trace->tracing(); }
 
     /**
      * @brief Destructor.
@@ -137,6 +145,7 @@ private:
     std::shared_ptr<sptk::LogEngine>      m_logEngine;                                     ///< External log engine.
     std::shared_ptr<sptk::Logger>         m_logger;                                        ///< Logger.
     std::shared_ptr<Settings>             m_settings;                                      ///< Server getSettings.
+    TraceManager*                         m_trace {nullptr};                                ///< Trace recordings, owned by the controller.
     std::shared_ptr<BrokerMemory>         m_brokerMemory;                                  ///< Broker-wide byte counter.
     std::function<void(LogSubject, sptk::LogPriority, std::string_view)> m_logSink;         ///< Second destination, if any.
     STopicManager                         m_topicManager;                                  ///< Topic manager.

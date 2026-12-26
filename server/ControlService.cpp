@@ -4275,6 +4275,146 @@ void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& outp
     }
 }
 
+void ControlService::TraceControl(const CTraceControl& input, CTraceControlResponse& output,
+                                  HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto manager = m_controller->traceManager();
+        if (!manager)
+        {
+            throw Exception("Trace recordings are not available on this node.");
+        }
+
+        const std::string action(input.m_action.asString().c_str());
+        const bool audited = action == "create" || action == "stop" || action == "delete" || action == "download";
+        if (audited)
+        {
+            auditPrepare();
+        }
+
+        const auto fill = [](const TraceRecordingView& view, CTraceRecording& record)
+        {
+            record.m_id = String(view.id.c_str());
+            record.m_active = view.active;
+            record.m_end_reason = String(view.endReason.c_str());
+            record.m_client_id = String(view.clientId.c_str());
+            record.m_topic_filter = String(view.topicFilter.c_str());
+            record.m_packet_types = String(view.packetTypes.c_str());
+            record.m_started_at = static_cast<int>(view.startedAt);
+            record.m_ended_at = static_cast<int>(view.endedAt);
+            record.m_max_seconds = view.maxSeconds;
+            record.m_max_bytes = view.maxBytes;
+            record.m_bytes_written = static_cast<int>(view.bytesWritten);
+            record.m_packets_written = static_cast<int>(view.packetsWritten);
+            record.m_dropped_packets = static_cast<int>(view.droppedPackets);
+            record.m_file_name = String(view.fileName.c_str());
+        };
+
+        string target;
+        try
+        {
+            if (action == "list")
+            {
+                for (const auto& view: manager->list())
+                {
+                    CTraceRecording record;
+                    fill(view, record);
+                    output.m_recordings.push_back(std::move(record));
+                }
+                output.m_result.m_success = true;
+                return;
+            }
+
+            if (action == "create")
+            {
+                TraceFilter filter;
+                filter.maxSeconds = TraceManager::DefaultSeconds;
+                filter.maxBytes = TraceManager::DefaultBytes;
+                if (!input.m_settings.isNull())
+                {
+                    const auto& settings = input.m_settings;
+                    if (!settings.m_client_id.isNull())
+                        filter.clientId = settings.m_client_id.asString().c_str();
+                    if (!settings.m_topic_filter.isNull())
+                        filter.topicFilter = settings.m_topic_filter.asString().c_str();
+                    if (!settings.m_packet_types.isNull())
+                        filter.packetTypes = settings.m_packet_types.asString().c_str();
+                    if (!settings.m_max_seconds.isNull())
+                        filter.maxSeconds = static_cast<int>(settings.m_max_seconds.asInteger());
+                    if (!settings.m_max_bytes.isNull())
+                        filter.maxBytes = static_cast<int>(settings.m_max_bytes.asInteger());
+                }
+                const auto view = manager->start(filter);
+                target = view.id;
+                fill(view, output.m_recording);
+                output.m_result.m_success = true;
+                auditEvent(user.m_username, "trace.create", target, authentication);
+                return;
+            }
+
+            const auto id = std::string(input.m_id.asString().c_str());
+            if (id.empty())
+            {
+                throw Exception("A trace recording id is required for action '" + action + "'.");
+            }
+            target = id;
+            if (action == "stop")
+            {
+                const auto view = manager->stop(id);
+                fill(view, output.m_recording);
+            }
+            else if (action == "delete")
+            {
+                manager->remove(id);
+            }
+            else if (action == "download")
+            {
+                string       fileName;
+                const string content = manager->download(id, fileName);
+                output.m_file_name = String(fileName.c_str());
+                output.m_content = String(content.c_str(), content.size());
+            }
+            else
+            {
+                throw Exception("Unknown trace action: " + action);
+            }
+            output.m_result.m_success = true;
+            auditEvent(user.m_username, "trace." + action, target, authentication);
+            return;
+        }
+        catch (const Exception& e)
+        {
+            if (audited)
+            {
+                auditEvent(user.m_username, "trace." + action, target, authentication, false, e.message().c_str());
+            }
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            if (audited)
+            {
+                auditEvent(user.m_username, "trace." + action, target, authentication, false, e.what());
+            }
+            throw;
+        }
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse& output, HttpAuthentication* authentication)
 {
     try

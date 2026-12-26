@@ -17,6 +17,7 @@
 #include "OtlpExporter.h"
 #include "MetricsHistory.h"
 #include "AlertEngine.h"
+#include "TraceManager.h"
 
 #include <sptk5/cutils>
 
@@ -269,6 +270,14 @@ public:
     [[nodiscard]] virtual std::vector<AlertStateView> alertStates() const = 0;
 
     /**
+     * @brief The node's live traffic recordings.
+     *
+     * Owned by the controller for the lifetime of the process, so a recording list and its
+     * files outlive a stop and restart of MQTT.
+     */
+    [[nodiscard]] virtual std::shared_ptr<TraceManager> traceManager() const = 0;
+
+    /**
      * @brief The running broker's counters, or nothing while MQTT is stopped.
      *
      * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
@@ -361,6 +370,7 @@ public:
     void                             applyAlertsSettings() override;
     [[nodiscard]] bool               alertsActive() const override;
     [[nodiscard]] std::vector<AlertStateView> alertStates() const override;
+    [[nodiscard]] std::shared_ptr<TraceManager> traceManager() const override;
     bool                             updateControlServiceKeys(const std::filesystem::path& certificateFile,
                                                               const std::filesystem::path& privateKeyFile,
                                                               std::string&                 reason) override;
@@ -387,6 +397,7 @@ private:
     std::shared_ptr<OtlpExporter>    m_otlpExporter; ///< The OpenTelemetry export, built before the log engine.
     std::shared_ptr<MetricsHistory>  m_history;   ///< The metric history, built before the log engine.
     std::shared_ptr<AlertEngine>     m_alerts;    ///< The alert rules, built before the log engine.
+    std::shared_ptr<TraceManager>    m_trace;     ///< Live traffic recordings, for the process lifetime.
     std::shared_ptr<sptk::LogEngine> m_logEngine; ///< Server log engine.
 
     /**

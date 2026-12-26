@@ -121,6 +121,7 @@ ServerController::ServerController(const shared_ptr<Settings>& settings)
             {
                 return brokerMetrics();
             }))
+      , m_trace(make_shared<TraceManager>())
       , m_logEngine(makeLogEngine(settings, m_otlpExporter))
 {
     m_otlpExporter->setLogEngine(m_logEngine);
@@ -684,6 +685,11 @@ std::vector<AlertStateView> ServerController::alertStates() const
     return m_alerts ? m_alerts->states() : std::vector<AlertStateView> {};
 }
 
+std::shared_ptr<TraceManager> ServerController::traceManager() const
+{
+    return m_trace;
+}
+
 Readiness ServerController::readiness() const
 {
     const scoped_lock lock(m_mutex);
@@ -883,7 +889,7 @@ bool ServerController::startServing(string& reason, const std::optional<bool> cl
 
     try
     {
-        m_xmqServer = make_unique<Server>(m_settings, m_logEngine, sptk::LogPriority::Info, cleanStart);
+        m_xmqServer = make_unique<Server>(m_settings, m_logEngine, sptk::LogPriority::Info, cleanStart, m_trace.get());
 
         // From here a scan is expected to complete every second, and the service watchdog holds the
         // broker to it. Set after the server exists, so the first expectation cannot outlive it.
@@ -926,7 +932,7 @@ bool ServerController::startServing(string& reason, const std::optional<bool> cl
             m_settings->loadConfiguration(m_settings->configurationPath());
             // Deliberately without the caller's clean-start answer: the recovery is trying to keep
             // what is stored, and a second wipe would turn one bad start into data loss.
-            m_xmqServer = make_unique<Server>(m_settings, m_logEngine);
+            m_xmqServer = make_unique<Server>(m_settings, m_logEngine, sptk::LogPriority::Info, std::nullopt, m_trace.get());
             reason += " Previous MQTT configuration restored.";
         }
     }

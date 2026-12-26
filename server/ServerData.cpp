@@ -27,13 +27,15 @@ String makeLogPrefix(const String& nodeName)
 }
 } // namespace
 
-ServerData::ServerData(const shared_ptr<Settings>& settings, const shared_ptr<LogEngine>& logEngine, const SocketPoolTriggerMode triggerMode)
+ServerData::ServerData(const shared_ptr<Settings>& settings, const shared_ptr<LogEngine>& logEngine,
+                       const SocketPoolTriggerMode triggerMode, TraceManager* trace)
     // Connections are owned by the receive workers' own SocketObjectPools, not by FastTCPServer's
     // reactor: FastTCPServer is used only for listeners and accepts.
     : FastTCPServer("Server", logEngine, triggerMode, 32, sptk::DEFAULT_LISTEN_BACKLOG, 0)
     , m_logEngine(logEngine)
     , m_logger(make_shared<Logger>(*logEngine, makeLogPrefix(settings->m_cluster.m_this_node.m_node_name)))
     , m_settings(settings)
+    , m_trace(trace)
     , m_brokerMemory(make_shared<BrokerMemory>())
     , m_topicManager(make_shared<TopicManager>())
     , m_genericProtocols(make_shared<GenericProtocols>(m_topicManager))

@@ -117,6 +117,10 @@ SET (xmq_files
   service/CTestScenarioParameters.cpp service/CTestScenarioParameters.h
   service/CTestServer.cpp service/CTestServer.h
   service/CTestTopicGroup.cpp service/CTestTopicGroup.h
+  service/CTraceControl.cpp service/CTraceControl.h
+  service/CTraceControlResponse.cpp service/CTraceControlResponse.h
+  service/CTraceRecording.cpp service/CTraceRecording.h
+  service/CTraceSettings.cpp service/CTraceSettings.h
   service/CUser.cpp service/CUser.h
   service/CUserControl.cpp service/CUserControl.h
   service/CUserControlResponse.cpp service/CUserControlResponse.h

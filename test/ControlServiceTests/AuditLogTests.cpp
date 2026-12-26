@@ -578,3 +578,77 @@ TEST_F(XMQ_AuditLogTests, unavailableAuditLogRefusesChangesAndSignIn)
     m_controlService->UserControl(input, output, &authentication);
     ASSERT_TRUE(output.m_result.m_success.asBool()) << output.m_result.m_description.asString();
 }
+
+TEST_F(XMQ_AuditLogTests, traceActionsAreRecorded)
+{
+    m_controller->setTraceManager(make_shared<TraceManager>(m_directory / "traces"));
+    auto authentication = signIn();
+
+    CTraceControl create;
+    create.m_action = "create";
+    create.m_settings.m_client_id = "c1";
+    create.m_settings.m_topic_filter = "sensors/#";
+    create.m_settings.m_packet_types = "PUBLISH,SUBSCRIBE";
+    create.m_settings.m_max_seconds = 60;
+    create.m_settings.m_max_bytes = 2048;
+    CTraceControlResponse created;
+    m_controlService->TraceControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+    const string id(created.m_recording.m_id.asString().c_str());
+    ASSERT_TRUE(id.starts_with("trace-"));
+    ASSERT_TRUE(created.m_recording.m_active.asBool());
+
+    CTraceControl list;
+    list.m_action = "list";
+    CTraceControlResponse listed;
+    m_controlService->TraceControl(list, listed, &authentication);
+    ASSERT_TRUE(listed.m_result.m_success.asBool()) << listed.m_result.m_description.asString();
+    ASSERT_EQ(1U, listed.m_recordings.size());
+    EXPECT_STREQ(id.c_str(), listed.m_recordings[0].m_id.asString().c_str());
+
+    CTraceControl stop;
+    stop.m_action = "stop";
+    stop.m_id = id.c_str();
+    CTraceControlResponse stopped;
+    m_controlService->TraceControl(stop, stopped, &authentication);
+    ASSERT_TRUE(stopped.m_result.m_success.asBool()) << stopped.m_result.m_description.asString();
+    EXPECT_FALSE(stopped.m_recording.m_active.asBool());
+    EXPECT_STREQ("user", stopped.m_recording.m_end_reason.asString().c_str());
+
+    CTraceControl download;
+    download.m_action = "download";
+    download.m_id = id.c_str();
+    CTraceControlResponse downloaded;
+    m_controlService->TraceControl(download, downloaded, &authentication);
+    ASSERT_TRUE(downloaded.m_result.m_success.asBool()) << downloaded.m_result.m_description.asString();
+    EXPECT_FALSE(downloaded.m_file_name.asString().empty());
+
+    CTraceControl remove;
+    remove.m_action = "delete";
+    remove.m_id = id.c_str();
+    CTraceControlResponse removed;
+    m_controlService->TraceControl(remove, removed, &authentication);
+    ASSERT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+
+    CTraceControl missing;
+    missing.m_action = "stop";
+    missing.m_id = "trace-missing";
+    CTraceControlResponse refused;
+    m_controlService->TraceControl(missing, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool());
+
+    const auto lines = readLines(m_auditPath);
+    const auto hasEvent = [&lines](const string& operation, const string& target, const string& result)
+    {
+        return ranges::any_of(lines, [&](const string& line)
+        {
+            return hasField(line, "operation", operation) && hasField(line, "target", target) &&
+                   hasField(line, "result", result);
+        });
+    };
+    EXPECT_TRUE(hasEvent("trace.create", id, "success"));
+    EXPECT_TRUE(hasEvent("trace.stop", id, "success"));
+    EXPECT_TRUE(hasEvent("trace.download", id, "success"));
+    EXPECT_TRUE(hasEvent("trace.delete", id, "success"));
+    EXPECT_TRUE(hasEvent("trace.stop", "trace-missing", "failure"));
+}

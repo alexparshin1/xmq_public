@@ -18,6 +18,7 @@
 #include "base/LatencyTrace.h"
 #include "base/ProtocolException.h"
 #include "base/ReasonCode.h"
+#include "common/ConnectMessage.h"
 #include "common/DisconnectMessage.h"
 #include "common/SubscribeAckMessage.h"
 #include "common/mqtt/FixedHeader.h"
@@ -1696,7 +1697,13 @@ SendReceiveResult ClientSession::receiveMessages()
                 connectMessageReceived() && isConnected() && !authenticationPending())
             {
                 ++result.anyMessages;
-                receivedAck(packet.readId(), Message::Type::PublishAck);
+                const auto packetId = packet.readId();
+                if (auto* trace = server().traceManager(); trace && trace->tracing())
+                {
+                    trace->recordSimple(TraceDirection::Inbound, getClientId(), Message::Type::PublishAck,
+                                        "id=" + to_string(static_cast<int>(packetId)));
+                }
+                receivedAck(packetId, Message::Type::PublishAck);
                 if (authenticationPending())
                 {
                     break;
@@ -1849,6 +1856,18 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                             });
         // Continue reading messages
         return;
+    }
+
+    if (auto* trace = server().traceManager(); trace && trace->tracing())
+    {
+        if (const auto* connect = dynamic_cast<const ConnectMessage*>(msg))
+        {
+            trace->recordMessage(TraceDirection::Inbound, connect->getClientId(), *msg);
+        }
+        else
+        {
+            trace->recordMessage(TraceDirection::Inbound, getClientId(), *msg);
+        }
     }
 
     switch (msg->type())

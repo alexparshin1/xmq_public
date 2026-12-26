@@ -2408,6 +2408,72 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- What a trace recording captures. An empty client_id or topic_filter matches every
+                 client or every PUBLISH topic; packet_types is a comma-separated list of MQTT
+                 packet names (CONNECT, CONNACK, PUBLISH, PUBACK, ...) and empty means all. -->
+            <xsd:complexType name="TraceSettings">
+                <xsd:sequence>
+                    <xsd:element name="client_id" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="topic_filter" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="packet_types" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="max_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="max_bytes" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <!-- One trace recording as TraceControl lists it. The file lives in the node's data
+                 directory; content is only in a download response. -->
+            <xsd:complexType name="TraceRecording">
+                <xsd:sequence>
+                    <xsd:element name="id" type="xsd:string"/>
+                    <xsd:element name="active" type="xsd:boolean"/>
+                    <xsd:element name="end_reason" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="client_id" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="topic_filter" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="packet_types" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="started_at" type="xsd:int"/>
+                    <xsd:element name="ended_at" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="max_seconds" type="xsd:int"/>
+                    <xsd:element name="max_bytes" type="xsd:int"/>
+                    <xsd:element name="bytes_written" type="xsd:int"/>
+                    <xsd:element name="packets_written" type="xsd:int"/>
+                    <xsd:element name="dropped_packets" type="xsd:int"/>
+                    <xsd:element name="file_name" type="xsd:string"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:element name="TraceControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="create"/>
+                                    <xsd:enumeration value="list"/>
+                                    <xsd:enumeration value="stop"/>
+                                    <xsd:enumeration value="delete"/>
+                                    <xsd:enumeration value="download"/>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="id" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="settings" type="tns:TraceSettings" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="TraceControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="recording" type="tns:TraceRecording" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="recordings" type="tns:TraceRecording"
+                                     maxOccurs="unbounded" minOccurs="0"/>
+                        <xsd:element name="file_name" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="content" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:complexType name="Bridge">
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1"
@@ -3244,6 +3310,12 @@
     <wsdl:message name="GetAlertsResponse">
         <wsdl:part name="parameters" element="tns:GetAlertsResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="TraceControlRequest">
+        <wsdl:part name="parameters" element="tns:TraceControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="TraceControlResponse">
+        <wsdl:part name="parameters" element="tns:TraceControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3373,6 +3445,10 @@
         <wsdl:operation name="GetAlerts">
             <wsdl:input message="tns:GetAlertsRequest"></wsdl:input>
             <wsdl:output message="tns:GetAlertsResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="TraceControl">
+            <wsdl:input message="tns:TraceControlRequest"></wsdl:input>
+            <wsdl:output message="tns:TraceControlResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3656,6 +3732,16 @@
         <wsdl:operation name="GetAlerts">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetAlerts"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="TraceControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/TraceControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>
