@@ -1188,6 +1188,9 @@ std::string Settings::redactedConfigurationJson() const
     saveFullConfigurationUnlocked(full);
     xdoc::Document document;
     document.load(String(full.c_str(), full.bytes()));
+    // The alert rules live in the node's xmq_node.alerts_json row, outside the configuration
+    // file's shape; carry them in the archived configuration too.
+    m_alerts.exportTo(document.root(), "alerts");
 
     const std::function<void(const xdoc::SNode&, const std::string&)> redact =
         [&](const xdoc::SNode& node, const std::string& name)

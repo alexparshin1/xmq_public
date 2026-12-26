@@ -137,6 +137,14 @@ TEST(DiagnosticArchiveTests, RedactedConfigurationMasksPasswordsAndUriCredential
     settings.m_persistence.m_redis_uri = "redis://:redisPass@theater:6379/0";
     settings.m_otlp.m_password = "collectorPass";
     settings.m_cluster.m_database_uri = "postgresql://xmq:pgPass@theater/xmq";
+    settings.m_alerts.m_enabled = true;
+    CAlertRule rule;
+    rule.m_name = "cpu-high";
+    rule.m_metric = "cpu_percent_total";
+    rule.m_condition = "above";
+    rule.m_threshold = 80.0;
+    rule.m_duration_seconds = 5;
+    settings.m_alerts.m_rules.push_back(rule);
 
     const auto json = settings.redactedConfigurationJson();
     EXPECT_EQ(string::npos, json.find("redisPass")) << json;
@@ -146,4 +154,6 @@ TEST(DiagnosticArchiveTests, RedactedConfigurationMasksPasswordsAndUriCredential
     EXPECT_NE(string::npos, json.find("\"uri\"")) << json;
     EXPECT_NE(string::npos, json.find("\"database_uri\"")) << json;
     EXPECT_NE(string::npos, json.find("\"password\"")) << json;
+    EXPECT_NE(string::npos, json.find("\"alerts\"")) << json;
+    EXPECT_NE(string::npos, json.find("\"cpu-high\"")) << json;
 }
