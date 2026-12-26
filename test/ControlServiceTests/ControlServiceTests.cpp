@@ -3182,12 +3182,38 @@ TEST_F(XMQ_ControlServiceTests, getAlertsAnswersWithTheEngineStates)
 {
     HttpAuthentication authentication("bearer " + Login("admin", "admin"));
 
-    // The double answers with an empty state list; the interface must not invent entries.
+    // An empty state list answers with no entries; the interface must not invent them.
     CGetAlerts input;
     CGetAlertsResponse output;
     m_controlService->GetAlerts(input, output, &authentication);
     ASSERT_TRUE(output.m_result.m_success.asBool()) << output.m_result.m_description.asString();
     EXPECT_EQ(0U, output.m_alerts.size());
+
+    // A firing rule carries its start time and measured value; a quiet rule has neither set.
+    m_controller->setAlertStates({
+        AlertStateView {"cpu-high", true, 1700000000ULL, 85.5, "cpu_percent_total", "above", 80.0},
+        AlertStateView {"memory-low", false, std::nullopt, 1024.0, "memory_available", "below", 512.0}
+    });
+    CGetAlertsResponse states;
+    m_controlService->GetAlerts(input, states, &authentication);
+    ASSERT_TRUE(states.m_result.m_success.asBool()) << states.m_result.m_description.asString();
+    ASSERT_EQ(2U, states.m_alerts.size());
+
+    EXPECT_STREQ("cpu-high", states.m_alerts[0].m_rule.asString().c_str());
+    EXPECT_TRUE(states.m_alerts[0].m_firing.asBool());
+    EXPECT_FALSE(states.m_alerts[0].m_since.isNull());
+    EXPECT_EQ(1700000000, states.m_alerts[0].m_since.asInteger());
+    EXPECT_DOUBLE_EQ(85.5, states.m_alerts[0].m_value.asFloat());
+    EXPECT_STREQ("cpu_percent_total", states.m_alerts[0].m_metric.asString().c_str());
+    EXPECT_STREQ("above", states.m_alerts[0].m_condition.asString().c_str());
+    EXPECT_DOUBLE_EQ(80.0, states.m_alerts[0].m_threshold.asFloat());
+
+    EXPECT_STREQ("memory-low", states.m_alerts[1].m_rule.asString().c_str());
+    EXPECT_FALSE(states.m_alerts[1].m_firing.asBool());
+    EXPECT_TRUE(states.m_alerts[1].m_since.isNull());
+    EXPECT_DOUBLE_EQ(1024.0, states.m_alerts[1].m_value.asFloat());
+
+    m_controller->setAlertStates({});
 }
 
 } // namespace xmq

@@ -4247,7 +4247,10 @@ void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& outp
             CAlertState record;
             record.m_rule = String(state.rule.c_str());
             record.m_firing = state.firing;
-            record.m_since = static_cast<int64_t>(state.since.value_or(0));
+            if (state.since.has_value())
+            {
+                record.m_since = static_cast<int64_t>(*state.since);
+            }
             record.m_value = state.value;
             record.m_metric = String(state.metric.c_str());
             record.m_condition = String(state.condition.c_str());

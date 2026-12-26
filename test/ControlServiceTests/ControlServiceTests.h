@@ -171,7 +171,10 @@ public:
 
     [[nodiscard]] bool alertsActive() const override { return m_alertsActive; }
 
-    [[nodiscard]] std::vector<AlertStateView> alertStates() const override { return {}; }
+    [[nodiscard]] std::vector<AlertStateView> alertStates() const override { return m_alertStates; }
+
+    /// Makes the double answer GetAlerts with these rule states.
+    void setAlertStates(std::vector<AlertStateView> states) { m_alertStates = std::move(states); }
 
     [[nodiscard]] bool isServing() const override { return m_serving && m_server != nullptr; }
 
@@ -294,6 +297,7 @@ private:
     bool                             m_otlpActive {false};
     bool                             m_historyActive {false};
     bool                             m_alertsActive {false};
+    std::vector<AlertStateView>      m_alertStates;
     SControlServiceListener          m_controlServiceListener;
     std::shared_ptr<sptk::SSLKeys>   m_webServiceKeys;
     std::string                      m_webServiceWhitelist;

@@ -22,6 +22,7 @@
 #include <sptk5/net/HttpReader.h>
 #include <sptk5/net/URL.h>
 
+#include <algorithm>
 #include <chrono>
 #include <sstream>
 
@@ -449,25 +450,51 @@ string PrometheusExporter::render()
     // The alert gauges are additive: they appear only when the alert rules are configured, so a
     // scraper that never saw an alert still parses every other sample, and an exporter built
     // without a states provider - a test, or an endpoint on a node with no rules - omits them
-    // entirely.
+    // entirely. Each family's HELP and TYPE is written once before its samples: a second HELP
+    // line for the same metric name is a scrape parse error, not a repetition Prometheus
+    // forgives.
     if (m_alertStates)
     {
-        for (const auto& state: m_alertStates())
+        const auto states = m_alertStates();
+        if (!states.empty())
         {
-            const string labels = "rule=\"" + escapeLabel(state.rule) +
-                                  "\",metric=\"" + escapeLabel(state.metric) +
-                                  "\",condition=\"" + escapeLabel(state.condition) + "\"";
+            const auto labelsOf = [](const AlertStateView& state)
+            {
+                return "rule=\"" + escapeLabel(state.rule) +
+                       "\",metric=\"" + escapeLabel(state.metric) +
+                       "\",condition=\"" + escapeLabel(state.condition) + "\"";
+            };
+
             body += "# HELP xmq_alert_state Whether the alert rule is firing.\n"
-                    "# TYPE xmq_alert_state gauge\n"
-                    "xmq_alert_state{" + labels + "} " + (state.firing ? "1" : "0") + "\n";
+                    "# TYPE xmq_alert_state gauge\n";
+            for (const auto& state: states)
+            {
+                body += "xmq_alert_state{" + labelsOf(state) + "} " +
+                        (state.firing ? "1" : "0") + "\n";
+            }
+
             body += "# HELP xmq_alert_value The metric's value at the last evaluation.\n"
-                    "# TYPE xmq_alert_value gauge\n"
-                    "xmq_alert_value{" + labels + "} " + to_string(state.value) + "\n";
-            if (state.firing && state.since.has_value())
+                    "# TYPE xmq_alert_value gauge\n";
+            for (const auto& state: states)
+            {
+                body += "xmq_alert_value{" + labelsOf(state) + "} " +
+                        to_string(state.value) + "\n";
+            }
+
+            const bool anyFiring = any_of(states.begin(), states.end(),
+                                          [](const AlertStateView& state) { return state.firing; });
+            if (anyFiring)
             {
                 body += "# HELP xmq_alert_since_seconds When the rule began firing, epoch seconds.\n"
-                        "# TYPE xmq_alert_since_seconds gauge\n"
-                        "xmq_alert_since_seconds{" + labels + "} " + to_string(*state.since) + "\n";
+                        "# TYPE xmq_alert_since_seconds gauge\n";
+                for (const auto& state: states)
+                {
+                    if (state.firing && state.since.has_value())
+                    {
+                        body += "xmq_alert_since_seconds{" + labelsOf(state) + "} " +
+                                to_string(*state.since) + "\n";
+                    }
+                }
             }
         }
     }

@@ -283,8 +283,9 @@ figures: rules name a metric, a condition (`above`/`below`) and a threshold, wit
 `duration_seconds` the condition must hold for; a rule that fires writes a warning to the log
 and one that clears writes an info line, both prefixed `[Alerts] `. `AlertControl` and
 `GetAlerts` carry the rules and the states; the dashboard shows the firing rules in an Active
-alerts section, and the Prometheus endpoint gains additive `xmq_alert_state`/`xmq_alert_value`
-gauges when rules are configured - a scraper without rules parses unchanged output. Both
+alerts section, and the Prometheus endpoint gains additive `xmq_alert_state`,
+`xmq_alert_value` and `xmq_alert_since_seconds` gauges when rules are configured - one HELP
+and TYPE per family, and a scraper without rules parses unchanged output. Both
 history and alerts are off by default; `$SYS` stays node-local and the pull endpoint's
 existing metrics are untouched.
 

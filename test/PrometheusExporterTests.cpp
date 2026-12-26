@@ -212,3 +212,71 @@ TEST(PrometheusExporterTests, HealthProbesIgnoreTheMetricsAuthenticationAndSayWh
 
     exporter.stop();
 }
+
+TEST(PrometheusExporterTests, OmitsAlertGaugesWithoutAStatesProvider)
+{
+    PrometheusExporter exporter([] { return optional<BrokerMetrics> {}; }, "node-a", nullptr, "127.0.0.1",
+                                freePort());
+
+    const auto body = exporter.render();
+    EXPECT_EQ(string::npos, body.find("xmq_alert_")) << body;
+}
+
+TEST(PrometheusExporterTests, ReportsAlertStatesWithOneFamilyHeaderEach)
+{
+    const vector<AlertStateView> states = {
+        {"cpu-high", true, 1700000000ULL, 85.5, "cpu_percent_total", "above", 80.0},
+        {"memory-low", false, std::nullopt, 1024.0, "memory_available", "below", 512.0}
+    };
+    PrometheusExporter exporter([] { return optional<BrokerMetrics> {}; }, "node-a", nullptr, "127.0.0.1",
+                                freePort(), {}, {}, {},
+                                [states] { return states; });
+
+    const auto body = exporter.render();
+    const auto occurrences = [&body](const string& needle)
+    {
+        size_t count = 0;
+        size_t position = 0;
+        while ((position = body.find(needle, position)) != string::npos)
+        {
+            ++count;
+            position += needle.size();
+        }
+        return count;
+    };
+
+    // One HELP and one TYPE line per family: a second HELP line for the same metric name is a
+    // scrape parse error, not a repetition Prometheus forgives.
+    EXPECT_EQ(1U, occurrences("# HELP xmq_alert_state "));
+    EXPECT_EQ(1U, occurrences("# TYPE xmq_alert_state "));
+    EXPECT_EQ(1U, occurrences("# HELP xmq_alert_value "));
+    EXPECT_EQ(1U, occurrences("# TYPE xmq_alert_value "));
+    EXPECT_EQ(1U, occurrences("# HELP xmq_alert_since_seconds "));
+    EXPECT_EQ(1U, occurrences("# TYPE xmq_alert_since_seconds "));
+
+    EXPECT_NE(string::npos, body.find(
+        "xmq_alert_state{rule=\"cpu-high\",metric=\"cpu_percent_total\",condition=\"above\"} 1")) << body;
+    EXPECT_NE(string::npos, body.find(
+        "xmq_alert_state{rule=\"memory-low\",metric=\"memory_available\",condition=\"below\"} 0")) << body;
+    EXPECT_NE(string::npos, body.find(
+        "xmq_alert_value{rule=\"cpu-high\",metric=\"cpu_percent_total\",condition=\"above\"} 85.500000")) << body;
+    EXPECT_NE(string::npos, body.find(
+        "xmq_alert_since_seconds{rule=\"cpu-high\",metric=\"cpu_percent_total\",condition=\"above\"} 1700000000"))
+        << body;
+    EXPECT_EQ(string::npos, body.find("xmq_alert_since_seconds{rule=\"memory-low\"")) << body;
+}
+
+TEST(PrometheusExporterTests, OmitsTheSinceGaugeWhenNoRuleIsFiring)
+{
+    const vector<AlertStateView> states = {
+        {"memory-low", false, std::nullopt, 1024.0, "memory_available", "below", 512.0}
+    };
+    PrometheusExporter exporter([] { return optional<BrokerMetrics> {}; }, "node-a", nullptr, "127.0.0.1",
+                                freePort(), {}, {}, {},
+                                [states] { return states; });
+
+    const auto body = exporter.render();
+    EXPECT_NE(string::npos, body.find("xmq_alert_state{rule=\"memory-low\"")) << body;
+    EXPECT_NE(string::npos, body.find("xmq_alert_value{rule=\"memory-low\"")) << body;
+    EXPECT_EQ(string::npos, body.find("xmq_alert_since_seconds")) << body;
+}

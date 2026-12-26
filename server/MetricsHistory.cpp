@@ -199,15 +199,20 @@ void MetricsHistory::run()
 {
     // The retention is applied at the start and then on the hour, so a long-running node does
     // not carry a file that outgrew its keep_hours between restarts.
-    // The whole file is read for pruning: reading with keepHours would have already cut the
-    // samples prune is looking for, so a large window reads everything and prune applies the
-    // real window.
-    vector<MetricsSample> existing;
-    read(m_path, 24 * 365, existing); // A year is plenty; the file is bounded by retention.
-    prune(existing);
+    const auto pruneNow = [this]
+    {
+        // The whole file is read for pruning: reading with keepHours would have already cut the
+        // samples prune is looking for, so a large window reads everything and prune applies
+        // the real window.
+        vector<MetricsSample> existing;
+        read(m_path, 24 * 365, existing); // A year is plenty; the file is bounded by retention.
+        prune(existing);
+    };
+    pruneNow();
 
     const auto interval = chrono::seconds(m_config.intervalSeconds);
     auto next = chrono::steady_clock::now() + interval;
+    auto nextPrune = chrono::steady_clock::now() + chrono::hours(1);
 
     while (true)
     {
@@ -220,7 +225,13 @@ void MetricsHistory::run()
                 break;
             }
         }
-        next = chrono::steady_clock::now() + interval;
+        const auto now = chrono::steady_clock::now();
+        if (now >= nextPrune)
+        {
+            pruneNow();
+            nextPrune = now + chrono::hours(1);
+        }
+        next = now + interval;
         sample();
     }
 }
@@ -319,13 +330,33 @@ void MetricsHistory::prune(const vector<MetricsSample>& samples)
         content += sampleToJson(sample);
         content += "\n";
     }
-    ofstream output(m_path, ios::trunc | ios::binary);
-    if (!output)
+    // Written beside the target and renamed over it: a reader that asks for a window while the
+    // file is pruned sees either the old file or the new one, never a half-rewritten one.
+    auto temporary = m_path;
+    temporary += ".tmp";
     {
-        return;
+        ofstream output(temporary, ios::trunc | ios::binary);
+        if (!output)
+        {
+            reportWriteFailure("The history file '" + temporary.string() + "' cannot be written.");
+            return;
+        }
+        output << content;
+        if (!output)
+        {
+            reportWriteFailure("The history file '" + temporary.string() + "' cannot be written.");
+            return;
+        }
     }
-    output << content;
-    output.close();
+    error_code errorCode;
+    filesystem::rename(temporary, m_path, errorCode);
+    if (errorCode)
+    {
+        error_code ignored;
+        filesystem::remove(temporary, ignored);
+        reportWriteFailure("The history file '" + m_path.string() + "' cannot be replaced: " +
+                           errorCode.message());
+    }
 }
 
 void MetricsHistory::read(const filesystem::path& path, const int hours, vector<MetricsSample>& samples)

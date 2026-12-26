@@ -2360,7 +2360,7 @@
                     <xsd:element name="firing" type="xsd:boolean"/>
                     <!-- Epoch seconds when the rule began firing; absent while it is not. -->
                     <xsd:element name="since" type="xsd:int" maxOccurs="1" minOccurs="0"/>
-                    <!-- The value of the metric when the rule last fired, in its own unit. -->
+                    <!-- The metric's value at the last evaluation, in its own unit. -->
                     <xsd:element name="value" type="xsd:double"/>
                     <!-- The metric's name as the rule names it, for the event text. -->
                     <xsd:element name="metric" type="xsd:string"/>

@@ -156,12 +156,13 @@ private:
     /// Reads the figures and evaluates them; the thread's body and evaluate()'s source.
     AlertSample readSample();
 
-    /// One rule's runtime state: whether it is firing and since when.
+    /// One rule's runtime state: whether it is firing, since when, and the last measured value.
     struct RuleState
     {
         AlertRuleConfig           rule;
         bool                      firing {false};
         std::optional<uint64_t>   since;        ///< When the rule began firing, epoch seconds.
+        double                    value {0};    ///< The metric's value at the last evaluation.
         std::chrono::steady_clock::time_point conditionSince {}; ///< Steady time of the first breach.
         bool                      haveCondition {false};         ///< Whether conditionSince is set.
     };

@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <sstream>
 
 using namespace std;
 using namespace std::chrono_literals;
@@ -134,15 +133,18 @@ void AlertEngine::setLogEngine(shared_ptr<LogEngine> logEngine)
 
 void AlertEngine::apply(const AlertsConfig& config)
 {
-    const scoped_lock lock(m_mutex);
+    // The evaluation thread takes m_mutex in evaluate(). Joining it while holding the mutex
+    // deadlocks with a thread that has just woken and is waiting for the same lock, so the
+    // old thread is stopped first and a new one starts under the lock.
+    stopThread();
 
-    const auto wasActive = m_running.load();
+    const scoped_lock lock(m_mutex);
     m_config = config;
     m_states.clear();
     m_states.reserve(m_config.rules.size());
     for (const auto& rule: m_config.rules)
     {
-        m_states.push_back(RuleState {rule, false, std::nullopt, {}, false});
+        m_states.push_back(RuleState {rule, false, std::nullopt, 0, {}, false});
     }
     // The rates and the clock baseline belong to the thread's own readings; a replaced rule
     // set starts measuring fresh rather than against a counter set the last rules never read.
@@ -151,19 +153,20 @@ void AlertEngine::apply(const AlertsConfig& config)
 
     if (!config.enabled || m_config.rules.empty())
     {
-        stopThread();
-        return;
-    }
-    if (wasActive)
-    {
-        // The thread is already running the previous configuration; it reads m_config under
-        // this same mutex, so it picks the new one up on its next evaluation.
         return;
     }
 
     m_running = true;
-    m_thread = thread([this]
-                      { run(); });
+    try
+    {
+        m_thread = thread([this]
+                          { run(); });
+    }
+    catch (...)
+    {
+        m_running = false;
+        throw;
+    }
 }
 
 bool AlertEngine::active() const
@@ -183,9 +186,7 @@ vector<AlertStateView> AlertEngine::states() const
             state.rule.name,
             state.firing,
             state.since,
-            // The value at the last evaluation is kept in the breach bookkeeping only while
-            // firing; the interface shows the last measured value either way.
-            0,
+            state.value,
             state.rule.metric,
             state.rule.condition,
             state.rule.threshold});
@@ -250,15 +251,22 @@ AlertSample AlertEngine::readSample()
         if (elapsed > 0)
         {
             const double seconds = static_cast<double>(elapsed) / 1000000.0;
+            const auto rate = [seconds](const uint64_t current, const uint64_t previous) -> optional<double>
+            {
+                // A counter that went backwards means the broker restarted: the difference is
+                // not a rate, and a rule on it stays quiet rather than firing on the reset.
+                if (current < previous)
+                {
+                    return nullopt;
+                }
+                return static_cast<double>(current - previous) / seconds;
+            };
             sampleData.publishReceivedRate =
-                static_cast<double>(sampleData.broker->publishReceived - m_previousBroker->publishReceived) /
-                seconds;
+                rate(sampleData.broker->publishReceived, m_previousBroker->publishReceived);
             sampleData.publishSentRate =
-                static_cast<double>(sampleData.broker->publishSent - m_previousBroker->publishSent) /
-                seconds;
+                rate(sampleData.broker->publishSent, m_previousBroker->publishSent);
             sampleData.publishDroppedRate =
-                static_cast<double>(sampleData.broker->publishDropped - m_previousBroker->publishDropped) /
-                seconds;
+                rate(sampleData.broker->publishDropped, m_previousBroker->publishDropped);
         }
     }
 
@@ -287,6 +295,8 @@ void AlertEngine::evaluateRules(const AlertSample& sampleData)
             continue;
         }
 
+        state.value = *value;
+
         const auto breachedNow = breaches(*value, state.rule.condition, state.rule.threshold);
         if (!breachedNow)
         {
@@ -305,7 +315,12 @@ void AlertEngine::evaluateRules(const AlertSample& sampleData)
         {
             state.conditionSince = now;
             state.haveCondition = true;
-            continue;
+            // A rule with no duration fires on the first breach; one with a duration waits
+            // for the condition to hold that long.
+            if (state.rule.durationSeconds > 0)
+            {
+                continue;
+            }
         }
 
         const auto heldFor = chrono::duration_cast<chrono::seconds>(now - state.conditionSince).count();

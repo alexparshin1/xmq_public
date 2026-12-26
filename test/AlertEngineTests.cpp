@@ -11,10 +11,12 @@
 #include <sptk5/Logger.h>
 #include <sptk5/LogPriority.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -59,13 +61,48 @@ HostMetricsSnapshot makeHostSnapshot(const double cpuPercent, const uint64_t mem
 }
 
 /**
- * @brief A broker metrics snapshot with the given connected clients count.
+ * @brief A log engine that records every message for the test to verify.
  */
-BrokerMetrics makeBrokerMetrics(const uint64_t clientsConnected)
+class RecordingEngine final : public LogEngine
 {
-    BrokerMetrics metrics;
-    metrics.clientsConnected = clientsConnected;
-    return metrics;
+public:
+    RecordingEngine()
+        : LogEngine("AlertEngineTests")
+    {
+    }
+
+    ~RecordingEngine() override
+    {
+        shutdown();
+    }
+
+    bool saveMessage(const Logger::Message& message) override
+    {
+        const scoped_lock lock(m_mutex);
+        m_messages.push_back(message);
+        return true;
+    }
+
+    [[nodiscard]] vector<Logger::Message> snapshot() const
+    {
+        const scoped_lock lock(m_mutex);
+        return m_messages;
+    }
+
+private:
+    mutable mutex               m_mutex;
+    vector<Logger::Message>     m_messages;
+};
+
+/**
+ * @brief Whether a recorded message's text contains a fragment at the given priority.
+ */
+bool hasMessage(const vector<Logger::Message>& messages, const LogPriority priority, const string& fragment)
+{
+    return any_of(messages.begin(), messages.end(), [&](const Logger::Message& message)
+    {
+        return message.priority == priority && message.message.find(fragment) != string::npos;
+    });
 }
 
 } // namespace
@@ -96,7 +133,8 @@ TEST(AlertEngineTests, AbsentMetricKeepsRuleQuiet)
 }
 
 /**
- * @brief A rule fires when the metric breaches the threshold and clears when it stops.
+ * @brief A rule with no duration fires on the first breach, keeps its measured value, and
+ * clears when the metric stops breaching.
  */
 TEST(AlertEngineTests, RuleFiresAndClears)
 {
@@ -107,10 +145,10 @@ TEST(AlertEngineTests, RuleFiresAndClears)
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"cpu-high", "clients_connected", "above", 10, 0});
+    config.rules.push_back(AlertRuleConfig {"clients-high", "clients_connected", "above", 10, 0});
     engine->apply(config);
 
-    // First evaluation: the metric breaches, but the rule needs the condition to hold first.
+    // First evaluation: a rule with no duration fires at once.
     AlertSample sample1;
     sample1.timestamp = 1000;
     sample1.broker = counters;
@@ -119,18 +157,23 @@ TEST(AlertEngineTests, RuleFiresAndClears)
 
     const auto states1 = engine->states();
     ASSERT_EQ(1U, states1.size());
-    EXPECT_FALSE(states1[0].firing);
+    EXPECT_TRUE(states1[0].firing);
+    EXPECT_TRUE(states1[0].since.has_value());
+    EXPECT_EQ(1000U, *states1[0].since);
+    EXPECT_DOUBLE_EQ(15.0, states1[0].value);
 
-    // Second evaluation: the condition has held, the rule fires.
+    // Second evaluation: still firing, same start time, the value follows the measurement.
+    counters.clientsConnected = 20;
     AlertSample sample2 = sample1;
     sample2.timestamp = 1060;
+    sample2.broker = counters;
     engine->evaluate(sample2);
 
     const auto states2 = engine->states();
     ASSERT_EQ(1U, states2.size());
     EXPECT_TRUE(states2[0].firing);
-    EXPECT_TRUE(states2[0].since.has_value());
-    EXPECT_EQ(1060U, *states2[0].since);
+    EXPECT_EQ(1000U, *states2[0].since);
+    EXPECT_DOUBLE_EQ(20.0, states2[0].value);
 
     // Third evaluation: the metric drops below the threshold, the rule clears.
     counters.clientsConnected = 5;
@@ -144,6 +187,7 @@ TEST(AlertEngineTests, RuleFiresAndClears)
     ASSERT_EQ(1U, states3.size());
     EXPECT_FALSE(states3[0].firing);
     EXPECT_FALSE(states3[0].since.has_value());
+    EXPECT_DOUBLE_EQ(5.0, states3[0].value);
 }
 
 /**
@@ -181,6 +225,127 @@ TEST(AlertEngineTests, RuleWithDurationWaitsBeforeFiring)
     sample.timestamp = 3100;
     engine->evaluate(sample);
     EXPECT_TRUE(engine->states()[0].firing);
+}
+
+/**
+ * @brief A breach that drops back before the duration passes raises nothing; a later breach
+ * starts the duration over.
+ */
+TEST(AlertEngineTests, RuleWithDurationRestartsOnAConditionThatDrops)
+{
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+
+    AlertsConfig config;
+    config.enabled = true;
+    config.rules.push_back(AlertRuleConfig {"sustained", "cpu_percent_total", "above", 80.0, 2});
+    engine->apply(config);
+
+    AlertSample sample;
+    sample.broker = nullopt;
+
+    // A short breach that clears before the duration passes: nothing fires.
+    sample.timestamp = 1000;
+    sample.host = makeHostSnapshot(90.0, 1024);
+    engine->evaluate(sample);
+    this_thread::sleep_for(300ms);
+    sample.timestamp = 1300;
+    sample.host = makeHostSnapshot(50.0, 1024);
+    engine->evaluate(sample);
+    EXPECT_FALSE(engine->states()[0].firing);
+
+    // The next breach is measured from its own start, not from the first one.
+    sample.timestamp = 2000;
+    sample.host = makeHostSnapshot(90.0, 1024);
+    engine->evaluate(sample);
+    this_thread::sleep_for(300ms);
+    sample.timestamp = 2300;
+    engine->evaluate(sample);
+    EXPECT_FALSE(engine->states()[0].firing);
+
+    this_thread::sleep_for(1800ms);
+    sample.timestamp = 4100;
+    engine->evaluate(sample);
+    EXPECT_TRUE(engine->states()[0].firing);
+}
+
+/**
+ * @brief Firing writes a warning, clearing writes an info line, and neither repeats while the
+ * state holds.
+ */
+TEST(AlertEngineTests, LogsFireAndClearEventsOncePerChange)
+{
+    auto recorder = make_shared<RecordingEngine>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    engine->setLogEngine(recorder);
+
+    AlertsConfig config;
+    config.enabled = true;
+    config.rules.push_back(AlertRuleConfig {"cpu-high", "cpu_percent_total", "above", 80.0, 0});
+    engine->apply(config);
+
+    AlertSample sample;
+    sample.timestamp = 1000;
+    sample.broker = nullopt;
+
+    // Breach: the rule fires and writes one warning.
+    sample.host = makeHostSnapshot(90.0, 1024);
+    engine->evaluate(sample);
+    ASSERT_TRUE(waitFor([&]
+    {
+        const auto messages = recorder->snapshot();
+        return hasMessage(messages, LogPriority::Warning, "Rule 'cpu-high' is firing") &&
+               hasMessage(messages, LogPriority::Warning, "measured 90");
+    }, 5s)) << "the fire event was not logged";
+
+    // A second breach while firing writes nothing more.
+    sample.timestamp = 1060;
+    engine->evaluate(sample);
+    this_thread::sleep_for(300ms);
+    const auto messages = recorder->snapshot();
+    EXPECT_EQ(1U, count_if(messages.begin(), messages.end(),
+                           [](const Logger::Message& message)
+                           {
+                               return message.message.find("is firing") != string::npos;
+                           }));
+
+    // Clearing writes one info line.
+    sample.timestamp = 1120;
+    sample.host = makeHostSnapshot(40.0, 1024);
+    engine->evaluate(sample);
+    ASSERT_TRUE(waitFor([&]
+    {
+        const auto messages = recorder->snapshot();
+        return hasMessage(messages, LogPriority::Info, "Rule 'cpu-high' cleared");
+    }, 5s)) << "the clear event was not logged";
+
+    engine->setLogEngine(nullptr);
+}
+
+/**
+ * @brief Applying a new rule set while the thread runs replaces the rules and keeps one thread.
+ */
+TEST(AlertEngineTests, ApplyReplacesTheRuleSetWhileRunning)
+{
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+
+    AlertsConfig first;
+    first.enabled = true;
+    first.rules.push_back(AlertRuleConfig {"first", "cpu_percent_total", "above", 50.0, 0});
+    engine->apply(first);
+    ASSERT_TRUE(engine->active());
+    ASSERT_EQ(1U, engine->states().size());
+    EXPECT_EQ("first", engine->states()[0].rule);
+
+    AlertsConfig second;
+    second.enabled = true;
+    second.rules.push_back(AlertRuleConfig {"second", "cpu_percent_total", "below", 10.0, 0});
+    engine->apply(second);
+    ASSERT_TRUE(engine->active());
+    ASSERT_EQ(1U, engine->states().size());
+    EXPECT_EQ("second", engine->states()[0].rule);
+
+    engine->apply(AlertsConfig {});
+    EXPECT_FALSE(engine->active());
 }
 
 /**
