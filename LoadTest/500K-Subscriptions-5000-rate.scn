@@ -1,0 +1,25 @@
+{
+  "name": "500K-Subscriptions-5000-rate",
+  "type": "Subscriptions",
+  "comments": [
+    "500,000 clients, each connecting and subscribing to one unique topic at 5,000/s.",
+    "One subscription per client, QoS 1, clean session, MQTT 5.",
+    "Each client connects, then sends SUBSCRIBE; the reported latency is from SUBSCRIBE to SUBACK.",
+    "At 5,000 clients/s the run takes about 100 seconds and leaves 500,000 live subscriptions."
+  ],
+  "publishers": {
+    "id_prefix": "${CLIENT_ID_PREFIX}",
+    "protocol_version": "${PROTOCOL_VERSION}",
+    "client_count": 500000,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "server": "${PRIMARY_BROKER}",
+  "parameters": {
+    "duration_sec": "${MAX_DURATION_SEC}",
+    "payload_size": "${PAYLOAD_SIZE}",
+    "connection_rate": "${CONNECTION_RATE}",
+    "keep_alive_sec": 300
+  }
+}

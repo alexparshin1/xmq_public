@@ -20,13 +20,15 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
-void SessionSubscriptions::addClient(ISubscriptionClient* client, const SSessionSubscription& subscription)
+bool SessionSubscriptions::addClient(ISubscriptionClient* client, const SSessionSubscription& subscription)
 {
     unique_lock lock(m_mutex);
+    bool         isNew = false;
 
     if (const auto it = m_clientIndex.find(client);
         it == m_clientIndex.end())
     {
+        isNew = true;
         m_clientSessionSubscriptions.emplace_back(client, subscription);
         m_clientIndex[client] = prev(m_clientSessionSubscriptions.end());
     }
@@ -54,16 +56,17 @@ void SessionSubscriptions::addClient(ISubscriptionClient* client, const SSession
     {
         m_currentClientSessionSubscription = m_clientSessionSubscriptions.begin();
     }
+    return isNew;
 }
 
-void SessionSubscriptions::removeClient(ISubscriptionClient* client)
+bool SessionSubscriptions::removeClient(ISubscriptionClient* client)
 {
     unique_lock lock(m_mutex);
 
     const auto it = m_clientIndex.find(client);
     if (it == m_clientIndex.end())
     {
-        return;
+        return false;
     }
 
     if (it->second == m_currentClientSessionSubscription)
@@ -82,11 +85,25 @@ void SessionSubscriptions::removeClient(ISubscriptionClient* client)
     {
         m_currentClientSessionSubscription = m_clientSessionSubscriptions.end();
     }
+    return true;
 }
 
 void SessionSubscriptions::clear()
 {
     unique_lock lock(m_mutex);
+    m_clientSessionSubscriptions.clear();
+    m_clientIndex.clear();
+    m_currentClientSessionSubscription = m_clientSessionSubscriptions.end();
+}
+
+void SessionSubscriptions::takeAll(vector<SSessionSubscription>& out)
+{
+    unique_lock lock(m_mutex);
+    out.reserve(out.size() + m_clientSessionSubscriptions.size());
+    for (const auto& entry: m_clientSessionSubscriptions)
+    {
+        out.push_back(entry.subscription);
+    }
     m_clientSessionSubscriptions.clear();
     m_clientIndex.clear();
     m_currentClientSessionSubscription = m_clientSessionSubscriptions.end();

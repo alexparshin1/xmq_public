@@ -32,6 +32,41 @@ using namespace xmq;
 
 namespace {
 
+bool wildcardFilterMatchesTopic(const Topic& filter, const Topic& topic)
+{
+    const auto& filterPath = filter.path();
+    const auto& topicPath = topic.path();
+    if (filterPath.empty())
+    {
+        return false;
+    }
+    if ((filterPath[0] == "#" || filterPath[0] == "+") && !topic.fullName().empty() && topic.fullName()[0] == '$')
+    {
+        return false;
+    }
+    size_t filterLevel = 0;
+    size_t topicLevel = 0;
+    while (filterLevel < filterPath.size())
+    {
+        const auto& filterName = filterPath[filterLevel];
+        if (filterName == "#")
+        {
+            return true;
+        }
+        if (topicLevel >= topicPath.size())
+        {
+            return false;
+        }
+        if (filterName != "+" && filterName != topicPath[topicLevel])
+        {
+            return false;
+        }
+        ++filterLevel;
+        ++topicLevel;
+    }
+    return topicLevel == topicPath.size();
+}
+
 /// When a retained message stored now stops being valid. Zero means the policy is off.
 int64_t retainedExpiresAt(const Server* server)
 {
@@ -243,6 +278,26 @@ bool SubscriptionManager::matchMessage(const std::shared_ptr<PublishMessage>& me
     }
 
     auto dynamicRoute = false;
+    if (!destination->isWildcard() && !destination->isShared())
+    {
+        SSubscription flat;
+        if (const auto weak = destination->getSubscription().lock(); weak && !weak->hasSubscriptionGroup())
+        {
+            flat = weak;
+        }
+        else
+        {
+            const shared_lock lock(m_exactMutex);
+            if (const auto iterator = m_exactSubscriptions.find(destination->fullName()); iterator != m_exactSubscriptions.end())
+            {
+                flat = iterator->second;
+            }
+        }
+        if (flat)
+        {
+            flat->matchSessionsForDelivery(msg, deliverToSessions, deliverToBridges, dynamicRoute, domain);
+        }
+    }
     m_topics.matchSessionsForDelivery(destination, msg, false, deliverToSessions, deliverToBridges, dynamicRoute, domain);
     if (m_hasUsedWildcards.load(memory_order_acquire))
     {
@@ -458,6 +513,28 @@ shared_ptr<Subscription> SubscriptionManager::subscribe(const Topic*            
 {
     SSubscription subscription;
 
+    if (!topic->isWildcard() && !topic->isShared())
+    {
+        const scoped_lock lock(m_exactMutex);
+        if (const auto iterator = m_exactSubscriptions.find(topic->fullName()); iterator != m_exactSubscriptions.end())
+        {
+            subscription = iterator->second;
+            subscription->addSubscriptionClient(clientSession, qos, subscriptionId, options);
+        }
+        else
+        {
+            subscription = Subscription::create(m_server, topic);
+            subscription->addSubscriptionClient(clientSession, qos, subscriptionId, options);
+            m_exactSubscriptions.emplace(subscription->getTopic()->fullName(), subscription);
+            const_cast<Topic*>(subscription->getTopic())->setSubscription(subscription);
+        }
+        if (clientSession != nullptr)
+        {
+            clientSession->subscribedTo(subscription, qos, options);
+        }
+        return subscription;
+    }
+
     if (topic->isWildcard())
     {
         // Wildcard subscription can't start from '$', unless it's $SYS, $CLUSTER, or $share.
@@ -478,9 +555,9 @@ shared_ptr<Subscription> SubscriptionManager::subscribe(const Topic*            
         subscription = m_topics.subscribe(topic, clientSession, qos, subscriptionId, options);
     }
 
-    if (m_server && m_server->systemStatistics())
+    if (clientSession != nullptr)
     {
-        m_server->systemStatistics()->setValue(SystemStatistics::SysTopicKind::BrokerSubscriptionsCount, m_topicManager->size());
+        clientSession->subscribedTo(subscription, qos, options);
     }
 
     return subscription;
@@ -488,6 +565,32 @@ shared_ptr<Subscription> SubscriptionManager::subscribe(const Topic*            
 
 void SubscriptionManager::unsubscribe(const Topic* topic, ClientSession* clientSession)
 {
+    if (!topic->isWildcard() && !topic->isShared())
+    {
+        SSubscription subscription;
+        {
+            const scoped_lock lock(m_exactMutex);
+            const auto       iterator = m_exactSubscriptions.find(topic->fullName());
+            if (iterator == m_exactSubscriptions.end())
+            {
+                return;
+            }
+            subscription = iterator->second;
+            if (clientSession != nullptr)
+            {
+                subscription->removeSubscriptionClient(clientSession);
+                clientSession->unsubscribedFrom(*subscription);
+            }
+            if (subscription->empty())
+            {
+                m_exactSubscriptions.erase(iterator);
+                const_cast<Topic*>(subscription->getTopic())->setSubscription({});
+                subscription.reset();
+            }
+        }
+        return;
+    }
+
     bool destroyed = false;
     if (topic->isWildcard())
     {
@@ -497,25 +600,94 @@ void SubscriptionManager::unsubscribe(const Topic* topic, ClientSession* clientS
     {
         m_topics.unsubscribe(topic, clientSession, destroyed);
     }
-
-    if (auto* statistics = m_server ? m_server->systemStatistics() : nullptr)
-    {
-        statistics->setValue(SystemStatistics::SysTopicKind::BrokerSubscriptionsCount, m_topicManager->size());
-    }
 }
 
 void SubscriptionManager::clear()
 {
+    {
+        vector<SSubscription> exact;
+        {
+            const scoped_lock lock(m_exactMutex);
+            exact.reserve(m_exactSubscriptions.size());
+            for (const auto& subscription: views::values(m_exactSubscriptions))
+            {
+                exact.push_back(subscription);
+            }
+            m_exactSubscriptions.clear();
+        }
+        for (const auto& subscription: exact)
+        {
+            subscription->removeSubscriptionClients();
+        }
+    }
     m_topics.clear();
     m_wildcards.clear();
 }
 
 void SubscriptionManager::find(const Topic* topic, const Subscriptions::Action& action, const bool autoCreate, const bool exactMatch)
 {
+    if (!topic->isWildcard() && !topic->isShared())
+    {
+        SSubscription subscription;
+        if (const auto weak = topic->getSubscription().lock(); weak && !weak->hasSubscriptionGroup())
+        {
+            subscription = weak;
+        }
+        else
+        {
+            const shared_lock lock(m_exactMutex);
+            if (const auto iterator = m_exactSubscriptions.find(topic->fullName()); iterator != m_exactSubscriptions.end())
+            {
+                subscription = iterator->second;
+            }
+        }
+        if (subscription)
+        {
+            SubscriptionGroup group;
+            group.emplace(subscription->getTopic(), subscription);
+            action(group);
+        }
+        m_topics.find(topic, action, autoCreate);
+        if (!exactMatch)
+        {
+            m_wildcards.findWildcardsMatchingTopic(&m_wildcards, topic->path(), 0, action);
+        }
+        return;
+    }
+
     if (topic->isWildcard())
     {
         if (!exactMatch)
         {
+            vector<SSubscription> matches;
+            {
+                const shared_lock lock(m_exactMutex);
+                for (const auto& subscription: views::values(m_exactSubscriptions))
+                {
+                    if (wildcardFilterMatchesTopic(*topic, *subscription->getTopic()))
+                    {
+                        matches.push_back(subscription);
+                    }
+                }
+            }
+            vector<string_view> removed;
+            for (const auto& subscription: matches)
+            {
+                SubscriptionGroup group;
+                group.emplace(subscription->getTopic(), subscription);
+                if (action(group) == Subscriptions::ActionType::Remove)
+                {
+                    removed.push_back(subscription->getTopic()->fullName());
+                }
+            }
+            if (!removed.empty())
+            {
+                const scoped_lock lock(m_exactMutex);
+                for (const auto key: removed)
+                {
+                    m_exactSubscriptions.erase(key);
+                }
+            }
             m_topics.find(topic, action);
         }
         m_wildcards.find(topic, action);
@@ -564,8 +736,9 @@ size_t SubscriptionManager::countSubscriptions(
 {
     size_t count = 0;
 
-    // Every subscription, found the way a lookup finds them, but judged as it is found. The
-    // trailing wildcard names the whole tree; it is a filter the paying callers already cache.
+    // Every subscription, including the flat exact ones (find("#") visits those too), found the
+    // way a lookup finds it. The trailing wildcard names the whole tree; it is a filter the paying
+    // callers already cache.
     find(m_topicManager->getTopic("#"),
          [&count, &predicate](const SubscriptionGroup& subscriptionGroup)
          {

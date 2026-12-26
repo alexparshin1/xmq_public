@@ -596,7 +596,8 @@ void ClusterTestRunner::runLoad()
     } disconnectGuard {engine};
 
     engine.connectClients(clientPublishLatencies, engine.name());
-    if (ScenarioEngine::typeFromString(engine.type()) != ScenarioEngine::Type::Connections)
+    if (ScenarioEngine::typeFromString(engine.type()) != ScenarioEngine::Type::Connections &&
+        ScenarioEngine::typeFromString(engine.type()) != ScenarioEngine::Type::Subscriptions)
     {
         engine.publish(clientPublishLatencies, engine.name());
     }

@@ -1911,6 +1911,13 @@ void Cluster::matchExactSubscriptions(const string_view topicName, const Publish
 
 void Cluster::updateLocalSubscription(const string_view topicFilter, const bool subscribed)
 {
+    // A node with no Redis storage cannot be part of a cluster: there is no shared registry, no
+    // peer, and nothing that could ever join later. Keeping every local filter in memory here
+    // only doubles the subscription footprint of a standalone broker.
+    if (!m_server->getRedisStorage())
+    {
+        return;
+    }
     {
         const scoped_lock lock(m_subscriptionMutex);
         if (subscribed)

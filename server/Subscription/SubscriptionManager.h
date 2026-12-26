@@ -18,6 +18,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <shared_mutex>
+#include <string_view>
+#include <unordered_map>
 
 namespace xmq {
 
@@ -205,6 +208,10 @@ private:
     Subscriptions                         m_wildcards;
     std::atomic_bool                      m_hasUsedWildcards {false};
     XMQ_MAP_TYPE<RecordId, SSubscription> m_subscriptionIndex;
+    /// Exact, non-shared local subscriptions. They do not need a tree level: lookup is through
+    /// Topic::getSubscription(), and this index owns them and serves the rare enumerations.
+    mutable std::shared_mutex                          m_exactMutex;
+    std::unordered_map<std::string_view, SSubscription> m_exactSubscriptions;
     RetainedMessages                      m_retainedMessages;
     Server*                               m_server;
 };

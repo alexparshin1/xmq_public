@@ -611,7 +611,8 @@ void Scenario::executeScenario() const
 
     const auto scenarioTitle = runner.name() + " [" + runner.topicNamespace() + "]";
     runner.connectClients(clientPublishLatencies, scenarioTitle);
-    if (ScenarioEngine::typeFromString(runner.type()) != ScenarioEngine::Type::Connections)
+    if (ScenarioEngine::typeFromString(runner.type()) != ScenarioEngine::Type::Connections &&
+        ScenarioEngine::typeFromString(runner.type()) != ScenarioEngine::Type::Subscriptions)
     {
         runner.publish(clientPublishLatencies, scenarioTitle);
     }

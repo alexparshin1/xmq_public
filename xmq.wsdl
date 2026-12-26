@@ -2567,6 +2567,7 @@
             						value="Point-To-Point">
             					</xsd:enumeration>
             					<xsd:enumeration value="Connections"></xsd:enumeration>
+					<xsd:enumeration value="Subscriptions"></xsd:enumeration>
             				</xsd:restriction>
             			</xsd:simpleType>
             		</xsd:element>

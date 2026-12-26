@@ -390,6 +390,22 @@ TEST_F(XMQ_ScenarioTests, BasicConnectionsScenario)
     }
 }
 
+TEST_F(XMQ_ScenarioTests, BasicSubscriptionsScenario)
+{
+    try
+    {
+        const auto scenario = getScenario(ScenarioEngine::Type::Subscriptions);
+
+        vector<RoundTripLatency> clientPublishLatencies;
+        scenario->connectClients(clientPublishLatencies, scenario->name());
+        scenario->disconnectClients();
+    }
+    catch (const Exception& e)
+    {
+        FAIL() << e.what();
+    }
+}
+
 TEST_F(XMQ_ScenarioTests, BasicFanInScenario)
 {
     try

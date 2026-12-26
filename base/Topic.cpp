@@ -126,25 +126,25 @@ void Topic::initPath()
 
 const Topic* TopicManager::getTopic(const string_view topicName)
 {
-    const ReadWriteLock lock(m_factoryMutex, ReadWriteLock::Mode::Reader);
+    {
+        const ReadWriteLock lock(m_factoryMutex, ReadWriteLock::Mode::Reader);
+        if (const auto iterator = m_cachedTopics.find(topicName); iterator != m_cachedTopics.end())
+        {
+            return iterator->second.get();
+        }
+    }
 
     static const auto emptyTopic = shared_ptr<Topic>(new Topic(""));
-
-    auto iterator = m_cachedTopics.find(topicName);
-    if (iterator == m_cachedTopics.end())
+    if (topicName.empty())
     {
-        if (topicName.empty())
-        {
-            return emptyTopic.get();
-        }
-
-        lock.upgradeToWriteLock();
-
-        STopic topic(new Topic(topicName));
-
-        auto [it, _] = m_cachedTopics.try_emplace(topic->name(), topic);
-        iterator = it;
+        return emptyTopic.get();
     }
+
+    // Parse and allocate outside the factory lock: at a high subscription rate every unique topic
+    // is a write-lock miss, and holding the lock through Topic construction serialized them all.
+    STopic topic(new Topic(topicName));
+    const ReadWriteLock lock(m_factoryMutex, ReadWriteLock::Mode::Writer);
+    const auto& [iterator, inserted] = m_cachedTopics.try_emplace(topic->name(), topic);
     return iterator->second.get();
 }
 
