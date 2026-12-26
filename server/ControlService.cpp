@@ -4072,11 +4072,12 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
                 values.m_keep_hours.isNull() ? 72 : values.m_keep_hours.asInteger());
             values.m_keep_hours = keepHours;
 
+            const auto enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
             const auto previous = settings->historySettings();
             settings->setHistorySettings(values);
             string reason;
             m_controller->applyHistorySettings(reason);
-            if (values.m_enabled.asBool() && !m_controller->historyActive())
+            if (enabled && !m_controller->historyActive())
             {
                 // The setting was written before the sampler was replaced. Put back what was
                 // there and say why, rather than leaving a file that promises a history which

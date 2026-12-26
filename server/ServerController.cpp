@@ -24,34 +24,6 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
-namespace {
-
-/// Trims the spaces around a configuration string; empty when it is all whitespace.
-string trimmedConfigurationText(const String& value)
-{
-    return String(value).trim().c_str();
-}
-
-/// The history file path the configuration names: a bare name is a name, not a place, and
-/// belongs in the data directory; a name with a directory in it is taken as given. Empty
-/// selects the default file there.
-string resolveHistoryPath(const string& configured)
-{
-    if (configured.empty())
-    {
-        return DirectoryNames::dataDirectory() / "metrics-history.jsonl";
-    }
-    const filesystem::path path(configured);
-    if (!path.has_parent_path())
-    {
-        return DirectoryNames::dataDirectory() / (path.filename().empty() ? filesystem::path("metrics-history.jsonl")
-                                                                          : path.filename());
-    }
-    return path;
-}
-
-} // namespace
-
 filesystem::path ServerController::logFilePath(const Settings& settings)
 {
     const auto configured = filesystem::path(settings.m_logging.m_log_to.asString().c_str());
@@ -591,17 +563,14 @@ void ServerController::startHistory()
 
 void ServerController::applyHistorySettings(std::string& reason)
 {
+    const auto values = m_settings->historySettings();
+
     HistoryConfig config;
-    const auto& configuration = m_settings->m_history;
-    if (!configuration.isNull())
-    {
-        config.enabled = !configuration.m_enabled.isNull() && configuration.m_enabled.asBool();
-        config.path = resolveHistoryPath(
-            configuration.m_path.isNull() ? string() : trimmedConfigurationText(configuration.m_path.asString()));
-        config.keepHours = configuration.m_keep_hours.isNull()
-                               ? 72
-                               : static_cast<int>(configuration.m_keep_hours.asInteger());
-    }
+    config.enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
+    config.path = m_settings->historyFilePath().string();
+    config.keepHours = values.m_keep_hours.isNull()
+                           ? 72
+                           : static_cast<int>(values.m_keep_hours.asInteger());
 
     const auto wasActive = m_history->active();
     m_history->apply(config);

@@ -5314,7 +5314,7 @@ CHistorySettings Settings::historySettings() const
 {
     const ReadLock lock(m_mutex);
     CHistorySettings values;
-    values.m_enabled = m_history.m_enabled.isNull() || m_history.m_enabled.asBool();
+    values.m_enabled = !m_history.m_enabled.isNull() && m_history.m_enabled.asBool();
     const auto path = m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString());
     values.m_path = path.empty() ? String("metrics-history.jsonl") : String(path.c_str());
     values.m_keep_hours = m_history.m_keep_hours.isNull()
@@ -5327,7 +5327,7 @@ void Settings::setHistorySettings(const CHistorySettings& values)
 {
     const WriteLock lock(m_mutex);
 
-    const bool enabled = values.m_enabled.isNull() || values.m_enabled.asBool();
+    const bool enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
     const auto keepHours = values.m_keep_hours.isNull()
                               ? 72
                               : static_cast<int>(values.m_keep_hours.asInteger());

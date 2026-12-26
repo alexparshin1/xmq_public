@@ -29,51 +29,6 @@ namespace {
 
 constexpr auto historyPrefix = "[History] ";
 
-string jsonEscape(const string& value)
-{
-    string result;
-    result.reserve(value.size() + 8);
-    for (const char character: value)
-    {
-        switch (character)
-        {
-            case '"':
-                result += "\\\"";
-                break;
-            case '\\':
-                result += "\\\\";
-                break;
-            case '\b':
-                result += "\\b";
-                break;
-            case '\f':
-                result += "\\f";
-                break;
-            case '\n':
-                result += "\\n";
-                break;
-            case '\r':
-                result += "\\r";
-                break;
-            case '\t':
-                result += "\\t";
-                break;
-            default:
-                if (static_cast<unsigned char>(character) < 0x20)
-                {
-                    char escape[7];
-                    snprintf(escape, sizeof(escape), "\\u%04x", static_cast<unsigned char>(character));
-                    result += escape;
-                }
-                else
-                {
-                    result += character;
-                }
-        }
-    }
-    return result;
-}
-
 string jsonKey(const char* key)
 {
     return "\"" + string(key) + "\":";

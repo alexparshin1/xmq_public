@@ -3018,6 +3018,16 @@ TEST_F(XMQ_ControlServiceTests, historySettingsAreReadAndSetThroughTheInterface)
     EXPECT_NE(string::npos, string(directoryRefused.m_result.m_description.asString().c_str()).find("history.path"))
         << directoryRefused.m_result.m_description.asString().c_str();
 
+    // An omitted enabled means off, the same as a configuration file without the key.
+    CHistoryControl omitted;
+    omitted.m_action = "set";
+    omitted.m_settings.m_path = path.string().c_str();
+    CHistoryControlResponse omittedResponse;
+    m_controlService->HistoryControl(omitted, omittedResponse, &authentication);
+    ASSERT_TRUE(omittedResponse.m_result.m_success.asBool()) << omittedResponse.m_result.m_description.asString();
+    EXPECT_FALSE(omittedResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(omittedResponse.m_active.asBool());
+
     settings->m_history = saved;
     string ignored;
     m_controller->applyHistorySettings(ignored);
