@@ -308,8 +308,10 @@ void MetricsHistory::prune(const vector<MetricsSample>& samples)
     {
         return;
     }
-    const auto cutoff = static_cast<uint64_t>(chrono::system_clock::now().time_since_epoch().count()) /
-                        1000000000ULL - static_cast<uint64_t>(m_config.keepHours) * 3600;
+    const auto cutoff =
+        static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
+                                  chrono::system_clock::now().time_since_epoch()).count()) -
+        static_cast<uint64_t>(m_config.keepHours) * 3600;
     // The first sample not older than the cutoff; everything before it is cut.
     const auto first = partition_point(samples.begin(), samples.end(),
                                        [cutoff](const MetricsSample& sample)
@@ -373,8 +375,10 @@ void MetricsHistory::read(const filesystem::path& path, const int hours, vector<
         return;
     }
 
-    const auto cutoff = static_cast<uint64_t>(chrono::system_clock::now().time_since_epoch().count()) /
-                        1000000000ULL - static_cast<uint64_t>(max(hours, 0)) * 3600;
+    const auto cutoff =
+        static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
+                                  chrono::system_clock::now().time_since_epoch()).count()) -
+        static_cast<uint64_t>(max(hours, 0)) * 3600;
 
     string line;
     while (getline(input, line))

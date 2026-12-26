@@ -3042,14 +3042,15 @@ TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
 
     // A file with two samples: two hours old and thirty minutes old. The window of three hours
     // must answer with both of them, oldest first; the window of one hour with the newest.
-    const auto now = chrono::system_clock::now();
+    const auto nowSeconds = static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
+                                  chrono::system_clock::now().time_since_epoch()).count());
     const auto historyPath = settings->configurationPath().parent_path() / "metrics-history.jsonl";
     ofstream output(historyPath, ios::binary | ios::trunc);
-    output << "{\"timestamp\":" << (static_cast<uint64_t>(now.time_since_epoch().count()) / 1000000000ULL - 2 * 3600)
+    output << "{\"timestamp\":" << (nowSeconds - 2 * 3600)
            << ",\"clients_connected\":1,\"messages_sent\":2,\"cpu_percent_total\":1.00,"
               "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
               "\"memory_used_by_process\":5}\n";
-    output << "{\"timestamp\":" << (static_cast<uint64_t>(now.time_since_epoch().count()) / 1000000000ULL - 30 * 60)
+    output << "{\"timestamp\":" << (nowSeconds - 30 * 60)
            << ",\"clients_connected\":6,\"messages_sent\":7,\"cpu_percent_total\":1.00,"
               "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
               "\"memory_used_by_process\":5}\n";
