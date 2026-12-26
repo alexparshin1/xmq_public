@@ -17,6 +17,8 @@ Point-To-Point-50K-50K-50K-100K.scn
 # listener; the port is overridden per invocation when a broker's TLS listener is not 8883.
 Point-To-Point-TLS-50K-50K-50K-50K.scn
 
+500K-Subscriptions-5000-rate.scn
+
 # Last because the connection run leaves the broker at peak RSS.
 500K-Connections-5000-rate.scn
 
