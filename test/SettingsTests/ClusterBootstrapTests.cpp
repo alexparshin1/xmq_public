@@ -1426,12 +1426,11 @@ TEST(XMQ_ClusterBootstrapTests, theRowSpellsOutTheDefaultsAnOlderBuildValidates)
 }
 
 /**
- * The alert rules live in the node's row in xmq_node once the configuration database answers
- * for the node: a config carrying them migrates once, the bootstrap file drops the section, the
- * row decides what the next start runs with, and the interface writes the row rather than only
- * the file.
+ * The alert rules live only in the node's row in xmq_node: an alerts section left in the
+ * configuration file is ignored and removed by the rewrite, the row decides what the next start
+ * runs with, and the interface writes the row rather than a file.
  */
-TEST(XMQ_ClusterBootstrapTests, alertsAreKeptInTheNodeRowAndNotInTheBootstrapFile)
+TEST(XMQ_ClusterBootstrapTests, alertsAreReadFromTheNodeRowAndTheFileSectionIsIgnored)
 {
     const auto directory = test::uniqueTestPath("xmq_alerts_row");
     test::removeAllQuietly(directory);
@@ -1463,16 +1462,18 @@ TEST(XMQ_ClusterBootstrapTests, alertsAreKeptInTheNodeRowAndNotInTheBootstrapFil
         Settings settings;
         settings.loadConfiguration(configurationPath, directory / "xmq_users.conf");
         const auto values = settings.alertsSettings();
-        EXPECT_TRUE(values.m_enabled.asBool());
-        ASSERT_EQ(1U, values.m_rules.size());
-        EXPECT_STREQ("cpu-high", values.m_rules[0].m_name.asString().c_str());
+        EXPECT_FALSE(values.m_enabled.asBool()) << "the alerts section in the file was treated as a source";
+        EXPECT_EQ(0U, values.m_rules.size());
 
         nodeId = cluster::NodeIdentity::load(directory / cluster::NodeIdentity::FileName);
         ClusterStore store(make_shared<DatabaseConnectionPool>(settings.userDatabaseUri(), 2));
         const auto row = store.node(nodeId);
         ASSERT_TRUE(row.has_value());
-        ASSERT_TRUE(row->m_alerts.has_value()) << "the first start did not store the alerts in the node row";
-        EXPECT_NE(String::npos, row->m_alerts->find("cpu-high")) << row->m_alerts->c_str();
+        if (row->m_alerts)
+        {
+            EXPECT_EQ(String::npos, row->m_alerts->find("cpu-high"))
+                << "the file's alerts were migrated into xmq_node: " << row->m_alerts->c_str();
+        }
     }
 
     // The bootstrap file no longer carries the rules, while the sections it still decides stay.

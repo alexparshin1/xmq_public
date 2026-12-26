@@ -1798,8 +1798,10 @@ const ParameterHelp = {
             "in Active alerts, the Prometheus endpoint reports xmq_alert_state, xmq_alert_value " +
             "and xmq_alert_since_seconds, and the log gets a [Alerts] warning. Clearing writes " +
             "one info line.",
-            "Off by default. Rules are local to this node and stored in the alerts section of " +
-            "its configuration. Enabled with no rules is accepted and watches nothing."
+            "Off by default. Rules are local to this node and stored in its row in the " +
+            "configuration database (xmq_node.alerts_json); the configuration file never carries " +
+            "them, and a node without a configuration database refuses the save. Enabled with no " +
+            "rules is accepted and watches nothing."
         ]
     },
 

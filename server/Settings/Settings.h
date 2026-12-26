@@ -53,6 +53,10 @@ public:
      */
     ~Settings() override = default;
 
+    /// The node's alert rules. Kept only in the node's row in the configuration database
+    /// (`xmq_node.alerts_json`); the configuration file never carries them.
+    CAlerts m_alerts;
+
     void loadConfiguration(const sptk::Buffer& config);
     void loadConfiguration(const std::filesystem::path& configurationFile,
                            const std::filesystem::path& usersFile = {});
@@ -186,11 +190,11 @@ public:
     /// The alert rules as the interface edits them, with the defaults filled in.
     [[nodiscard]] CAlerts alertsSettings() const;
 
-    /// Stores the alert rules and writes them to the configuration file.
+    /// Stores the alert rules in the node's row in the configuration database.
     void setAlertsSettings(const CAlerts& values);
 
     /**
-     * @brief Validate the alert rules before they are stored or loaded.
+     * @brief Validate the alert rules before they are stored.
      * @param alerts        The rules to check.
      */
     static void validateAlertsSettings(const CAlerts& alerts);

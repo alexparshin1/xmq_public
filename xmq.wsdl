@@ -416,10 +416,6 @@
                          record survives its stop. -->
                     <xsd:element name="history"
                                  type="tns:History" maxOccurs="1" minOccurs="0"/>
-                    <!-- The alert rules, off unless configured. Evaluated on this node against
-                         the figures the history records; the events they raise enter the log. -->
-                    <xsd:element name="alerts"
-                                 type="tns:Alerts" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="bridges" type="tns:Bridge"
                                  maxOccurs="unbounded" minOccurs="0">
                     </xsd:element>
@@ -458,9 +454,6 @@
                     <!-- The metric history file is local to this machine too, for the same
                          reason: it is what this node recorded about itself. -->
                     <xsd:element name="history" type="tns:History" maxOccurs="1" minOccurs="0"/>
-                    <!-- The alert rules are local to this node like the history they run
-                         against, and stay in the file when the node's row holds the rest. -->
-                    <xsd:element name="alerts" type="tns:Alerts" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="cluster" type="tns:StartupCluster"
                                  maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
@@ -2340,9 +2333,9 @@
                 </xsd:sequence>
             </xsd:complexType>
 
-            <!-- The alert rules as the configuration carries them: off by default, and a list
-                 that may be empty. The rules are local to this node, like the history they are
-                 evaluated against. -->
+            <!-- The node's alert rules as AlertControl and the xmq_node row's alerts_json carry
+                 them: off by default, and a list that may be empty. The configuration database
+                 is their only store; the configuration file never carries them. -->
             <xsd:complexType name="Alerts">
                 <xsd:sequence>
                     <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>

@@ -26,6 +26,7 @@
 #include <sptk5/xdoc/Document.h>
 
 #include <gtest/gtest.h>
+#include <limits>
 #include <set>
 #include <openssl/pem.h>
 #include <openssl/x509_vfy.h>
@@ -2199,15 +2200,16 @@ TEST(XMQ_Settings, otlpSectionIsCheckedAndDefaultsWhenAbsent)
     expectRefusal(R"({"username": "bad:name", "password": "secret"})", "colon");
 }
 
-TEST(XMQ_Settings, alertsSectionIsCheckedAndDefaultsWhenAbsent)
+TEST(XMQ_Settings, alertsAreNotReadFromTheConfigurationFile)
 {
-    // The default an absent section leaves behind: off, no rules.
+    // The default without a stored row: off, no rules.
     Settings settings;
     const auto values = settings.alertsSettings();
     EXPECT_FALSE(values.m_enabled.asBool());
     EXPECT_EQ(0U, values.m_rules.size());
 
-    // The section is carried through a load of the full test configuration with it filled in.
+    // The configuration database is the only store. A file that still carries an alerts section
+    // is not its source: the section is ignored rather than loaded.
     auto text = String(g_testConfig);
     text = text.replace(R"("cluster": {)", R"("alerts": {"enabled": true, "rules": [
             {"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above",
@@ -2216,27 +2218,26 @@ TEST(XMQ_Settings, alertsSectionIsCheckedAndDefaultsWhenAbsent)
         "cluster": {)");
     Settings loaded;
     EXPECT_NO_THROW(loaded.loadConfiguration(Buffer(text)));
-    const auto loadedValues = loaded.alertsSettings();
-    EXPECT_TRUE(loadedValues.m_enabled.asBool());
-    ASSERT_EQ(1U, loadedValues.m_rules.size());
-    EXPECT_STREQ("cpu-high", loadedValues.m_rules[0].m_name.asString().c_str());
-    EXPECT_STREQ("cpu_percent_total", loadedValues.m_rules[0].m_metric.asString().c_str());
-    EXPECT_STREQ("above", loadedValues.m_rules[0].m_condition.asString().c_str());
-    EXPECT_EQ(80.0, loadedValues.m_rules[0].m_threshold.asFloat());
-    EXPECT_EQ(60, loadedValues.m_rules[0].m_duration_seconds.asInteger());
+    EXPECT_FALSE(loaded.alertsSettings().m_enabled.asBool());
+    EXPECT_EQ(0U, loaded.alertsSettings().m_rules.size());
 
-    // The values the field types cannot express are checked by name, in the sentence the
-    // operator needs. The same configuration with one key replaced, so a refusal is about that
-    // key alone.
-    const auto refused = [](const string& alerts)
+    // What the interface stores is checked by the shared validator, by key.
+    auto rule = [](const char* name, const char* metric, const char* condition, const double threshold,
+                   const int duration)
     {
-        auto text = String(g_testConfig);
-        text = text.replace(R"("cluster": {)", R"("alerts": )" + alerts + R"(,
-            "cluster": {)");
-        Settings settings;
+        CAlertRule value;
+        value.m_name = name;
+        value.m_metric = metric;
+        value.m_condition = condition;
+        value.m_threshold = threshold;
+        value.m_duration_seconds = duration;
+        return value;
+    };
+    const auto refused = [](const CAlerts& alerts)
+    {
         try
         {
-            settings.loadConfiguration(Buffer(text));
+            Settings::validateAlertsSettings(alerts);
         }
         catch (const invalid_argument& e)
         {
@@ -2244,34 +2245,59 @@ TEST(XMQ_Settings, alertsSectionIsCheckedAndDefaultsWhenAbsent)
         }
         return string();
     };
-
-    const auto expectRefusal = [&refused](const string& alerts, const string& fragment)
+    const auto makeAlerts = [](std::initializer_list<CAlertRule> rules)
+    {
+        CAlerts alerts;
+        alerts.m_enabled = true;
+        for (const auto& value: rules)
+        {
+            alerts.m_rules.push_back(value);
+        }
+        return alerts;
+    };
+    const auto expectRefusal = [&refused](const CAlerts& alerts, const string& fragment)
     {
         const auto message = refused(alerts);
-        // The message quotes the key in single quotes; a fragment that does not appear in the
-        // message is reported with the message, not left to a bare number.
         EXPECT_NE(message.find(fragment), string::npos) << fragment << " in: " << message;
     };
-    expectRefusal(R"({"rules": [{"name": "", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0}]})",
-                  "alerts.rules.name");
-    expectRefusal(R"({"rules": [{"name": "  ", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0}]})",
-                  "alerts.rules.name");
-    // An unknown metric is refused by the WSDL restriction before the Settings validator sees it;
-    // the message names the element, not the key. The restriction throws the sptk Exception.
-    {
-        auto text = String(g_testConfig);
-        text = text.replace(R"("cluster": {)", R"("alerts": {"rules": [{"name": "rule", "metric": "unknown_metric", "condition": "above", "threshold": 80.0}]},
-            "cluster": {)");
-        Settings settings;
-        EXPECT_THROW(settings.loadConfiguration(Buffer(text)), Exception);
-    }
-    // A non-finite threshold is refused by the validator; the JSON parser in sptk5 does not
-    // produce infinities from literals, so this case is not tested through loadConfiguration.
-    expectRefusal(R"({"rules": [{"name": "rule", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0, "duration_seconds": -1}]})",
+
+    expectRefusal(makeAlerts({rule("", "cpu_percent_total", "above", 80.0, 0)}), "alerts.rules.name");
+    expectRefusal(makeAlerts({rule("  ", "cpu_percent_total", "above", 80.0, 0)}), "alerts.rules.name");
+    expectRefusal(makeAlerts({rule("rule", "unknown_metric", "above", 80.0, 0)}), "alerts.rules.metric");
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "sideways", 80.0, 0)}), "alerts.rules.condition");
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", numeric_limits<double>::infinity(), 0)}),
+                  "alerts.rules.threshold");
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", 80.0, -1)}),
                   "alerts.rules.duration_seconds");
-    expectRefusal(R"({"rules": [
-            {"name": "rule1", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0},
-            {"name": "rule1", "metric": "memory_used", "condition": "above", "threshold": 80.0}
-        ]})",
+    expectRefusal(makeAlerts({rule("rule1", "cpu_percent_total", "above", 80.0, 0),
+                              rule("rule1", "memory_used", "above", 80.0, 0)}),
                   "alerts.rules.name");
+}
+
+TEST(XMQ_Settings, alertsSaveIsRefusedWithoutTheConfigurationDatabase)
+{
+    Settings settings;
+    CAlerts alerts;
+    alerts.m_enabled = true;
+    CAlertRule rule;
+    rule.m_name = "cpu-high";
+    rule.m_metric = "cpu_percent_total";
+    rule.m_condition = "above";
+    rule.m_threshold = 80.0;
+    alerts.m_rules.push_back(rule);
+
+    try
+    {
+        settings.setAlertsSettings(alerts);
+        FAIL() << "a node with no configuration database accepted alert rules";
+    }
+    catch (const Exception& e)
+    {
+        const string message = e.message().c_str();
+        EXPECT_NE(message.find("configuration database"), string::npos) << message;
+        EXPECT_NE(message.find("authentication.database_uri"), string::npos) << message;
+    }
+    // Nothing was left in memory behind the refusal.
+    EXPECT_FALSE(settings.alertsSettings().m_enabled.asBool());
+    EXPECT_EQ(0U, settings.alertsSettings().m_rules.size());
 }

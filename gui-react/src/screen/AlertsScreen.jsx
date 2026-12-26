@@ -222,9 +222,10 @@ export default class AlertsScreen extends BasicScreen {
                     log and clearing writes an info line. It is off unless enabled here.
                 </p>
                 <p>
-                    The rules are local to this node and stored in its <code>alerts</code>
-                    configuration section. A rule whose figure is not measured - a broker counter
-                    while MQTT is stopped - stays quiet and clears if it was firing.
+                    The rules are local to this node and stored in its row in the configuration
+                    database (<code>xmq_node</code>); the configuration file never carries them.
+                    A rule whose figure is not measured - a broker counter while MQTT is stopped -
+                    stays quiet and clears if it was firing.
                 </p>
                 {active
                     ? <p>Watching {rules.length} alert rule{rules.length === 1 ? "" : "s"}.</p>
