@@ -17,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
     jest.restoreAllMocks();
+    delete window.showSaveFilePicker;
 });
 
 test("downloads the backup archive returned by GetBackupArchive", async () => {
@@ -39,8 +40,56 @@ test("downloads the backup archive returned by GetBackupArchive", async () => {
     expect(blob.size).toBe(8);
     expect(blob.type).toBe("application/zip");
     await waitFor(() => expect(screen.getByText(
-        "Last archive downloaded: xmq-backup-node-a-20261227.zip (8 bytes).")).toBeInTheDocument());
+        "Last archive saved: xmq-backup-node-a-20261227.zip (8 bytes).")).toBeInTheDocument());
     expect(errorWindow).not.toHaveBeenCalled();
+});
+
+test("asks for the destination directory and file name through the Save As dialog", async () => {
+    jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
+        result: {success: true},
+        file_name: "xmq-backup-node-a-20261227.zip",
+        content: zipBase64,
+        size_bytes: 8
+    });
+    const write = jest.fn(() => Promise.resolve());
+    const close = jest.fn(() => Promise.resolve());
+    window.showSaveFilePicker = jest.fn(() => Promise.resolve({
+        name: "my-backup.zip",
+        createWritable: () => Promise.resolve({write, close})
+    }));
+    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    render(<BackupScreen/>);
+    fireEvent.click(screen.getByRole("button", {name: "Make backup"}));
+
+    await waitFor(() => expect(window.showSaveFilePicker).toHaveBeenCalledWith(expect.objectContaining({
+        suggestedName: "xmq-backup-node-a-20261227.zip"
+    })));
+    await waitFor(() => expect(close).toHaveBeenCalled());
+    expect(write).toHaveBeenCalledWith(expect.any(Blob));
+    expect(write.mock.calls[0][0].size).toBe(8);
+    expect(click).not.toHaveBeenCalled();
+    expect(errorWindow).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByText(
+        "Last archive saved: my-backup.zip (8 bytes).")).toBeInTheDocument());
+});
+
+test("does not report an error when the Save As dialog is cancelled", async () => {
+    jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
+        result: {success: true},
+        file_name: "xmq-template-node-a-20261227.zip",
+        content: zipBase64,
+        size_bytes: 8
+    });
+    window.showSaveFilePicker = jest.fn(() => Promise.reject(Object.assign(new Error("cancelled"), {name: "AbortError"})));
+    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+
+    render(<BackupScreen/>);
+    fireEvent.click(screen.getByRole("button", {name: "Make template"}));
+
+    await waitFor(() => expect(window.showSaveFilePicker).toHaveBeenCalled());
+    expect(errorWindow).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
 });
 
 test("downloads the deployment template returned by GetTemplateArchive", async () => {

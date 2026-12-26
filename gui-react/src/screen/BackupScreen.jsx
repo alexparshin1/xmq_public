@@ -19,6 +19,45 @@ function base64Bytes(content)
 }
 
 /**
+ * @brief Saves archive bytes through the browser Save As dialog when the browser supports it.
+ *
+ * The dialog asks for the destination directory and file name, offering the generated name as
+ * the default. Browsers without the File System Access API fall back to an ordinary download.
+ * Returns the saved file name, or null when the user cancelled the dialog.
+ */
+async function saveArchive(bytes, suggestedName, fallbackName)
+{
+    const blob = new Blob([bytes], {type: "application/zip"});
+    if (typeof window !== "undefined" && typeof window.showSaveFilePicker === "function") {
+        let handle;
+        try {
+            handle = await window.showSaveFilePicker({
+                suggestedName: suggestedName || fallbackName,
+                types: [{description: "ZIP archive", accept: {"application/zip": [".zip"]}}]
+            });
+        } catch (error) {
+            if (error && error.name === "AbortError") {
+                return null;
+            }
+            throw error;
+        }
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return handle.name || suggestedName || fallbackName;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = suggestedName || fallbackName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    return suggestedName || fallbackName;
+}
+
+/**
  * Backup and deployment template screen.
  *
  * A backup is the full restorable archive: configuration with secrets, TLS material, the
@@ -37,33 +76,36 @@ export default class BackupScreen extends BasicScreen {
         const errorTitle = kind === "backup"
             ? "Can't build the backup: "
             : "Can't build the deployment template: ";
+        const fallbackName = kind === "backup" ? "xmq-backup.zip" : "xmq-template.zip";
         this.setState({busy: kind});
         return ControlAPI.asyncMakeAPICall(operation, {})
-            .then(result => {
-                this.setState({busy: ""});
+            .then(async result => {
                 if (result === null) {
+                    this.setState({busy: ""});
                     return false;
                 }
                 const error = ControlAPI.apiError(result);
                 if (error) {
+                    this.setState({busy: ""});
                     errorWindow(errorTitle + error);
                     return false;
                 }
                 const bytes = base64Bytes(result.content);
-                const blob = new Blob([bytes], {type: "application/zip"});
-                const url = URL.createObjectURL(blob);
-                const link = document.createElement("a");
-                link.href = url;
-                link.download = result.file_name || (kind === "backup" ? "xmq-backup.zip" : "xmq-template.zip");
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                URL.revokeObjectURL(url);
-                this.setState({
-                    lastFile: result.file_name || "",
-                    lastSize: result.size_bytes || bytes.length
-                });
-                return true;
+                try {
+                    const savedName = await saveArchive(bytes, result.file_name || fallbackName, fallbackName);
+                    this.setState({
+                        busy: "",
+                        ...(savedName ? {
+                            lastFile: savedName,
+                            lastSize: result.size_bytes || bytes.length
+                        } : {})
+                    });
+                    return savedName !== null;
+                } catch (saveError) {
+                    this.setState({busy: ""});
+                    errorWindow("Can't save the archive: " + (saveError && saveError.message ? saveError.message : saveError));
+                    return false;
+                }
             });
     }
 
@@ -75,22 +117,24 @@ export default class BackupScreen extends BasicScreen {
 
             <div className="inputScreenIntro">
                 <p>
-                    <b>Make backup</b> downloads one full restore archive: configuration with secrets,
-                    TLS material, a logical dump of the configuration database (accounts, ACL, node
-                    records, listeners and integrations) and the broker's persistent sessions,
-                    subscriptions, queued messages and retained messages. It contains passwords and
-                    private keys, so protect the file like a private key and never send it as a
-                    diagnostic archive.
+                    <b>Make backup</b> asks for a directory and file name in the browser's Save As
+                    dialog, suggesting a generated name, and writes one full restore archive:
+                    configuration with secrets, TLS material, a logical dump of the configuration
+                    database (accounts, ACL, node records, listeners and integrations) and the
+                    broker's persistent sessions, subscriptions, queued messages and retained
+                    messages. It contains passwords and private keys, so protect the file like a
+                    private key and never send it as a diagnostic archive.
                 </p>
                 <p>
-                    <b>Make template</b> downloads a sanitized standalone deployment starting point:
-                    configuration without secrets or private keys, a local configuration database
-                    with users, groups and ACL rules but no password verifiers or cluster credential,
-                    and no persistent broker records. Set the account passwords and fill in the
-                    credentials and hosts of the new deployment after unpacking it.
+                    <b>Make template</b> asks for a directory and file name in the same dialog and
+                    writes a sanitized standalone deployment starting point: configuration without
+                    secrets or private keys, a local configuration database with users, groups and
+                    ACL rules but no password verifiers or cluster credential, and no persistent
+                    broker records. Set the account passwords and fill in the credentials and hosts
+                    of the new deployment after unpacking it.
                 </p>
                 {lastFile
-                    ? <p>Last archive downloaded: {lastFile} ({lastSize} bytes).</p>
+                    ? <p>Last archive saved: {lastFile} ({lastSize} bytes).</p>
                     : null}
             </div>
 

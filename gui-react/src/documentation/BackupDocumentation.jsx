@@ -27,9 +27,11 @@ export default function BackupDocumentation() {
         <p>
             The command does not start the broker. When the broker is already running, the
             interface's <b>Operation → Backup and template → Make backup</b> button builds the same
-            archive from the running node and downloads it, and the control API operation
-            <code>GetBackupArchive</code> returns it as Base64. For a strictly consistent copy of
-            active state, run the command-line backup while the broker is stopped.
+            archive from the running node and opens the browser's Save As dialog, asking for the
+            destination directory and file name with a generated default name, then writes it
+            there; the control API operation <code>GetBackupArchive</code> returns it as Base64.
+            For a strictly consistent copy of active state, run the command-line backup while the
+            broker is stopped.
         </p>
         <p>The archive is one compressed ZIP with a versioned <code>manifest.json</code> and:</p>
         <ul>
@@ -61,8 +63,9 @@ export default function BackupDocumentation() {
         <pre><code>xmq_server -c /etc/xmq/xmq_server.conf --template /tmp/xmq-template.zip</code></pre>
         <p>
             The interface exposes the same operation as <b>Make template</b>
-            (<code>GetTemplateArchive</code>). The template ZIP unpacks directly into a new
-            directory and contains:
+            (<code>GetTemplateArchive</code>), with the same Save As dialog for the destination
+            directory and file name. The template ZIP unpacks directly into a new directory and
+            contains:
         </p>
         <ul>
             <li><code>xmq_server.conf</code> — a complete standalone configuration with persistence
