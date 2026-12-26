@@ -88,13 +88,13 @@ export default function HistoryChart({title, series, format, note}) {
                 <line x1={padLeft} x2={width - padRight} y1={y(tick)} y2={y(tick)}
                       stroke="#e4e4e4" strokeWidth="1"/>
                 <text x={padLeft - 6} y={y(tick) + 4} textAnchor="end"
-                      fontSize="10" fill="#888">{formatValue(tick)}</text>
+                      fontSize="5" fill="#888">{formatValue(tick)}</text>
             </g>)}
             {timeLabels.map((stamp, index) => <text key={index}
                       x={index === 0 ? padLeft : (index === timeLabels.length - 1 ? width - padRight : (padLeft + width - padRight) / 2)}
                       y={height - 6}
                       textAnchor={index === 0 ? "start" : (index === timeLabels.length - 1 ? "end" : "middle")}
-                      fontSize="10" fill="#888">
+                      fontSize="5" fill="#888">
                 {formatChartTime(stamp, span)}
             </text>)}
             {drawn.map((entry, entryIndex) => {
