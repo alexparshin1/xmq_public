@@ -643,9 +643,9 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         clientLog->minPriority(sptk::LogPriority::Info);
         runner.logEngine(clientLog);
         runner.bindAddresses(addresses);
-        // Only scenarios with a publish loop have an ACK window; Connections has none, so its
-        // property stays 0 and the screen shows ACK limit: off rather than a global default.
-        if (runner.type() != "Connections")
+        // Only scenarios with a publish loop have an ACK window; Connections and Subscriptions
+        // have none, so their property stays 0 and the screen shows ACK limit: off.
+        if (runner.type() != "Connections" && runner.type() != "Subscriptions")
         {
             runner.autoAckWindow();
         }

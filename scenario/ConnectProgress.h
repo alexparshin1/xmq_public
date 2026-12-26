@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <string>
 
 namespace xmq {
 
@@ -14,8 +16,36 @@ namespace xmq {
 struct ConnectProgress : std::enable_shared_from_this<ConnectProgress>
 {
     std::atomic_size_t connected {0};
+    std::atomic_size_t failed {0};
     sptk::Semaphore finished;
     RoundTripLatency latency;
+
+    void complete(uint32_t key, size_t total, bool measure, const std::shared_ptr<std::atomic_bool>& counted)
+    {
+        if (counted->exchange(true)) return;
+        if (measure) latency.received(key);
+        if (++connected == total) finished.post();
+    }
+
+    void fail(const std::string& reason, size_t total, const std::shared_ptr<std::atomic_bool>& counted)
+    {
+        if (counted->exchange(true))
+        {
+            return;
+        }
+        {
+            std::lock_guard lock(m_failureMutex);
+            if (m_firstFailure.empty()) m_firstFailure = reason;
+        }
+        ++failed;
+        if (++connected == total) finished.post();
+    }
+
+    std::string firstFailure() const
+    {
+        std::lock_guard lock(m_failureMutex);
+        return m_firstFailure;
+    }
 
     /**
      * @brief Build the callback a connect is started with.
@@ -36,9 +66,7 @@ struct ConnectProgress : std::enable_shared_from_this<ConnectProgress>
     {
         return [self = shared_from_this(), key, total, measure, counted = std::move(counted)](const SMessage&)
         {
-            if (counted->exchange(true)) return;
-            if (measure) self->latency.received(key);
-            if (++self->connected == total) self->finished.post();
+            self->complete(key, total, measure, counted);
         };
     }
 
@@ -58,5 +86,7 @@ struct ConnectProgress : std::enable_shared_from_this<ConnectProgress>
 
 private:
     std::atomic_uint32_t m_nextKey {0};
+    mutable std::mutex   m_failureMutex;
+    std::string          m_firstFailure;
 };
 } // namespace xmq

@@ -29,15 +29,30 @@ public:
     {
     }
 
-    void addClient(ISubscriptionClient* client, const SSessionSubscription& subscription);
+    /**
+     * @brief Add or replace a client subscription.
+     * @return True when a new record was created, false when an existing one was replaced.
+     */
+    bool addClient(ISubscriptionClient* client, const SSessionSubscription& subscription);
 
     /**
      * @brief Remove the client subscription.
      * @param client Subscription client.
+     * @return True if the client had a subscription and it was removed.
      */
-    void removeClient(ISubscriptionClient* client);
+    bool removeClient(ISubscriptionClient* client);
 
     void                 clear();
+
+    /**
+     * @brief Move every client subscription out, leaving the container empty.
+     *
+     * Used when a Subscription is torn down: the caller destroys the moved records after
+     * releasing its own lock, because a record's last ClientSession reference may run a
+     * destructor that calls back into the Subscription.
+     */
+    void takeAll(std::vector<SSessionSubscription>& out);
+
     SSessionSubscription getSubscription(ISubscriptionClient* client) const;
 
     bool   empty() const;

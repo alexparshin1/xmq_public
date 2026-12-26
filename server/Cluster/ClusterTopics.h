@@ -29,6 +29,7 @@ enum class Command
     NodeDetached,
     SubscriptionSnapshot,
     SubscriptionUpdate,
+    Batch,
     RetainedUpdate,
     ReleaseSession,
     ClientCommand,

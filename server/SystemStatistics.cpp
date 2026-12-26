@@ -309,6 +309,12 @@ void SystemStatistics::scanMetricsThreadFunction()
         std::scoped_lock lock(m_mutex);
 
         syncTrafficMetrics();
+        // The subscription count is a snapshot of the topic factory: refreshing it here keeps a
+        // lock out of every SUBSCRIBE/UNSUBSCRIBE on the receive threads.
+        if (const auto subscriptions = m_topicManager->size(); metric(BrokerSubscriptionsCount).getValue() != subscriptions)
+        {
+            metric(BrokerSubscriptionsCount) = subscriptions;
+        }
 
         // Once a second, and only here: size() takes each queue's own mutex - the one its push and
         // pop take - and these queues carry every message the broker handles.

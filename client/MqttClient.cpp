@@ -329,6 +329,11 @@ ReasonCode MqttClient::connectInternal(const Host&                host,
                               onUnexpectedDisconnect(message);
                           });
 
+    // Publish the new session before connecting: an async CONNACK can arrive on a receive
+    // thread before session->connect() returns, and its completion callback may call back into
+    // this client (a subscription scenario sends SUBSCRIBE from it).
+    m_session.store(session);
+
     ReasonCode result;
     try
     {
@@ -340,6 +345,10 @@ ReasonCode MqttClient::connectInternal(const Host&                host,
     }
     catch (const Exception& exception)
     {
+        if (m_session.load() == session)
+        {
+            m_session.store(nullptr);
+        }
         if (logger)
         {
             logger->error(exception.what());
@@ -363,8 +372,6 @@ ReasonCode MqttClient::connectInternal(const Host&                host,
             logger->error(host.toString() + ": " + toString(result) + ".");
         }
     }
-
-    m_session.store(session);
 
     return result;
 }

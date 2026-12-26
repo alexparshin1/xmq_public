@@ -171,7 +171,8 @@ int ScenarioRunner::run()
     const auto scenarioTitle = m_engine->name() + " [" + m_engine->topicNamespace() + "]";
     m_engine->connectClients(clientPublishLatencies, scenarioTitle);
     if (!m_engine->stopRequested() &&
-        ScenarioEngine::typeFromString(m_engine->type()) != ScenarioEngine::Type::Connections)
+        ScenarioEngine::typeFromString(m_engine->type()) != ScenarioEngine::Type::Connections &&
+        ScenarioEngine::typeFromString(m_engine->type()) != ScenarioEngine::Type::Subscriptions)
     {
         m_engine->publish(clientPublishLatencies, scenarioTitle);
     }

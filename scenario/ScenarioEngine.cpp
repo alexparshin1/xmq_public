@@ -427,6 +427,7 @@ ScenarioEngine::Type ScenarioEngine::typeFromString(const std::string& str)
         {"Fan-Out", FanOut},
         {"Point-To-Point", PointToPoint},
         {"Connections", Connections},
+        {"Subscriptions", Subscriptions},
     };
     const auto it = types.find(str);
     if (it == types.end())
@@ -444,6 +445,7 @@ std::string ScenarioEngine::typeToString(const Type type)
         {FanOut, "Fan-Out"},
         {PointToPoint, "Point-To-Point"},
         {Connections, "Connections"},
+        {Subscriptions, "Subscriptions"},
     };
     const auto it = types.find(type);
     if (it == types.end())
@@ -511,6 +513,20 @@ void ScenarioEngine::verifyScenario() const
                 throw std::invalid_argument(m_scenario.m_name.asString() + ": Message count should be 0");
             }
             break;
+        case Subscriptions:
+            if (m_scenario.m_subscribers.m_client_count.asInteger() != 0)
+            {
+                throw std::invalid_argument(m_scenario.m_name.asString() + ": Should be 0 subscribers");
+            }
+            if (m_scenario.m_parameters.m_message_count.asInteger() != 0)
+            {
+                throw std::invalid_argument(m_scenario.m_name.asString() + ": Message count should be 0");
+            }
+            if (m_scenario.m_publishers.m_topics.isNull() || m_scenario.m_publishers.m_topics.asString().empty())
+            {
+                throw std::invalid_argument(m_scenario.m_name.asString() + ": Subscriptions requires publishers.topics");
+            }
+            break;
     }
 }
 
@@ -547,7 +563,9 @@ client::SMqttClient ScenarioEngine::connectClientAsync(const Host&              
                                                        const ConnectCredentials&          connectCredentials,
                                                        const SMessageProperties&          connectProperties,
                                                        const shared_ptr<SSLKeys>&         sslKeys,
-                                                       const shared_ptr<atomic_bool>&     counted) const
+                                                       const shared_ptr<atomic_bool>&     counted,
+                                                       const Topic*                       subscriptionTopic,
+                                                       const Qos                          subscriptionQos) const
 {
     String bindAddress;
     if (!m_bindAddresses.empty())
@@ -557,17 +575,62 @@ client::SMqttClient ScenarioEngine::connectClientAsync(const Host&              
 
     auto client = make_shared<client::MqttClient>(m_logEngine, "", bindAddress);
     const auto key = progress->takeKey();
-    progress->latency.sent(key);
+    const bool measure = static_cast<bool>(m_paceMaker);
+    std::function<void(const SMessage&)> connectCompletion;
+    if (subscriptionTopic == nullptr)
+    {
+        progress->latency.sent(key);
+        // Own the completion state, rather than capturing the caller's stack. Timeout cleanup and
+        // late CONNACKs may race, and reconnects can invoke this same callback again.
+        connectCompletion = progress->completion(key, clientCount, measure, counted);
+    }
+    else
+    {
+        // A Subscriptions scenario measures CONNECT -> CONNACK -> SUBSCRIBE -> SUBACK. The
+        // connect completion starts the subscribe timer and sends SUBSCRIBE; the ack callback
+        // stops it. Both are idempotent per client, so reconnect attempts cannot double-count.
+        const weak_ptr<client::MqttClient> weakClient = client;
+        const auto connectHandled = make_shared<atomic_bool>(false);
+        client->onAck([progress, key, clientCount, measure, counted](const SMessage& message)
+        {
+            if (message && message->is(Message::Type::SubscribeAck))
+            {
+                progress->complete(key, clientCount, measure, counted);
+            }
+        });
+        connectCompletion = [progress, key, clientCount, measure, counted, weakClient, subscriptionTopic, subscriptionQos,
+                             connectHandled](const SMessage&)
+        {
+            if (connectHandled->exchange(true))
+            {
+                return;
+            }
+            const auto client = weakClient.lock();
+            if (!client)
+            {
+                progress->fail("client disappeared before SUBSCRIBE", clientCount, counted);
+                return;
+            }
+            try
+            {
+                progress->latency.sent(key);
+                client->subscribe(Destination(subscriptionTopic, SubscriptionOptions(subscriptionQos)));
+            }
+            catch (const exception& e)
+            {
+                progress->latency.cancel(key);
+                progress->fail(e.what(), clientCount, counted);
+            }
+        };
+    }
     // Validation hook: hold the connect here so the injected wait lands inside the measured
     // window and the reported percentiles must move by exactly it. Off by default.
     if (m_connectDelay > microseconds(0))
     {
         spinWaitUntil(chrono::steady_clock::now() + m_connectDelay);
     }
-    // Own the completion state, rather than capturing the caller's stack. Timeout cleanup and
-    // late CONNACKs may race, and reconnects can invoke this same callback again.
     const auto reasonCode = client->connectAsync(serverHost, connectCredentials, connectParameters, protocolVersion, connectProperties, sslKeys,
-                                                 progress->completion(key, clientCount, static_cast<bool>(m_paceMaker), counted));
+                                                 connectCompletion);
     if (reasonCode != ReasonCode::Success)
     {
         // A synchronous failure (e.g. socket/DNS error) never calls the completion callback
@@ -591,9 +654,10 @@ void ScenarioEngine::validateProperties() const
     (void) groupProperties(m_scenario.m_publishers.m_publish_properties, m_publishProperties,
                            publisherProtocolVersion, "publish");
 
-    // A Connections scenario never creates the subscriber group, so its version must not refuse a
-    // run that would never have used it.
-    if (typeFromString(m_scenario.m_type) != Type::Connections)
+    // Connections and Subscriptions never create the subscriber group, so its version must not
+    // refuse a run that would never have used it.
+    const auto scenarioType = typeFromString(m_scenario.m_type);
+    if (scenarioType != Type::Connections && scenarioType != Type::Subscriptions)
     {
         (void) groupProperties(m_scenario.m_subscribers.m_connect_properties, m_connectProperties,
                                static_cast<ProtocolVersion>(m_scenario.m_subscribers.m_protocol_version.asInteger()),
@@ -673,7 +737,7 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
     const auto                         scenarioType = typeFromString(m_scenario.m_type);
     optional<steady_clock::time_point> testEndTime;
     if (const auto durationSec = m_scenario.m_parameters.m_duration_sec.asInteger();
-        scenarioType == Type::Connections && durationSec > 0)
+        (scenarioType == Type::Connections || scenarioType == Type::Subscriptions) && durationSec > 0)
     {
         testEndTime = steady_clock::now() + seconds(durationSec);
     }
@@ -688,6 +752,11 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
     }
 
     auto& roundTripLatency = connectProgress->latency;
+    const auto subscriptionScenario = scenarioType == Type::Subscriptions;
+    const auto subscriptionTopicTemplate = subscriptionScenario
+                                               ? namespaceTopic(m_scenario.m_publishers.m_topics.asString(), m_topicNamespace)
+                                               : std::string {};
+    const auto subscriptionQos = static_cast<Qos>(m_scenario.m_publishers.m_qos.asInteger());
 
     // Polls connectedCount while the worker threads below run, redrawing the bar in place. Runs on
     // a thread of its own so it doesn't perturb the connect loop's timing.
@@ -822,8 +891,9 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
                 data.rate = rate;
                 data.cpu_pct = wallMicros > 0 ? static_cast<int>(cpuMicros * 100 / wallMicros) : 0;
                 data.rss_mb = residentKb / 1024;
-                // A Connections scenario has no publish phase; its connect windows are the result.
-                data.measured = type() == "Connections";
+                // Connections and Subscriptions have no publish phase; their connect windows are the result.
+                const auto scenarioName = type();
+                data.measured = scenarioName == "Connections" || scenarioName == "Subscriptions";
                 if (m_intervalCallback)
                 {
                     m_intervalCallback(data);
@@ -836,7 +906,8 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
     for (size_t i = 0; i < threadCount; ++i)
     {
         threads.emplace_back([this, &group, serverHostsPtr, &amutex, &clientIndices, &serverCredentials, &clientIdPrefix, &connectParameters, protocolVersion, &connectedCount, &failedCount, &allConnected, &connectProperties,
-            clientCount, &clients, &clientCounted, testEndTime, &roundTripLatency, &sslKeys, connectProgress]
+            clientCount, &clients, &clientCounted, testEndTime, &roundTripLatency, &sslKeys, connectProgress,
+            subscriptionScenario, &subscriptionTopicTemplate, subscriptionQos]
         {
             size_t clientIndex = 0;
             while (!m_stopRequested.load() && !clientIndices.empty() && clientIndices.pop_front(clientIndex, 100ms))
@@ -881,9 +952,16 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
                 try
                 {
                     const auto counted = make_shared<atomic_bool>(false);
+                    const Topic* subscriptionTopic = nullptr;
+                    if (subscriptionScenario)
+                    {
+                        subscriptionTopic = substituteTopic(subscriptionTopicTemplate,
+                                                            indexStart(group) + clientIndex,
+                                                            connectCredentials.getClientId());
+                    }
                     auto       client = connectClientAsync(target, clientConnectParameters, protocolVersion, clientIndex, clientCount,
                                                            connectProgress, connectCredentials,
-                                                           connectProperties, sslKeys, counted);
+                                                           connectProperties, sslKeys, counted, subscriptionTopic, subscriptionQos);
 
                     const scoped_lock lock(amutex);
                     clients[clientIndex] = std::move(client);
@@ -961,6 +1039,10 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
     if (const auto failed = failedCount.load(); failed > 0)
     {
         throw Exception(format("{} of {} client connection(s) failed. See errors above for details.", failed, clientCount));
+    }
+    if (const auto failed = connectProgress->failed.load(); failed > 0)
+    {
+        throw Exception(format("{} of {} subscription(s) failed: {}", failed, clientCount, connectProgress->firstFailure()));
     }
 
     if (m_paceMaker)
@@ -1421,7 +1503,8 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
     }
     stopwatch.stop();
 
-    if (m_stopRequested.load() || typeFromString(m_scenario.m_type) == Type::Connections)
+    const auto scenarioType = typeFromString(m_scenario.m_type);
+    if (m_stopRequested.load() || scenarioType == Type::Connections || scenarioType == Type::Subscriptions)
     {
         return;
     }
@@ -1573,6 +1656,7 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
             topicCount = m_scenario.m_subscribers.m_client_count.asInteger();
             break;
         case Connections:
+        case Subscriptions:
             topicCount = 0;
             break;
     }

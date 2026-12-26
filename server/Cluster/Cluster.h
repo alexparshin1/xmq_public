@@ -30,17 +30,43 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <shared_mutex>
+#include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 #include <sptk5/threads/Semaphore.h>
 
 namespace xmq {
 class SubscriptionManager;
+class ClientSession;
 
 class Server;
 
 namespace cluster {
 class ServerNode;
+
+struct ClusterStringHash
+{
+    using is_transparent = void;
+
+    size_t operator()(const std::string_view value) const noexcept
+    {
+        return std::hash<std::string_view>{}(value);
+    }
+};
+
+struct ClusterStringEqual
+{
+    using is_transparent = void;
+
+    bool operator()(const std::string_view left, const std::string_view right) const noexcept
+    {
+        return left == right;
+    }
+};
+
+using ClusterFilterSet = std::unordered_set<std::string, ClusterStringHash, ClusterStringEqual>;
 /**
  * @brief Server nodes connected to this server.
  */
@@ -302,6 +328,14 @@ public:
     void publishRetained(const std::string& topicName, const RetainedMessages::Record& record) const;
 
     /**
+     * @brief Queue a publication for another node into the link's outgoing envelope batch.
+     *
+     * A plain forwarded publication is packed together with whatever else is ready for the same
+     * cluster link into one batch PUBLISH; a batch is not delayed waiting for more work.
+     */
+    void forwardPublish(const std::shared_ptr<ClientSession>& linkSession, const SPublishMessage& message, Qos qos, bool retain);
+
+    /**
      * @brief The sessions that moved from this node whose subscriptions match the topic, and the
      *        nodes they moved to: a publication matching them goes there, naming them, until those
      *        nodes have subscribed for them. Each is (node name, client id).
@@ -369,6 +403,15 @@ public:
      * @param nodeName          Name of the local node or a peer.
      * @return Local filters or the latest peer snapshot; an empty set for an unknown node.
      */
+    /**
+     * @brief Add exact-topic subscriptions advertised by peer nodes to a delivery match.
+     *
+     * Exact filters are not installed in the peer broker's Subscription tree: the advertised
+     * filter sets are the routing table for them, and a match goes straight to the link that
+     * carries the topic. Wildcard and shared filters still use the subscription tree.
+     */
+    void matchExactSubscriptions(std::string_view topicName, const PublishMessage& message, mqtt::SubscriptionIds& deliverToSessions) const;
+
     [[nodiscard]] std::set<std::string> getNodeSubscriptions(std::string_view nodeName) const;
 
     /**
@@ -412,8 +455,8 @@ public:
 
 private:
     mutable std::shared_mutex            m_mutex;                  ///< Mutex that protects access to internal data
-    mutable std::mutex                   m_subscriptionMutex;      ///< Protects effective subscription snapshots.
-    std::map<std::string, std::set<std::string>> m_nodeSubscriptions; ///< Effective filters advertised by each node.
+    mutable std::shared_mutex            m_subscriptionMutex;      ///< Protects effective subscription snapshots.
+    std::map<std::string, ClusterFilterSet> m_nodeSubscriptions;   ///< Effective filters advertised by each node.
 
     /// A session that moved from this node, until the node it went to has subscribed for it.
     struct MovedSession
@@ -438,7 +481,48 @@ private:
 
     /// Forget the moved sessions the node has now subscribed for, all of whose filters it advertises.
     void forgetCoveredMoves(const std::string& nodeName);
-    std::set<std::string>                m_localSubscriptions;      ///< Effective local client filters.
+
+    /// Apply advertised filter changes to the cluster link sessions from a peer.
+    void applyNodeSubscriptions(const std::string& sender, const std::vector<std::pair<bool, std::string>>& changes);
+
+    /// A forwarded publication waiting for the link's next outgoing batch.
+    struct OutgoingPublish
+    {
+        SPublishMessage m_message;
+        Qos             m_qos {Qos::Qos1};
+        bool            m_retain {false};
+    };
+
+    /// Work for one cluster link session, and the batch sender that drains it.
+    struct OutgoingBatch
+    {
+        std::shared_ptr<ClientSession> m_session;
+        std::deque<OutgoingPublish>    m_items;
+    };
+
+    /// Pack ready publications into envelopes and post them to their cluster link sessions.
+    void sendBatches();
+
+    /// Build and post the envelopes for one link's ready items.
+    void sendPublishBatch(const std::shared_ptr<ClientSession>& session, std::deque<OutgoingPublish>& items);
+
+    /// Stop the envelope sender and wait for it.
+    void stopBatchSender();
+
+    /// Accept one forwarded publication on this node, as a direct linked message would.
+    void acceptForwardedPublish(const SPublishMessage& publishMessage, const std::string& sender);
+
+    /// Decode and dispatch an incoming envelope from another node.
+    void processEnvelope(const SPublishMessage& message, const std::string& sender);
+
+    mutable std::mutex                   m_batchMutex;              ///< Guards outgoing envelope queues.
+    std::condition_variable              m_batchWorkAdded;          ///< Wakes the envelope sender.
+    std::map<ClientSession*, OutgoingBatch> m_batchQueues;          ///< Per-link ready items.
+    std::atomic<uint32_t>                m_envelopeSequence {0};    ///< Last envelope sequence number assigned.
+    bool                                 m_stopBatchSender {false}; ///< Guarded by m_batchMutex.
+    std::thread                          m_batchSender;             ///< Sends outgoing envelopes.
+
+    ClusterFilterSet                     m_localSubscriptions;      ///< Effective local client filters.
 
     /// A change of this node's effective filters, waiting to be sent to the other nodes.
     struct SubscriptionChange
@@ -448,7 +532,7 @@ private:
     };
     std::vector<SubscriptionChange> m_pendingSubscriptionChanges; ///< Guarded by m_subscriptionMutex.
     std::vector<SNode>              m_pendingSnapshots;           ///< Nodes owed a full snapshot; guarded by m_subscriptionMutex.
-    std::condition_variable         m_subscriptionWorkAdded;      ///< Wakes the subscription sender.
+    std::condition_variable_any       m_subscriptionWorkAdded;      ///< Wakes the subscription sender.
     bool                            m_stopSubscriptionSender {false}; ///< Guarded by m_subscriptionMutex.
     std::thread                     m_subscriptionSender;         ///< Sends snapshots and changes to the other nodes.
     std::atomic<uint64_t>           m_forwardedMessagesReceived {0}; ///< Publications other nodes forwarded here.

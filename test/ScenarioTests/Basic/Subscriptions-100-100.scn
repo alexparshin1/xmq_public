@@ -1,0 +1,27 @@
+{
+  "name": "Subscriptions-100-100",
+  "type": "Subscriptions",
+  "comments": [
+    "100 clients, each connecting and subscribing to one unique topic",
+    "Connection and subscription rate (cps): 100/s"
+  ],
+  "publishers": {
+    "id_prefix": "${PUBLISHER_ID_PREFIX:-test-publisher-}",
+    "protocol_version": "${PROTOCOL_VERSION:-3}",
+    "client_count": 100,
+    "qos": 1,
+    "clean_session": true,
+    "topics": "test/topic$clientindex"
+  },
+  "server": {
+    "hostname": "${BROKER_HOST:-localhost}",
+    "port": "${BROKER_PORT:-1880}",
+    "username": "${BROKER_USERNAME:-user}",
+    "password": "${BROKER_PASSWORD:-secret}"
+  },
+  "parameters": {
+    "payload_size": "${PAYLOAD_SIZE:-128}",
+    "connection_rate": "${CONNECTION_RATE:-100}",
+    "keep_alive_sec": 300
+  }
+}

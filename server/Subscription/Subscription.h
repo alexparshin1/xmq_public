@@ -63,6 +63,13 @@ public:
     Subscription(Server* server, const Topic* topic, SubscriptionGroup& subscriptionGroup);
 
     /**
+     * @brief Constructor for an exact non-shared subscription held in the flat index.
+     * @param server            Server.
+     * @param topic             Topic.
+     */
+    Subscription(Server* server, const Topic* topic);
+
+    /**
      * @brief Subscription factory.
      * @param server            Server.
      * @param topic             Topic.
@@ -70,6 +77,14 @@ public:
      * @return Subscription.
      */
     static std::shared_ptr<Subscription> create(Server* server, const Topic* topic, SubscriptionGroup& subscriptionGroup);
+
+    /**
+     * @brief Subscription factory for an exact non-shared subscription held in the flat index.
+     * @param server            Server.
+     * @param topic             Topic.
+     * @return Subscription.
+     */
+    static std::shared_ptr<Subscription> create(Server* server, const Topic* topic);
 
     Subscription(const Subscription&) = delete;
     Subscription(Subscription&&) = delete;
@@ -188,6 +203,11 @@ public:
         return *m_subscriptionGroup;
     }
 
+    [[nodiscard]] bool hasSubscriptionGroup() const
+    {
+        return m_subscriptionGroup != nullptr;
+    }
+
     /**
      * @brief Return string presentation of subscription.
      */
@@ -255,7 +275,8 @@ private:
     const Topic*                m_topic;                       ///< Subscription topic
     SessionSubscriptions        m_clients;                     ///< Subscribed clients
     cluster::NodeSet            m_clusterNodes;                ///< Subscribed bridges
-    SubscriptionGroup*          m_subscriptionGroup {nullptr}; ///< Subscription group
+    SubscriptionGroup*          m_subscriptionGroup {nullptr}; ///< Subscription group, null in the flat exact index
+    size_t                      m_effectiveClients {0};         ///< Clients whose username is not the cluster link
     Server*                     m_server {nullptr};            ///< Server
     static std::atomic_uint32_t m_serial;                      ///< Serial number for subscription.
 

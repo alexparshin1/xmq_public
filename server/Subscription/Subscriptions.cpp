@@ -238,8 +238,8 @@ void Subscriptions::find(const Topic* topic, const Action& action, const bool au
 void Subscriptions::findExactMatch(const Topic* topic, const Action& action, const bool autoCreate)
 {
 
-    if (const auto existingSubscription = topic->getSubscription().lock();
-        existingSubscription && !topic->isShared())
+    const auto existingSubscription = topic->getSubscription().lock();
+    if (existingSubscription && !topic->isShared() && existingSubscription->hasSubscriptionGroup())
     {
         if (auto& subscriptionGroup = existingSubscription->subscriptionGroup();
             !subscriptionGroup.empty())
@@ -253,6 +253,7 @@ void Subscriptions::findExactMatch(const Topic* topic, const Action& action, con
         }
         return;
     }
+    const bool flatExact = existingSubscription && !topic->isShared() && !existingSubscription->hasSubscriptionGroup();
 
     auto* currentLevel = this;
 
@@ -287,7 +288,7 @@ void Subscriptions::findExactMatch(const Topic* topic, const Action& action, con
             currentLevel->m_subscriptionGroup.erase(topic);
         }
     }
-    else if (autoCreate)
+    else if (autoCreate && !flatExact)
     {
         auto subscription = Subscription::create(m_server, topic, currentLevel->m_subscriptionGroup);
         currentLevel->m_subscriptionGroup.try_emplace(topic, subscription);

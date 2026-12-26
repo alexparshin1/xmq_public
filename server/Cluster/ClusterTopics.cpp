@@ -28,6 +28,7 @@ constexpr string_view DisconnectClient = "$CLUSTER/request/disconnect_client";
 constexpr string_view NodeDetached = "$CLUSTER/request/node_detached";
 constexpr string_view SubscriptionSnapshot = "$CLUSTER/request/subscription_snapshot";
 constexpr string_view SubscriptionUpdate = "$CLUSTER/request/subscription_update";
+constexpr string_view Batch = "$CLUSTER/request/batch";
 constexpr string_view RetainedUpdate = "$CLUSTER/request/retained";
 constexpr string_view ReleaseSession = "$CLUSTER/request/release_session";
 constexpr string_view ClientCommand = "$CLUSTER/request/client_control";
@@ -46,6 +47,7 @@ Topics::Topics(const STopicManager& topicManager)
           {NodeDetached, Command::NodeDetached},
           {SubscriptionSnapshot, Command::SubscriptionSnapshot},
           {SubscriptionUpdate, Command::SubscriptionUpdate},
+          {Batch, Command::Batch},
           {RetainedUpdate, Command::RetainedUpdate},
           {ReleaseSession, Command::ReleaseSession},
           {ClientCommand, Command::ClientCommand},
@@ -62,6 +64,7 @@ Topics::Topics(const STopicManager& topicManager)
           {Command::NodeDetached, topicManager->getTopic(NodeDetached)},
           {Command::SubscriptionSnapshot, topicManager->getTopic(SubscriptionSnapshot)},
           {Command::SubscriptionUpdate, topicManager->getTopic(SubscriptionUpdate)},
+          {Command::Batch, topicManager->getTopic(Batch)},
           {Command::RetainedUpdate, topicManager->getTopic(RetainedUpdate)},
           {Command::ReleaseSession, topicManager->getTopic(ReleaseSession)},
           {Command::ClientCommand, topicManager->getTopic(ClientCommand)},

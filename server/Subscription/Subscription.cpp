@@ -24,18 +24,6 @@ using namespace std;
 using namespace sptk;
 using namespace xmq;
 
-namespace {
-bool hasEffectiveClients(const SessionSubscriptions& clients)
-{
-    return clients.any_of([](ISubscriptionClient* client, const SSessionSubscription&)
-                          {
-                              // Cluster links are not customer interest; both ends use the
-                              // reserved cluster username on their subscription clients.
-                              return client->getUsername() != "cluster";
-                          });
-}
-}
-
 atomic_uint32_t Subscription::m_serial;
 
 std::shared_ptr<Subscription> Subscription::create(Server* server, const Topic* topic, SubscriptionGroup& subscriptionGroup)
@@ -44,9 +32,21 @@ std::shared_ptr<Subscription> Subscription::create(Server* server, const Topic* 
     return subscription;
 }
 
+std::shared_ptr<Subscription> Subscription::create(Server* server, const Topic* topic)
+{
+    return make_shared<Subscription>(server, topic);
+}
+
 Subscription::Subscription(Server* server, const Topic* topic, SubscriptionGroup& subscriptionGroup)
     : m_topic(topic)
       , m_subscriptionGroup(&subscriptionGroup)
+      , m_server(server)
+{
+    ++m_serial;
+}
+
+Subscription::Subscription(Server* server, const Topic* topic)
+    : m_topic(topic)
       , m_server(server)
 {
     ++m_serial;
@@ -67,16 +67,21 @@ void Subscription::addSubscriptionClient(const std::shared_ptr<ISubscriptionClie
 {
     if (subscriptionClient != nullptr)
     {
-        bool wasEffective = false;
-        bool isEffective = false;
+        bool       wasEffective = false;
+        bool       isEffective = false;
+        const bool effectiveClient = subscriptionClient->getUsername() != "cluster";
         {
             const unique_lock lock(m_mutex);
-            wasEffective = hasEffectiveClients(m_clients);
+            wasEffective = m_effectiveClients != 0;
 
             const SSubscription self = dynamic_pointer_cast<Subscription>(shared_from_this());
             const auto          sessionSubscription = SessionSubscription::create(subscriptionClient, self, qos, subscriptionOptions, subscriptionId);
-            m_clients.addClient(subscriptionClient.get(), sessionSubscription);
-            isEffective = hasEffectiveClients(m_clients);
+            const bool          isNew = m_clients.addClient(subscriptionClient.get(), sessionSubscription);
+            if (isNew && effectiveClient)
+            {
+                ++m_effectiveClients;
+            }
+            isEffective = m_effectiveClients != 0;
         }
         if (wasEffective != isEffective && !m_server->isStopping())
         {
@@ -92,13 +97,18 @@ void Subscription::addSubscriptionClient(const SSessionSubscription& sessionSubs
 {
     if (subscriptionClient != nullptr)
     {
-        bool wasEffective = false;
-        bool isEffective = false;
+        bool       wasEffective = false;
+        bool       isEffective = false;
+        const bool effectiveClient = subscriptionClient->getUsername() != "cluster";
         {
             const unique_lock lock(m_mutex);
-            wasEffective = hasEffectiveClients(m_clients);
-            m_clients.addClient(subscriptionClient.get(), sessionSubscription);
-            isEffective = hasEffectiveClients(m_clients);
+            wasEffective = m_effectiveClients != 0;
+            const bool isNew = m_clients.addClient(subscriptionClient.get(), sessionSubscription);
+            if (isNew && effectiveClient)
+            {
+                ++m_effectiveClients;
+            }
+            isEffective = m_effectiveClients != 0;
         }
         if (wasEffective != isEffective && !m_server->isStopping())
         {
@@ -114,13 +124,17 @@ void Subscription::removeSubscriptionClient(ISubscriptionClient* subscriptionCli
 {
     if (subscriptionClient)
     {
-        bool wasEffective = false;
-        bool isEffective = false;
+        bool       wasEffective = false;
+        bool       isEffective = false;
+        const bool effectiveClient = subscriptionClient->getUsername() != "cluster";
         {
             const unique_lock lock(m_mutex);
-            wasEffective = hasEffectiveClients(m_clients);
-            m_clients.removeClient(subscriptionClient);
-            isEffective = hasEffectiveClients(m_clients);
+            wasEffective = m_effectiveClients != 0;
+            if (m_clients.removeClient(subscriptionClient) && effectiveClient && m_effectiveClients > 0)
+            {
+                --m_effectiveClients;
+            }
+            isEffective = m_effectiveClients != 0;
         }
         if (wasEffective != isEffective && !m_server->isStopping())
         {
@@ -134,12 +148,15 @@ void Subscription::removeSubscriptionClient(ISubscriptionClient* subscriptionCli
 
 void Subscription::removeSubscriptionClients()
 {
-    bool wasEffective;
+    bool                         wasEffective;
+    vector<SSessionSubscription> detached;
     {
         const unique_lock lock(m_mutex);
-        wasEffective = hasEffectiveClients(m_clients);
-        m_clients.clear();
+        wasEffective = m_effectiveClients != 0;
+        m_effectiveClients = 0;
+        m_clients.takeAll(detached);
     }
+    detached.clear();
     if (wasEffective && !m_server->isStopping())
     {
         if (const auto cluster = m_server->getCluster())
