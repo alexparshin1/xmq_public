@@ -41,7 +41,11 @@ export default function ClusterDocumentation() {
                     in is the order of their ids. The first start of a node that has no listener
                     rows of its own copies them into that table - from the file's section, or from
                     the node's stored set when an earlier build already removed it - and the
-                    section then leaves the file. The node row and its listener rows are written
+                    section then leaves the file. The alert rules are the row's
+                    <code>alerts_json</code> column, one JSON object with the switch and the rule
+                    list; they are per-node, the configuration database is their only store, and
+                    the configuration file never carries them. The
+                    node row and its listener rows are written
                     in one transaction. A node
                     that cannot reach the database does not start.</li>
                 <li><b>Redis</b> reachable from both nodes - membership, leases, sessions and

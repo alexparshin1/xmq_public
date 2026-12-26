@@ -271,6 +271,28 @@ never skipped), `interval_seconds` (5–86400, first push one interval after sta
 that drops the oldest first. The Prometheus listener is untouched: pull stays pull, push is
 additive. Items (b) history and (c) alert rules remain open.
 
+**Delivered (2026-12-26, on the 1.2.4 tree), items (b) and (c):** the broker records its own
+figures to `metrics-history.jsonl` in the data directory once a minute - host CPU and memory,
+the broker counters, the queues - with a `keep_hours` retention (default 72) applied at start
+and on the hour; `MetricsHistory::read` answers a window over the file, oldest first, so a
+chart of the last hours shows what a stopped node recorded before it stopped. `HistoryControl`
+and `GetMetricsHistory` carry the settings and the samples; the dashboard's Metrics history
+section charts CPU, memory, clients, publishes per second and the queues over a 6/24/72 h
+window the reader picks. The `alerts` configuration section and `AlertEngine` watch the same
+figures: rules name a metric, a condition (`above`/`below`) and a threshold, with an optional
+`duration_seconds` the condition must hold for; a rule fires on its first breach when the
+duration is zero, writes a warning to the log, and clears - writing an info line, both prefixed
+`[Alerts] ` - when the condition stops holding or its figure is no longer measured. `AlertControl`
+(with the Configuration → Alerts screen) and `GetAlerts` carry the rules and the states; the
+dashboard shows the firing rules in an Active alerts section, and the Prometheus endpoint gains
+additive `xmq_alert_state`, `xmq_alert_value` and `xmq_alert_since_seconds` gauges when rules
+are configured - one HELP and TYPE per family, and a scraper without rules parses unchanged
+output. Rules and history are local to the node: the history is `metrics-history.jsonl` in the
+data directory, and the alert rules are stored only in the node's row in the configuration
+database (`xmq_node.alerts_json`) - the configuration file never carries them, and a node without
+that database refuses the save. Both are off by default, `$SYS` stays node-local and the pull
+endpoint's existing metrics are untouched.
+
 ---
 
 #### 4. Trace recordings and diagnostic archives

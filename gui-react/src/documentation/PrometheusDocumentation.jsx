@@ -203,8 +203,23 @@ readinessProbe:
                 <tr><td><code>xmq_process_cpu_percent</code></td><td>gauge</td><td>This process's CPU use, percent of one core.</td></tr>
                 <tr><td><code>xmq_process_resident_memory_bytes</code></td><td>gauge</td><td>Resident memory of this process.</td></tr>
                 <tr><td><code>xmq_process_uptime_seconds</code></td><td>gauge</td><td>Seconds since this process started.</td></tr>
+                <tr><td><code>xmq_alert_state</code></td><td>gauge</td><td>One per configured alert rule: <code>1</code> while the rule is firing, <code>0</code> otherwise. Labels: <code>rule</code>, <code>metric</code>, <code>condition</code>.</td></tr>
+                <tr><td><code>xmq_alert_value</code></td><td>gauge</td><td>The metric's value at the rule's last evaluation, for every rule. Same labels as <code>xmq_alert_state</code>.</td></tr>
+                <tr><td><code>xmq_alert_since_seconds</code></td><td>gauge</td><td>Epoch seconds the rule began firing, emitted only while the rule is firing. Same labels as <code>xmq_alert_state</code>.</td></tr>
                 </tbody>
             </table>
+
+            <p>
+                The three <code>xmq_alert_*</code> gauges appear only when the node has alert rules
+                configured; a scraper of a node without rules sees the same output as before. The
+                rules are set on the <code>Alerts</code> page of the configuration interface and
+                stored only in the node's row in the configuration database (<code>xmq_node</code>
+                column <code>alerts_json</code>); the configuration file never carries them. A rule
+                names a metric, a condition (<code>above</code> or <code>below</code>) and a
+                threshold, with an optional <code>duration_seconds</code> the condition must hold
+                for before the alert fires. A rule clears when the condition stops holding or its
+                metric is no longer measured; firing and clearing each write one line to the log.
+            </p>
 
             <p>
                 The process figures are also published on <code>$SYS</code>, for a client that already

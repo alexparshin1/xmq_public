@@ -448,7 +448,10 @@ that held the name before is dropped when the schema is created — nothing read
 configuration is:
 `node_id` (the GUID, primary key), `name`, `host_port`, `state`, `last_error`, and the settings that used to be in
 the file - the Redis URI, the users database URI, `cluster_enabled`, `cluster_lease_seconds`,
-`cluster_links`. The listeners are the one section that is a table of its own, `xmq_listener`, because
+`cluster_links`. The alert rules are the `alerts_json` column of the same row, one JSON object
+with the switch and the rule list: the rules are the node's own, the configuration database is
+their only store, and the configuration file never carries them. The listeners are the one
+section that is a table of its own, `xmq_listener`, because
 there are several of them per node and each carries twenty-odd fields.
 
 Listeners live in `xmq_listener`, one row per listener. The primary key is the listener's own
