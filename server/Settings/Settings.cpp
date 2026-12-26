@@ -29,6 +29,8 @@
 #include "service/CUsers.h"
 
 #include <openssl/rand.h>
+#include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <set>
 #include <sptk5/JWT.h>
@@ -408,6 +410,30 @@ void applyBridgesJson(const String& text, WSArray<CBridge>& bridges)
     }
 }
 
+/// The alerts section as JSON: `{"alerts":{"enabled":...,"rules":[...]}}`, the shape
+/// AlertControl carries. One column for the switch and the rules together, since a rule
+/// carries several fields and the set of them changes with the release.
+String alertsJson(const CAlerts& alerts)
+{
+    xdoc::Document document;
+    document.load(String("{}"));
+    alerts.exportTo(document.root(), "alerts");
+    Buffer buffer;
+    document.exportTo(xdoc::DataFormat::JSON, buffer, false);
+    return String(buffer.c_str(), buffer.bytes());
+}
+
+/// Reads that JSON back into the alerts section.
+void applyAlertsJson(const String& text, CAlerts& alerts)
+{
+    xdoc::Document document;
+    document.load(text);
+    if (const auto node = document.root()->findFirst("alerts"))
+    {
+        alerts.load(node);
+    }
+}
+
 /// Reads that JSON back: the listeners, and nothing else - see listenersJson().
 void applyListenersJson(const String& text, CConnections& connections)
 {
@@ -690,6 +716,12 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     if (!startup.m_audit.isNull())
     {
         target.m_audit = startup.m_audit;
+    }
+    // The metric history file is local to this machine too: it is what this node recorded about
+    // itself, and the row holds no history.
+    if (!startup.m_history.isNull())
+    {
+        target.m_history = startup.m_history;
     }
     if (!startup.m_database_uri.isNull())
     {
@@ -1051,6 +1083,9 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_prometheus = m_prometheus;
     startup.m_otlp = m_otlp;
     startup.m_audit = m_audit;
+    startup.m_history = m_history;
+    // The alert rules are stored only in the node's row in the configuration database; the file
+    // never carries them, whether it is a stub or a full configuration.
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
     startup.unload(document.root());
@@ -1429,6 +1464,40 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                 if (filesystem::is_directory(resolved, errorCode))
                 {
                     throw invalid_argument("The configuration key 'audit.path' names a directory: " +
+                                           resolved.string());
+                }
+            }
+        }
+    }
+
+    if (!configuration.m_history.isNull())
+    {
+        if (!configuration.m_history.m_keep_hours.isNull() &&
+            configuration.m_history.m_keep_hours.asInteger() < 0)
+        {
+            throw invalid_argument("The configuration key 'history.keep_hours' should not be negative.");
+        }
+        if (!configuration.m_history.m_path.isNull())
+        {
+            const string pathText(configuration.m_history.m_path.asString().c_str());
+            if (pathText.find('\0') != string::npos)
+            {
+                throw invalid_argument("The configuration key 'history.path' cannot contain a NUL character.");
+            }
+            const auto first = pathText.find_first_not_of(" \t\r\n");
+            const auto last = pathText.find_last_not_of(" \t\r\n");
+            const string trimmed = first == string::npos ? string() : pathText.substr(first, last - first + 1);
+            if (!trimmed.empty() && (trimmed.ends_with("/") || trimmed.ends_with("\\")))
+            {
+                throw invalid_argument("The configuration key 'history.path' should name a file, not a directory.");
+            }
+            if (!trimmed.empty())
+            {
+                error_code errorCode;
+                const auto resolved = Settings::resolveHistoryPath(trimmed);
+                if (filesystem::is_directory(resolved, errorCode))
+                {
+                    throw invalid_argument("The configuration key 'history.path' names a directory: " +
                                            resolved.string());
                 }
             }
@@ -2065,6 +2134,14 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
                 m_logging.load(document.root()->findFirst("logging"));
             }
 
+            // The alert rules: the node's row in the configuration database is their only store.
+            // A row that has none leaves the defaults - off, no rules; the configuration file is
+            // not a fallback and its alerts section, if one is left there, is ignored.
+            if (row->m_alerts && !row->m_alerts->empty())
+            {
+                applyAlertsJson(*row->m_alerts, m_alerts);
+            }
+
             // Write this node's certificate to the shared database so other nodes find it
             // there. Kept up to date on every start, so a reissued certificate is picked up.
             const auto configuredCertificate = m_connections.m_ssl_keys.m_certfile.asString();
@@ -2129,6 +2206,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (!updated.m_webEncrypted) updated.m_webEncrypted = m_web_service.m_encrypted.isNull() || m_web_service.m_encrypted.asBool();
             if (!updated.m_webWhitelist.has_value()) updated.m_webWhitelist = m_web_service.m_whitelist.asString();
             if (!updated.m_logging) updated.m_logging = m_logging.toString(true, false);
+            if (!updated.m_alerts) updated.m_alerts = alertsJson(m_alerts);
             if (!updated.m_sendThreads) updated.m_sendThreads = threadCountFrom(m_server_limits.m_send_threads.asString());
             if (!updated.m_receiveThreads) updated.m_receiveThreads = threadCountFrom(m_server_limits.m_receive_threads.asString());
             if (!updated.m_deliveryThreads) updated.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
@@ -2206,6 +2284,7 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
         row.m_persistMaxQueuedWrites = static_cast<int>(m_persistence.m_max_queued_writes.asInteger());
         row.m_bridges = bridgesJson(*this);
         row.m_logging = m_logging.toString(true, false);
+        row.m_alerts = alertsJson(m_alerts);
         row.m_sendThreads = threadCountFrom(m_server_limits.m_send_threads.asString());
         row.m_receiveThreads = threadCountFrom(m_server_limits.m_receive_threads.asString());
         row.m_deliveryThreads = threadCountFrom(m_server_limits.m_delivery_threads.asString());
@@ -2815,6 +2894,30 @@ void Settings::initialize()
     if (m_audit.m_keep_days.isNull())
     {
         m_audit.m_keep_days = 0;
+    }
+
+    // The metric history is off unless the configuration turns it on: recording is a standing
+    // cost of disk and a write per interval, so it is an administrator's choice, not a default.
+    // The path defaults to metrics-history.jsonl in the data directory, and the retention to
+    // three days - the window the dashboard's charts ask over.
+    if (m_history.m_enabled.isNull())
+    {
+        m_history.m_enabled = false;
+    }
+    if (m_history.m_path.isNull() || m_history.m_path.asString().trim().empty())
+    {
+        m_history.m_path = "metrics-history.jsonl";
+    }
+    if (m_history.m_keep_hours.isNull())
+    {
+        m_history.m_keep_hours = 72;
+    }
+
+    // The alerts are off until the node's row in the configuration database turns them on: a
+    // rule that fires writes to the log, so watching is an administrator's choice, not a default.
+    if (m_alerts.m_enabled.isNull())
+    {
+        m_alerts.m_enabled = false;
     }
 }
 
@@ -3568,6 +3671,41 @@ void Settings::saveLoggingToNodeRow(const CLogging& logging)
 
     // Only this column: the row is written by several paths, and each says what it owns.
     store.updateLogging(nodeId, logging.isNull() ? std::nullopt : std::optional<String>(logging.toString(true, false)));
+}
+
+void Settings::saveAlertsToNodeRow()
+{
+    // The configuration database is the only store for the alert rules: a node without it refuses
+    // the save with what is missing rather than accepting rules that no start would read back.
+    if (!m_accountsPool)
+    {
+        throw Exception("The alert rules cannot be saved: no configuration database is open for this "
+                        "node (authentication.database_uri).");
+    }
+    if (m_configurationPath.empty())
+    {
+        throw Exception("The alert rules cannot be saved: the configuration has no file path, so "
+                        "the node identity (xmq_node.id) that keys its xmq_node row is not known.");
+    }
+    const auto identityPath = filesystem::path(m_configurationPath).replace_filename(cluster::NodeIdentity::FileName);
+    const auto nodeId = cluster::NodeIdentity::load(identityPath);
+    if (nodeId.empty())
+    {
+        throw Exception("The alert rules cannot be saved: " + identityPath.string() +
+                        " is missing or holds no node identity.");
+    }
+
+    ClusterStore store(m_accountsPool);
+    const auto row = store.node(nodeId);
+    if (!row)
+    {
+        throw Exception("The alert rules cannot be saved: xmq_node has no row for this node (" +
+                        String(nodeId) + ").");
+    }
+
+    auto updated = *row;
+    updated.m_alerts = alertsJson(m_alerts);
+    store.updateNode(updated);
 }
 
 void Settings::loggingControl(const std::string& action, CLogging& logging)
@@ -5249,6 +5387,166 @@ void Settings::setAuditSettings(const CAudit& values)
     {
         m_audit = previous;
         throw;
+    }
+}
+
+CHistorySettings Settings::historySettings() const
+{
+    const ReadLock lock(m_mutex);
+    CHistorySettings values;
+    values.m_enabled = !m_history.m_enabled.isNull() && m_history.m_enabled.asBool();
+    const auto path = m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString());
+    values.m_path = path.empty() ? String("metrics-history.jsonl") : String(path.c_str());
+    values.m_keep_hours = m_history.m_keep_hours.isNull()
+                             ? 72
+                             : static_cast<int>(m_history.m_keep_hours.asInteger());
+    return values;
+}
+
+void Settings::setHistorySettings(const CHistorySettings& values)
+{
+    const WriteLock lock(m_mutex);
+
+    const bool enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
+    const auto keepHours = values.m_keep_hours.isNull()
+                              ? 72
+                              : static_cast<int>(values.m_keep_hours.asInteger());
+    if (keepHours < 0)
+    {
+        throw std::invalid_argument("The configuration key 'history.keep_hours' should not be negative.");
+    }
+    const auto path = values.m_path.isNull() ? std::string() : trimmedPath(values.m_path.asString());
+    if (path.find('\0') != std::string::npos)
+    {
+        throw std::invalid_argument("The configuration key 'history.path' cannot contain a NUL character.");
+    }
+    if (!path.empty() && (path.ends_with("/") || path.ends_with("\\")))
+    {
+        throw std::invalid_argument("The configuration key 'history.path' should name a file, not a directory.");
+    }
+    const auto effectivePath = path.empty() ? std::string("metrics-history.jsonl") : path;
+    error_code errorCode;
+    if (filesystem::is_directory(resolveHistoryPath(effectivePath), errorCode))
+    {
+        throw std::invalid_argument("The configuration key 'history.path' names a directory: " +
+                                    resolveHistoryPath(effectivePath).string());
+    }
+
+    const CHistory previous = m_history;
+    m_history.m_enabled = enabled;
+    m_history.m_path = effectivePath.c_str();
+    m_history.m_keep_hours = keepHours;
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_history = previous;
+        throw;
+    }
+}
+
+std::filesystem::path Settings::historyFilePath() const
+{
+    const ReadLock lock(m_mutex);
+    return resolveHistoryPath(m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString()));
+}
+
+std::filesystem::path Settings::resolveHistoryPath(const std::string& configured)
+{
+    if (configured.empty())
+    {
+        return DirectoryNames::dataDirectory() / "metrics-history.jsonl";
+    }
+    const std::filesystem::path path(configured);
+    if (!path.has_parent_path())
+    {
+        return DirectoryNames::dataDirectory() / (path.filename().empty() ? std::filesystem::path("metrics-history.jsonl")
+                                                                          : path.filename());
+    }
+    return path;
+}
+
+CAlerts Settings::alertsSettings() const
+{
+    const ReadLock lock(m_mutex);
+    return m_alerts;
+}
+
+void Settings::setAlertsSettings(const CAlerts& values)
+{
+    const WriteLock lock(m_mutex);
+    validateAlertsSettings(values);
+
+    const CAlerts previous = m_alerts;
+    m_alerts.m_enabled = values.m_enabled.isNull() ? false : values.m_enabled.asBool();
+    m_alerts.m_rules.clear();
+    for (const auto& rule: values.m_rules)
+    {
+        m_alerts.m_rules.push_back(rule);
+    }
+    try
+    {
+        // Only the node's row in the configuration database: the configuration file never
+        // carries the alert rules. A refused write leaves the previous rules in force.
+        saveAlertsToNodeRow();
+    }
+    catch (...)
+    {
+        m_alerts = previous;
+        throw;
+    }
+}
+
+void Settings::validateAlertsSettings(const CAlerts& alerts)
+{
+    static const std::vector<std::string> metrics = {
+        "clients_connected", "publish_received_rate", "publish_sent_rate", "publish_dropped_rate",
+        "queue_send", "queue_delivery", "cpu_percent_total", "cpu_percent_process",
+        "memory_used", "memory_available", "memory_used_by_process"};
+
+    std::set<std::string> names;
+    for (size_t i = 0; i < alerts.m_rules.size(); ++i)
+    {
+        const auto& rule = alerts.m_rules[i];
+        const auto name = std::string(rule.m_name.asString().c_str());
+        const auto first = name.find_first_not_of(" \t\r\n");
+        const auto last = name.find_last_not_of(" \t\r\n");
+        const string trimmed = first == string::npos ? string() : name.substr(first, last - first + 1);
+        if (trimmed.empty())
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.name' should not be empty.");
+        }
+        if (trimmed.find('\0') != string::npos)
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.name' cannot contain a NUL character.");
+        }
+        if (!names.insert(trimmed).second)
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.name' repeats the rule '" +
+                                        trimmed + "'.");
+        }
+        if (std::find(metrics.begin(), metrics.end(), std::string(rule.m_metric.asString().c_str())) ==
+            metrics.end())
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.metric' has an unknown metric: " +
+                                        std::string(rule.m_metric.asString().c_str()));
+        }
+        const auto condition = std::string(rule.m_condition.asString().c_str());
+        if (condition != "above" && condition != "below")
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.condition' should be 'above' or 'below'.");
+        }
+        const auto threshold = rule.m_threshold.asFloat();
+        if (std::isnan(threshold) || std::isinf(threshold))
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.threshold' should be a finite number.");
+        }
+        if (!rule.m_duration_seconds.isNull() && rule.m_duration_seconds.asInteger() < 0)
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.duration_seconds' should not be negative.");
+        }
     }
 }
 

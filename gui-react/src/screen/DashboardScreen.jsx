@@ -3,12 +3,46 @@ import "./InputScreen.css"
 import ControlAPI from "../ControlAPI";
 import BasicScreen from "./BasicScreen";
 import StatPanel, {Gauge, Stat, formatBytes, formatCount, formatDuration} from "../components/StatPanel";
+import HistoryChart from "../components/HistoryChart";
 import PowerSwitch from "../components/PowerSwitch";
 import PageTitle from "../components/PageTitle";
 import {errorWindow, serviceWindow} from "../components/MessageWindow";
 
 function displayDatabaseUri(uri) {
     return (uri || "").replace(/^([a-z][a-z0-9+.-]*:\/\/[^:/?#@]*):[^/]*@/i, "$1@");
+}
+
+/**
+ * Works out per-second rates from a recorded history's counters.
+ *
+ * The history stores the same totals the live counters do, so a rate here is the difference
+ * between two neighbouring samples divided by the seconds between them. A pair of samples where
+ * the counter is missing - the broker was stopped between them - or that went backwards - a
+ * restart resets the totals - is skipped rather than turned into a wrong rate.
+ */
+function counterRates(samples, field) {
+    const points = [];
+    for (let i = 1; i < samples.length; i++) {
+        const previous = samples[i - 1];
+        const current = samples[i];
+        if (previous[field] === undefined || current[field] === undefined) {
+            continue;
+        }
+        const seconds = current.timestamp - previous.timestamp;
+        const delta = current[field] - previous[field];
+        if (seconds <= 0 || delta < 0) {
+            continue;
+        }
+        points.push([current.timestamp, delta / seconds]);
+    }
+    return points;
+}
+
+/** A history field taken straight as one point per sample, e.g. CPU percents or queue depths. */
+function gaugePoints(samples, field) {
+    return samples
+        .filter(sample => sample[field] !== undefined)
+        .map(sample => [sample.timestamp, sample[field]]);
 }
 
 /**
@@ -33,12 +67,17 @@ export default class DashboardScreen extends BasicScreen {
         rates: null,        // messages per second, worked out between polls
         pollSeconds: 10,
         cluster: null,      // last ClusterControl reply: the mode and what it works against
+        historyHours: 24,   // window the history charts ask over; at least 24 h is the item's floor
+        history: null,      // last GetMetricsHistory reply
+        alerts: null,       // last GetAlerts reply: the states of the node's rules
     }
 
     componentDidMount() {
         this.refreshStatus();
         this.readStatistics();
         this.readCluster();
+        this.readHistory();
+        this.readAlerts();
         this.startPolling();
     }
 
@@ -53,6 +92,7 @@ export default class DashboardScreen extends BasicScreen {
             // should not keep asking, nor keep a session alive by doing so.
             if (document.visibilityState === "visible") {
                 this.readStatistics();
+                this.readAlerts();
                 this.sendAction("status");
                 if (this.state.cleanStart === null) {
                     // Only while it is still unknown: the read on arrival did not get through,
@@ -140,6 +180,56 @@ export default class DashboardScreen extends BasicScreen {
                 const cleanStart = persistence.enabled === true && persistence.clean_start === true;
                 this.setState({cleanStart: cleanStart});
                 return cleanStart;
+            });
+    }
+
+    /**
+     * Reads the recorded history for the selected window, and the history settings beside it.
+     *
+     * Quietly, like the other reads of this page: a node with history switched off answers with
+     * nothing to chart, which is not news worth a window over the screen. The read is made on
+     * arrival and again with the polls of the window, so the charts move as the node records;
+     * the history is per-node by decision, so this is this node's own record.
+     */
+    readHistory() {
+        return Promise.all([
+            ControlAPI.asyncMakeAPICall("GetMetricsHistory", {hours: this.state.historyHours}, true),
+            ControlAPI.asyncMakeAPICall("HistoryControl", {action: "get"}, true)
+        ]).then(([history, settings]) => {
+            // Absent, the node has never been asked about its history: the charts say what was
+            // recorded and nothing else. Present, its "enabled" says whether a sampler is
+            // running, which is what separates an off switch from a gap in the record.
+            const enabled = settings && settings.result && settings.result.success === true &&
+                            settings.settings && settings.settings.enabled === true;
+            if (!history || ControlAPI.apiError(history)) {
+                this.setState({history: null, historyEnabled: enabled === true});
+                return;
+            }
+            this.setState({
+                history: Array.isArray(history.samples) ? history.samples : [],
+                historyEnabled: enabled === true
+            });
+        });
+    }
+
+    setHistoryHours(hours) {
+        this.setState({historyHours: hours}, () => this.readHistory());
+    }
+
+    /**
+     * Reads the states of the node's alert rules.
+     *
+     * Quietly, like the other reads of this page: a node with no rules answers with an empty
+     * list, which is not news worth a window over the screen. The read is made on arrival and
+     * again with the polls, so an alert that fires or clears shows up without a reload.
+     */
+    readAlerts() {
+        return ControlAPI.asyncMakeAPICall("GetAlerts", {}, true)
+            .then(result => {
+                if (!result || ControlAPI.apiError(result)) {
+                    return;
+                }
+                this.setState({alerts: Array.isArray(result.alerts) ? result.alerts : []});
             });
     }
 
@@ -314,8 +404,103 @@ export default class DashboardScreen extends BasicScreen {
 
             {this.renderCluster()}
 
+            {this.renderAlerts()}
+
+            {this.renderHistory()}
+
             {this.renderPanels()}
         </div>;
+    }
+
+    /**
+     * The recorded history as charts: this node's own figures over a window the reader picks.
+     *
+     * The live panels below answer "how busy is it now"; these answer "what happened", and they
+     * do it from the file the node writes, so a window that reaches past a stop still shows what
+     * the node recorded before it stopped.
+     */
+    renderHistory() {
+        const {history, historyHours, historyEnabled} = this.state;
+
+        return <fieldset>
+            <legend>Metrics history</legend>
+
+            <div style={{display: "flex", alignItems: "center", gap: "8px", margin: "4px 0 10px"}}>
+                <span style={{color: "#888", fontSize: "0.85em"}}>Window:</span>
+                <select value={historyHours}
+                        onChange={event => this.setHistoryHours(parseInt(event.target.value))}
+                        aria-label="History window">
+                    <option value={6}>6 hours</option>
+                    <option value={24}>24 hours</option>
+                    <option value={72}>72 hours</option>
+                </select>
+                <span style={{color: "#888", fontSize: "0.85em"}}>
+                    {historyEnabled
+                        ? "This node records its figures once a minute; the record survives a stop."
+                        : "Metric history is switched off on this node, so nothing is recorded."}
+                </span>
+            </div>
+
+            {history === null
+                ? <div style={{color: "#888"}}>Reading the history&hellip;</div>
+                : (history.length === 0
+                    ? <div style={{color: "#888"}}>
+                        {historyEnabled
+                            ? "No samples in this window yet: the first is taken within a minute of the node recording."
+                            : "Nothing recorded: switch history on in the node's configuration to chart it."}
+                      </div>
+                    : <div style={{display: "flex", flexWrap: "wrap", gap: "12px"}}>
+                        <HistoryChart title="CPU"
+                                      series={[
+                                          {label: "Whole machine", colour: "#1565c0",
+                                           points: gaugePoints(history, "cpu_percent_total")},
+                                          {label: "XMQ process", colour: "#c62828",
+                                           points: gaugePoints(history, "cpu_percent_process")}
+                                      ]}
+                                      format={value => `${value.toFixed(0)}%`}
+                                      note="Percent of one core's worth for the process, of the whole machine for the total."/>
+
+                        <HistoryChart title="Memory"
+                                      series={[
+                                          {label: "In use", colour: "#6a1b9a",
+                                           points: gaugePoints(history, "memory_used")},
+                                          {label: "XMQ process", colour: "#ef6c00",
+                                           points: gaugePoints(history, "memory_used_by_process")}
+                                      ]}
+                                      format={formatBytes}
+                                      note="Memory the machine holds in use, and what the XMQ process itself takes."/>
+
+                        <HistoryChart title="Clients connected"
+                                      series={[
+                                          {label: "Clients", colour: "#2e7d32",
+                                           points: gaugePoints(history, "clients_connected")}
+                                      ]}
+                                      format={formatCount}
+                                      note="Absent while the broker was stopped at the sample's moment."/>
+
+                        <HistoryChart title="Publishes per second"
+                                      series={[
+                                          {label: "In", colour: "#1565c0",
+                                           points: counterRates(history, "publish_received")},
+                                          {label: "Out", colour: "#00838f",
+                                           points: counterRates(history, "publish_sent")},
+                                          {label: "Dropped", colour: "#c62828",
+                                           points: counterRates(history, "publish_dropped")}
+                                      ]}
+                                      format={value => value >= 100 ? value.toFixed(0) : value.toFixed(1)}
+                                      note="Worked out between neighbouring samples; a restart's counter reset skips a pair."/>
+
+                        <HistoryChart title="Queues"
+                                      series={[
+                                          {label: "Send", colour: "#ef6c00",
+                                           points: gaugePoints(history, "queue_send")},
+                                          {label: "Delivery", colour: "#6a1b9a",
+                                           points: gaugePoints(history, "queue_delivery")}
+                                      ]}
+                                      format={formatCount}
+                                      note="Work waiting inside the broker at each sample."/>
+                    </div>)}
+        </fieldset>;
     }
 
     renderCluster() {
@@ -341,6 +526,46 @@ export default class DashboardScreen extends BasicScreen {
             <p style={{color: "#666", fontSize: "0.9em", maxWidth: "46em"}}>
                 The mode is changed on the Cluster Configuration page, where a node starts a cluster,
                 joins one, or leaves it; this page only shows what the node is.
+            </p>
+        </fieldset>;
+    }
+
+    /**
+     * The node's alert rules as they stand: which are firing, and on what.
+     *
+     * A rule that is firing says so in one line each, with the value that made it fire and the
+     * condition it breached; a node with no rules or none firing says nothing here at all - an
+     * empty alert list is the normal state, not a gap to explain.
+     */
+    renderAlerts() {
+        const alerts = this.state.alerts;
+        if (!alerts || alerts.length === 0) {
+            return null;
+        }
+
+        const firing = alerts.filter(alert => alert.firing === true);
+        if (firing.length === 0) {
+            return null;
+        }
+
+        return <fieldset style={{borderColor: "#c62828"}}>
+            <legend style={{color: "#c62828"}}>Active alerts</legend>
+
+            {firing.map(alert =>
+                <div key={alert.rule} style={{margin: "4px 0"}}>
+                    <span style={{fontWeight: "bold", color: "#c62828"}}>{alert.rule}</span>
+                    {" — "}
+                    <span>{alert.metric} {alert.condition} {alert.threshold}</span>
+                    {alert.value !== undefined && alert.value !== null &&
+                        <span>, measured {alert.value}</span>}
+                    {alert.since !== undefined && alert.since !== null &&
+                        <span>, since {new Date(alert.since * 1000).toLocaleTimeString()}</span>}
+                </div>
+            )}
+
+            <p style={{color: "#666", fontSize: "0.9em", maxWidth: "46em", marginTop: "8px"}}>
+                The rules are configured on this node; an alert fires when its condition holds for
+                the rule's duration, and clears when the condition stops holding.
             </p>
         </fieldset>;
     }

@@ -22,6 +22,7 @@
 #include <sptk5/net/HttpReader.h>
 #include <sptk5/net/URL.h>
 
+#include <algorithm>
 #include <chrono>
 #include <sstream>
 
@@ -99,7 +100,8 @@ PrometheusExporter::PrometheusExporter(BrokerMetricsProvider            brokerMe
                                        const uint16_t                   port,
                                        string                           username,
                                        string                           passwordHash,
-                                       ReadinessProvider                readiness)
+                                       ReadinessProvider                readiness,
+                                       AlertStatesProvider              alertStates)
     : m_brokerMetrics(std::move(brokerMetrics))
     , m_nodeName(std::move(nodeName))
     , m_logEngine(std::move(logEngine))
@@ -108,6 +110,7 @@ PrometheusExporter::PrometheusExporter(BrokerMetricsProvider            brokerMe
     , m_username(std::move(username))
     , m_passwordHash(std::move(passwordHash))
     , m_readiness(std::move(readiness))
+    , m_alertStates(std::move(alertStates))
 {
 }
 
@@ -442,6 +445,58 @@ string PrometheusExporter::render()
                      host.m_memoryUsedByProcess);
         appendMetric(body, "xmq_process_uptime_seconds", "Seconds since this process started.", "gauge",
                      host.m_processUptimeSeconds);
+    }
+
+    // The alert gauges are additive: they appear only when the alert rules are configured, so a
+    // scraper that never saw an alert still parses every other sample, and an exporter built
+    // without a states provider - a test, or an endpoint on a node with no rules - omits them
+    // entirely. Each family's HELP and TYPE is written once before its samples: a second HELP
+    // line for the same metric name is a scrape parse error, not a repetition Prometheus
+    // forgives.
+    if (m_alertStates)
+    {
+        const auto states = m_alertStates();
+        if (!states.empty())
+        {
+            const auto labelsOf = [](const AlertStateView& state)
+            {
+                return "rule=\"" + escapeLabel(state.rule) +
+                       "\",metric=\"" + escapeLabel(state.metric) +
+                       "\",condition=\"" + escapeLabel(state.condition) + "\"";
+            };
+
+            body += "# HELP xmq_alert_state Whether the alert rule is firing.\n"
+                    "# TYPE xmq_alert_state gauge\n";
+            for (const auto& state: states)
+            {
+                body += "xmq_alert_state{" + labelsOf(state) + "} " +
+                        (state.firing ? "1" : "0") + "\n";
+            }
+
+            body += "# HELP xmq_alert_value The metric's value at the last evaluation.\n"
+                    "# TYPE xmq_alert_value gauge\n";
+            for (const auto& state: states)
+            {
+                body += "xmq_alert_value{" + labelsOf(state) + "} " +
+                        to_string(state.value) + "\n";
+            }
+
+            const bool anyFiring = any_of(states.begin(), states.end(),
+                                          [](const AlertStateView& state) { return state.firing; });
+            if (anyFiring)
+            {
+                body += "# HELP xmq_alert_since_seconds When the rule began firing, epoch seconds.\n"
+                        "# TYPE xmq_alert_since_seconds gauge\n";
+                for (const auto& state: states)
+                {
+                    if (state.firing && state.since.has_value())
+                    {
+                        body += "xmq_alert_since_seconds{" + labelsOf(state) + "} " +
+                                to_string(*state.since) + "\n";
+                    }
+                }
+            }
+        }
     }
 
     return body;

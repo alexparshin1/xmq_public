@@ -2962,4 +2962,273 @@ TEST_F(XMQ_ControlServiceTests, countStateRefusesRowsAndWritesAndReportsAStopped
     EXPECT_TRUE(m_controller->startServing(reason)) << reason;
 }
 
+TEST_F(XMQ_ControlServiceTests, historySettingsAreReadAndSetThroughTheInterface)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_history;
+
+    // Absent section: off, keeping the defaults the loader fills in.
+    CHistoryControl get;
+    get.m_action = "get";
+    CHistoryControlResponse current;
+    m_controlService->HistoryControl(get, current, &authentication);
+    ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
+    EXPECT_FALSE(current.m_settings.m_enabled.asBool());
+    EXPECT_EQ(72, current.m_settings.m_keep_hours.asInteger());
+    EXPECT_FALSE(current.m_active.asBool());
+
+    // Setting: on, with a path in the node's own configuration directory. The double has no
+    // sampler of its own, so "active" is what the double reports back - what was asked for.
+    const auto path = settings->configurationPath().parent_path() / "metrics-history.jsonl";
+    CHistoryControl set;
+    set.m_action = "set";
+    set.m_settings.m_enabled = true;
+    set.m_settings.m_path = path.string().c_str();
+    set.m_settings.m_keep_hours = 48;
+    CHistoryControlResponse applied;
+    m_controlService->HistoryControl(set, applied, &authentication);
+    ASSERT_TRUE(applied.m_result.m_success.asBool()) << applied.m_result.m_description.asString();
+    EXPECT_TRUE(applied.m_settings.m_enabled.asBool());
+    EXPECT_STREQ(path.string().c_str(), applied.m_settings.m_path.asString().c_str());
+    EXPECT_EQ(48, applied.m_settings.m_keep_hours.asInteger());
+    EXPECT_TRUE(applied.m_active.asBool());
+    EXPECT_EQ(48, settings->historySettings().m_keep_hours.asInteger());
+
+    // A negative retention is refused with the key named, and nothing is written.
+    CHistoryControl invalid;
+    invalid.m_action = "set";
+    invalid.m_settings.m_enabled = true;
+    invalid.m_settings.m_keep_hours = -1;
+    CHistoryControlResponse refused;
+    m_controlService->HistoryControl(invalid, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(refused.m_result.m_description.asString().c_str()).find("history.keep_hours"))
+        << refused.m_result.m_description.asString().c_str();
+    EXPECT_EQ(48, settings->historySettings().m_keep_hours.asInteger());
+
+    // A path naming a directory is refused with the key and the resolved path.
+    CHistoryControl directorySet;
+    directorySet.m_action = "set";
+    directorySet.m_settings.m_enabled = true;
+    directorySet.m_settings.m_path = settings->configurationPath().parent_path().string().c_str();
+    CHistoryControlResponse directoryRefused;
+    m_controlService->HistoryControl(directorySet, directoryRefused, &authentication);
+    EXPECT_FALSE(directoryRefused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(directoryRefused.m_result.m_description.asString().c_str()).find("history.path"))
+        << directoryRefused.m_result.m_description.asString().c_str();
+
+    // An omitted enabled means off, the same as a configuration file without the key.
+    CHistoryControl omitted;
+    omitted.m_action = "set";
+    omitted.m_settings.m_path = path.string().c_str();
+    CHistoryControlResponse omittedResponse;
+    m_controlService->HistoryControl(omitted, omittedResponse, &authentication);
+    ASSERT_TRUE(omittedResponse.m_result.m_success.asBool()) << omittedResponse.m_result.m_description.asString();
+    EXPECT_FALSE(omittedResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(omittedResponse.m_active.asBool());
+
+    settings->m_history = saved;
+    string ignored;
+    m_controller->applyHistorySettings(ignored);
+    EXPECT_FALSE(server()->getSettings()->historySettings().m_enabled.asBool());
+}
+
+TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_history;
+
+    // A file with two samples: two hours old and thirty minutes old. The window of three hours
+    // must answer with both of them, oldest first; the window of one hour with the newest.
+    const auto now = chrono::system_clock::now();
+    const auto historyPath = settings->configurationPath().parent_path() / "metrics-history.jsonl";
+    ofstream output(historyPath, ios::binary | ios::trunc);
+    output << "{\"timestamp\":" << (static_cast<uint64_t>(now.time_since_epoch().count()) / 1000000000ULL - 2 * 3600)
+           << ",\"clients_connected\":1,\"messages_sent\":2,\"cpu_percent_total\":1.00,"
+              "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
+              "\"memory_used_by_process\":5}\n";
+    output << "{\"timestamp\":" << (static_cast<uint64_t>(now.time_since_epoch().count()) / 1000000000ULL - 30 * 60)
+           << ",\"clients_connected\":6,\"messages_sent\":7,\"cpu_percent_total\":1.00,"
+              "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
+              "\"memory_used_by_process\":5}\n";
+    output.close();
+    settings->m_history.m_path = historyPath.string().c_str();
+
+    CGetMetricsHistory input;
+    input.m_hours = 3;
+    CGetMetricsHistoryResponse output3;
+    m_controlService->GetMetricsHistory(input, output3, &authentication);
+    ASSERT_TRUE(output3.m_result.m_success.asBool()) << output3.m_result.m_description.asString();
+    ASSERT_EQ(2U, output3.m_samples.size());
+    EXPECT_EQ(1, output3.m_samples[0].m_clients_connected.asInteger());
+    EXPECT_EQ(6, output3.m_samples[1].m_clients_connected.asInteger());
+
+    // The default window is a day; both samples are inside it.
+    CGetMetricsHistory all;
+    CGetMetricsHistoryResponse outputAll;
+    m_controlService->GetMetricsHistory(all, outputAll, &authentication);
+    ASSERT_TRUE(outputAll.m_result.m_success.asBool()) << outputAll.m_result.m_description.asString();
+    EXPECT_EQ(2U, outputAll.m_samples.size());
+
+    // An hour of zero is refused with the key named.
+    CGetMetricsHistory zero;
+    zero.m_hours = 0;
+    CGetMetricsHistoryResponse zeroResponse;
+    m_controlService->GetMetricsHistory(zero, zeroResponse, &authentication);
+    EXPECT_FALSE(zeroResponse.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(zeroResponse.m_result.m_description.asString().c_str()).find("hours"))
+        << zeroResponse.m_result.m_description.asString().c_str();
+
+    settings->m_history = saved;
+    error_code ignored;
+    filesystem::remove(historyPath, ignored);
+}
+
+TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_alerts;
+
+    // Absent section: off, no rules.
+    CAlertControl get;
+    get.m_action = "get";
+    CAlertControlResponse current;
+    m_controlService->AlertControl(get, current, &authentication);
+    ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
+    EXPECT_FALSE(current.m_settings.m_enabled.asBool());
+    EXPECT_EQ(0U, current.m_settings.m_rules.size());
+    EXPECT_FALSE(current.m_active.asBool());
+    EXPECT_FALSE(m_controller->alertsActive());
+
+    // Setting: on, with one rule. The double has no engine of its own, so "active" is what the
+    // double reports back - what was asked for.
+    CAlertControl set;
+    set.m_action = "set";
+    set.m_settings.m_enabled = true;
+    CAlertRule rule;
+    rule.m_name = "cpu-high";
+    rule.m_metric = "cpu_percent_total";
+    rule.m_condition = "above";
+    rule.m_threshold = 80.0;
+    rule.m_duration_seconds = 60;
+    set.m_settings.m_rules.push_back(rule);
+    CAlertControlResponse applied;
+    m_controlService->AlertControl(set, applied, &authentication);
+    ASSERT_TRUE(applied.m_result.m_success.asBool()) << applied.m_result.m_description.asString();
+    EXPECT_TRUE(applied.m_settings.m_enabled.asBool());
+    ASSERT_EQ(1U, applied.m_settings.m_rules.size());
+    EXPECT_STREQ("cpu-high", applied.m_settings.m_rules[0].m_name.asString().c_str());
+    EXPECT_STREQ("cpu_percent_total", applied.m_settings.m_rules[0].m_metric.asString().c_str());
+    EXPECT_STREQ("above", applied.m_settings.m_rules[0].m_condition.asString().c_str());
+    EXPECT_EQ(80.0, applied.m_settings.m_rules[0].m_threshold.asFloat());
+    EXPECT_EQ(60, applied.m_settings.m_rules[0].m_duration_seconds.asInteger());
+    EXPECT_TRUE(m_controller->alertsActive());
+    EXPECT_TRUE(applied.m_active.asBool());
+    EXPECT_TRUE(settings->alertsSettings().m_enabled.asBool());
+    ASSERT_EQ(1U, settings->alertsSettings().m_rules.size());
+    EXPECT_STREQ("cpu-high", settings->alertsSettings().m_rules[0].m_name.asString().c_str());
+
+    // An empty name is refused with the key named, and nothing is written.
+    CAlertControl invalid;
+    invalid.m_action = "set";
+    invalid.m_settings.m_enabled = true;
+    CAlertRule badRule;
+    badRule.m_name = "";
+    badRule.m_metric = "cpu_percent_total";
+    badRule.m_condition = "above";
+    badRule.m_threshold = 80.0;
+    invalid.m_settings.m_rules.push_back(badRule);
+    CAlertControlResponse refused;
+    m_controlService->AlertControl(invalid, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(refused.m_result.m_description.asString().c_str()).find("alerts.rules.name"))
+        << refused.m_result.m_description.asString().c_str();
+    EXPECT_TRUE(settings->alertsSettings().m_enabled.asBool());
+    ASSERT_EQ(1U, settings->alertsSettings().m_rules.size());
+
+    // An unknown metric is refused with the key named, and nothing is written.
+    CAlertControl unknownMetric;
+    unknownMetric.m_action = "set";
+    unknownMetric.m_settings.m_enabled = true;
+    CAlertRule badMetricRule;
+    badMetricRule.m_name = "bad-metric";
+    badMetricRule.m_metric = "unknown_metric";
+    badMetricRule.m_condition = "above";
+    badMetricRule.m_threshold = 80.0;
+    unknownMetric.m_settings.m_rules.push_back(badMetricRule);
+    CAlertControlResponse metricRefused;
+    m_controlService->AlertControl(unknownMetric, metricRefused, &authentication);
+    EXPECT_FALSE(metricRefused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(metricRefused.m_result.m_description.asString().c_str()).find("alerts.rules.metric"))
+        << metricRefused.m_result.m_description.asString().c_str();
+
+    // Enabled with no rules is a resting state: nothing to evaluate, and the save is not
+    // refused as a rule set that failed to start.
+    CAlertControl noRules;
+    noRules.m_action = "set";
+    noRules.m_settings.m_enabled = true;
+    CAlertControlResponse noRulesResponse;
+    m_controlService->AlertControl(noRules, noRulesResponse, &authentication);
+    ASSERT_TRUE(noRulesResponse.m_result.m_success.asBool()) << noRulesResponse.m_result.m_description.asString();
+    EXPECT_TRUE(noRulesResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(noRulesResponse.m_active.asBool());
+    EXPECT_FALSE(m_controller->alertsActive());
+
+    // An omitted enabled means off, the same as a configuration file without the key.
+    CAlertControl omitted;
+    omitted.m_action = "set";
+    omitted.m_settings.m_enabled = false;
+    CAlertControlResponse omittedResponse;
+    m_controlService->AlertControl(omitted, omittedResponse, &authentication);
+    ASSERT_TRUE(omittedResponse.m_result.m_success.asBool()) << omittedResponse.m_result.m_description.asString();
+    EXPECT_FALSE(omittedResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(omittedResponse.m_active.asBool());
+    EXPECT_FALSE(m_controller->alertsActive());
+
+    settings->m_alerts = saved;
+    m_controller->applyAlertsSettings();
+    EXPECT_FALSE(server()->getSettings()->alertsSettings().m_enabled.asBool());
+}
+
+TEST_F(XMQ_ControlServiceTests, getAlertsAnswersWithTheEngineStates)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+
+    // An empty state list answers with no entries; the interface must not invent them.
+    CGetAlerts input;
+    CGetAlertsResponse output;
+    m_controlService->GetAlerts(input, output, &authentication);
+    ASSERT_TRUE(output.m_result.m_success.asBool()) << output.m_result.m_description.asString();
+    EXPECT_EQ(0U, output.m_alerts.size());
+
+    // A firing rule carries its start time and measured value; a quiet rule has neither set.
+    m_controller->setAlertStates({
+        AlertStateView {"cpu-high", true, 1700000000ULL, 85.5, "cpu_percent_total", "above", 80.0},
+        AlertStateView {"memory-low", false, std::nullopt, 1024.0, "memory_available", "below", 512.0}
+    });
+    CGetAlertsResponse states;
+    m_controlService->GetAlerts(input, states, &authentication);
+    ASSERT_TRUE(states.m_result.m_success.asBool()) << states.m_result.m_description.asString();
+    ASSERT_EQ(2U, states.m_alerts.size());
+
+    EXPECT_STREQ("cpu-high", states.m_alerts[0].m_rule.asString().c_str());
+    EXPECT_TRUE(states.m_alerts[0].m_firing.asBool());
+    EXPECT_FALSE(states.m_alerts[0].m_since.isNull());
+    EXPECT_EQ(1700000000, states.m_alerts[0].m_since.asInteger());
+    EXPECT_DOUBLE_EQ(85.5, states.m_alerts[0].m_value.asFloat());
+    EXPECT_STREQ("cpu_percent_total", states.m_alerts[0].m_metric.asString().c_str());
+    EXPECT_STREQ("above", states.m_alerts[0].m_condition.asString().c_str());
+    EXPECT_DOUBLE_EQ(80.0, states.m_alerts[0].m_threshold.asFloat());
+
+    EXPECT_STREQ("memory-low", states.m_alerts[1].m_rule.asString().c_str());
+    EXPECT_FALSE(states.m_alerts[1].m_firing.asBool());
+    EXPECT_TRUE(states.m_alerts[1].m_since.isNull());
+    EXPECT_DOUBLE_EQ(1024.0, states.m_alerts[1].m_value.asFloat());
+
+    m_controller->setAlertStates({});
+}
+
 } // namespace xmq

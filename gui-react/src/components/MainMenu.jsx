@@ -150,6 +150,7 @@ function buildGroups(connected, sections) {
         "/logging": "Logging",
         "/prometheus": "Prometheus",
         "/otlp": "OpenTelemetry",
+        "/alerts": "Alerts",
         "/audit": "Audit",
         "/service": "Service"
     };

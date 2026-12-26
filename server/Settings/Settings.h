@@ -25,6 +25,8 @@
 #include "UserManager.h"
 #include "service/CInitialSetup.h"
 #include "service/CAudit.h"
+#include "service/CHistorySettings.h"
+#include "service/CAlerts.h"
 #include "service/CPrometheusSettings.h"
 #include "service/COtlpSettings.h"
 #include "service/CStartupSettings.h"
@@ -50,6 +52,10 @@ public:
      * @brief Destructor.
      */
     ~Settings() override = default;
+
+    /// The node's alert rules. Kept only in the node's row in the configuration database
+    /// (`xmq_node.alerts_json`); the configuration file never carries them.
+    CAlerts m_alerts;
 
     void loadConfiguration(const sptk::Buffer& config);
     void loadConfiguration(const std::filesystem::path& configurationFile,
@@ -162,6 +168,36 @@ public:
      * @return the resolved path.
      */
     [[nodiscard]] static std::filesystem::path resolveAuditPath(const std::string& configured);
+
+    /// The metric history settings as the interface edits them, with the defaults filled in.
+    [[nodiscard]] CHistorySettings historySettings() const;
+
+    /// Stores the history settings and writes them to the configuration file.
+    void setHistorySettings(const CHistorySettings& values);
+
+    /**
+     * @brief The configured metric history file path, resolved like the audit log path.
+     */
+    [[nodiscard]] std::filesystem::path historyFilePath() const;
+
+    /**
+     * @brief Resolve a history path: a bare name belongs in the data directory.
+     * @param configured        Path from the configuration; empty selects metrics-history.jsonl.
+     * @return the resolved path.
+     */
+    [[nodiscard]] static std::filesystem::path resolveHistoryPath(const std::string& configured);
+
+    /// The alert rules as the interface edits them, with the defaults filled in.
+    [[nodiscard]] CAlerts alertsSettings() const;
+
+    /// Stores the alert rules in the node's row in the configuration database.
+    void setAlertsSettings(const CAlerts& values);
+
+    /**
+     * @brief Validate the alert rules before they are stored.
+     * @param alerts        The rules to check.
+     */
+    static void validateAlertsSettings(const CAlerts& alerts);
 
     uint64_t     bridgeControl(const std::string& action, const CBridge& bridge);
     uint64_t     listenerControl(const std::string& action, const CListener& listener);
@@ -530,6 +566,9 @@ private:
      * is the copy. Called under the configuration's write lock.
      */
     void saveLoggingToNodeRow(const CLogging& logging);
+
+    /// Writes the alerts section into this node's row, as JSON, under the write lock.
+    void saveAlertsToNodeRow();
 
     /// Writes the listener array into this node's row, under the configuration's write lock.
     void saveListenersToNodeRow();

@@ -150,6 +150,32 @@ public:
 
     [[nodiscard]] bool otlpActive() const override { return m_otlpActive; }
 
+    /// This double has no history sampler of its own; the tests that need one use the real
+    /// controller. The flag is kept so a control-service test can see what was asked for.
+    void applyHistorySettings(std::string&) override
+    {
+        m_historyActive = m_settings && !m_settings->m_history.isNull() &&
+                          m_settings->m_history.m_enabled.asBool();
+    }
+
+    [[nodiscard]] bool historyActive() const override { return m_historyActive; }
+
+    /// This double has no alert engine of its own; the flag is kept so a control-service test
+    /// can see what was asked for.
+    void applyAlertsSettings() override
+    {
+        m_alertsActive = m_settings && !m_settings->m_alerts.isNull() &&
+                         m_settings->m_alerts.m_enabled.asBool() &&
+                         m_settings->m_alerts.m_rules.size() > 0;
+    }
+
+    [[nodiscard]] bool alertsActive() const override { return m_alertsActive; }
+
+    [[nodiscard]] std::vector<AlertStateView> alertStates() const override { return m_alertStates; }
+
+    /// Makes the double answer GetAlerts with these rule states.
+    void setAlertStates(std::vector<AlertStateView> states) { m_alertStates = std::move(states); }
+
     [[nodiscard]] bool isServing() const override { return m_serving && m_server != nullptr; }
 
     /// What the last start and stop were asked to do with the stored state, for the tests that ask.
@@ -269,6 +295,9 @@ private:
     uint16_t                         m_controlServicePort {0};
     bool                             m_prometheusListening {false};
     bool                             m_otlpActive {false};
+    bool                             m_historyActive {false};
+    bool                             m_alertsActive {false};
+    std::vector<AlertStateView>      m_alertStates;
     SControlServiceListener          m_controlServiceListener;
     std::shared_ptr<sptk::SSLKeys>   m_webServiceKeys;
     std::string                      m_webServiceWhitelist;

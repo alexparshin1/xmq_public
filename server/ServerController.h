@@ -15,6 +15,8 @@
 #include "Server.h"
 #include "PrometheusExporter.h"
 #include "OtlpExporter.h"
+#include "MetricsHistory.h"
+#include "AlertEngine.h"
 
 #include <sptk5/cutils>
 
@@ -232,6 +234,41 @@ public:
     [[nodiscard]] virtual bool otlpActive() const = 0;
 
     /**
+     * @brief Apply the metric history settings now in force.
+     *
+     * Stops the sampler if it is running and starts it again from the configuration, the way
+     * the OTLP export takes a new endpoint. Called after the interface has written the
+     * section, and again on a start.
+     *
+     * @param reason        Receives why the history is not recorded, when it should be.
+     */
+    virtual void applyHistorySettings(std::string& reason) = 0;
+
+    /**
+     * @return true while the history is configured and its sampler thread is running.
+     */
+    [[nodiscard]] virtual bool historyActive() const = 0;
+
+    /**
+     * @brief Apply the alert rules now in force.
+     *
+     * Stops the evaluation thread if it is running and starts it again from the configuration,
+     * the way the history takes new settings. Called after the interface has written the
+     * section, and again on a start.
+     */
+    virtual void applyAlertsSettings() = 0;
+
+    /**
+     * @return true while the alerts are configured and the evaluation thread is running.
+     */
+    [[nodiscard]] virtual bool alertsActive() const = 0;
+
+    /**
+     * @brief The state of every configured alert rule.
+     */
+    [[nodiscard]] virtual std::vector<AlertStateView> alertStates() const = 0;
+
+    /**
      * @brief The running broker's counters, or nothing while MQTT is stopped.
      *
      * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
@@ -319,6 +356,11 @@ public:
     [[nodiscard]] bool               prometheusListening() const override;
     void                             applyOtlpSettings(std::string& reason) override;
     [[nodiscard]] bool               otlpActive() const override;
+    void                             applyHistorySettings(std::string& reason) override;
+    [[nodiscard]] bool               historyActive() const override;
+    void                             applyAlertsSettings() override;
+    [[nodiscard]] bool               alertsActive() const override;
+    [[nodiscard]] std::vector<AlertStateView> alertStates() const override;
     bool                             updateControlServiceKeys(const std::filesystem::path& certificateFile,
                                                               const std::filesystem::path& privateKeyFile,
                                                               std::string&                 reason) override;
@@ -343,6 +385,8 @@ private:
     mutable std::mutex               m_mutex;     ///< Guards the server instance against concurrent start/stop.
     std::shared_ptr<Settings>        m_settings;  ///< Server settings.
     std::shared_ptr<OtlpExporter>    m_otlpExporter; ///< The OpenTelemetry export, built before the log engine.
+    std::shared_ptr<MetricsHistory>  m_history;   ///< The metric history, built before the log engine.
+    std::shared_ptr<AlertEngine>     m_alerts;    ///< The alert rules, built before the log engine.
     std::shared_ptr<sptk::LogEngine> m_logEngine; ///< Server log engine.
 
     /**
@@ -409,6 +453,22 @@ private:
      * be reached costs pushes, not the broker.
      */
     void startOtlp();
+
+    /**
+     * @brief Bring up the metric history, once, for the lifetime of the process.
+     *
+     * The history is built with the controller and configured here; a file that cannot be
+     * written costs samples, not the broker.
+     */
+    void startHistory();
+
+    /**
+     * @brief Bring up the alert rules, once, for the lifetime of the process.
+     *
+     * The engine is built with the controller and configured here; a rule that cannot be
+     * evaluated costs events, not the broker.
+     */
+    void startAlerts();
 
     /**
      * @brief Whether this broker can serve clients, for /readyz.

@@ -147,6 +147,18 @@ with persistence off.
   fallback. Add one that starts with an unreachable Redis URI, asserts the broker starts in memory
   mode with the warning, and asserts `ack_after_store` still refuses to start.
 
+- [ ] **Sharded-lane test race: `CoordinatorShardingTests.OwnershipCallsUseShardedLanesAndStayOrderedPerClient`.**
+  The test dies with an `std::vector<pollfd>` assertion (`__n < this->size()`) in `ShardedRedisPeer::serve()`
+  (`test/ClusterTests/CoordinatorRedisRecoveryTests.cpp`, around line 363). It reproduces on a clean
+  `1.2.4` checkout with no other changes, and it is a race in the test peer, not in the broker:
+  `serve()` rebuilds `descriptors` from `clients` and then loops over `clients` indexing
+  `descriptors[i + 1]`, while `::accept()` inside the same poll iteration pushes a new client onto
+  `clients`. When the peer accepted a connection during this iteration, `clients.size()` no longer
+  matches `descriptors.size()` and the second loop reads past the end of `descriptors`. Fix: keep
+  the accepted descriptors and the client list in step in the same pass — rebuild `descriptors`
+  after the accept, or index `descriptors` through the same list the loop walks. Until then the
+  test must be excluded from a full-suite run, or the full suite will abort at this test.
+
 ## Out of scope for 1.2.4
 
 - A SQL implementation of `ClusterRegistry`. The interface is planned; the implementation is a

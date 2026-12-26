@@ -5,6 +5,11 @@ SET (xmq_files
   service/CXmqServiceBase.cpp service/CXmqServiceBase.h
   service/CXmqWSDL.cpp service/CXmqWSDL.h
   service/CAclRule.cpp service/CAclRule.h
+  service/CAlertControl.cpp service/CAlertControl.h
+  service/CAlertControlResponse.cpp service/CAlertControlResponse.h
+  service/CAlertRule.cpp service/CAlertRule.h
+  service/CAlertState.cpp service/CAlertState.h
+  service/CAlerts.cpp service/CAlerts.h
   service/CAudit.cpp service/CAudit.h
   service/CAuditControl.cpp service/CAuditControl.h
   service/CAuditControlResponse.cpp service/CAuditControlResponse.h
@@ -34,12 +39,20 @@ SET (xmq_files
   service/CExtensionPreset.cpp service/CExtensionPreset.h
   service/CExtensionSetting.cpp service/CExtensionSetting.h
   service/CExtensionSettingValue.cpp service/CExtensionSettingValue.h
+  service/CGetAlerts.cpp service/CGetAlerts.h
+  service/CGetAlertsResponse.cpp service/CGetAlertsResponse.h
   service/CGetClientSessions.cpp service/CGetClientSessions.h
   service/CGetClientSessionsResponse.cpp service/CGetClientSessionsResponse.h
+  service/CGetMetricsHistory.cpp service/CGetMetricsHistory.h
+  service/CGetMetricsHistoryResponse.cpp service/CGetMetricsHistoryResponse.h
   service/CGetStatistics.cpp service/CGetStatistics.h
   service/CGetStatisticsResponse.cpp service/CGetStatisticsResponse.h
   service/CGetSubscriptions.cpp service/CGetSubscriptions.h
   service/CGetSubscriptionsResponse.cpp service/CGetSubscriptionsResponse.h
+  service/CHistory.cpp service/CHistory.h
+  service/CHistoryControl.cpp service/CHistoryControl.h
+  service/CHistoryControlResponse.cpp service/CHistoryControlResponse.h
+  service/CHistorySettings.cpp service/CHistorySettings.h
   service/CHost.cpp service/CHost.h
   service/CHostStatistics.cpp service/CHostStatistics.h
   service/CInitialSetup.cpp service/CInitialSetup.h
@@ -56,6 +69,7 @@ SET (xmq_files
   service/CLogin.cpp service/CLogin.h
   service/CLoginResponse.cpp service/CLoginResponse.h
   service/CMessageProperty.cpp service/CMessageProperty.h
+  service/CMetricsSample.cpp service/CMetricsSample.h
   service/CMosquittoImportControl.cpp service/CMosquittoImportControl.h
   service/CMosquittoImportControlResponse.cpp service/CMosquittoImportControlResponse.h
   service/CNodeSettings.cpp service/CNodeSettings.h

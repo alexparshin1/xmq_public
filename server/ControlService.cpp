@@ -4045,6 +4045,236 @@ void ControlService::OtlpControl(const COtlpControl& input, COtlpControlResponse
     }
 }
 
+void ControlService::HistoryControl(const CHistoryControl& input, CHistoryControlResponse& output,
+                                    HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        if (action == "set")
+        {
+            auto values = input.m_settings;
+
+            // Normalise what the interface allows to be sent with padding, then let the shared
+            // validator refuse the values the sampler and configuration loader both reject.
+            values.m_path = String(values.m_path.asString()).trim();
+
+            const auto keepHours = static_cast<int>(
+                values.m_keep_hours.isNull() ? 72 : values.m_keep_hours.asInteger());
+            values.m_keep_hours = keepHours;
+
+            const auto enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
+            const auto previous = settings->historySettings();
+            settings->setHistorySettings(values);
+            string reason;
+            m_controller->applyHistorySettings(reason);
+            if (enabled && !m_controller->historyActive())
+            {
+                // The setting was written before the sampler was replaced. Put back what was
+                // there and say why, rather than leaving a file that promises a history which
+                // is not recorded.
+                settings->setHistorySettings(previous);
+                string ignored;
+                m_controller->applyHistorySettings(ignored);
+                throw Exception("The metric history did not start: " + reason);
+            }
+        }
+        else if (action != "get")
+        {
+            throw Exception("Unknown history action: " + action);
+        }
+
+        output.m_settings = settings->historySettings();
+        output.m_active = m_controller->historyActive();
+        if (mutating)
+        {
+            auditEvent(user.m_username, "history.set", "history", authentication);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetMetricsHistory(const CGetMetricsHistory& input, CGetMetricsHistoryResponse& output,
+                                       HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto hours = input.m_hours.isNull() ? 24 : static_cast<int>(input.m_hours.asInteger());
+        if (hours < 1)
+        {
+            throw Exception("The configuration key 'hours' should not be less than one.");
+        }
+
+        std::vector<MetricsSample> samples;
+        MetricsHistory::read(settings->historyFilePath(), hours, samples);
+
+        for (const auto& sample: samples)
+        {
+            CMetricsSample record;
+            record.m_timestamp = static_cast<int64_t>(sample.timestamp);
+            record.m_cpu_percent_total = sample.host.m_cpuPercentTotal;
+            record.m_cpu_percent_process = sample.host.m_cpuPercentProcess;
+            record.m_memory_used = static_cast<int64_t>(sample.host.m_memoryUsed);
+            record.m_memory_available = static_cast<int64_t>(sample.host.m_memoryAvailable);
+            record.m_memory_used_by_process = static_cast<int64_t>(sample.host.m_memoryUsedByProcess);
+            if (sample.broker)
+            {
+                const auto& broker = *sample.broker;
+                record.m_clients_connected = static_cast<int64_t>(broker.clientsConnected);
+                record.m_messages_sent = static_cast<int64_t>(broker.messagesSent);
+                record.m_publish_received = static_cast<int64_t>(broker.publishReceived);
+                record.m_publish_sent = static_cast<int64_t>(broker.publishSent);
+                record.m_publish_dropped = static_cast<int64_t>(broker.publishDropped);
+                record.m_queue_send = static_cast<int64_t>(broker.queueSend);
+                record.m_queue_delivery = static_cast<int64_t>(broker.queueDelivery);
+                record.m_messages_received = static_cast<int64_t>(broker.messagesReceived);
+                record.m_bytes_received = static_cast<int64_t>(broker.bytesReceived);
+                record.m_bytes_sent = static_cast<int64_t>(broker.bytesSent);
+            }
+            output.m_samples.push_back(record);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::AlertControl(const CAlertControl& input, CAlertControlResponse& output,
+                                  HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        if (action == "set")
+        {
+            auto values = input.m_settings;
+
+            // Normalise what the interface allows to be sent with padding, then let the shared
+            // validator refuse the values the engine and configuration loader both reject.
+            for (auto& rule: values.m_rules)
+            {
+                rule.m_name = String(rule.m_name.asString()).trim();
+            }
+
+            const auto previous = settings->alertsSettings();
+            settings->setAlertsSettings(values);
+            m_controller->applyAlertsSettings();
+            // Enabled with no rules has nothing to evaluate, which is a valid resting state; a
+            // rule that was written but did not start is what must not be left behind.
+            const auto enabledWithRules = !values.m_enabled.isNull() && values.m_enabled.asBool() &&
+                                          !values.m_rules.empty();
+            if (enabledWithRules && !m_controller->alertsActive())
+            {
+                // The setting was written before the engine was replaced. Put back what was
+                // there and say why, rather than leaving rules that promise an evaluation which
+                // is not running.
+                settings->setAlertsSettings(previous);
+                m_controller->applyAlertsSettings();
+                throw Exception("The alert rules did not start.");
+            }
+        }
+        else if (action != "get")
+        {
+            throw Exception("Unknown alert action: " + action);
+        }
+
+        output.m_settings = settings->alertsSettings();
+        output.m_active = m_controller->alertsActive();
+        if (mutating)
+        {
+            auditEvent(user.m_username, "alerts.set", "alerts", authentication);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& output,
+                               HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        for (const auto& state: m_controller->alertStates())
+        {
+            CAlertState record;
+            record.m_rule = String(state.rule.c_str());
+            record.m_firing = state.firing;
+            if (state.since.has_value())
+            {
+                record.m_since = static_cast<int64_t>(*state.since);
+            }
+            record.m_value = state.value;
+            record.m_metric = String(state.metric.c_str());
+            record.m_condition = String(state.condition.c_str());
+            record.m_threshold = state.threshold;
+            output.m_alerts.push_back(record);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse& output, HttpAuthentication* authentication)
 {
     try

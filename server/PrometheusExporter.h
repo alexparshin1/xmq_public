@@ -13,7 +13,8 @@
 
 #pragma once
 
-#include "base/xmq.h"
+#include "AlertEngine.h"
+#include "BrokerMetrics.h"
 #include "HostMetrics.h"
 
 #include <atomic>
@@ -21,9 +22,10 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <utility>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <sptk5/cutils>
 #include <sptk5/net/HttpReader.h>
@@ -31,13 +33,6 @@
 
 namespace xmq {
 
-/**
- * @brief A copy of the broker counters a scrape reports.
- *
- * Copied rather than read through a pointer to the server: the exporter answers on its own
- * thread, and stopping the broker destroys the object the pointer would name. The controller
- * fills this while it holds the lock that guards that object.
- */
 /**
  * @brief Whether this broker can serve clients, for /readyz.
  *
@@ -48,41 +43,6 @@ struct Readiness
 {
     bool        ready {false};
     std::string reason; ///< Why it is not ready, when it is not.
-};
-
-struct BrokerMetrics
-{
-    uint64_t clientsConnected {0};
-    uint64_t clientsDisconnected {0};
-    uint64_t clientsMaximum {0};
-    uint64_t clientsTotal {0};
-
-    uint64_t messagesReceived {0};
-    uint64_t messagesSent {0};
-    uint64_t publishReceived {0};
-    uint64_t publishSent {0};
-    uint64_t publishDropped {0};
-
-    uint64_t messagesRetained {0};
-    uint64_t messagesStored {0};
-    uint64_t bytesReceived {0};
-    uint64_t bytesSent {0};
-    uint64_t subscriptions {0};
-    uint64_t clusterMessagesReceived {0};
-
-    uint64_t queueReceive {0};
-    uint64_t queueSend {0};
-    uint64_t queueDelivery {0};
-    uint64_t writeCapacityPauses {0};
-    uint64_t writeCapacityPausedSessions {0};
-
-    uint64_t clusterEnabled {0};
-    uint64_t clusterNodes {0};
-    uint64_t clusterConnectedPeers {0};
-    uint64_t clusterLinks {0};
-    uint64_t clusterReady {0};
-
-    uint64_t uptimeSeconds {0};
 };
 
 /**
@@ -111,6 +71,9 @@ public:
     /// Returns whether MQTT can serve clients, and why not when it cannot.
     using ReadinessProvider = std::function<Readiness()>;
 
+    /// Returns the alert rule states, one per configured rule.
+    using AlertStatesProvider = std::function<std::vector<AlertStateView>()>;
+
     /**
      * @brief Constructor.
      * @param brokerMetrics     Returns the counters of the running broker, when there is one.
@@ -128,7 +91,8 @@ public:
                        uint16_t                            port,
                        std::string                         username = {},
                        std::string                         passwordHash = {},
-                       ReadinessProvider                   readiness = {});
+                       ReadinessProvider                   readiness = {},
+                       AlertStatesProvider                 alertStates = {});
 
     ~PrometheusExporter();
 
@@ -165,6 +129,7 @@ private:
     std::string                      m_username;     ///< Empty means the endpoint is open.
     std::string                      m_passwordHash; ///< Verifier of the password, never the password.
     ReadinessProvider                m_readiness;    ///< Answers /readyz; falls back to the counters.
+    AlertStatesProvider              m_alertStates;  ///< Answers the alert gauges; empty leaves them out.
 
     sptk::TCPSocket   m_listener;   ///< Accepts scrapes.
     std::thread       m_thread;     ///< The accept loop.

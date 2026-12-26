@@ -23,7 +23,9 @@ describe("dashboard stop", () => {
         ServerControl: () => ({result: {success: true}, running: serving, version: "1.2.2"}),
         GetStatistics: () => ({result: {success: true}}),
         PersistenceControl: () => ({persistence: {enabled: false, clean_start: true}}),
-        ClusterControl: () => ({result: {success: true}})
+        ClusterControl: () => ({result: {success: true}}),
+        GetMetricsHistory: () => ({result: {success: true}, samples: []}),
+        HistoryControl: () => ({result: {success: true}, settings: {enabled: false}})
     };
 
     beforeEach(() => {
