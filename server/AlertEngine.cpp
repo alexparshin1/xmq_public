@@ -290,8 +290,15 @@ void AlertEngine::evaluateRules(const AlertSample& sampleData)
         {
             // Nothing measured this round - MQTT stopped, or the platform has no reading. The
             // breach bookkeeping is reset so a rule does not fire on a stale baseline when the
-            // figures come back.
+            // figures come back, and a rule that was firing clears: a state based on a figure
+            // that is no longer measured cannot keep claiming the breach still holds.
             state.haveCondition = false;
+            if (state.firing)
+            {
+                state.firing = false;
+                state.since.reset();
+                logEvent(state, false, state.value);
+            }
             continue;
         }
 

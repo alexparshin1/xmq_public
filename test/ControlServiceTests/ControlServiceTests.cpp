@@ -3100,6 +3100,7 @@ TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
     ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
     EXPECT_FALSE(current.m_settings.m_enabled.asBool());
     EXPECT_EQ(0U, current.m_settings.m_rules.size());
+    EXPECT_FALSE(current.m_active.asBool());
     EXPECT_FALSE(m_controller->alertsActive());
 
     // Setting: on, with one rule. The double has no engine of its own, so "active" is what the
@@ -3125,6 +3126,7 @@ TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
     EXPECT_EQ(80.0, applied.m_settings.m_rules[0].m_threshold.asFloat());
     EXPECT_EQ(60, applied.m_settings.m_rules[0].m_duration_seconds.asInteger());
     EXPECT_TRUE(m_controller->alertsActive());
+    EXPECT_TRUE(applied.m_active.asBool());
     EXPECT_TRUE(settings->alertsSettings().m_enabled.asBool());
     ASSERT_EQ(1U, settings->alertsSettings().m_rules.size());
     EXPECT_STREQ("cpu-high", settings->alertsSettings().m_rules[0].m_name.asString().c_str());
@@ -3163,6 +3165,18 @@ TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
     EXPECT_NE(string::npos, string(metricRefused.m_result.m_description.asString().c_str()).find("alerts.rules.metric"))
         << metricRefused.m_result.m_description.asString().c_str();
 
+    // Enabled with no rules is a resting state: nothing to evaluate, and the save is not
+    // refused as a rule set that failed to start.
+    CAlertControl noRules;
+    noRules.m_action = "set";
+    noRules.m_settings.m_enabled = true;
+    CAlertControlResponse noRulesResponse;
+    m_controlService->AlertControl(noRules, noRulesResponse, &authentication);
+    ASSERT_TRUE(noRulesResponse.m_result.m_success.asBool()) << noRulesResponse.m_result.m_description.asString();
+    EXPECT_TRUE(noRulesResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(noRulesResponse.m_active.asBool());
+    EXPECT_FALSE(m_controller->alertsActive());
+
     // An omitted enabled means off, the same as a configuration file without the key.
     CAlertControl omitted;
     omitted.m_action = "set";
@@ -3171,6 +3185,7 @@ TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
     m_controlService->AlertControl(omitted, omittedResponse, &authentication);
     ASSERT_TRUE(omittedResponse.m_result.m_success.asBool()) << omittedResponse.m_result.m_description.asString();
     EXPECT_FALSE(omittedResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(omittedResponse.m_active.asBool());
     EXPECT_FALSE(m_controller->alertsActive());
 
     settings->m_alerts = saved;

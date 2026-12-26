@@ -191,6 +191,55 @@ TEST(AlertEngineTests, RuleFiresAndClears)
 }
 
 /**
+ * @brief A firing rule clears when its metric is no longer measured, and the log carries the
+ * clear event.
+ */
+TEST(AlertEngineTests, RuleClearsWhenItsMetricDisappears)
+{
+    auto recorder = make_shared<RecordingEngine>();
+    BrokerMetrics counters;
+    counters.clientsConnected = 15;
+    auto available = true;
+    auto engine = make_unique<AlertEngine>([&]() -> optional<BrokerMetrics>
+    {
+        return available ? optional<BrokerMetrics> {counters} : optional<BrokerMetrics> {};
+    });
+    engine->setLogEngine(recorder);
+
+    AlertsConfig config;
+    config.enabled = true;
+    config.rules.push_back(AlertRuleConfig {"clients-high", "clients_connected", "above", 10, 0});
+    engine->apply(config);
+
+    AlertSample sample;
+    sample.timestamp = 1000;
+    sample.broker = counters;
+    sample.host = makeHostSnapshot(50.0, 1024);
+    engine->evaluate(sample);
+    ASSERT_TRUE(engine->states()[0].firing);
+
+    // The broker stops: the counter is no longer measured, and the alert cannot stay firing.
+    available = false;
+    sample.timestamp = 1060;
+    sample.broker = nullopt;
+    engine->evaluate(sample);
+
+    const auto states = engine->states();
+    ASSERT_EQ(1U, states.size());
+    EXPECT_FALSE(states[0].firing);
+    EXPECT_FALSE(states[0].since.has_value());
+    // The last value that was measured stays on the state for the interface.
+    EXPECT_DOUBLE_EQ(15.0, states[0].value);
+
+    ASSERT_TRUE(waitFor([&]
+    {
+        return hasMessage(recorder->snapshot(), LogPriority::Info, "Rule 'clients-high' cleared");
+    }, 5s)) << "the clear event was not logged";
+
+    engine->setLogEngine(nullptr);
+}
+
+/**
  * @brief A rule with a duration does not fire until the condition has held that long.
  *
  * The duration is measured in steady clock seconds, so the test sleeps between evaluations

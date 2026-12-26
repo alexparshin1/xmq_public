@@ -2389,6 +2389,10 @@
                     <xsd:sequence>
                         <xsd:element name="result" type="tns:Result"/>
                         <xsd:element name="settings" type="tns:Alerts" minOccurs="0"/>
+                        <!-- Whether the alert rules are configured and the evaluation thread
+                             running after the action. Separate from enabled because rules that
+                             are switched on with no rules have nothing to evaluate. -->
+                        <xsd:element name="active" type="xsd:boolean"/>
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>

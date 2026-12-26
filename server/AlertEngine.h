@@ -88,8 +88,9 @@ struct AlertsConfig
  * Where the Prometheus endpoint answers for a scraper and the OTLP export pushes to a
  * collector, this keeps the node's own watch: a rule on a figure the history records, evaluated
  * against the same figures, with the events they raise entering the log. A rule fires once the
- * condition holds for its duration and clears once it stops holding; the log carries the fire
- * and the clear as one event each, the way the audit does.
+ * condition holds for its duration and clears once it stops holding or its figure is no longer
+ * measured - MQTT stopped for a broker counter - with the log carrying the fire and the clear
+ * as one event each, the way the audit does.
  *
  * One object for the lifetime of the process, like the OTLP exporter and the history: applying
  * new settings configures it and starts or stops the evaluation thread. The thread reads the

@@ -4199,8 +4199,11 @@ void ControlService::AlertControl(const CAlertControl& input, CAlertControlRespo
             const auto previous = settings->alertsSettings();
             settings->setAlertsSettings(values);
             m_controller->applyAlertsSettings();
-            if (!m_controller->alertsActive() &&
-                !values.m_enabled.isNull() && values.m_enabled.asBool())
+            // Enabled with no rules has nothing to evaluate, which is a valid resting state; a
+            // rule that was written but did not start is what must not be left behind.
+            const auto enabledWithRules = !values.m_enabled.isNull() && values.m_enabled.asBool() &&
+                                          !values.m_rules.empty();
+            if (enabledWithRules && !m_controller->alertsActive())
             {
                 // The setting was written before the engine was replaced. Put back what was
                 // there and say why, rather than leaving rules that promise an evaluation which
@@ -4216,6 +4219,7 @@ void ControlService::AlertControl(const CAlertControl& input, CAlertControlRespo
         }
 
         output.m_settings = settings->alertsSettings();
+        output.m_active = m_controller->alertsActive();
         if (mutating)
         {
             auditEvent(user.m_username, "alerts.set", "alerts", authentication);
