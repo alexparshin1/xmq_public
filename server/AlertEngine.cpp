@@ -23,8 +23,8 @@ namespace {
 
 constexpr auto alertPrefix = "[Alerts] ";
 
-/// The sampling interval, the same fixed one the history uses.
-constexpr auto interval = 60s;
+/// The interval between two evaluations; also the minimum duration a rule may declare.
+constexpr auto interval = chrono::seconds(AlertEngine::IntervalSeconds);
 
 /**
  * @brief Resolves one metric name to the value it carries in this sample.
@@ -107,17 +107,43 @@ bool breaches(double value, const string& condition, double threshold)
 }
 
 /**
+ * @brief A number as the log message shows it: the fixed six decimals to_string() writes, with
+ * the trailing zeros and a bare decimal point dropped.
+ */
+string formatNumber(const double value)
+{
+    string text = to_string(value);
+    if (text.find('.') != string::npos)
+    {
+        while (!text.empty() && text.back() == '0')
+        {
+            text.pop_back();
+        }
+        if (!text.empty() && text.back() == '.')
+        {
+            text.pop_back();
+        }
+    }
+    if (text == "-0")
+    {
+        text = "0";
+    }
+    return text;
+}
+
+/**
  * @brief A metric name as the log and the interface carry it.
  */
 string describe(const AlertRuleConfig& rule)
 {
-    return rule.metric + " " + rule.condition + " " + to_string(rule.threshold);
+    return rule.metric + " " + rule.condition + " " + formatNumber(rule.threshold);
 }
 
 } // namespace
 
-AlertEngine::AlertEngine(BrokerMetricsProvider brokerMetrics)
+AlertEngine::AlertEngine(BrokerMetricsProvider brokerMetrics, ClockProvider clock)
     : m_brokerMetrics(std::move(brokerMetrics))
+    , m_clock(std::move(clock))
 {
 }
 
@@ -219,7 +245,7 @@ void AlertEngine::stopThread()
     {
         // The flag is set under the wait mutex: without it a notify_all can land before the
         // thread reaches its wait, the wakeup is lost, and the join waits out the whole
-        // interval - a stop that takes a minute reads like a hang.
+        // interval - a stop that waits for the next check reads like a hang.
         const scoped_lock lock(m_waitMutex);
         m_running = false;
     }
@@ -317,17 +343,11 @@ void AlertEngine::evaluateRules(const AlertSample& sampleData)
             continue;
         }
 
-        const auto now = chrono::steady_clock::now();
+        const auto now = m_clock ? m_clock() : chrono::steady_clock::now();
         if (!state.haveCondition)
         {
             state.conditionSince = now;
             state.haveCondition = true;
-            // A rule with no duration fires on the first breach; one with a duration waits
-            // for the condition to hold that long.
-            if (state.rule.durationSeconds > 0)
-            {
-                continue;
-            }
         }
 
         const auto heldFor = chrono::duration_cast<chrono::seconds>(now - state.conditionSince).count();
@@ -351,7 +371,7 @@ void AlertEngine::logEvent(const RuleState& state, bool firing, double value)
     if (firing)
     {
         const string text = "Rule '" + state.rule.name + "' is firing: " + description +
-                            ", measured " + to_string(value) + ".";
+                            ", measured " + formatNumber(value) + ".";
         logger.warning(text);
     }
     else

@@ -46,6 +46,28 @@ bool waitFor(const function<bool()>& condition, const chrono::seconds timeout = 
 }
 
 /**
+ * @brief A steady clock the tests move by hand, so a duration passes without sleeping.
+ */
+class TestClock
+{
+public:
+    chrono::steady_clock::time_point now {chrono::steady_clock::now()};
+
+    void advance(const chrono::seconds seconds)
+    {
+        now += seconds;
+    }
+};
+
+AlertEngine::ClockProvider clockOf(const shared_ptr<TestClock>& clock)
+{
+    return [clock]
+    {
+        return clock->now;
+    };
+}
+
+/**
  * @brief A host metrics snapshot with all figures available.
  */
 HostMetricsSnapshot makeHostSnapshot(const double cpuPercent, const uint64_t memoryUsed)
@@ -116,7 +138,7 @@ TEST(AlertEngineTests, AbsentMetricKeepsRuleQuiet)
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"test-rule", "clients_connected", "above", 10, 0});
+    config.rules.push_back(AlertRuleConfig {"test-rule", "clients_connected", "above", 10, 5});
     engine->apply(config);
 
     // With no broker metrics, the rule stays quiet.
@@ -133,22 +155,24 @@ TEST(AlertEngineTests, AbsentMetricKeepsRuleQuiet)
 }
 
 /**
- * @brief A rule with no duration fires on the first breach, keeps its measured value, and
- * clears when the metric stops breaching.
+ * @brief A rule fires once its duration has held, keeps its measured value, and clears when
+ * the metric stops breaching.
  */
 TEST(AlertEngineTests, RuleFiresAndClears)
 {
     BrokerMetrics counters;
     counters.clientsConnected = 15;
+    auto clock = make_shared<TestClock>();
 
-    auto engine = make_unique<AlertEngine>([&counters] { return optional<BrokerMetrics> {counters}; });
+    auto engine = make_unique<AlertEngine>([&counters] { return optional<BrokerMetrics> {counters}; },
+                                           clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"clients-high", "clients_connected", "above", 10, 0});
+    config.rules.push_back(AlertRuleConfig {"clients-high", "clients_connected", "above", 10, 5});
     engine->apply(config);
 
-    // First evaluation: a rule with no duration fires at once.
+    // First evaluation: the breach starts the duration, the rule does not fire yet.
     AlertSample sample1;
     sample1.timestamp = 1000;
     sample1.broker = counters;
@@ -157,12 +181,11 @@ TEST(AlertEngineTests, RuleFiresAndClears)
 
     const auto states1 = engine->states();
     ASSERT_EQ(1U, states1.size());
-    EXPECT_TRUE(states1[0].firing);
-    EXPECT_TRUE(states1[0].since.has_value());
-    EXPECT_EQ(1000U, *states1[0].since);
+    EXPECT_FALSE(states1[0].firing);
     EXPECT_DOUBLE_EQ(15.0, states1[0].value);
 
-    // Second evaluation: still firing, same start time, the value follows the measurement.
+    // After the 5-second duration the next evaluation fires with that sample's time.
+    clock->advance(5s);
     counters.clientsConnected = 20;
     AlertSample sample2 = sample1;
     sample2.timestamp = 1060;
@@ -172,10 +195,11 @@ TEST(AlertEngineTests, RuleFiresAndClears)
     const auto states2 = engine->states();
     ASSERT_EQ(1U, states2.size());
     EXPECT_TRUE(states2[0].firing);
-    EXPECT_EQ(1000U, *states2[0].since);
+    EXPECT_TRUE(states2[0].since.has_value());
+    EXPECT_EQ(1060U, *states2[0].since);
     EXPECT_DOUBLE_EQ(20.0, states2[0].value);
 
-    // Third evaluation: the metric drops below the threshold, the rule clears.
+    // The metric drops below the threshold, the rule clears.
     counters.clientsConnected = 5;
     AlertSample sample3;
     sample3.timestamp = 1120;
@@ -200,21 +224,25 @@ TEST(AlertEngineTests, RuleClearsWhenItsMetricDisappears)
     BrokerMetrics counters;
     counters.clientsConnected = 15;
     auto available = true;
+    auto clock = make_shared<TestClock>();
     auto engine = make_unique<AlertEngine>([&]() -> optional<BrokerMetrics>
     {
         return available ? optional<BrokerMetrics> {counters} : optional<BrokerMetrics> {};
-    });
+    }, clockOf(clock));
     engine->setLogEngine(recorder);
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"clients-high", "clients_connected", "above", 10, 0});
+    config.rules.push_back(AlertRuleConfig {"clients-high", "clients_connected", "above", 10, 5});
     engine->apply(config);
 
     AlertSample sample;
     sample.timestamp = 1000;
     sample.broker = counters;
     sample.host = makeHostSnapshot(50.0, 1024);
+    engine->evaluate(sample);
+    clock->advance(5s);
+    sample.timestamp = 1005;
     engine->evaluate(sample);
     ASSERT_TRUE(engine->states()[0].firing);
 
@@ -242,17 +270,17 @@ TEST(AlertEngineTests, RuleClearsWhenItsMetricDisappears)
 /**
  * @brief A rule with a duration does not fire until the condition has held that long.
  *
- * The duration is measured in steady clock seconds, so the test sleeps between evaluations
- * rather than faking timestamps.
+ * The duration is measured on the steady clock; the test moves its own clock rather than
+ * sleeping.
  */
 TEST(AlertEngineTests, RuleWithDurationWaitsBeforeFiring)
 {
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    // The rule needs the condition to hold for 2 seconds before firing.
-    config.rules.push_back(AlertRuleConfig {"sustained", "cpu_percent_total", "above", 80.0, 2});
+    config.rules.push_back(AlertRuleConfig {"sustained", "cpu_percent_total", "above", 80.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -264,14 +292,15 @@ TEST(AlertEngineTests, RuleWithDurationWaitsBeforeFiring)
     engine->evaluate(sample);
     EXPECT_FALSE(engine->states()[0].firing);
 
-    // Second evaluation immediately after: the condition has not held long enough.
-    sample.timestamp = 1001;
+    // Four seconds later the condition has not held long enough.
+    clock->advance(4s);
+    sample.timestamp = 1004;
     engine->evaluate(sample);
     EXPECT_FALSE(engine->states()[0].firing);
 
-    // Third evaluation after 2 seconds: the condition has held long enough.
-    this_thread::sleep_for(2100ms);
-    sample.timestamp = 3100;
+    // After the 5-second duration the condition has held long enough.
+    clock->advance(1s);
+    sample.timestamp = 1005;
     engine->evaluate(sample);
     EXPECT_TRUE(engine->states()[0].firing);
 }
@@ -282,11 +311,12 @@ TEST(AlertEngineTests, RuleWithDurationWaitsBeforeFiring)
  */
 TEST(AlertEngineTests, RuleWithDurationRestartsOnAConditionThatDrops)
 {
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"sustained", "cpu_percent_total", "above", 80.0, 2});
+    config.rules.push_back(AlertRuleConfig {"sustained", "cpu_percent_total", "above", 80.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -296,23 +326,24 @@ TEST(AlertEngineTests, RuleWithDurationRestartsOnAConditionThatDrops)
     sample.timestamp = 1000;
     sample.host = makeHostSnapshot(90.0, 1024);
     engine->evaluate(sample);
-    this_thread::sleep_for(300ms);
-    sample.timestamp = 1300;
+    clock->advance(3s);
+    sample.timestamp = 1003;
     sample.host = makeHostSnapshot(50.0, 1024);
     engine->evaluate(sample);
     EXPECT_FALSE(engine->states()[0].firing);
 
     // The next breach is measured from its own start, not from the first one.
-    sample.timestamp = 2000;
+    clock->advance(7s);
+    sample.timestamp = 1010;
     sample.host = makeHostSnapshot(90.0, 1024);
     engine->evaluate(sample);
-    this_thread::sleep_for(300ms);
-    sample.timestamp = 2300;
+    clock->advance(4s);
+    sample.timestamp = 1014;
     engine->evaluate(sample);
     EXPECT_FALSE(engine->states()[0].firing);
 
-    this_thread::sleep_for(1800ms);
-    sample.timestamp = 4100;
+    clock->advance(1s);
+    sample.timestamp = 1015;
     engine->evaluate(sample);
     EXPECT_TRUE(engine->states()[0].firing);
 }
@@ -324,30 +355,35 @@ TEST(AlertEngineTests, RuleWithDurationRestartsOnAConditionThatDrops)
 TEST(AlertEngineTests, LogsFireAndClearEventsOncePerChange)
 {
     auto recorder = make_shared<RecordingEngine>();
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
     engine->setLogEngine(recorder);
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"cpu-high", "cpu_percent_total", "above", 80.0, 0});
+    config.rules.push_back(AlertRuleConfig {"cpu-high", "cpu_percent_total", "above", 80.0, 5});
     engine->apply(config);
 
     AlertSample sample;
     sample.timestamp = 1000;
     sample.broker = nullopt;
 
-    // Breach: the rule fires and writes one warning.
+    // Breach: the first evaluation starts the duration, the next after 5 seconds fires.
     sample.host = makeHostSnapshot(90.0, 1024);
+    engine->evaluate(sample);
+    ASSERT_FALSE(engine->states()[0].firing);
+    clock->advance(5s);
+    sample.timestamp = 1005;
     engine->evaluate(sample);
     ASSERT_TRUE(waitFor([&]
     {
         const auto messages = recorder->snapshot();
         return hasMessage(messages, LogPriority::Warning, "Rule 'cpu-high' is firing") &&
-               hasMessage(messages, LogPriority::Warning, "measured 90");
+               hasMessage(messages, LogPriority::Warning, "above 80, measured 90");
     }, 5s)) << "the fire event was not logged";
 
     // A second breach while firing writes nothing more.
-    sample.timestamp = 1060;
+    sample.timestamp = 1010;
     engine->evaluate(sample);
     this_thread::sleep_for(300ms);
     const auto messages = recorder->snapshot();
@@ -358,7 +394,7 @@ TEST(AlertEngineTests, LogsFireAndClearEventsOncePerChange)
                            }));
 
     // Clearing writes one info line.
-    sample.timestamp = 1120;
+    sample.timestamp = 1015;
     sample.host = makeHostSnapshot(40.0, 1024);
     engine->evaluate(sample);
     ASSERT_TRUE(waitFor([&]
@@ -379,7 +415,7 @@ TEST(AlertEngineTests, ApplyReplacesTheRuleSetWhileRunning)
 
     AlertsConfig first;
     first.enabled = true;
-    first.rules.push_back(AlertRuleConfig {"first", "cpu_percent_total", "above", 50.0, 0});
+    first.rules.push_back(AlertRuleConfig {"first", "cpu_percent_total", "above", 50.0, 5});
     engine->apply(first);
     ASSERT_TRUE(engine->active());
     ASSERT_EQ(1U, engine->states().size());
@@ -387,7 +423,7 @@ TEST(AlertEngineTests, ApplyReplacesTheRuleSetWhileRunning)
 
     AlertsConfig second;
     second.enabled = true;
-    second.rules.push_back(AlertRuleConfig {"second", "cpu_percent_total", "below", 10.0, 0});
+    second.rules.push_back(AlertRuleConfig {"second", "cpu_percent_total", "below", 10.0, 5});
     engine->apply(second);
     ASSERT_TRUE(engine->active());
     ASSERT_EQ(1U, engine->states().size());
@@ -408,7 +444,7 @@ TEST(AlertEngineTests, ThreadStartsAndStops)
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"test", "cpu_percent_total", "above", 50.0, 0});
+    config.rules.push_back(AlertRuleConfig {"test", "cpu_percent_total", "above", 50.0, 5});
     engine->apply(config);
 
     ASSERT_TRUE(engine->active());
@@ -427,7 +463,7 @@ TEST(AlertEngineTests, BelowConditionStaysQuietWhenValueIsHigh)
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"low-cpu", "cpu_percent_total", "below", 20.0, 0});
+    config.rules.push_back(AlertRuleConfig {"low-cpu", "cpu_percent_total", "below", 20.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -445,11 +481,12 @@ TEST(AlertEngineTests, BelowConditionStaysQuietWhenValueIsHigh)
  */
 TEST(AlertEngineTests, AboveConditionFiresWhenValueIsHigh)
 {
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"high-cpu", "cpu_percent_total", "above", 50.0, 0});
+    config.rules.push_back(AlertRuleConfig {"high-cpu", "cpu_percent_total", "above", 50.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -457,6 +494,8 @@ TEST(AlertEngineTests, AboveConditionFiresWhenValueIsHigh)
     sample.host = makeHostSnapshot(80.0, 1024);
 
     engine->evaluate(sample);
+    EXPECT_FALSE(engine->states()[0].firing);
+    clock->advance(5s);
     engine->evaluate(sample);
 
     EXPECT_TRUE(engine->states()[0].firing);
@@ -467,11 +506,12 @@ TEST(AlertEngineTests, AboveConditionFiresWhenValueIsHigh)
  */
 TEST(AlertEngineTests, MemoryMetricsAreEvaluated)
 {
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"memory", "memory_used", "above", 2048.0, 0});
+    config.rules.push_back(AlertRuleConfig {"memory", "memory_used", "above", 2048.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -479,6 +519,8 @@ TEST(AlertEngineTests, MemoryMetricsAreEvaluated)
     sample.host = makeHostSnapshot(50.0, 4096); // 4096 bytes used
 
     engine->evaluate(sample);
+    EXPECT_FALSE(engine->states()[0].firing);
+    clock->advance(5s);
     engine->evaluate(sample);
 
     EXPECT_TRUE(engine->states()[0].firing);
@@ -493,7 +535,7 @@ TEST(AlertEngineTests, RatesAreAbsentWithoutBrokerMetrics)
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"rate", "publish_received_rate", "above", 10.0, 0});
+    config.rules.push_back(AlertRuleConfig {"rate", "publish_received_rate", "above", 10.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -512,11 +554,12 @@ TEST(AlertEngineTests, RatesAreAbsentWithoutBrokerMetrics)
  */
 TEST(AlertEngineTests, DisablingStopsEvaluation)
 {
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"test", "cpu_percent_total", "above", 50.0, 0});
+    config.rules.push_back(AlertRuleConfig {"test", "cpu_percent_total", "above", 50.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -524,6 +567,7 @@ TEST(AlertEngineTests, DisablingStopsEvaluation)
     sample.host = makeHostSnapshot(80.0, 1024);
 
     engine->evaluate(sample);
+    clock->advance(5s);
     engine->evaluate(sample);
     EXPECT_TRUE(engine->states()[0].firing);
 
@@ -537,12 +581,13 @@ TEST(AlertEngineTests, DisablingStopsEvaluation)
  */
 TEST(AlertEngineTests, MultipleRulesAreEvaluatedIndependently)
 {
-    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; });
+    auto clock = make_shared<TestClock>();
+    auto engine = make_unique<AlertEngine>([] { return optional<BrokerMetrics> {}; }, clockOf(clock));
 
     AlertsConfig config;
     config.enabled = true;
-    config.rules.push_back(AlertRuleConfig {"rule1", "cpu_percent_total", "above", 50.0, 0});
-    config.rules.push_back(AlertRuleConfig {"rule2", "cpu_percent_total", "above", 90.0, 0});
+    config.rules.push_back(AlertRuleConfig {"rule1", "cpu_percent_total", "above", 50.0, 5});
+    config.rules.push_back(AlertRuleConfig {"rule2", "cpu_percent_total", "above", 90.0, 5});
     engine->apply(config);
 
     AlertSample sample;
@@ -550,6 +595,7 @@ TEST(AlertEngineTests, MultipleRulesAreEvaluatedIndependently)
     sample.host = makeHostSnapshot(70.0, 1024); // 70% CPU
 
     engine->evaluate(sample);
+    clock->advance(5s);
     engine->evaluate(sample);
 
     const auto states = engine->states();

@@ -56,7 +56,7 @@ struct AlertRuleConfig
     std::string     metric;               ///< One of the metric names AlertSample carries.
     std::string     condition;            ///< "above" or "below".
     double          threshold {0};        ///< In the metric's own unit.
-    int             durationSeconds {0};  ///< Seconds the condition must hold before firing.
+    int             durationSeconds {0};  ///< Seconds the condition must hold before firing; at least IntervalSeconds.
 };
 
 /**
@@ -87,10 +87,11 @@ struct AlertsConfig
  *
  * Where the Prometheus endpoint answers for a scraper and the OTLP export pushes to a
  * collector, this keeps the node's own watch: a rule on a figure the history records, evaluated
- * against the same figures, with the events they raise entering the log. A rule fires once the
- * condition holds for its duration and clears once it stops holding or its figure is no longer
- * measured - MQTT stopped for a broker counter - with the log carrying the fire and the clear
- * as one event each, the way the audit does.
+ * against the same figures, with the events they raise entering the log. The figures are
+ * checked every 5 seconds, and a rule's duration is at least that interval. A rule fires once
+ * the condition holds for its duration and clears once it stops holding or its figure is no
+ * longer measured - MQTT stopped for a broker counter - with the log carrying the fire and the
+ * clear as one event each, the way the audit does.
  *
  * One object for the lifetime of the process, like the OTLP exporter and the history: applying
  * new settings configures it and starts or stops the evaluation thread. The thread reads the
@@ -100,14 +101,22 @@ struct AlertsConfig
 class XMQ_EXPORT AlertEngine final
 {
 public:
+    /// Seconds between two evaluations. Also the minimum a rule's duration_seconds may be: a
+    /// duration shorter than the interval cannot be measured, so it is refused by Settings and
+    /// by the interface.
+    static constexpr int IntervalSeconds = 5;
+
     /// Returns the broker counters, or nothing while MQTT is stopped.
     using BrokerMetricsProvider = std::function<std::optional<BrokerMetrics>()>;
+    /// Returns the steady-clock time used for duration bookkeeping; the tests inject it.
+    using ClockProvider = std::function<std::chrono::steady_clock::time_point()>;
 
     /**
      * @brief Constructor.
      * @param brokerMetrics Returns the counters of the running broker, when there is one.
+     * @param clock         Time source for duration bookkeeping; steady_clock::now when empty.
      */
-    explicit AlertEngine(BrokerMetricsProvider brokerMetrics);
+    explicit AlertEngine(BrokerMetricsProvider brokerMetrics, ClockProvider clock = {});
 
     ~AlertEngine();
 
@@ -175,6 +184,7 @@ private:
     void logEvent(const RuleState& state, bool firing, double value);
 
     BrokerMetricsProvider         m_brokerMetrics;
+    ClockProvider                 m_clock;
     std::shared_ptr<sptk::LogEngine> m_logEngine;
 
     mutable std::mutex            m_mutex;        ///< Guards the configuration and the thread.

@@ -1452,7 +1452,7 @@ TEST(XMQ_ClusterBootstrapTests, alertsAreReadFromTheNodeRowAndTheFileSectionIsIg
     const auto clusterAt = text.find(marker);
     ASSERT_NE(std::string::npos, clusterAt);
     const std::string alerts =
-        R"("alerts": {"enabled": true, "rules": [{"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above", "threshold": 80, "duration_seconds": 0}]},
+        R"("alerts": {"enabled": true, "rules": [{"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above", "threshold": 80, "duration_seconds": 5}]},
         )";
     text.insert(clusterAt, alerts);
     Buffer(text).saveToFile(configurationPath);
@@ -1492,7 +1492,10 @@ TEST(XMQ_ClusterBootstrapTests, alertsAreReadFromTheNodeRowAndTheFileSectionIsIg
             DirectoryNames::sqliteUri(directory / "xmq_users.db"), 2));
         auto row = store.node(nodeId);
         ASSERT_TRUE(row.has_value());
-        row->m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"memory-low","metric":"memory_available","condition":"below","threshold":1024}]}})";
+        // A row written before the minimum was enforced holds a 3-second duration; loading it
+        // must raise the value to the 5-second check interval and write the row back, not
+        // refuse to start.
+        row->m_alerts = R"({"alerts":{"enabled":true,"rules":[{"name":"memory-low","metric":"memory_available","condition":"below","threshold":1024,"duration_seconds":3}]}})";
         store.updateNode(*row);
     }
     {
@@ -1502,6 +1505,15 @@ TEST(XMQ_ClusterBootstrapTests, alertsAreReadFromTheNodeRowAndTheFileSectionIsIg
         EXPECT_TRUE(values.m_enabled.asBool());
         ASSERT_EQ(1U, values.m_rules.size());
         EXPECT_STREQ("memory-low", values.m_rules[0].m_name.asString().c_str());
+        EXPECT_EQ(5, values.m_rules[0].m_duration_seconds.asInteger())
+            << "a stored duration below the check interval was not raised on load";
+
+        ClusterStore check(make_shared<DatabaseConnectionPool>(settings.userDatabaseUri(), 2));
+        const auto normalized = check.node(nodeId);
+        ASSERT_TRUE(normalized.has_value());
+        ASSERT_TRUE(normalized->m_alerts.has_value());
+        EXPECT_EQ(String::npos, normalized->m_alerts->find("\"duration_seconds\":3"))
+            << normalized->m_alerts->c_str();
     }
 
     // And what the interface sets is written to the row, not only to the file.

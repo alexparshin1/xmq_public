@@ -21,6 +21,7 @@
 #include "common/HostName.h"
 #include "common/IpWhitelist.h"
 #include "Cluster/NodeIdentity.h"
+#include "server/AlertEngine.h"
 #include "server/OtlpEndpoint.h"
 #include "server/SelfSignedCertificate.h"
 #include "server/TlsMaterial.h"
@@ -432,6 +433,26 @@ void applyAlertsJson(const String& text, CAlerts& alerts)
     {
         alerts.load(node);
     }
+}
+
+/// Raises a stored rule's duration to the minimum the 5-second check interval can measure.
+///
+/// Rows written before the minimum was enforced can hold a shorter value (zero included); the
+/// row is the only store, so the value is fixed once on load rather than refusing to start the
+/// node over a setting the interface can no longer save.
+bool normalizeStoredAlertDurations(CAlerts& alerts)
+{
+    bool changed = false;
+    for (auto& rule: alerts.m_rules)
+    {
+        if (rule.m_duration_seconds.isNull() ||
+            rule.m_duration_seconds.asInteger() < AlertEngine::IntervalSeconds)
+        {
+            rule.m_duration_seconds = AlertEngine::IntervalSeconds;
+            changed = true;
+        }
+    }
+    return changed;
 }
 
 /// Reads that JSON back: the listeners, and nothing else - see listenersJson().
@@ -2140,6 +2161,19 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (row->m_alerts && !row->m_alerts->empty())
             {
                 applyAlertsJson(*row->m_alerts, m_alerts);
+                if (normalizeStoredAlertDurations(m_alerts))
+                {
+                    updated.m_alerts = alertsJson(m_alerts);
+                    changed = true;
+                }
+                try
+                {
+                    validateAlertsSettings(m_alerts);
+                }
+                catch (const std::invalid_argument& e)
+                {
+                    throw Exception(e.what());
+                }
             }
 
             // Write this node's certificate to the shared database so other nodes find it
@@ -5543,9 +5577,12 @@ void Settings::validateAlertsSettings(const CAlerts& alerts)
         {
             throw std::invalid_argument("The configuration key 'alerts.rules.threshold' should be a finite number.");
         }
-        if (!rule.m_duration_seconds.isNull() && rule.m_duration_seconds.asInteger() < 0)
+        if (rule.m_duration_seconds.isNull() ||
+            rule.m_duration_seconds.asInteger() < AlertEngine::IntervalSeconds)
         {
-            throw std::invalid_argument("The configuration key 'alerts.rules.duration_seconds' should not be negative.");
+            throw std::invalid_argument("The configuration key 'alerts.rules.duration_seconds' should be at least " +
+                                        std::to_string(AlertEngine::IntervalSeconds) +
+                                        " seconds (the alert check interval).");
         }
     }
 }

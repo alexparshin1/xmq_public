@@ -2261,16 +2261,25 @@ TEST(XMQ_Settings, alertsAreNotReadFromTheConfigurationFile)
         EXPECT_NE(message.find(fragment), string::npos) << fragment << " in: " << message;
     };
 
-    expectRefusal(makeAlerts({rule("", "cpu_percent_total", "above", 80.0, 0)}), "alerts.rules.name");
-    expectRefusal(makeAlerts({rule("  ", "cpu_percent_total", "above", 80.0, 0)}), "alerts.rules.name");
-    expectRefusal(makeAlerts({rule("rule", "unknown_metric", "above", 80.0, 0)}), "alerts.rules.metric");
-    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "sideways", 80.0, 0)}), "alerts.rules.condition");
-    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", numeric_limits<double>::infinity(), 0)}),
+    expectRefusal(makeAlerts({rule("", "cpu_percent_total", "above", 80.0, 5)}), "alerts.rules.name");
+    expectRefusal(makeAlerts({rule("  ", "cpu_percent_total", "above", 80.0, 5)}), "alerts.rules.name");
+    expectRefusal(makeAlerts({rule("rule", "unknown_metric", "above", 80.0, 5)}), "alerts.rules.metric");
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "sideways", 80.0, 5)}), "alerts.rules.condition");
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", numeric_limits<double>::infinity(), 5)}),
                   "alerts.rules.threshold");
-    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", 80.0, -1)}),
+    // Duration is at least the 5-second check interval; a shorter value or an absent one is
+    // refused, naming the key.
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", 80.0, 4)}),
                   "alerts.rules.duration_seconds");
-    expectRefusal(makeAlerts({rule("rule1", "cpu_percent_total", "above", 80.0, 0),
-                              rule("rule1", "memory_used", "above", 80.0, 0)}),
+    expectRefusal(makeAlerts({rule("rule", "cpu_percent_total", "above", 80.0, 0)}),
+                  "alerts.rules.duration_seconds");
+    {
+        auto missing = makeAlerts({rule("rule", "cpu_percent_total", "above", 80.0, 5)});
+        missing.m_rules[0].m_duration_seconds.setNull();
+        expectRefusal(missing, "alerts.rules.duration_seconds");
+    }
+    expectRefusal(makeAlerts({rule("rule1", "cpu_percent_total", "above", 80.0, 5),
+                              rule("rule1", "memory_used", "above", 80.0, 5)}),
                   "alerts.rules.name");
 }
 
@@ -2284,6 +2293,7 @@ TEST(XMQ_Settings, alertsSaveIsRefusedWithoutTheConfigurationDatabase)
     rule.m_metric = "cpu_percent_total";
     rule.m_condition = "above";
     rule.m_threshold = 80.0;
+    rule.m_duration_seconds = 5;
     alerts.m_rules.push_back(rule);
 
     try

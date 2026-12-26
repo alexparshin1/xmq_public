@@ -3166,6 +3166,26 @@ TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
     EXPECT_NE(string::npos, string(metricRefused.m_result.m_description.asString().c_str()).find("alerts.rules.metric"))
         << metricRefused.m_result.m_description.asString().c_str();
 
+    // A duration below the 5-second check interval is refused, and nothing is written.
+    CAlertControl shortDuration;
+    shortDuration.m_action = "set";
+    shortDuration.m_settings.m_enabled = true;
+    CAlertRule tooFastRule;
+    tooFastRule.m_name = "too-fast";
+    tooFastRule.m_metric = "cpu_percent_total";
+    tooFastRule.m_condition = "above";
+    tooFastRule.m_threshold = 80.0;
+    tooFastRule.m_duration_seconds = 4;
+    shortDuration.m_settings.m_rules.push_back(tooFastRule);
+    CAlertControlResponse durationRefused;
+    m_controlService->AlertControl(shortDuration, durationRefused, &authentication);
+    EXPECT_FALSE(durationRefused.m_result.m_success.asBool());
+    const string durationMessage(durationRefused.m_result.m_description.asString().c_str());
+    EXPECT_NE(string::npos, durationMessage.find("alerts.rules.duration_seconds")) << durationMessage;
+    EXPECT_NE(string::npos, durationMessage.find("5")) << durationMessage;
+    EXPECT_TRUE(settings->alertsSettings().m_enabled.asBool());
+    ASSERT_EQ(1U, settings->alertsSettings().m_rules.size());
+
     // Enabled with no rules is a resting state: nothing to evaluate, and the save is not
     // refused as a rule set that failed to start.
     CAlertControl noRules;
