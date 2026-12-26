@@ -254,5 +254,5 @@ longer measured; firing and clearing each write one line to the log.
   be provided by a proxy or a private network.
 - No cluster-wide aggregation: each node answers for itself.
 - No historical samples over this endpoint: Prometheus keeps the scrape series. The broker's own
-  recorded history (the Dashboard's Metrics history, `metrics-history.jsonl` in the data
-  directory) is a local file, not part of a scrape.
+  recorded history (the Dashboard's Metrics history, table `xmq_metric_history` in the
+  configuration database) is not part of a scrape.

@@ -436,8 +436,8 @@ SStorage Server::initializeStorage(const Settings& settings, const std::optional
 }
 
 Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEngine>& logEngine, const LogPriority startupMessagesLogPriority,
-               const std::optional<bool>        cleanStart)
-    : ServerData(settings, logEngine, socketEventsMode)
+               const std::optional<bool>        cleanStart, TraceManager* trace)
+    : ServerData(settings, logEngine, socketEventsMode, trace)
       , m_sessionTimer(make_shared<Timer>())
       , m_publishSchemaPolicies(PublishSchemaPolicies::load(settings->configurationPath()))
       , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
@@ -2846,6 +2846,12 @@ Buffer Server::sendConnectAckMessage(const SConnectMessage& connectMessage, Reas
     }
 
     messageWriter->appendConnectAckToBuffer(messageBuffer, ackProperties, reasonCode, existingClientSession != nullptr);
+    if (auto* trace = traceManager(); trace && trace->tracing())
+    {
+        trace->recordSimple(TraceDirection::Outbound, connectMessage->getClientId(), Message::Type::ConnectAck,
+                            "reason=" + xmq::toString(reasonCode) +
+                                " session_present=" + (existingClientSession != nullptr ? "1" : "0"));
+    }
     // The client may already be gone (e.g. concurrent disconnect cleared the socket) by the time
     // the CONNACK is ready to go out.
     if (const auto& socket = clientSession->getSocket())

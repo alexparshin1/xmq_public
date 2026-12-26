@@ -4,6 +4,7 @@
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  copyright            © 1999-2026 by Alexey Parshin                          ║
 ║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  This Source Code Form is subject to the terms of the Mozilla Public         ║
 ║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
@@ -17,10 +18,12 @@
 #include "HostMetrics.h"
 #include "PrometheusExporter.h"
 
+#include <sptk5/cdatabase>
+#include <sptk5/cutils>
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -29,25 +32,30 @@
 #include <thread>
 #include <vector>
 
-#include <sptk5/Buffer.h>
-#include <sptk5/Logger.h>
-
 namespace xmq {
+
+/// How often one sample row is written while the history is enabled.
+constexpr int MetricHistorySampleIntervalSeconds = 5 * 60;
+
+/// Rows older than this are removed by their timestamp.
+constexpr int MetricHistoryRetentionHours = 24;
 
 /**
  * @brief What the sampler records, as the controller read it from the configuration.
  */
 struct HistoryConfig
 {
-    bool        enabled {false};
-    std::string path;               ///< Empty uses the default in the data directory.
-    int         keepHours {72};     ///< Samples older than this are removed at the next start
-                                    ///< and on the day's first sample.
-    int         intervalSeconds {60}; ///< Fixed; not yet a configuration key.
+    bool enabled {false};
+    /// The configuration database the samples are written to; null while accounts have no database.
+    std::shared_ptr<sptk::DatabaseConnectionPool> database;
+    /// This node's GUID, the node_id column of each row.
+    std::string nodeId;
+    /// Sampling cadence; five minutes in a running broker, overridable by tests.
+    int intervalSeconds {MetricHistorySampleIntervalSeconds};
 };
 
 /**
- * @brief One recorded sample, as the interface and the file carry it.
+ * @brief One recorded sample, as the interface and the table carry it.
  *
  * The broker counters are absent while MQTT was stopped at the sample's moment; the host
  * figures are always there, because the process itself was running.
@@ -60,22 +68,26 @@ struct MetricsSample
 };
 
 /**
- * @brief The broker's own metric history: samples appended to a local JSON-lines file.
+ * @brief The broker's own metric history: samples in the configuration database.
  *
- * Where the Prometheus endpoint answers to whoever scrapes and the OTLP export pushes to a
- * collector, this records the figures on the node itself, so a chart can show the last hours
- * rather than only the last minute, and a stopped node's record survives its stop. One JSON
- * object per sample, appended as it is taken; the file is opened for appending and never
- * rewritten, so the record outlives the process that wrote it.
+ * The figures are written to one table, `xmq_metric_history`, in the configuration database:
+ * one row per node and sample, one column per metric, with the timestamp in `ts`. A committed
+ * SQL row survives a broker restart and a system crash, unlike a buffered file tail; the row is
+ * written every five minutes and old rows are removed by `ts < now - 24 hours`. The node id is
+ * part of the key so a shared PostgreSQL or MySQL configuration database keeps each node's
+ * samples apart. The figures are the same SystemStatistics and HostMetrics the Prometheus
+ * endpoint answers with, so the two cannot disagree.
  *
  * One object for the lifetime of the process, like the OTLP exporter: applying new settings
- * configures it and starts or stops the sampler thread. The figures are the same
- * SystemStatistics and HostMetrics the Prometheus endpoint answers with, so the three cannot
- * disagree. A sample that cannot be written is dropped and reported once, not fatal.
+ * creates the table, starts or stops the sampler thread. A row that cannot be written is
+ * dropped and reported on the first failure and then every 60th, not fatal.
  */
 class XMQ_EXPORT MetricsHistory final
 {
 public:
+    /// Name of the table in the configuration database.
+    static constexpr const char* TableName = "xmq_metric_history";
+
     /// Returns the broker counters, or nothing while MQTT is stopped.
     using BrokerMetricsProvider = std::function<std::optional<BrokerMetrics>()>;
 
@@ -101,51 +113,80 @@ public:
     /**
      * @brief Replace what is recorded, and start or stop the thread with it.
      *
-     * Safe to call repeatedly: a changed path or interval is applied by restarting the thread,
-     * the way the Prometheus endpoint replaces its listener. A path that cannot be opened
-     * leaves the history inactive rather than throwing: the caller has already validated what
-     * the interface can, and this is the belt-and-braces case of a hand-written file.
+     * Safe to call repeatedly: a changed database or interval is applied by restarting the
+     * thread, the way the Prometheus endpoint replaces its listener. Enabling the history makes
+     * sure the table exists; a database that cannot create it leaves the history inactive with
+     * the reason available from lastError().
      */
     void apply(const HistoryConfig& config);
 
-    /// Whether the history is configured and its sampler thread is running.
+    /// Whether the history is enabled and its sampler thread is running.
     [[nodiscard]] bool active() const;
 
+    /// Why apply() could not start the sampler, or empty when it started or was disabled.
+    [[nodiscard]] std::string lastError() const;
+
     /**
-     * @brief Read the samples of the last window from the file.
+     * @brief Creates the metric history table when it is not there yet.
      *
-     * Used by the interface to answer GetMetricsHistory. The file is read whole and the window
-     * is taken from its tail: the file is bounded by the retention, so this is bounded too.
-     *
-     * @param path      The history file to read; absent or unreadable gives an empty list.
-     * @param hours     How far back to look; the response is capped by what the file keeps.
-     * @param samples   Receives the samples, oldest first.
+     * Safe at every start and from every node of a shared database: the schema is created with
+     * IF NOT EXISTS, and the one concurrent-create race PostgreSQL reports on its catalog is
+     * resolved by checking whether the table appeared before rethrowing.
      */
-    static void read(const std::filesystem::path& path, int hours, std::vector<MetricsSample>& samples);
+    static void createSchema(const std::shared_ptr<sptk::DatabaseConnectionPool>& database);
+
+    /**
+     * @brief Appends one sample row for @p nodeId.
+     *
+     * Every broker column is NULL when @p sample has no broker counters, so a sample taken
+     * while MQTT was stopped records the host figures without pretending the broker was idle.
+     */
+    static void append(const std::shared_ptr<sptk::DatabaseConnectionPool>& database,
+                       const std::string& nodeId, const MetricsSample& sample);
+
+    /**
+     * @brief Removes every sample row with ts < @p cutoff.
+     */
+    static void prune(const std::shared_ptr<sptk::DatabaseConnectionPool>& database, uint64_t cutoff);
+
+    /**
+     * @brief Read the samples of the last window for one node, oldest first.
+     *
+     * @param database  The configuration database.
+     * @param nodeId    The node whose rows are read.
+     * @param hours     How far back to look, in hours.
+     * @param samples   Receives the samples, oldest first. Empty when the table does not exist.
+     */
+    static void read(const std::shared_ptr<sptk::DatabaseConnectionPool>& database,
+                     const std::string& nodeId, int hours, std::vector<MetricsSample>& samples);
+
+    /// The samples rendered as the JSON-lines text the diagnostic archive carries.
+    [[nodiscard]] static std::string jsonLines(const std::vector<MetricsSample>& samples);
 
 private:
     void run();
     void stopThread();
     void sample();
-    void prune(const std::vector<MetricsSample>& samples);
-    /// Reports a failed sample write, at most once a minute of continued failure.
+    /// Reports a failed sample write on the first failure and then every 60th.
     void reportWriteFailure(const std::string& reason);
 
-    BrokerMetricsProvider         m_brokerMetrics;
-    std::shared_ptr<sptk::LogEngine> m_logEngine;
+    BrokerMetricsProvider              m_brokerMetrics;
+    std::shared_ptr<sptk::LogEngine>   m_logEngine;
 
-    mutable std::mutex            m_mutex;        ///< Guards the configuration and the thread.
-    HistoryConfig                 m_config;
-    std::filesystem::path         m_path;
-    std::thread                   m_thread;
-    std::atomic<bool>             m_running {false};
-    std::mutex                    m_waitMutex;    ///< Guards the condition variable only.
-    std::condition_variable       m_wakeup;
+    mutable std::mutex                 m_mutex;        ///< Guards the configuration and the thread.
+    HistoryConfig                      m_config;
+    std::string                        m_lastError;
+    std::shared_ptr<sptk::DatabaseConnectionPool> m_database;
+    std::string                        m_nodeId;
+    std::thread                        m_thread;
+    std::atomic<bool>                  m_running {false};
+    std::mutex                         m_waitMutex;    ///< Guards the condition variable only.
+    std::condition_variable            m_wakeup;
 
-    HostMetrics                   m_hostMetrics;  ///< Kept for the interval between two samples.
+    HostMetrics                        m_hostMetrics;  ///< Kept for the interval between two samples.
 
-    uint64_t                      m_failures {0};     ///< Consecutive failed writes; 0 means healthy.
-    bool                          m_failureReported {false};
+    uint64_t                           m_failures {0};     ///< Consecutive failed writes; 0 means healthy.
+    bool                               m_failureReported {false};
 };
 
 } // namespace xmq

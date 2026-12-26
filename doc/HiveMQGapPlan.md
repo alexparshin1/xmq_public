@@ -69,8 +69,8 @@ These are present on both sides, with the XMQ caveat named. Do not re-list them 
 | Cluster | Up to 50 nodes; coordinator election/leases in shared Redis; TLS-only internode links; session migration on reconnect; shared subscriptions across nodes per MQTT rules; retained replication with revisions; cluster-offline state on storage loss; L4 load balancer without session affinity | Requires shared Redis and shared PostgreSQL/MySQL accounts DB; a node cannot fall back to its own Redis; mixed-version links refused. |
 | Authentication | SQL user database; LDAP/Active Directory; JWT/OIDC token validation (`jwks_url`); HTTP auth service; mTLS with `identity_field`; TLS-PSK; CRL file | No token introspection/revocation (item 12); no OCSP (item 13). |
 | Authorisation | Groups + ordered allow/deny topic rules per subject (user, group, anonymous), wildcard filters, template filters; Mosquitto ACL import | No per-listener ACL rules (documented limitation). |
-| Management UI | React web interface on 18883: dashboard with metric-history charts and active alerts, alerts rule editor, sessions with actions, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, OpenTelemetry, audit log settings, import from Mosquitto; JSON control API with bearer token | No audit viewer, cluster-wide history, trace, backup or granular admin roles. |
-| Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability`; OpenTelemetry metrics/logs export, per-node metric history (`metrics-history.jsonl`, Dashboard charts), node-local alert rules (`xmq_node.alerts_json`, Dashboard Active alerts, `xmq_alert_*` gauges) | History and alerts are node-local; no cluster-wide aggregation, no cluster-wide history replication, no tracing. |
+| Management UI | React web interface on 18883: dashboard with a single metric-history chart selectable by clicking the live metric and active alerts, alerts rule editor, sessions with actions, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, OpenTelemetry, audit log settings, import from Mosquitto; JSON control API with bearer token | No audit viewer, cluster-wide history, trace, backup or granular admin roles. |
+| Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability`; OpenTelemetry metrics/logs export, per-node metric history in the configuration database (`xmq_metric_history`, Dashboard chart), node-local alert rules (`xmq_node.alerts_json`, Dashboard Active alerts, `xmq_alert_*` gauges) | History and alerts are node-local; no cluster-wide aggregation, no cluster-wide history replication, no tracing. |
 | Data integration | `message_export` / `log_export`; SQL filters/projections; HTTP(S), DB and Kafka sinks; Kafka source; persistent SQLite queue; dead-letter topic; ingress JSON Schema validation (`xmq_publish_schemas.json`); export schema validation | Export side is not a broker policy engine; ingress schema config is file-based and needs a restart; no Protobuf. |
 | Extensions | C ABI: observer, authenticator, authorizer, message tap, log tap, sink, source; shipped LDAP, JWT, HTTP auth, user DB, webhook/data integration; SDK helper `new-extension.py` | Extensions are shared libraries loaded into the broker process (crash/blocking caveat documented). |
 | Tooling | `xmq_con`, `xmq_pub`, `xmq_sub`, `xmq_rr`, `xmq_passwd`, `xmq_signal`, `xmq_query`, `xmq_scn`, `xmq_runner`, `xmq_scn_cluster`; Mosquitto import | No broker-level backup tool. |
@@ -224,12 +224,13 @@ metrics, JMX and InfluxDB are available through monitoring extensions; there is 
 commercial Distributed Tracing Extension.
 
 **XMQ today:** `doc/Prometheus.md` and `doc/OpenTelemetry.md` document the pull endpoint and
-the push export; the broker keeps a per-node metric history (`metrics-history.jsonl`, charted
-on the Dashboard) and evaluates node-local alert rules (`xmq_node.alerts_json`, state on the
-Dashboard and in `xmq_alert_*` gauges). `$SYS` is per node by explicit decision (`doc/Cluster.md`:
-"`$SYS` is local to each node. A cluster-wide `$SYS` will not be implemented."). What remains
-missing is cluster-wide aggregation and cross-node history replication, plus notification
-channels beyond the log; no TLS or per-metric filtering on the scrape endpoint.
+the push export; the broker keeps a per-node metric history in the configuration database
+(`xmq_metric_history`, charted on the Dashboard) and evaluates node-local alert rules
+(`xmq_node.alerts_json`, state on the Dashboard and in `xmq_alert_*` gauges). `$SYS` is per node
+by explicit decision (`doc/Cluster.md`: "`$SYS` is local to each node. A cluster-wide `$SYS` will
+not be implemented."). What remains missing is cluster-wide aggregation and cross-node history
+replication, plus notification channels beyond the log; no TLS or per-metric filtering on the
+scrape endpoint.
 
 **Why it matters:** without history an incident cannot be investigated after the fact; a
 cluster needs one view across nodes; operations expect Prometheus/OTel/Loki integration and
@@ -273,13 +274,20 @@ that drops the oldest first. The Prometheus listener is untouched: pull stays pu
 additive. Items (b) history and (c) alert rules remain open.
 
 **Delivered (2026-12-26, on the 1.2.4 tree), items (b) and (c):** the broker records its own
-figures to `metrics-history.jsonl` in the data directory once a minute - host CPU and memory,
-the broker counters, the queues - with a `keep_hours` retention (default 72) applied at start
-and on the hour; `MetricsHistory::read` answers a window over the file, oldest first, so a
-chart of the last hours shows what a stopped node recorded before it stopped. `HistoryControl`
-and `GetMetricsHistory` carry the settings and the samples; the dashboard's Metrics history
-section charts CPU, memory, clients, publishes per second and the queues over a 6/24/72 h
-window the reader picks. `AlertEngine` watches the same
+figures in its configuration database, in one table `xmq_metric_history` with one row per node
+and sample and one column per metric: host CPU and memory, the broker counters, the queues,
+published/dropped counts and byte totals. A row is written every five minutes with a committed
+SQL insert, so it survives a broker restart and a system crash; `node_id` and `ts` (epoch
+seconds) form the key, keeping each node's rows apart in a shared PostgreSQL or MySQL
+configuration database, and rows with `ts < now - 24 hours` are removed at start and after each
+sample. `MetricsHistory::read` answers a window over the table, oldest first, so a chart of the
+last hours shows what a stopped node recorded before it stopped. `HistoryControl` now carries
+only `enabled` (the old `history.path` and `history.keep_hours` file keys are accepted and
+ignored), and `GetMetricsHistory` returns the samples. The dashboard's Metrics history section
+shows one chart of one selected metric; live metrics that have stored history are underlined
+links, and clicking one switches the chart to that metric (gauges plot sampled values, counters
+plot per-second rates between neighbouring samples), over a 1/3/6/12/24 h window the reader picks; the chart rereads the recorded window every five minutes while the page is visible.
+`AlertEngine` watches the same
 figures: rules name a metric, a condition (`above`/`below`) and a threshold, with a required
 `duration_seconds` of at least 5 seconds (the check interval) the condition must hold for; the
 figures are checked every 5 seconds, a rule fires once the duration has held, writes a warning
@@ -289,11 +297,12 @@ to the log, and clears - writing an info line, both prefixed
 dashboard shows the firing rules in an Active alerts section, and the Prometheus endpoint gains
 additive `xmq_alert_state`, `xmq_alert_value` and `xmq_alert_since_seconds` gauges when rules
 are configured - one HELP and TYPE per family, and a scraper without rules parses unchanged
-output. Rules and history are local to the node: the history is `metrics-history.jsonl` in the
-data directory, and the alert rules are stored only in the node's row in the configuration
-database (`xmq_node.alerts_json`) - the configuration file never carries them, and a node without
-that database refuses the save. Both are off by default, `$SYS` stays node-local and the pull
-endpoint's existing metrics are untouched.
+output. Rules and history are local to the node: the history lives in the configuration
+database's `xmq_metric_history` table (per-node rows, not cluster aggregation), and the alert
+rules are stored only in the node's row in the same database (`xmq_node.alerts_json`) - the
+configuration file never carries them, and a node without that database refuses the save. Both
+are off by default, `$SYS` stays node-local and the pull endpoint's existing metrics are
+untouched.
 
 ---
 
@@ -321,7 +330,8 @@ without flooding logs or restarting the broker.
   belongs in `ControlService`/UI.
 - diagnostic archive: bundle redacted configuration, node identity, version, logs, current
   stats, cluster membership, extension settings summary (secrets removed) and recent history
-  (the item 3 `metrics-history.jsonl`); zip creation and Control API/UI download.
+  (the item 3 metric history table, rendered as `metrics-history.jsonl`); zip creation and
+  Control API/UI download.
 - audit events for create/stop/download/delete.
 
 **Sizing:** 3–4 unknowns (hot-path filter cost; output format and bounds; secret redaction;

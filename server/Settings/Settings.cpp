@@ -31,7 +31,9 @@
 
 #include <openssl/rand.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <functional>
 #include <ranges>
 #include <set>
 #include <sptk5/JWT.h>
@@ -738,8 +740,8 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_audit = startup.m_audit;
     }
-    // The metric history file is local to this machine too: it is what this node recorded about
-    // itself, and the row holds no history.
+    // Whether this node records its metric history; the samples themselves live in the
+    // configuration database, not this file.
     if (!startup.m_history.isNull())
     {
         target.m_history = startup.m_history;
@@ -1180,6 +1182,70 @@ void Settings::saveFullConfigurationUnlocked(Buffer& config) const
     document.exportTo(xdoc::DataFormat::JSON, config, true);
 }
 
+std::string Settings::redactedConfigurationJson() const
+{
+    Buffer full;
+    saveFullConfigurationUnlocked(full);
+    xdoc::Document document;
+    document.load(String(full.c_str(), full.bytes()));
+    // The alert rules live in the node's xmq_node.alerts_json row, outside the configuration
+    // file's shape; carry them in the archived configuration too.
+    m_alerts.exportTo(document.root(), "alerts");
+
+    const std::function<void(const xdoc::SNode&, const std::string&)> redact =
+        [&](const xdoc::SNode& node, const std::string& name)
+        {
+            const auto type = node->type();
+            if (type == xdoc::Node::Type::Object || type == xdoc::Node::Type::DocumentRoot ||
+                type == xdoc::Node::Type::Array)
+            {
+                for (const auto& child: node->nodes())
+                {
+                    const std::string childName(child->getName());
+                    redact(child, type == xdoc::Node::Type::Array ? name : childName);
+                }
+                return;
+            }
+            if (type != xdoc::Node::Type::Text && type != xdoc::Node::Type::CData)
+            {
+                return;
+            }
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](const unsigned char character)
+                           {
+                               return static_cast<char>(std::tolower(character));
+                           });
+            const std::string text(node->getText());
+            if (text.empty())
+            {
+                return;
+            }
+            const bool sensitive =
+                lower == "password" || lower == "secret" || lower == "token" || lower == "psk_key" ||
+                lower.find("password") != std::string::npos || lower.find("secret") != std::string::npos ||
+                (lower.size() >= 5 && lower.ends_with("token")) || lower.find("api_key") != std::string::npos;
+            if (sensitive)
+            {
+                node->set(String("*****"));
+                return;
+            }
+            if (lower == "database_uri" || lower == "redis_uri" || lower == "uri")
+            {
+                const auto hidden = UriSecret::hidden(text);
+                if (hidden != text)
+                {
+                    node->set(String(hidden.c_str()));
+                }
+            }
+        };
+    redact(document.root(), "");
+
+    Buffer output;
+    document.exportTo(xdoc::DataFormat::JSON, output, true);
+    return std::string(output.c_str(), output.bytes());
+}
+
 void Settings::rewriteConfigurationFromRowUnlocked() const
 {
     if (m_configurationPath.empty())
@@ -1301,7 +1367,10 @@ bool isLegacyConfigurationKey(const String& path, const String& name)
     return (path == "authentication" && name == "users") ||
            (path == "cluster" && name == "password") ||
            (path == "persistence" && name == "max_threads") ||
-           (path == "logging" && name == "log_level_available");
+           (path == "logging" && name == "log_level_available") ||
+           // The metric history moved into the configuration database: one table with a row
+           // every five minutes and a fixed 24-hour retention, so these file settings are gone.
+           (path == "history" && (name == "path" || name == "keep_hours"));
 }
 
 /**
@@ -1485,40 +1554,6 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                 if (filesystem::is_directory(resolved, errorCode))
                 {
                     throw invalid_argument("The configuration key 'audit.path' names a directory: " +
-                                           resolved.string());
-                }
-            }
-        }
-    }
-
-    if (!configuration.m_history.isNull())
-    {
-        if (!configuration.m_history.m_keep_hours.isNull() &&
-            configuration.m_history.m_keep_hours.asInteger() < 0)
-        {
-            throw invalid_argument("The configuration key 'history.keep_hours' should not be negative.");
-        }
-        if (!configuration.m_history.m_path.isNull())
-        {
-            const string pathText(configuration.m_history.m_path.asString().c_str());
-            if (pathText.find('\0') != string::npos)
-            {
-                throw invalid_argument("The configuration key 'history.path' cannot contain a NUL character.");
-            }
-            const auto first = pathText.find_first_not_of(" \t\r\n");
-            const auto last = pathText.find_last_not_of(" \t\r\n");
-            const string trimmed = first == string::npos ? string() : pathText.substr(first, last - first + 1);
-            if (!trimmed.empty() && (trimmed.ends_with("/") || trimmed.ends_with("\\")))
-            {
-                throw invalid_argument("The configuration key 'history.path' should name a file, not a directory.");
-            }
-            if (!trimmed.empty())
-            {
-                error_code errorCode;
-                const auto resolved = Settings::resolveHistoryPath(trimmed);
-                if (filesystem::is_directory(resolved, errorCode))
-                {
-                    throw invalid_argument("The configuration key 'history.path' names a directory: " +
                                            resolved.string());
                 }
             }
@@ -2931,20 +2966,12 @@ void Settings::initialize()
     }
 
     // The metric history is off unless the configuration turns it on: recording is a standing
-    // cost of disk and a write per interval, so it is an administrator's choice, not a default.
-    // The path defaults to metrics-history.jsonl in the data directory, and the retention to
-    // three days - the window the dashboard's charts ask over.
+    // cost of database writes, so it is an administrator's choice, not a default. When on, the
+    // sampler writes one row every five minutes to xmq_metric_history in the configuration
+    // database and removes rows older than 24 hours.
     if (m_history.m_enabled.isNull())
     {
         m_history.m_enabled = false;
-    }
-    if (m_history.m_path.isNull() || m_history.m_path.asString().trim().empty())
-    {
-        m_history.m_path = "metrics-history.jsonl";
-    }
-    if (m_history.m_keep_hours.isNull())
-    {
-        m_history.m_keep_hours = 72;
     }
 
     // The alerts are off until the node's row in the configuration database turns them on: a
@@ -5429,11 +5456,6 @@ CHistorySettings Settings::historySettings() const
     const ReadLock lock(m_mutex);
     CHistorySettings values;
     values.m_enabled = !m_history.m_enabled.isNull() && m_history.m_enabled.asBool();
-    const auto path = m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString());
-    values.m_path = path.empty() ? String("metrics-history.jsonl") : String(path.c_str());
-    values.m_keep_hours = m_history.m_keep_hours.isNull()
-                             ? 72
-                             : static_cast<int>(m_history.m_keep_hours.asInteger());
     return values;
 }
 
@@ -5442,34 +5464,9 @@ void Settings::setHistorySettings(const CHistorySettings& values)
     const WriteLock lock(m_mutex);
 
     const bool enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
-    const auto keepHours = values.m_keep_hours.isNull()
-                              ? 72
-                              : static_cast<int>(values.m_keep_hours.asInteger());
-    if (keepHours < 0)
-    {
-        throw std::invalid_argument("The configuration key 'history.keep_hours' should not be negative.");
-    }
-    const auto path = values.m_path.isNull() ? std::string() : trimmedPath(values.m_path.asString());
-    if (path.find('\0') != std::string::npos)
-    {
-        throw std::invalid_argument("The configuration key 'history.path' cannot contain a NUL character.");
-    }
-    if (!path.empty() && (path.ends_with("/") || path.ends_with("\\")))
-    {
-        throw std::invalid_argument("The configuration key 'history.path' should name a file, not a directory.");
-    }
-    const auto effectivePath = path.empty() ? std::string("metrics-history.jsonl") : path;
-    error_code errorCode;
-    if (filesystem::is_directory(resolveHistoryPath(effectivePath), errorCode))
-    {
-        throw std::invalid_argument("The configuration key 'history.path' names a directory: " +
-                                    resolveHistoryPath(effectivePath).string());
-    }
 
     const CHistory previous = m_history;
     m_history.m_enabled = enabled;
-    m_history.m_path = effectivePath.c_str();
-    m_history.m_keep_hours = keepHours;
     try
     {
         saveConfigurationUnlocked();
@@ -5479,27 +5476,6 @@ void Settings::setHistorySettings(const CHistorySettings& values)
         m_history = previous;
         throw;
     }
-}
-
-std::filesystem::path Settings::historyFilePath() const
-{
-    const ReadLock lock(m_mutex);
-    return resolveHistoryPath(m_history.m_path.isNull() ? std::string() : trimmedPath(m_history.m_path.asString()));
-}
-
-std::filesystem::path Settings::resolveHistoryPath(const std::string& configured)
-{
-    if (configured.empty())
-    {
-        return DirectoryNames::dataDirectory() / "metrics-history.jsonl";
-    }
-    const std::filesystem::path path(configured);
-    if (!path.has_parent_path())
-    {
-        return DirectoryNames::dataDirectory() / (path.filename().empty() ? std::filesystem::path("metrics-history.jsonl")
-                                                                          : path.filename());
-    }
-    return path;
 }
 
 CAlerts Settings::alertsSettings() const

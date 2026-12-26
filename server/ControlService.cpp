@@ -34,6 +34,8 @@
 #include "extension/webhook/SqlEngine.h"
 #include "TlsMaterial.h"
 
+#include <sptk5/Base64.h>
+
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -4062,16 +4064,7 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
         }
         if (action == "set")
         {
-            auto values = input.m_settings;
-
-            // Normalise what the interface allows to be sent with padding, then let the shared
-            // validator refuse the values the sampler and configuration loader both reject.
-            values.m_path = String(values.m_path.asString()).trim();
-
-            const auto keepHours = static_cast<int>(
-                values.m_keep_hours.isNull() ? 72 : values.m_keep_hours.asInteger());
-            values.m_keep_hours = keepHours;
-
+            const auto values = input.m_settings;
             const auto enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
             const auto previous = settings->historySettings();
             settings->setHistorySettings(values);
@@ -4080,7 +4073,7 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
             if (enabled && !m_controller->historyActive())
             {
                 // The setting was written before the sampler was replaced. Put back what was
-                // there and say why, rather than leaving a file that promises a history which
+                // there and say why, rather than leaving a setting that promises a history which
                 // is not recorded.
                 settings->setHistorySettings(previous);
                 string ignored;
@@ -4129,7 +4122,10 @@ void ControlService::GetMetricsHistory(const CGetMetricsHistory& input, CGetMetr
         }
 
         std::vector<MetricsSample> samples;
-        MetricsHistory::read(settings->historyFilePath(), hours, samples);
+        if (const auto pool = settings->accountsPool())
+        {
+            MetricsHistory::read(pool, settings->nodeIdentity().c_str(), hours, samples);
+        }
 
         for (const auto& sample: samples)
         {
@@ -4262,6 +4258,194 @@ void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& outp
             output.m_alerts.push_back(record);
         }
         output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::TraceControl(const CTraceControl& input, CTraceControlResponse& output,
+                                  HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto manager = m_controller->traceManager();
+        if (!manager)
+        {
+            throw Exception("Trace recordings are not available on this node.");
+        }
+
+        const std::string action(input.m_action.asString().c_str());
+        const bool audited = action == "create" || action == "stop" || action == "delete" || action == "download";
+        if (audited)
+        {
+            auditPrepare();
+        }
+
+        const auto fill = [](const TraceRecordingView& view, CTraceRecording& record)
+        {
+            record.m_id = String(view.id.c_str());
+            record.m_active = view.active;
+            record.m_end_reason = String(view.endReason.c_str());
+            record.m_client_id = String(view.clientId.c_str());
+            record.m_topic_filter = String(view.topicFilter.c_str());
+            record.m_packet_types = String(view.packetTypes.c_str());
+            record.m_started_at = static_cast<int>(view.startedAt);
+            record.m_ended_at = static_cast<int>(view.endedAt);
+            record.m_max_seconds = view.maxSeconds;
+            record.m_max_bytes = view.maxBytes;
+            record.m_bytes_written = static_cast<int>(view.bytesWritten);
+            record.m_packets_written = static_cast<int>(view.packetsWritten);
+            record.m_dropped_packets = static_cast<int>(view.droppedPackets);
+            record.m_file_name = String(view.fileName.c_str());
+        };
+
+        string target;
+        try
+        {
+            if (action == "list")
+            {
+                for (const auto& view: manager->list())
+                {
+                    CTraceRecording record;
+                    fill(view, record);
+                    output.m_recordings.push_back(std::move(record));
+                }
+                output.m_result.m_success = true;
+                return;
+            }
+
+            if (action == "create")
+            {
+                TraceFilter filter;
+                filter.maxSeconds = TraceManager::DefaultSeconds;
+                filter.maxBytes = TraceManager::DefaultBytes;
+                if (!input.m_settings.isNull())
+                {
+                    const auto& settings = input.m_settings;
+                    if (!settings.m_client_id.isNull())
+                        filter.clientId = settings.m_client_id.asString().c_str();
+                    if (!settings.m_topic_filter.isNull())
+                        filter.topicFilter = settings.m_topic_filter.asString().c_str();
+                    if (!settings.m_packet_types.isNull())
+                        filter.packetTypes = settings.m_packet_types.asString().c_str();
+                    if (!settings.m_max_seconds.isNull())
+                        filter.maxSeconds = static_cast<int>(settings.m_max_seconds.asInteger());
+                    if (!settings.m_max_bytes.isNull())
+                        filter.maxBytes = static_cast<int>(settings.m_max_bytes.asInteger());
+                }
+                const auto view = manager->start(filter);
+                target = view.id;
+                fill(view, output.m_recording);
+                output.m_result.m_success = true;
+                auditEvent(user.m_username, "trace.create", target, authentication);
+                return;
+            }
+
+            const auto id = std::string(input.m_id.asString().c_str());
+            if (id.empty())
+            {
+                throw Exception("A trace recording id is required for action '" + action + "'.");
+            }
+            target = id;
+            if (action == "stop")
+            {
+                const auto view = manager->stop(id);
+                fill(view, output.m_recording);
+            }
+            else if (action == "delete")
+            {
+                manager->remove(id);
+            }
+            else if (action == "download")
+            {
+                string       fileName;
+                const string content = manager->download(id, fileName);
+                output.m_file_name = String(fileName.c_str());
+                output.m_content = String(content.c_str(), content.size());
+            }
+            else
+            {
+                throw Exception("Unknown trace action: " + action);
+            }
+            output.m_result.m_success = true;
+            auditEvent(user.m_username, "trace." + action, target, authentication);
+            return;
+        }
+        catch (const Exception& e)
+        {
+            if (audited)
+            {
+                auditEvent(user.m_username, "trace." + action, target, authentication, false, e.message().c_str());
+            }
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            if (audited)
+            {
+                auditEvent(user.m_username, "trace." + action, target, authentication, false, e.what());
+            }
+            throw;
+        }
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiagnosticArchiveResponse& output,
+                                          HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        auditPrepare();
+
+        std::string fileName;
+        std::string bytes;
+        try
+        {
+            bytes = m_controller->createDiagnosticArchive(fileName);
+        }
+        catch (const Exception& e)
+        {
+            auditEvent(user.m_username, "diagnostic.download", fileName, authentication, false,
+                       e.message().c_str());
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            auditEvent(user.m_username, "diagnostic.download", fileName, authentication, false, e.what());
+            throw;
+        }
+
+        Buffer source(bytes.c_str(), bytes.size());
+        String encoded;
+        Base64::encode(encoded, source);
+        output.m_file_name = String(fileName.c_str());
+        output.m_content = encoded;
+        output.m_size_bytes = static_cast<int>(bytes.size());
+        output.m_result.m_success = true;
+        auditEvent(user.m_username, "diagnostic.download", fileName, authentication);
     }
     catch (const Exception& e)
     {

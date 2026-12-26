@@ -140,7 +140,7 @@ public:
      */
     Server(const std::shared_ptr<Settings>& settings, const std::shared_ptr<sptk::LogEngine>& logEngine,
            sptk::LogPriority startupMessagesLogPriority = sptk::LogPriority::Info,
-           std::optional<bool> cleanStart = std::nullopt);
+           std::optional<bool> cleanStart = std::nullopt, TraceManager* trace = nullptr);
 
     [[nodiscard]] const PublishSchemaPolicies* publishSchemaPolicies() const
     {

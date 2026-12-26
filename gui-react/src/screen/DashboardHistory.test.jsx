@@ -1,5 +1,5 @@
 import React from "react";
-import {render, fireEvent, waitFor} from "@testing-library/react";
+import {act, render, fireEvent, waitFor} from "@testing-library/react";
 import ControlAPI from "../ControlAPI";
 import DashboardScreen from "./DashboardScreen";
 
@@ -14,15 +14,29 @@ jest.mock("../ControlAPI", () => {
 });
 
 /**
- * The dashboard's metric history charts: what a recorded window looks like, how the window
- * selector asks for another one, and what an unrecorded node is told.
+ * The dashboard's metric history: one chart for one selected metric, switched by clicking an
+ * underlined live metric, over a window the reader picks.
  */
-describe("dashboard history charts", () => {
+describe("dashboard metric history", () => {
     let samples = [];
     let enabled = true;
     const answers = {
         ServerControl: () => ({result: {success: true}, running: true, version: "1.2.4"}),
-        GetStatistics: () => ({result: {success: true}}),
+        GetStatistics: () => ({
+            result: {success: true},
+            broker: {
+                clients_connected: 10, clients_maximum: 12, subscriptions: 3,
+                messages_retained: 1, messages_stored: 2, messages_publish_dropped: 0,
+                uptime_seconds: 30, queue_receive: 0, queue_send: 2, queue_delivery: 1,
+                messages_publish_received: 50, messages_publish_sent: 40
+            },
+            host: {
+                cpu_percent_total: 20, cpu_percent_process: 5, cpu_cores: 4,
+                memory_used: 4000000000, memory_available: 8000000000,
+                memory_used_by_process: 200000000, memory_total: 16000000000,
+                process_uptime_seconds: 100
+            }
+        }),
         PersistenceControl: () => ({persistence: {enabled: false, clean_start: true}}),
         ClusterControl: () => ({result: {success: true}}),
         GetMetricsHistory: () => ({result: {success: true}, samples: samples}),
@@ -38,7 +52,7 @@ describe("dashboard history charts", () => {
     });
 
     /**
-     * One recorded minute, with broker counters, as the file and the interface carry it.
+     * One recorded minute, with broker counters, as the database and the interface carry it.
      */
     const sample = (minute, extra) => Object.assign({
         // Midnight local time, so the axis labels are what the test says they are rather than
@@ -61,7 +75,7 @@ describe("dashboard history charts", () => {
         memory_used_by_process: 200000000
     }, extra || {});
 
-    it("asks over the selected window and charts the recorded samples", async () => {
+    it("shows one chart for the selected metric and asks over the chosen window", async () => {
         samples = [sample(0), sample(1), sample(2)];
 
         const view = render(<DashboardScreen/>);
@@ -70,27 +84,45 @@ describe("dashboard history charts", () => {
 
         expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith("GetMetricsHistory", {hours: 24}, true);
 
-        // One polyline per drawn series: the CPU chart carries two, memory two, and the rate
-        // chart in and out - the counts are what the axes and the legend describe.
-        await waitFor(() => expect(view.container.querySelectorAll("polyline").length).toBeGreaterThanOrEqual(7));
+        // The default metric is one line in the one chart.
+        await waitFor(() => expect(view.container.querySelectorAll("polyline").length).toBe(1));
+        expect(view.container.querySelector('svg[aria-label="CPU, whole machine"]')).not.toBeNull();
 
         const windowSelect = view.container.querySelector('select[aria-label="History window"]');
+        expect(Array.from(windowSelect.options).map(option => option.value))
+            .toEqual(["1", "3", "6", "12", "24"]);
         fireEvent.change(windowSelect, {target: {value: "6"}});
         await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith(
             "GetMetricsHistory", {hours: 6}, true));
     });
 
-    it("turns the broker's counters into per-second rates between samples", async () => {
-        samples = [sample(0), sample(1)];
+    it("marks metrics with stored history as underlined links and switches the one chart", async () => {
+        samples = [sample(0), sample(1), sample(2)];
 
         const view = render(<DashboardScreen/>);
-        // Publishes in: 3 per 60 seconds between the two samples, the chart's own arithmetic.
-        await waitFor(() => expect(view.container.querySelectorAll("polyline").length).toBeGreaterThan(0));
+        await waitFor(() => expect(view.container.querySelectorAll("polyline").length).toBe(1));
 
-        const legend = view.container.textContent;
-        expect(legend).toContain("In");
-        expect(legend).toContain("Out");
-        expect(legend).toContain("Dropped");
+        const clientText = Array.from(view.container.querySelectorAll("button"))
+            .find(button => button.textContent === "Clients connected");
+        expect(clientText).not.toBeUndefined();
+        expect(clientText.querySelector("span").style.textDecoration).toContain("underline");
+
+        // A metric without recorded history is plain text, not a link.
+        expect(Array.from(view.container.querySelectorAll("button"))
+            .some(button => button.textContent === "Peak clients")).toBe(false);
+
+        fireEvent.click(clientText);
+        await waitFor(() => expect(view.container.querySelector(
+            'svg[aria-label="Clients connected"]')).not.toBeNull());
+        expect(view.container.querySelectorAll("polyline").length).toBe(1);
+
+        const publishesIn = Array.from(view.container.querySelectorAll("button"))
+            .find(button => button.textContent === "Publishes in");
+        expect(publishesIn).not.toBeUndefined();
+        fireEvent.click(publishesIn);
+        await waitFor(() => expect(view.container.querySelector(
+            'svg[aria-label="Publishes in"]')).not.toBeNull());
+        expect(view.container.querySelectorAll("polyline").length).toBe(1);
     });
 
     it("says so when the node records nothing", async () => {
@@ -112,6 +144,30 @@ describe("dashboard history charts", () => {
         expect(view.container.querySelectorAll("polyline").length).toBe(0);
     });
 
+
+    it("refreshes the recorded window every five minutes while the page is visible", async () => {
+        samples = [sample(0), sample(1)];
+        const spy = jest.spyOn(globalThis, "setInterval");
+        try {
+            const view = render(<DashboardScreen/>);
+            await waitFor(() => expect(view.container.querySelectorAll("polyline").length).toBe(1));
+            const historyCall = spy.mock.calls.find(call => call[1] === 5 * 60 * 1000);
+            expect(historyCall).toBeDefined();
+            ControlAPI.asyncMakeAPICall.mockClear();
+            const callback = historyCall[0];
+            await act(async () => {
+                callback();
+                await Promise.resolve();
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith(
+                "GetMetricsHistory", {hours: 24}, true));
+        } finally {
+            spy.mockRestore();
+        }
+    });
+
     it("keeps a chart's time axis inside the recorded span", async () => {
         samples = [sample(0), sample(120)];
 
@@ -122,7 +178,7 @@ describe("dashboard history charts", () => {
         const texts = Array.from(view.container.querySelectorAll("svg text"))
             .map(element => element.textContent);
         const clockLabels = texts.filter(text => /^\d\d:\d\d$/.test(text));
-        expect(clockLabels.length).toBeGreaterThanOrEqual(6);
+        expect(clockLabels.length).toBe(3);
         expect(clockLabels[0]).toBe("00:00");
         expect(clockLabels[clockLabels.length - 1]).toBe("02:00");
     });

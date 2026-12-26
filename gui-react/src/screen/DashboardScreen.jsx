@@ -45,6 +45,89 @@ function gaugePoints(samples, field) {
         .map(sample => [sample.timestamp, sample[field]]);
 }
 
+function formatRate(value) {
+    return value >= 100 ? value.toFixed(0) : value.toFixed(1);
+}
+
+function formatByteRate(value) {
+    return `${formatBytes(value)}/s`;
+}
+
+function formatPercent(value) {
+    return `${value.toFixed(1)}%`;
+}
+
+/**
+ * The metrics the node stores in its history, as the live panels name them.
+ *
+ * `field` is the column in `xmq_metric_history`; `kind` decides whether the samples are plotted
+ * as percentages/counts/gauge values or their counters become a per-second rate between
+ * neighbouring samples. Only metrics listed here are rendered as underlined links on the live
+ * panels, so clicking one always has a stored series behind it.
+ */
+const HISTORY_METRICS = {
+    clients_connected: {
+        label: "Clients connected", field: "clients_connected", kind: "gauge", format: formatCount,
+        note: "Clients connected at the sample; absent while MQTT was stopped at that minute."
+    },
+    queue_send: {
+        label: "Send", field: "queue_send", kind: "gauge", format: formatCount,
+        note: "Sessions with messages waiting to go out, at each sample."
+    },
+    queue_delivery: {
+        label: "Delivery", field: "queue_delivery", kind: "gauge", format: formatCount,
+        note: "Fan-out tasks waiting for a delivery worker, at each sample."
+    },
+    cpu_percent_total: {
+        label: "CPU, whole machine", field: "cpu_percent_total", kind: "gauge", format: formatPercent,
+        note: "Whole machine, percent of all cores together."
+    },
+    cpu_percent_process: {
+        label: "CPU, XMQ", field: "cpu_percent_process", kind: "gauge", format: formatPercent,
+        note: "The XMQ process, percent of one core."
+    },
+    memory_used: {
+        label: "Memory in use", field: "memory_used", kind: "gauge", format: formatBytes,
+        note: "Memory the machine holds in use, excluding reclaimable cache."
+    },
+    memory_available: {
+        label: "Memory available", field: "memory_available", kind: "gauge", format: formatBytes,
+        note: "Memory available to start new work, including reclaimable cache."
+    },
+    memory_used_by_process: {
+        label: "Memory, XMQ", field: "memory_used_by_process", kind: "gauge", format: formatBytes,
+        note: "Resident memory of the XMQ process."
+    },
+    publish_received_rate: {
+        label: "Publishes in", field: "publish_received", kind: "rate", format: formatRate,
+        note: "Per-second rate between neighbouring samples; a restart's counter reset skips a pair."
+    },
+    publish_sent_rate: {
+        label: "Publishes out", field: "publish_sent", kind: "rate", format: formatRate,
+        note: "Per-second rate between neighbouring samples; a restart's counter reset skips a pair."
+    },
+    bytes_received_rate: {
+        label: "Bytes in", field: "bytes_received", kind: "rate", format: formatByteRate,
+        note: "Bytes received per second between neighbouring samples."
+    },
+    bytes_sent_rate: {
+        label: "Bytes out", field: "bytes_sent", kind: "rate", format: formatByteRate,
+        note: "Bytes sent per second between neighbouring samples."
+    },
+    publish_received_total: {
+        label: "Total publishes in", field: "publish_received", kind: "gauge", format: formatCount,
+        note: "Cumulative counter; a broker restart begins it at zero."
+    },
+    publish_sent_total: {
+        label: "Total publishes out", field: "publish_sent", kind: "gauge", format: formatCount,
+        note: "Cumulative counter; a broker restart begins it at zero."
+    },
+    publish_dropped_total: {
+        label: "Dropped publishes", field: "publish_dropped", kind: "gauge", format: formatCount,
+        note: "Cumulative counter; a broker restart begins it at zero."
+    }
+};
+
 /**
  * Dashboard.
  *
@@ -67,8 +150,9 @@ export default class DashboardScreen extends BasicScreen {
         rates: null,        // messages per second, worked out between polls
         pollSeconds: 10,
         cluster: null,      // last ClusterControl reply: the mode and what it works against
-        historyHours: 24,   // window the history charts ask over; at least 24 h is the item's floor
+        historyHours: 24,   // window the history chart asks over; the table keeps 24 h
         history: null,      // last GetMetricsHistory reply
+        historyMetric: "cpu_percent_total", // the one metric the single chart shows
         alerts: null,       // last GetAlerts reply: the states of the node's rules
     }
 
@@ -101,12 +185,24 @@ export default class DashboardScreen extends BasicScreen {
                 }
             }
         }, this.state.pollSeconds * 1000);
+
+        // The sampler writes one history row every five minutes, so the chart rereads the
+        // recorded window on the same cadence while the page is visible.
+        this.historyTimer = setInterval(() => {
+            if (document.visibilityState === "visible") {
+                this.readHistory();
+            }
+        }, 5 * 60 * 1000);
     }
 
     stopPolling() {
         if (this.timer) {
             clearInterval(this.timer);
             this.timer = null;
+        }
+        if (this.historyTimer) {
+            clearInterval(this.historyTimer);
+            this.historyTimer = null;
         }
     }
 
@@ -196,7 +292,7 @@ export default class DashboardScreen extends BasicScreen {
             ControlAPI.asyncMakeAPICall("GetMetricsHistory", {hours: this.state.historyHours}, true),
             ControlAPI.asyncMakeAPICall("HistoryControl", {action: "get"}, true)
         ]).then(([history, settings]) => {
-            // Absent, the node has never been asked about its history: the charts say what was
+            // Absent, the node has never been asked about its history: the chart says what was
             // recorded and nothing else. Present, its "enabled" says whether a sampler is
             // running, which is what separates an off switch from a gap in the record.
             const enabled = settings && settings.result && settings.result.success === true &&
@@ -214,6 +310,15 @@ export default class DashboardScreen extends BasicScreen {
 
     setHistoryHours(hours) {
         this.setState({historyHours: hours}, () => this.readHistory());
+    }
+
+    /**
+     * Switches the single history chart to the metric clicked on a live panel.
+     */
+    selectHistoryMetric(metric) {
+        if (HISTORY_METRICS[metric]) {
+            this.setState({historyMetric: metric});
+        }
     }
 
     /**
@@ -413,32 +518,51 @@ export default class DashboardScreen extends BasicScreen {
     }
 
     /**
-     * The recorded history as charts: this node's own figures over a window the reader picks.
+     * The recorded history as one chart: this node's own figures over a window the reader picks.
      *
-     * The live panels below answer "how busy is it now"; these answer "what happened", and they
-     * do it from the file the node writes, so a window that reaches past a stop still shows what
-     * the node recorded before it stopped.
+     * The live panels below answer "how busy is it now"; this answers "what happened", and it
+     * does so from the configuration database table the node writes, so a window that reaches
+     * past a stop still shows what the node recorded before it stopped or crashed. Only one
+     * metric is drawn at a time; clicking an underlined live metric switches it.
      */
+    renderHistoryChart(samples) {
+        const metric = HISTORY_METRICS[this.state.historyMetric] || HISTORY_METRICS.cpu_percent_total;
+        const points = metric.kind === "rate"
+            ? counterRates(samples, metric.field)
+            : gaugePoints(samples, metric.field);
+        return <HistoryChart title={metric.label}
+                             series={[{label: metric.label, colour: "#1565c0", points: points}]}
+                             format={metric.format}
+                             note={metric.note}/>;
+    }
+
     renderHistory() {
         const {history, historyHours, historyEnabled} = this.state;
 
         return <fieldset>
             <legend>Metrics history</legend>
 
-            <div style={{display: "flex", alignItems: "center", gap: "8px", margin: "4px 0 10px"}}>
+            <div style={{display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", margin: "4px 0 10px"}}>
                 <span style={{color: "#888", fontSize: "0.85em"}}>Window:</span>
                 <select value={historyHours}
                         onChange={event => this.setHistoryHours(parseInt(event.target.value))}
                         aria-label="History window">
+                    <option value={1}>1 hour</option>
+                    <option value={3}>3 hours</option>
                     <option value={6}>6 hours</option>
+                    <option value={12}>12 hours</option>
                     <option value={24}>24 hours</option>
-                    <option value={72}>72 hours</option>
                 </select>
                 <span style={{color: "#888", fontSize: "0.85em"}}>
                     {historyEnabled
-                        ? "This node records its figures once a minute; the record survives a stop."
+                        ? "This node records its figures every five minutes in the configuration database " +
+                          "and keeps 24 hours; the record survives a stop and a crash."
                         : "Metric history is switched off on this node, so nothing is recorded."}
                 </span>
+            </div>
+
+            <div style={{color: "#888", fontSize: "0.85em", margin: "0 0 10px"}}>
+                Click an underlined metric below to chart its recorded history.
             </div>
 
             {history === null
@@ -446,60 +570,10 @@ export default class DashboardScreen extends BasicScreen {
                 : (history.length === 0
                     ? <div style={{color: "#888"}}>
                         {historyEnabled
-                            ? "No samples in this window yet: the first is taken within a minute of the node recording."
+                            ? "No samples in this window yet: the first is taken within five minutes of the node recording."
                             : "Nothing recorded: switch history on in the node's configuration to chart it."}
                       </div>
-                    : <div style={{display: "flex", flexWrap: "wrap", gap: "12px"}}>
-                        <HistoryChart title="CPU"
-                                      series={[
-                                          {label: "Whole machine", colour: "#1565c0",
-                                           points: gaugePoints(history, "cpu_percent_total")},
-                                          {label: "XMQ process", colour: "#c62828",
-                                           points: gaugePoints(history, "cpu_percent_process")}
-                                      ]}
-                                      format={value => `${value.toFixed(0)}%`}
-                                      note="Percent of one core's worth for the process, of the whole machine for the total."/>
-
-                        <HistoryChart title="Memory"
-                                      series={[
-                                          {label: "In use", colour: "#6a1b9a",
-                                           points: gaugePoints(history, "memory_used")},
-                                          {label: "XMQ process", colour: "#ef6c00",
-                                           points: gaugePoints(history, "memory_used_by_process")}
-                                      ]}
-                                      format={formatBytes}
-                                      note="Memory the machine holds in use, and what the XMQ process itself takes."/>
-
-                        <HistoryChart title="Clients connected"
-                                      series={[
-                                          {label: "Clients", colour: "#2e7d32",
-                                           points: gaugePoints(history, "clients_connected")}
-                                      ]}
-                                      format={formatCount}
-                                      note="Absent while the broker was stopped at the sample's moment."/>
-
-                        <HistoryChart title="Publishes per second"
-                                      series={[
-                                          {label: "In", colour: "#1565c0",
-                                           points: counterRates(history, "publish_received")},
-                                          {label: "Out", colour: "#00838f",
-                                           points: counterRates(history, "publish_sent")},
-                                          {label: "Dropped", colour: "#c62828",
-                                           points: counterRates(history, "publish_dropped")}
-                                      ]}
-                                      format={value => value >= 100 ? value.toFixed(0) : value.toFixed(1)}
-                                      note="Worked out between neighbouring samples; a restart's counter reset skips a pair."/>
-
-                        <HistoryChart title="Queues"
-                                      series={[
-                                          {label: "Send", colour: "#ef6c00",
-                                           points: gaugePoints(history, "queue_send")},
-                                          {label: "Delivery", colour: "#6a1b9a",
-                                           points: gaugePoints(history, "queue_delivery")}
-                                      ]}
-                                      format={formatCount}
-                                      note="Work waiting inside the broker at each sample."/>
-                    </div>)}
+                    : this.renderHistoryChart(history))}
         </fieldset>;
     }
 
@@ -571,7 +645,7 @@ export default class DashboardScreen extends BasicScreen {
     }
 
     renderPanels() {
-        const {statistics, rates, pollSeconds} = this.state;
+        const {statistics, rates, pollSeconds, historyMetric} = this.state;
         if (!statistics) {
             return <p style={{color: "#888"}}>Reading statistics&hellip;</p>;
         }
@@ -579,6 +653,10 @@ export default class DashboardScreen extends BasicScreen {
         const broker = statistics.broker;
         const host = statistics.host;
         const redis = statistics.redis;
+        const historyLink = metric => ({
+            onClick: () => this.selectHistoryMetric(metric),
+            active: historyMetric === metric
+        });
 
         return <>
             <div style={{display: "flex", alignItems: "center", gap: "8px", margin: "14px 0 6px"}}>
@@ -597,19 +675,21 @@ export default class DashboardScreen extends BasicScreen {
                            note={broker ? null : "The server is stopped, so it holds no counters."}>
                     {broker
                         ? <>
-                            <Stat label="Clients connected" value={formatCount(broker.clients_connected)}/>
+                            <Stat label="Clients connected" value={formatCount(broker.clients_connected)}
+                                  {...historyLink("clients_connected")}/>
                             <Stat label="Peak clients" value={formatCount(broker.clients_maximum)}/>
                             <Stat label="Topics" value={formatCount(broker.subscriptions)}
                                   hint="Topics the server knows, including its own $SYS topics"/>
                             <Stat label="Retained messages" value={formatCount(broker.messages_retained)}/>
                             <Stat label="Stored messages" value={formatCount(broker.messages_stored)}
                                   hint="Retained messages plus messages held in session queues"/>
-                            <Stat label="Dropped publishes" value={formatCount(broker.messages_publish_dropped)}/>
+                            <Stat label="Dropped publishes" value={formatCount(broker.messages_publish_dropped)}
+                                  {...historyLink("publish_dropped_total")}/>
                             <Stat label="Broker up" value={formatDuration(broker.uptime_seconds)}
                                   hint="Since the broker was last started. Stopping it and starting it
                                         again begins at zero; the process below is not restarted."/>
                         </>
-                        : <Stat label="Clients connected" value="—"/>}
+                        : <Stat label="Clients connected" value="—" {...historyLink("clients_connected")}/>}
                 </StatPanel>
 
                 <StatPanel title="Queues"
@@ -621,9 +701,11 @@ export default class DashboardScreen extends BasicScreen {
                             <Stat label="Receive" value={formatCount(broker.queue_receive)}
                                   hint="Sessions handed over by the reactor and not yet read"/>
                             <Stat label="Send" value={formatCount(broker.queue_send)}
-                                  hint="Sessions with messages waiting to go out"/>
+                                  hint="Sessions with messages waiting to go out"
+                                  {...historyLink("queue_send")}/>
                             <Stat label="Delivery" value={formatCount(broker.queue_delivery)}
-                                  hint="Fan-out tasks waiting for a delivery worker"/>
+                                  hint="Fan-out tasks waiting for a delivery worker"
+                                  {...historyLink("queue_delivery")}/>
                         </>
                         : <Stat label="Receive" value="—"/>}
                 </StatPanel>
@@ -634,20 +716,26 @@ export default class DashboardScreen extends BasicScreen {
                         ? <>
                             <Stat label="Publishes in"
                                   value={rates ? `${rates.received.toFixed(1)}/s` : "—"}
-                                  hint="Worked out from the change between readings"/>
+                                  hint="Worked out from the change between readings"
+                                  {...historyLink("publish_received_rate")}/>
                             <Stat label="Publishes out"
-                                  value={rates ? `${rates.sent.toFixed(1)}/s` : "—"}/>
+                                  value={rates ? `${rates.sent.toFixed(1)}/s` : "—"}
+                                  {...historyLink("publish_sent_rate")}/>
                             <Stat label="Packets in"
                                   value={rates ? `${rates.packetsIn.toFixed(1)}/s` : "—"}
                                   hint="Every MQTT packet, acknowledgements included"/>
                             <Stat label="Packets out"
                                   value={rates ? `${rates.packetsOut.toFixed(1)}/s` : "—"}/>
                             <Stat label="Bytes in"
-                                  value={rates ? `${formatBytes(rates.bytesIn)}/s` : "—"}/>
+                                  value={rates ? `${formatBytes(rates.bytesIn)}/s` : "—"}
+                                  {...historyLink("bytes_received_rate")}/>
                             <Stat label="Bytes out"
-                                  value={rates ? `${formatBytes(rates.bytesOut)}/s` : "—"}/>
-                            <Stat label="Total publishes in" value={formatCount(broker.messages_publish_received)}/>
-                            <Stat label="Total publishes out" value={formatCount(broker.messages_publish_sent)}/>
+                                  value={rates ? `${formatBytes(rates.bytesOut)}/s` : "—"}
+                                  {...historyLink("bytes_sent_rate")}/>
+                            <Stat label="Total publishes in" value={formatCount(broker.messages_publish_received)}
+                                  {...historyLink("publish_received_total")}/>
+                            <Stat label="Total publishes out" value={formatCount(broker.messages_publish_sent)}
+                                  {...historyLink("publish_sent_total")}/>
                         </>
                         : <Stat label="Messages in" value="—"/>}
                 </StatPanel>
@@ -657,7 +745,8 @@ export default class DashboardScreen extends BasicScreen {
                         ? <>
                             <Gauge fraction={host.cpu_percent_total / 100}
                                    caption="CPU, whole machine"
-                                   detail={`${host.cpu_percent_total.toFixed(1)}%`}/>
+                                   detail={`${host.cpu_percent_total.toFixed(1)}%`}
+                                   {...historyLink("cpu_percent_total")}/>
                             {/* Drawn on the same scale as the machine above - a share of the
                                 whole host - so the two bars can be read against each other. The
                                 figure beside it stays in the familiar form, where 400% means
@@ -672,14 +761,18 @@ export default class DashboardScreen extends BasicScreen {
                                    caption="CPU, XMQ"
                                    detail={host.cpu_cores
                                                ? `${host.cpu_percent_process.toFixed(1)}% of ${host.cpu_cores} cores`
-                                               : `${host.cpu_percent_process.toFixed(1)}% (core count unknown)`}/>
+                                               : `${host.cpu_percent_process.toFixed(1)}% (core count unknown)`}
+                                   {...historyLink("cpu_percent_process")}/>
                             <Gauge fraction={host.memory_total ? host.memory_used / host.memory_total : 0}
                                    caption="Memory in use"
-                                   detail={`${formatBytes(host.memory_used)} of ${formatBytes(host.memory_total)}`}/>
+                                   detail={`${formatBytes(host.memory_used)} of ${formatBytes(host.memory_total)}`}
+                                   {...historyLink("memory_used")}/>
                             <Stat label="Memory available"
                                   value={formatBytes(host.memory_available)}
-                                  hint="What a new workload could claim, including reclaimable cache"/>
-                            <Stat label="Memory, XMQ" value={formatBytes(host.memory_used_by_process)}/>
+                                  hint="What a new workload could claim, including reclaimable cache"
+                                  {...historyLink("memory_available")}/>
+                            <Stat label="Memory, XMQ" value={formatBytes(host.memory_used_by_process)}
+                                  {...historyLink("memory_used_by_process")}/>
                             <Stat label="XMQ process up" value={formatDuration(host.process_uptime_seconds)}
                                   hint="The process that runs both the broker and this interface.
                                         Stopping the broker does not restart it - the process is what

@@ -4,6 +4,7 @@
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  copyright            © 1999-2026 by Alexey Parshin                          ║
 ║  email                alexeyp@gmail.com                                      ║
+║  code review                                                                 ║
 ╟──────────────────────────────────────────────────────────────────────────────╢
 ║  This Source Code Form is subject to the terms of the Mozilla Public         ║
 ║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
@@ -16,8 +17,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <string>
 
 using namespace std;
@@ -29,13 +28,52 @@ namespace {
 
 constexpr auto historyPrefix = "[History] ";
 
+uint64_t nowSeconds()
+{
+    return static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
+                                     chrono::system_clock::now().time_since_epoch()).count());
+}
+
+uint64_t retentionCutoff(const uint64_t now)
+{
+    constexpr uint64_t retentionSeconds =
+        static_cast<uint64_t>(MetricHistoryRetentionHours) * 3600;
+    return now > retentionSeconds ? now - retentionSeconds : 0;
+}
+
+bool tableExists(const shared_ptr<DatabaseConnectionPool>& database)
+{
+    if (!database)
+    {
+        return false;
+    }
+    try
+    {
+        const AutoDatabaseConnection connection(*database);
+        Query                        probe(connection.connection(),
+                                           String("SELECT count(*) FROM ") + String(MetricsHistory::TableName));
+        probe.open();
+        probe.close();
+        return true;
+    }
+    catch (const Exception&)
+    {
+        return false;
+    }
+}
+
+constexpr const char* metricColumns =
+    "node_id, ts, clients_connected, messages_sent, publish_received, publish_sent,"
+    " publish_dropped, queue_send, queue_delivery, messages_received, bytes_received, bytes_sent,"
+    " cpu_percent_total, cpu_percent_process, memory_used, memory_available, memory_used_by_process";
+
 string jsonKey(const char* key)
 {
     return "\"" + string(key) + "\":";
 }
 
-/// One sample as the JSON object the file carries: the broker counters when the broker was
-/// running at the sample's moment, and the host figures always.
+/// One sample as the JSON object the diagnostic archive carries: the broker counters when the
+/// broker was running at the sample's moment, and the host figures always.
 string sampleToJson(const MetricsSample& sample)
 {
     string line = "{" + jsonKey("timestamp") + to_string(sample.timestamp);
@@ -56,8 +94,8 @@ string sampleToJson(const MetricsSample& sample)
     }
 
     const auto& host = sample.host;
-    char cpuTotal[32];
-    char cpuProcess[32];
+    char        cpuTotal[32];
+    char        cpuProcess[32];
     snprintf(cpuTotal, sizeof(cpuTotal), "%.2f", host.m_cpuPercentTotal);
     snprintf(cpuProcess, sizeof(cpuProcess), "%.2f", host.m_cpuPercentProcess);
     line += "," + jsonKey("cpu_percent_total") + cpuTotal;
@@ -67,67 +105,6 @@ string sampleToJson(const MetricsSample& sample)
     line += "," + jsonKey("memory_used_by_process") + to_string(host.m_memoryUsedByProcess);
     line += "}";
     return line;
-}
-
-/// Reads one field of a JSON object line, as the raw text up to the closing delimiter.
-string rawField(const string& line, const char* key)
-{
-    const auto found = line.find(string("\"") + key + "\":");
-    if (found == string::npos)
-    {
-        return {};
-    }
-    auto start = found + strlen(key) + 3; // "key":
-    if (start >= line.size())
-    {
-        return {};
-    }
-    if (line[start] == '"')
-    {
-        const auto end = line.find('"', start + 1);
-        return end == string::npos ? string() : line.substr(start + 1, end - start - 1);
-    }
-    auto end = line.find_first_of(",}", start);
-    if (end == string::npos)
-    {
-        end = line.size();
-    }
-    return line.substr(start, end - start);
-}
-
-int intField(const string& line, const char* key)
-{
-    const auto text = rawField(line, key);
-    if (text.empty())
-    {
-        return 0;
-    }
-    return static_cast<int>(strtoll(text.c_str(), nullptr, 10));
-}
-
-uint64_t uint64Field(const string& line, const char* key)
-{
-    const auto text = rawField(line, key);
-    if (text.empty())
-    {
-        return 0;
-    }
-    return strtoull(text.c_str(), nullptr, 10);
-}
-
-double doubleField(const string& line, const char* key)
-{
-    const auto text = rawField(line, key);
-    if (text.empty())
-    {
-        return 0;
-    }
-    return strtod(text.c_str(), nullptr);
-}
-
-bool hasField(const string& line, const char* key)
-{
-    return line.find(string("\"") + key + "\":") != string::npos;
 }
 
 } // namespace
@@ -147,6 +124,185 @@ void MetricsHistory::setLogEngine(shared_ptr<LogEngine> logEngine)
     m_logEngine = std::move(logEngine);
 }
 
+void MetricsHistory::createSchema(const shared_ptr<DatabaseConnectionPool>& database)
+{
+    if (!database)
+    {
+        throw Exception("The configuration database is not available.");
+    }
+
+    // One schema writer at a time inside this process; across processes the IF NOT EXISTS is
+    // enough except for PostgreSQL's own catalogue race, handled below like ClusterStore's.
+    static mutex schemaMutex;
+    const lock_guard<std::mutex> processLock(schemaMutex);
+
+    const auto driver = database->driverName().toLowerCase();
+    const String suffix = (driver.starts_with("mysql") || driver.starts_with("mariadb"))
+                              ? " ENGINE=InnoDB" : "";
+    try
+    {
+        const AutoDatabaseConnection connection(*database);
+        Query                        statement(connection.connection(),
+            String("CREATE TABLE IF NOT EXISTS ") + String(TableName) + " ("
+            "  node_id varchar(36) NOT NULL,"
+            "  ts bigint NOT NULL,"
+            "  clients_connected bigint,"
+            "  messages_sent bigint,"
+            "  publish_received bigint,"
+            "  publish_sent bigint,"
+            "  publish_dropped bigint,"
+            "  queue_send bigint,"
+            "  queue_delivery bigint,"
+            "  messages_received bigint,"
+            "  bytes_received bigint,"
+            "  bytes_sent bigint,"
+            "  cpu_percent_total double precision,"
+            "  cpu_percent_process double precision,"
+            "  memory_used bigint,"
+            "  memory_available bigint,"
+            "  memory_used_by_process bigint,"
+            "  CONSTRAINT pk_xmq_metric_history PRIMARY KEY (node_id, ts))" + suffix);
+        statement.exec();
+    }
+    catch (const Exception&)
+    {
+        // Another node's start may have won the CREATE race: if the table is there now, it is
+        // the table this call wanted; otherwise the failure is real.
+        if (!tableExists(database))
+        {
+            throw;
+        }
+    }
+}
+
+void MetricsHistory::append(const shared_ptr<DatabaseConnectionPool>& database,
+                            const string& nodeId, const MetricsSample& sample)
+{
+    if (!database)
+    {
+        throw Exception("The configuration database is not available.");
+    }
+
+    const AutoDatabaseConnection connection(*database);
+    Query                        statement(connection.connection(),
+        String("INSERT INTO ") + String(TableName) + " (" + String(metricColumns) + ") VALUES"
+        " (:node_id, :ts, :clients_connected, :messages_sent, :publish_received, :publish_sent,"
+        "  :publish_dropped, :queue_send, :queue_delivery, :messages_received, :bytes_received,"
+        "  :bytes_sent, :cpu_percent_total, :cpu_percent_process, :memory_used,"
+        "  :memory_available, :memory_used_by_process)");
+    statement.param("node_id") = String(nodeId.c_str());
+    statement.param("ts") = static_cast<int64_t>(sample.timestamp);
+
+    if (sample.broker)
+    {
+        const auto& broker = *sample.broker;
+        statement.param("clients_connected") = static_cast<int64_t>(broker.clientsConnected);
+        statement.param("messages_sent") = static_cast<int64_t>(broker.messagesSent);
+        statement.param("publish_received") = static_cast<int64_t>(broker.publishReceived);
+        statement.param("publish_sent") = static_cast<int64_t>(broker.publishSent);
+        statement.param("publish_dropped") = static_cast<int64_t>(broker.publishDropped);
+        statement.param("queue_send") = static_cast<int64_t>(broker.queueSend);
+        statement.param("queue_delivery") = static_cast<int64_t>(broker.queueDelivery);
+        statement.param("messages_received") = static_cast<int64_t>(broker.messagesReceived);
+        statement.param("bytes_received") = static_cast<int64_t>(broker.bytesReceived);
+        statement.param("bytes_sent") = static_cast<int64_t>(broker.bytesSent);
+    }
+    else
+    {
+        for (const auto* name: {"clients_connected", "messages_sent", "publish_received",
+                                "publish_sent", "publish_dropped", "queue_send", "queue_delivery",
+                                "messages_received", "bytes_received", "bytes_sent"})
+        {
+            statement.param(name).setNull(VariantDataType::VAR_INT64);
+        }
+    }
+
+    const auto& host = sample.host;
+    statement.param("cpu_percent_total") = host.m_cpuPercentTotal;
+    statement.param("cpu_percent_process") = host.m_cpuPercentProcess;
+    statement.param("memory_used") = static_cast<int64_t>(host.m_memoryUsed);
+    statement.param("memory_available") = static_cast<int64_t>(host.m_memoryAvailable);
+    statement.param("memory_used_by_process") = static_cast<int64_t>(host.m_memoryUsedByProcess);
+    statement.exec();
+}
+
+void MetricsHistory::prune(const shared_ptr<DatabaseConnectionPool>& database, const uint64_t cutoff)
+{
+    if (!database)
+    {
+        return;
+    }
+
+    const AutoDatabaseConnection connection(*database);
+    Query                        statement(connection.connection(),
+                                           String("DELETE FROM ") + String(TableName) + " WHERE ts < :cutoff");
+    statement.param("cutoff") = static_cast<int64_t>(cutoff);
+    statement.exec();
+}
+
+void MetricsHistory::read(const shared_ptr<DatabaseConnectionPool>& database,
+                          const string& nodeId, const int hours, vector<MetricsSample>& samples)
+{
+    samples.clear();
+    if (!database || !tableExists(database))
+    {
+        return;
+    }
+
+    const uint64_t windowSeconds = static_cast<uint64_t>(max(hours, 0)) * 3600;
+    const uint64_t now = nowSeconds();
+    const uint64_t cutoff = now > windowSeconds ? now - windowSeconds : 0;
+
+    const AutoDatabaseConnection connection(*database);
+    Query                        query(connection.connection(),
+        String("SELECT ") + String(metricColumns) + " FROM " + String(TableName) +
+        " WHERE node_id = :node_id AND ts >= :cutoff ORDER BY ts");
+    query.param("node_id") = String(nodeId.c_str());
+    query.param("cutoff") = static_cast<int64_t>(cutoff);
+    query.open();
+
+    while (!query.eof())
+    {
+        MetricsSample sample;
+        sample.timestamp = static_cast<uint64_t>(query["ts"].asInt64());
+        if (!query["clients_connected"].isNull())
+        {
+            BrokerMetrics broker;
+            broker.clientsConnected = static_cast<uint64_t>(query["clients_connected"].asInt64());
+            broker.messagesSent = static_cast<uint64_t>(query["messages_sent"].asInt64());
+            broker.publishReceived = static_cast<uint64_t>(query["publish_received"].asInt64());
+            broker.publishSent = static_cast<uint64_t>(query["publish_sent"].asInt64());
+            broker.publishDropped = static_cast<uint64_t>(query["publish_dropped"].asInt64());
+            broker.queueSend = static_cast<uint64_t>(query["queue_send"].asInt64());
+            broker.queueDelivery = static_cast<uint64_t>(query["queue_delivery"].asInt64());
+            broker.messagesReceived = static_cast<uint64_t>(query["messages_received"].asInt64());
+            broker.bytesReceived = static_cast<uint64_t>(query["bytes_received"].asInt64());
+            broker.bytesSent = static_cast<uint64_t>(query["bytes_sent"].asInt64());
+            sample.broker = broker;
+        }
+        sample.host.m_available = true;
+        sample.host.m_cpuPercentTotal = query["cpu_percent_total"].asFloat();
+        sample.host.m_cpuPercentProcess = query["cpu_percent_process"].asFloat();
+        sample.host.m_memoryUsed = static_cast<uint64_t>(query["memory_used"].asInt64());
+        sample.host.m_memoryAvailable = static_cast<uint64_t>(query["memory_available"].asInt64());
+        sample.host.m_memoryUsedByProcess = static_cast<uint64_t>(query["memory_used_by_process"].asInt64());
+        samples.push_back(std::move(sample));
+        query.next();
+    }
+    query.close();
+}
+
+string MetricsHistory::jsonLines(const vector<MetricsSample>& samples)
+{
+    string text;
+    for (const auto& sample: samples)
+    {
+        text += sampleToJson(sample);
+        text += "\n";
+    }
+    return text;
+}
+
 void MetricsHistory::apply(const HistoryConfig& config)
 {
     const scoped_lock lock(m_mutex);
@@ -157,29 +313,69 @@ void MetricsHistory::apply(const HistoryConfig& config)
 
     m_failures = 0;
     m_failureReported = false;
-
+    m_lastError.clear();
     m_config = config;
-    if (!config.enabled || config.path.empty())
+    m_database = config.database;
+    m_nodeId = config.nodeId;
+
+    if (!config.enabled)
     {
         return;
     }
+    if (!m_database)
+    {
+        m_lastError = "the configuration database is not available.";
+        return;
+    }
+    if (m_nodeId.empty())
+    {
+        m_lastError = "the node identity is not available.";
+        return;
+    }
 
-    m_path = config.path;
+    try
+    {
+        createSchema(m_database);
+    }
+    catch (const Exception& e)
+    {
+        m_lastError = "the table '" + string(TableName) +
+                      "' could not be created in the configuration database: " + e.what();
+        return;
+    }
+    catch (const std::exception& e)
+    {
+        m_lastError = "the table '" + string(TableName) +
+                      "' could not be created in the configuration database: " + e.what();
+        return;
+    }
+
     m_running = true;
     try
     {
         m_thread = thread(&MetricsHistory::run, this);
     }
-    catch (...)
+    catch (const Exception& e)
     {
         m_running = false;
-        throw;
+        m_lastError = "the sampler thread could not be started: " + string(e.what());
+    }
+    catch (const std::exception& e)
+    {
+        m_running = false;
+        m_lastError = "the sampler thread could not be started: " + string(e.what());
     }
 }
 
 bool MetricsHistory::active() const
 {
     return m_running.load();
+}
+
+string MetricsHistory::lastError() const
+{
+    const scoped_lock lock(m_mutex);
+    return m_lastError;
 }
 
 void MetricsHistory::stopThread()
@@ -193,26 +389,32 @@ void MetricsHistory::stopThread()
         m_wakeup.notify_all();
         m_thread.join();
     }
+    m_running = false;
 }
 
 void MetricsHistory::run()
 {
-    // The retention is applied at the start and then on the hour, so a long-running node does
-    // not carry a file that outgrew its keep_hours between restarts.
+    // Expired rows are removed at the start and after every sample, so a restart does not keep
+    // rows past their 24-hour window even before the next sample is due.
     const auto pruneNow = [this]
     {
-        // The whole file is read for pruning: reading with keepHours would have already cut the
-        // samples prune is looking for, so a large window reads everything and prune applies
-        // the real window.
-        vector<MetricsSample> existing;
-        read(m_path, 24 * 365, existing); // A year is plenty; the file is bounded by retention.
-        prune(existing);
+        try
+        {
+            prune(m_database, retentionCutoff(nowSeconds()));
+        }
+        catch (const std::exception& e)
+        {
+            if (m_logEngine)
+            {
+                Logger(*m_logEngine, historyPrefix).warning(
+                    string("The metric history retention could not be applied: ") + e.what());
+            }
+        }
     };
     pruneNow();
 
-    const auto interval = chrono::seconds(m_config.intervalSeconds);
-    auto next = chrono::steady_clock::now() + interval;
-    auto nextPrune = chrono::steady_clock::now() + chrono::hours(1);
+    const auto interval = chrono::seconds(max(1, m_config.intervalSeconds));
+    auto       next = chrono::steady_clock::now() + interval;
 
     while (true)
     {
@@ -225,54 +427,34 @@ void MetricsHistory::run()
                 break;
             }
         }
-        const auto now = chrono::steady_clock::now();
-        if (now >= nextPrune)
-        {
-            pruneNow();
-            nextPrune = now + chrono::hours(1);
-        }
-        next = now + interval;
+        next = chrono::steady_clock::now() + interval;
         sample();
     }
 }
 
 void MetricsHistory::sample()
 {
-    const auto now = chrono::system_clock::now();
-    const auto timestamp = chrono::duration_cast<chrono::seconds>(now.time_since_epoch()).count();
-
     MetricsSample record;
-    record.timestamp = static_cast<uint64_t>(timestamp);
+    record.timestamp = nowSeconds();
     record.broker = m_brokerMetrics ? m_brokerMetrics() : std::nullopt;
     record.host = m_hostMetrics.read();
 
-    const string line = sampleToJson(record) + "\n";
-
-    error_code errorCode;
-    if (const auto parent = m_path.parent_path(); !parent.empty())
+    try
     {
-        filesystem::create_directories(parent, errorCode);
-        if (errorCode)
-        {
-            reportWriteFailure("The history directory '" + parent.string() +
-                               "' cannot be created: " + errorCode.message());
-            return;
-        }
+        append(m_database, m_nodeId, record);
     }
-
-    ofstream output(m_path, ios::app | ios::binary);
-    if (!output)
+    catch (const Exception& e)
     {
-        reportWriteFailure("The history file '" + m_path.string() + "' cannot be opened.");
+        reportWriteFailure("The metric history row could not be written to '" +
+                           string(TableName) + "': " + e.what());
         return;
     }
-    output << line;
-    if (!output)
+    catch (const std::exception& e)
     {
-        reportWriteFailure("The history file '" + m_path.string() + "' cannot be written.");
+        reportWriteFailure("The metric history row could not be written to '" +
+                           string(TableName) + "': " + e.what());
         return;
     }
-    output.close();
 
     if (m_failures != 0)
     {
@@ -283,6 +465,19 @@ void MetricsHistory::sample()
             Logger(*m_logEngine, historyPrefix).info("The metric history is being recorded again.");
         }
     }
+
+    try
+    {
+        prune(m_database, retentionCutoff(nowSeconds()));
+    }
+    catch (const std::exception& e)
+    {
+        if (m_logEngine)
+        {
+            Logger(*m_logEngine, historyPrefix).warning(
+                string("The metric history retention could not be applied: ") + e.what());
+        }
+    }
 }
 
 void MetricsHistory::reportWriteFailure(const string& reason)
@@ -290,131 +485,15 @@ void MetricsHistory::reportWriteFailure(const string& reason)
     ++m_failures;
     if (m_failureReported || m_failures % 60 != 0)
     {
-        // Reported once and then every minute of continued failure, the way the OTLP exporter
-        // reports a collector that is not taking records: a history that cannot be written is
-        // worth knowing about, and a file on a full disk is not worth a line per minute.
+        // Reported once and then every 60 failures, the way the OTLP exporter reports a collector
+        // that is not taking records: a history that cannot be stored is worth knowing about, and
+        // a database that is down is not worth a line per interval.
         return;
     }
     m_failureReported = true;
     if (m_logEngine)
     {
         Logger(*m_logEngine, historyPrefix).warning(reason + " Samples are not recorded.");
-    }
-}
-
-void MetricsHistory::prune(const vector<MetricsSample>& samples)
-{
-    if (samples.empty() || m_config.keepHours <= 0)
-    {
-        return;
-    }
-    const auto cutoff =
-        static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
-                                  chrono::system_clock::now().time_since_epoch()).count()) -
-        static_cast<uint64_t>(m_config.keepHours) * 3600;
-    // The first sample not older than the cutoff; everything before it is cut.
-    const auto first = partition_point(samples.begin(), samples.end(),
-                                       [cutoff](const MetricsSample& sample)
-                                       {
-                                           return sample.timestamp < cutoff;
-                                       });
-    if (first == samples.begin())
-    {
-        return;
-    }
-
-    // Rewritten only when the window actually cut something: the file is appended to every
-    // minute, and a rewrite that changes nothing is a rewrite for nothing.
-    vector<MetricsSample> kept(first, samples.end());
-    string content;
-    for (const auto& sample: kept)
-    {
-        content += sampleToJson(sample);
-        content += "\n";
-    }
-    // Written beside the target and renamed over it: a reader that asks for a window while the
-    // file is pruned sees either the old file or the new one, never a half-rewritten one.
-    auto temporary = m_path;
-    temporary += ".tmp";
-    {
-        ofstream output(temporary, ios::trunc | ios::binary);
-        if (!output)
-        {
-            reportWriteFailure("The history file '" + temporary.string() + "' cannot be written.");
-            return;
-        }
-        output << content;
-        if (!output)
-        {
-            reportWriteFailure("The history file '" + temporary.string() + "' cannot be written.");
-            return;
-        }
-    }
-    error_code errorCode;
-    filesystem::rename(temporary, m_path, errorCode);
-    if (errorCode)
-    {
-        error_code ignored;
-        filesystem::remove(temporary, ignored);
-        reportWriteFailure("The history file '" + m_path.string() + "' cannot be replaced: " +
-                           errorCode.message());
-    }
-}
-
-void MetricsHistory::read(const filesystem::path& path, const int hours, vector<MetricsSample>& samples)
-{
-    samples.clear();
-    if (path.empty())
-    {
-        return;
-    }
-
-    ifstream input(path, ios::binary);
-    if (!input)
-    {
-        return;
-    }
-
-    const auto cutoff =
-        static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
-                                  chrono::system_clock::now().time_since_epoch()).count()) -
-        static_cast<uint64_t>(max(hours, 0)) * 3600;
-
-    string line;
-    while (getline(input, line))
-    {
-        if (line.empty())
-        {
-            continue;
-        }
-        MetricsSample sample;
-        sample.timestamp = uint64Field(line, "timestamp");
-        if (sample.timestamp < cutoff)
-        {
-            continue;
-        }
-        if (hasField(line, "clients_connected"))
-        {
-            BrokerMetrics broker;
-            broker.clientsConnected = static_cast<uint64_t>(intField(line, "clients_connected"));
-            broker.messagesSent = uint64Field(line, "messages_sent");
-            broker.publishReceived = uint64Field(line, "publish_received");
-            broker.publishSent = uint64Field(line, "publish_sent");
-            broker.publishDropped = uint64Field(line, "publish_dropped");
-            broker.queueSend = uint64Field(line, "queue_send");
-            broker.queueDelivery = uint64Field(line, "queue_delivery");
-            broker.messagesReceived = uint64Field(line, "messages_received");
-            broker.bytesReceived = uint64Field(line, "bytes_received");
-            broker.bytesSent = uint64Field(line, "bytes_sent");
-            sample.broker = broker;
-        }
-        sample.host.m_available = true;
-        sample.host.m_cpuPercentTotal = doubleField(line, "cpu_percent_total");
-        sample.host.m_cpuPercentProcess = doubleField(line, "cpu_percent_process");
-        sample.host.m_memoryUsed = uint64Field(line, "memory_used");
-        sample.host.m_memoryAvailable = uint64Field(line, "memory_available");
-        sample.host.m_memoryUsedByProcess = uint64Field(line, "memory_used_by_process");
-        samples.push_back(std::move(sample));
     }
 }
 

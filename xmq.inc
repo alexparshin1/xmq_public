@@ -43,6 +43,8 @@ SET (xmq_files
   service/CGetAlertsResponse.cpp service/CGetAlertsResponse.h
   service/CGetClientSessions.cpp service/CGetClientSessions.h
   service/CGetClientSessionsResponse.cpp service/CGetClientSessionsResponse.h
+  service/CGetDiagnosticArchive.cpp service/CGetDiagnosticArchive.h
+  service/CGetDiagnosticArchiveResponse.cpp service/CGetDiagnosticArchiveResponse.h
   service/CGetMetricsHistory.cpp service/CGetMetricsHistory.h
   service/CGetMetricsHistoryResponse.cpp service/CGetMetricsHistoryResponse.h
   service/CGetStatistics.cpp service/CGetStatistics.h
@@ -117,6 +119,10 @@ SET (xmq_files
   service/CTestScenarioParameters.cpp service/CTestScenarioParameters.h
   service/CTestServer.cpp service/CTestServer.h
   service/CTestTopicGroup.cpp service/CTestTopicGroup.h
+  service/CTraceControl.cpp service/CTraceControl.h
+  service/CTraceControlResponse.cpp service/CTraceControlResponse.h
+  service/CTraceRecording.cpp service/CTraceRecording.h
+  service/CTraceSettings.cpp service/CTraceSettings.h
   service/CUser.cpp service/CUser.h
   service/CUserControl.cpp service/CUserControl.h
   service/CUserControlResponse.cpp service/CUserControlResponse.h

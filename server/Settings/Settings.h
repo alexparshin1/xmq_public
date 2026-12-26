@@ -62,6 +62,15 @@ public:
                            const std::filesystem::path& usersFile = {});
 
     /**
+     * @brief The full configuration as JSON, with passwords and URI credentials masked.
+     *
+     * What a diagnostic archive carries: the settings this node runs with, in the complete
+     * shape regardless of whether the file or the database row holds them, with every secret
+     * replaced before it leaves the process.
+     */
+    [[nodiscard]] std::string redactedConfigurationJson() const;
+
+    /**
      * @brief Load a configuration from the last good copy, keeping the path it will be saved to.
      *
      * Used by the start when the configured file cannot be read: the broker runs on the copy it
@@ -174,18 +183,6 @@ public:
 
     /// Stores the history settings and writes them to the configuration file.
     void setHistorySettings(const CHistorySettings& values);
-
-    /**
-     * @brief The configured metric history file path, resolved like the audit log path.
-     */
-    [[nodiscard]] std::filesystem::path historyFilePath() const;
-
-    /**
-     * @brief Resolve a history path: a bare name belongs in the data directory.
-     * @param configured        Path from the configuration; empty selects metrics-history.jsonl.
-     * @return the resolved path.
-     */
-    [[nodiscard]] static std::filesystem::path resolveHistoryPath(const std::string& configured);
 
     /// The alert rules as the interface edits them, with the defaults filled in.
     [[nodiscard]] CAlerts alertsSettings() const;
