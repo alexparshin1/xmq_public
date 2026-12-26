@@ -341,7 +341,7 @@ string RedisStorage::sessionKeyNamespace() const
             return storage->sessionNamespace();
         }
     }
-    return {};
+    return m_sessionNamespace;
 }
 
 SRedisLane RedisStorage::dedicatedLane(const chrono::milliseconds readTimeout,

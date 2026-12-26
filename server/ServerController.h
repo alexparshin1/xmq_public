@@ -287,6 +287,21 @@ public:
     [[nodiscard]] virtual std::string createDiagnosticArchive(std::string& fileName) = 0;
 
     /**
+     * @brief Build a full backup archive as one ZIP and name the file.
+     *
+     * Configuration with secrets, TLS material, configuration database logical dump and
+     * persistent broker records. Contains secrets and private keys.
+     */
+    [[nodiscard]] virtual std::string createBackupArchive(std::string& fileName) = 0;
+
+    /**
+     * @brief Build a sanitized deployment template archive as one ZIP and name the file.
+     *
+     * Standalone configuration without secrets, private keys or persistent broker state.
+     */
+    [[nodiscard]] virtual std::string createTemplateArchive(std::string& fileName) = 0;
+
+    /**
      * @brief The running broker's counters, or nothing while MQTT is stopped.
      *
      * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
@@ -381,6 +396,8 @@ public:
     [[nodiscard]] std::vector<AlertStateView> alertStates() const override;
     [[nodiscard]] std::shared_ptr<TraceManager> traceManager() const override;
     [[nodiscard]] std::string        createDiagnosticArchive(std::string& fileName) override;
+    [[nodiscard]] std::string        createBackupArchive(std::string& fileName) override;
+    [[nodiscard]] std::string        createTemplateArchive(std::string& fileName) override;
     bool                             updateControlServiceKeys(const std::filesystem::path& certificateFile,
                                                               const std::filesystem::path& privateKeyFile,
                                                               std::string&                 reason) override;

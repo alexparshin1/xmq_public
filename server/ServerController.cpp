@@ -15,6 +15,7 @@
 #include "OSService.h"
 #include "SystemdNotifier.h"
 
+#include "BackupArchive.h"
 #include "DiagnosticArchive.h"
 #include "HostMetrics.h"
 #include "SelfSignedCertificate.h"
@@ -1016,6 +1017,32 @@ std::string ServerController::createDiagnosticArchive(std::string& fileName)
     }
 
     return buildDiagnosticZip(files);
+}
+
+std::string ServerController::createBackupArchive(std::string& fileName)
+{
+    const auto settings = m_settings;
+    if (!settings)
+    {
+        throw Exception("The node settings are not available.");
+    }
+    const scoped_lock lock(m_mutex);
+    StorageBackend*  storage = m_xmqServer ? m_xmqServer->getStorageBackend().get() : nullptr;
+    const auto       result = xmq::createBackupArchive(*settings, storage);
+    fileName = result.fileName;
+    return result.content;
+}
+
+std::string ServerController::createTemplateArchive(std::string& fileName)
+{
+    const auto settings = m_settings;
+    if (!settings)
+    {
+        throw Exception("The node settings are not available.");
+    }
+    const auto result = xmq::createTemplateArchive(*settings);
+    fileName = result.fileName;
+    return result.content;
 }
 
 Readiness ServerController::readiness() const

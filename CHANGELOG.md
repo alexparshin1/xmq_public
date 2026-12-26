@@ -60,6 +60,30 @@ Requires SPTK 5.6.26.
   unlike the Prometheus verifier, because the collector needs it with every push; the interface
   masks it and never sends it back. The Prometheus listener is unchanged: pull stays pull.
 
+- **Backup, deployment template and restore.** `xmq_server --backup FILE` (and the
+  `GetBackupArchive` control operation, with **Operation → Backup and template → Make backup**)
+  writes one compressed ZIP with `manifest.json` format `xmq-backup` version 1: the full effective
+  configuration with secrets, `xmq_node.id`, TLS/CA/CRL/PSK files and extension configuration
+  files the configuration names, a logical `configuration-database.jsonl` dump of all
+  configuration tables (accounts with their verifiers, groups, ACL, cluster credential, node rows,
+  listeners, PSKs, extension instances and metric history), and backend-neutral
+  `storage-records.jsonl` records for persistent sessions, queued messages, QoS 2 IDs, ownership,
+  node links, retained and node records. The command-line file is created owner-only; the archive
+  contains secrets and is not a diagnostic archive. `xmq_server --template FILE` (and
+  `GetTemplateArchive`, **Make template**) writes a sanitized standalone deployment ZIP with a fresh
+  node identity, local SQLite `xmq_users.db` carrying users/groups/ACL with empty password
+  verifiers and no cluster credential or PSKs, no private keys, passwords or URI credentials,
+  persistence/cluster/OTLP/Prometheus disabled and no broker records. `xmq_server -c
+  TARGET/xmq_server.conf --restore FILE` restores a backup into an empty target, rewriting material
+  paths and SQLite storage paths under the target directory, importing the configuration database
+  dump into SQLite (or a target PostgreSQL/MySQL database named by `--restore-database-uri`) and
+  inserting the persistent records into SQLite or a target Redis/SQL backend named by
+  `--restore-storage-uri`; it refuses a non-empty configuration database or storage. The control
+  API records `backup.download` and `template.download` audit events. Covered by
+  `BackupArchiveTests` (formats, secrets absent from templates, restore round-trip and refusal of a
+  non-empty target), `AuditLogTests` and React `BackupScreen` tests; a live CLI round-trip restored
+  a persistent session with a queued QoS 1 message and a retained message.
+
 ### Changed
 
 - **One storage contract for Redis and SQL.** Redis operations, connection lanes, key builders and

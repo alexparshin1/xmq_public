@@ -143,6 +143,17 @@ public:
     }
 
     /**
+     * @brief An explicit session-key namespace for offline tools with no Server object.
+     *
+     * A running server keeps answering from its Storage; this is only for backup and restore
+     * commands that open the backend directly while the broker is stopped.
+     */
+    void setSessionNamespace(std::string sessionNamespace)
+    {
+        m_sessionNamespace = std::move(sessionNamespace);
+    }
+
+    /**
      * @brief A lane from the shared pool, round-robin. The caller must keep it for the life of
      *        anything whose writes must stay in order; the pool never closes it under the holder.
      */
@@ -522,6 +533,7 @@ private:
     mutable std::mutex m_mutex;
     sptk::URL          m_redisUrl; ///< Redis server URL, including the optional credentials.
     Server*            m_server {nullptr};
+    std::string        m_sessionNamespace; ///< Used when m_server is null (offline tools).
     bool               m_cleanStart {false}; ///< If true then clean the database upon the connecting.
     std::atomic_bool   m_connected {false};  ///< connect() completed while this facade has been open.
 

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "base/xmq.h"
+#include "common/ZipArchive.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -16,11 +17,7 @@
 
 namespace xmq {
 
-struct DiagnosticFile
-{
-    std::string path;     ///< Relative path inside the archive, forward slashes.
-    std::string content;  ///< Bytes of the file.
-};
+using DiagnosticFile = ZipEntry;
 
 /**
  * @brief Packs diagnostic files into one uncompressed ZIP archive.

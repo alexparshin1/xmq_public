@@ -680,3 +680,46 @@ TEST_F(XMQ_AuditLogTests, diagnosticArchiveIsBase64EncodedAndAudited)
                hasField(line, "result", "success");
     }));
 }
+
+TEST_F(XMQ_AuditLogTests, backupAndTemplateArchivesAreBase64EncodedAndAudited)
+{
+    auto authentication = signIn();
+    const string backupPayload = string("PK\x03\x04", 4) + "backup";
+    const string templatePayload = string("PK\x03\x04", 4) + "template";
+    m_controller->setBackupArchive(backupPayload, "xmq-backup-node-a.zip");
+    m_controller->setTemplateArchive(templatePayload, "xmq-template-node-a.zip");
+
+    CGetBackupArchive backupQuery;
+    CGetBackupArchiveResponse backupResponse;
+    m_controlService->GetBackupArchive(backupQuery, backupResponse, &authentication);
+    ASSERT_TRUE(backupResponse.m_result.m_success.asBool()) << backupResponse.m_result.m_description.asString();
+    EXPECT_STREQ("xmq-backup-node-a.zip", backupResponse.m_file_name.asString().c_str());
+    EXPECT_EQ(10, backupResponse.m_size_bytes.asInteger());
+    Buffer decodedBackup;
+    Base64::decode(decodedBackup, backupResponse.m_content.asString());
+    EXPECT_EQ(backupPayload, string(decodedBackup.c_str(), decodedBackup.bytes()));
+
+    CGetTemplateArchive templateQuery;
+    CGetTemplateArchiveResponse templateResponse;
+    m_controlService->GetTemplateArchive(templateQuery, templateResponse, &authentication);
+    ASSERT_TRUE(templateResponse.m_result.m_success.asBool()) << templateResponse.m_result.m_description.asString();
+    EXPECT_STREQ("xmq-template-node-a.zip", templateResponse.m_file_name.asString().c_str());
+    EXPECT_EQ(12, templateResponse.m_size_bytes.asInteger());
+    Buffer decodedTemplate;
+    Base64::decode(decodedTemplate, templateResponse.m_content.asString());
+    EXPECT_EQ(templatePayload, string(decodedTemplate.c_str(), decodedTemplate.bytes()));
+
+    const auto lines = readLines(m_auditPath);
+    EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
+    {
+        return hasField(line, "operation", "backup.download") &&
+               hasField(line, "target", "xmq-backup-node-a.zip") &&
+               hasField(line, "result", "success");
+    }));
+    EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
+    {
+        return hasField(line, "operation", "template.download") &&
+               hasField(line, "target", "xmq-template-node-a.zip") &&
+               hasField(line, "result", "success");
+    }));
+}

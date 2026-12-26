@@ -71,6 +71,15 @@ public:
     [[nodiscard]] std::string redactedConfigurationJson() const;
 
     /**
+     * @brief The full configuration as JSON, secrets included.
+     *
+     * What a backup carries: the settings this node runs with in the complete shape, regardless of
+     * whether the file or its row in the configuration database holds them. Alerts are not part of
+     * the configuration file shape and are stored in the configuration database dump instead.
+     */
+    [[nodiscard]] std::string fullConfigurationJson() const;
+
+    /**
      * @brief Load a configuration from the last good copy, keeping the path it will be saved to.
      *
      * Used by the start when the configured file cannot be read: the broker runs on the copy it

@@ -385,6 +385,33 @@ into a running broker resolves each conflict as documented; a backup attempted d
 topology change is cancelled; Redis and at least one SQL backend export/import the same
 logical data; `--check-config` and a unit test cover the format/version marker.
 
+**Delivered (2026-12-27, first part on the 1.2.4 tree):** `server/BackupArchive.{h,cpp}` and
+`common/ZipArchive.{h,cpp}` add the two requested artefacts and restore into an empty node.
+`xmq_server --backup FILE`, `GetBackupArchive` and **Operation → Backup and template → Make
+backup** build one compressed ZIP (`manifest.json` format `xmq-backup`, version 1) carrying the
+full configuration with secrets, `xmq_node.id`, referenced TLS/CA/CRL/PSK and extension files,
+a logical `configuration-database.jsonl` dump of all configuration tables (accounts, ACL,
+cluster credential, node/listener/PSK/extension/history rows) and backend-neutral
+`storage-records.jsonl` records exported through `StorageBackend::forEach` (sessions, queued
+messages, QoS 2 IDs, ownership, node links, retained and node records); `xmq_server --template
+FILE`, `GetTemplateArchive` and **Make template** build a sanitized standalone deployment ZIP
+with a fresh node GUID, local SQLite `xmq_users.db` containing users/groups/ACL with empty
+password verifiers and no cluster credential, PSK rows or history, no secrets/private keys/URI
+credentials and persistence, cluster, OTLP and Prometheus disabled. `xmq_server -c
+TARGET/xmq_server.conf --restore FILE` restores a backup into an empty target, rewriting material
+and SQLite paths into the target directory, importing the configuration dump into SQLite or an
+explicit `--restore-database-uri` target and inserting the records into SQLite, Redis or a SQL
+backend named by `--restore-storage-uri`; a non-empty configuration database or storage is
+refused. `BackupArchiveTests` covers the ZIP format, backup contents, template sanitization and
+restore round-trip (SQL backend and SQLite configuration database), `XMQ_AuditLogTests` covers
+the `backup.download` and `template.download` audit events, and a live CLI round-trip on a local
+node verified that a persistent session, its queued QoS 1 message and a retained message survive
+the restore. Still open: merging a backup into a running broker with documented conflict
+resolution, cancelling a backup when cluster topology changes during export, cluster runtime
+registry/membership recovery (the backup carries the shared configuration rows and persistent
+records, not Redis leases), a Redis export/import test matrix and an OpenAPI/UI restore upload
+(the restore is the command-line tool). The diagnostic archive remains redacted-only.
+
 ---
 
 #### 6. Administrative RBAC and identity-provider login

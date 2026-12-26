@@ -70,6 +70,10 @@ public:
                       sptk::HttpAuthentication* auth) override;
     void GetDiagnosticArchive(const CGetDiagnosticArchive& input, CGetDiagnosticArchiveResponse& output,
                               sptk::HttpAuthentication* auth) override;
+    void GetBackupArchive(const CGetBackupArchive& input, CGetBackupArchiveResponse& output,
+                          sptk::HttpAuthentication* auth) override;
+    void GetTemplateArchive(const CGetTemplateArchive& input, CGetTemplateArchiveResponse& output,
+                            sptk::HttpAuthentication* auth) override;
     void GetStatistics(const CGetStatistics& input, CGetStatisticsResponse& output, sptk::HttpAuthentication* auth) override;
     void CountState(const CCountState& input, CCountStateResponse& output, sptk::HttpAuthentication* auth) override;
     sptk::String findBridgePassword(int bridgeId) const;

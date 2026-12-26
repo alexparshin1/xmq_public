@@ -41,6 +41,8 @@ SET (xmq_files
   service/CExtensionSettingValue.cpp service/CExtensionSettingValue.h
   service/CGetAlerts.cpp service/CGetAlerts.h
   service/CGetAlertsResponse.cpp service/CGetAlertsResponse.h
+  service/CGetBackupArchive.cpp service/CGetBackupArchive.h
+  service/CGetBackupArchiveResponse.cpp service/CGetBackupArchiveResponse.h
   service/CGetClientSessions.cpp service/CGetClientSessions.h
   service/CGetClientSessionsResponse.cpp service/CGetClientSessionsResponse.h
   service/CGetDiagnosticArchive.cpp service/CGetDiagnosticArchive.h
@@ -51,6 +53,8 @@ SET (xmq_files
   service/CGetStatisticsResponse.cpp service/CGetStatisticsResponse.h
   service/CGetSubscriptions.cpp service/CGetSubscriptions.h
   service/CGetSubscriptionsResponse.cpp service/CGetSubscriptionsResponse.h
+  service/CGetTemplateArchive.cpp service/CGetTemplateArchive.h
+  service/CGetTemplateArchiveResponse.cpp service/CGetTemplateArchiveResponse.h
   service/CHistory.cpp service/CHistory.h
   service/CHistoryControl.cpp service/CHistoryControl.h
   service/CHistoryControlResponse.cpp service/CHistoryControlResponse.h

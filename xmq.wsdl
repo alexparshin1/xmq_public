@@ -2486,6 +2486,43 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- One full backup archive: configuration, secrets, TLS material, configuration
+                 database and persistent broker state. content is Base64 of the ZIP bytes. This
+                 response contains secrets and must be handled as a protected file. -->
+            <xsd:element name="GetBackupArchive">
+                <xsd:complexType>
+                    <xsd:sequence/>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="GetBackupArchiveResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="file_name" type="xsd:string"/>
+                        <xsd:element name="content" type="xsd:string"/>
+                        <xsd:element name="size_bytes" type="xsd:int"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
+            <!-- One sanitized deployment template archive: standalone configuration without
+                 secrets, private keys or broker state. content is Base64 of the ZIP bytes. -->
+            <xsd:element name="GetTemplateArchive">
+                <xsd:complexType>
+                    <xsd:sequence/>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="GetTemplateArchiveResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="file_name" type="xsd:string"/>
+                        <xsd:element name="content" type="xsd:string"/>
+                        <xsd:element name="size_bytes" type="xsd:int"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:complexType name="Bridge">
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1"
@@ -3335,6 +3372,18 @@
     <wsdl:message name="GetDiagnosticArchiveResponse">
         <wsdl:part name="parameters" element="tns:GetDiagnosticArchiveResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="GetBackupArchiveRequest">
+        <wsdl:part name="parameters" element="tns:GetBackupArchive"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetBackupArchiveResponse">
+        <wsdl:part name="parameters" element="tns:GetBackupArchiveResponse"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetTemplateArchiveRequest">
+        <wsdl:part name="parameters" element="tns:GetTemplateArchive"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetTemplateArchiveResponse">
+        <wsdl:part name="parameters" element="tns:GetTemplateArchiveResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3472,6 +3521,14 @@
         <wsdl:operation name="GetDiagnosticArchive">
             <wsdl:input message="tns:GetDiagnosticArchiveRequest"></wsdl:input>
             <wsdl:output message="tns:GetDiagnosticArchiveResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetBackupArchive">
+            <wsdl:input message="tns:GetBackupArchiveRequest"></wsdl:input>
+            <wsdl:output message="tns:GetBackupArchiveResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetTemplateArchive">
+            <wsdl:input message="tns:GetTemplateArchiveRequest"></wsdl:input>
+            <wsdl:output message="tns:GetTemplateArchiveResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3775,6 +3832,26 @@
         <wsdl:operation name="GetDiagnosticArchive">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetDiagnosticArchive"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetBackupArchive">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/GetBackupArchive"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetTemplateArchive">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/GetTemplateArchive"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>
