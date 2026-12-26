@@ -42,12 +42,12 @@ XMQ 1.1.1 tree). Verified against the 1.2.4 tree, these claims were wrong or too
 | XMQ has no LDAP / JWT / HTTP auth integrations | Wrong for 1.2.4. Optional extensions ship: `extension/ldap` (LDAP/Active Directory), `extension/jwt` (RS256/ES256/HS256, `jwks_url`, OIDC-style claims, group mapping), `extension/http-auth`, `extension/user-database`. |
 | XMQ has no OAuth/OIDC beyond JWT | Partly wrong. `extension/jwt` verifies tokens issued by OIDC providers via JWKS and maps claims to groups; it is not an OAuth authorization server. What is missing is token introspection/revocation and federation of the management login (items 6 and 12). |
 | XMQ has no ready-made Kafka / database connectors | Outdated. `extension/webhook` exports through SQL rules to `http_sink`, `db_sink` (PostgreSQL, MySQL, Oracle, SQLite, MSSQL) and `kafka_sink`; `kafka_source` imports Kafka records to MQTT; optional SQLite-backed persistent delivery, dead-letter topic, sink JSON Schema validation. |
-| XMQ has no Prometheus / observability adapter | Partly wrong. Prometheus `/metrics`, `/healthz`, `/readyz`, JSON logs and `$SYS` exist (`doc/Prometheus.md`). OpenTelemetry metrics/logs export is delivered as item 3(a) (`doc/OpenTelemetry.md`); the missing parts are history, cluster aggregation, alerts and tracing. |
+| XMQ has no Prometheus / observability adapter | Partly wrong. Prometheus `/metrics`, `/healthz`, `/readyz`, JSON logs and `$SYS` exist (`doc/Prometheus.md`). OpenTelemetry metrics/logs export (3(a)), per-node metric history (3(b)) and node-local alert rules with UI and Prometheus gauges (3(c)) are delivered (`doc/OpenTelemetry.md`, `doc/Prometheus.md`); the missing parts are cluster aggregation, cluster-wide history replication and tracing. |
 | XMQ has no Kubernetes operator / Helm tooling | Wrong for 1.2.4. `operator/` is a Kubernetes operator with CRD, cert-manager support, certificate-rotation rollout and a Helm chart (`operator/chart/`); it does not do mixed-version rolling upgrades (item 11). |
 | XMQ clustering is "in progress", or a masterless cluster | Outdated wording. The cluster is implemented (`doc/Cluster.md`, `server/Cluster`): one active coordinator elected through the shared Redis, leases, TLS links, session migration, shared subscriptions and retained replication, up to 50 nodes, L4 load balancer without affinity. Its limits (shared Redis/SQL dependency, no mixed-version links) are real and listed below. |
 | XMQ persistence is Redis only | Outdated. 1.2.4 adds SQLite, PostgreSQL and MySQL backends through the same `StorageBackend` interface (`storage/SQLStorage.cpp`); Redis remains the cluster backend. Persistence is off by default. |
 | XMQ is limited to under 500K connections | Too strong. 500K is the scenario size in the published benchmark; the project docs state up to one million concurrent clients on one node. The 500K/1M figures are project claims and benchmarks, not a guarantee for this plan. |
-| Control Center and REST API are simply absent from XMQ | Too broad. XMQ has a web interface for configuration and live monitoring and a JSON-over-HTTPS control API (including `GetClientSessions`, `CountState`, `GetStatistics`). Historical analytics, trace recordings, backup/restore, granular admin roles and an OpenAPI/REST description remain missing (items 3–7); client actions are delivered as item 2. |
+| Control Center and REST API are simply absent from XMQ | Too broad. XMQ has a web interface for configuration and live monitoring and a JSON-over-HTTPS control API (including `GetClientSessions`, `CountState`, `GetStatistics`). Cluster-wide history, trace recordings, backup/restore, granular admin roles and an OpenAPI/REST description remain missing (items 3–7); client actions are delivered as item 2. |
 | XMQ has no Data Hub | Partly wrong. Ingress JSON Schema validation (`xmq_publish_schemas.json`) and export-side SQL rules with schema validation exist; there is no policy engine (data/behaviour policies), Protobuf, transformations or modules (item 8). |
 | HiveMQ has Sparkplug "out of the box" | Overstated. Sparkplug-aware broker behaviour is a separate Apache-2.0 **Sparkplug Aware Extension**, and the Sparkplug validation/fan-out module belongs to HiveMQ Data Hub, which needs a Data Hub licence for modules. The base broker claims Sparkplug compatibility. |
 | HiveMQ features apply to its Community Edition | Must be split by edition. CE is a single-node Apache-2.0 broker without clustering, Control Center or Enterprise Extensions. LDAP/AD, RBAC, audit log, cloud connectors and MQTT add-ons belong to the commercial Platform or Enterprise tiers; Cloud Starter and Lab plans have narrower sets (`hivemq.com/pricing`). |
@@ -69,8 +69,8 @@ These are present on both sides, with the XMQ caveat named. Do not re-list them 
 | Cluster | Up to 50 nodes; coordinator election/leases in shared Redis; TLS-only internode links; session migration on reconnect; shared subscriptions across nodes per MQTT rules; retained replication with revisions; cluster-offline state on storage loss; L4 load balancer without session affinity | Requires shared Redis and shared PostgreSQL/MySQL accounts DB; a node cannot fall back to its own Redis; mixed-version links refused. |
 | Authentication | SQL user database; LDAP/Active Directory; JWT/OIDC token validation (`jwks_url`); HTTP auth service; mTLS with `identity_field`; TLS-PSK; CRL file | No token introspection/revocation (item 12); no OCSP (item 13). |
 | Authorisation | Groups + ordered allow/deny topic rules per subject (user, group, anonymous), wildcard filters, template filters; Mosquitto ACL import | No per-listener ACL rules (documented limitation). |
-| Management UI | React web interface on 18883: dashboard, sessions with actions, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, import from Mosquitto; JSON control API with bearer token | No audit viewer, history, trace, backup or granular admin roles. |
-| Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability` | Node-local and current-state only; no history, alerts, OTel or tracing. |
+| Management UI | React web interface on 18883: dashboard with metric-history charts and active alerts, alerts rule editor, sessions with actions, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, OpenTelemetry, audit log settings, import from Mosquitto; JSON control API with bearer token | No audit viewer, cluster-wide history, trace, backup or granular admin roles. |
+| Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability`; OpenTelemetry metrics/logs export, per-node metric history (`metrics-history.jsonl`, Dashboard charts), node-local alert rules (`xmq_node.alerts_json`, Dashboard Active alerts, `xmq_alert_*` gauges) | History and alerts are node-local; no cluster-wide aggregation, no cluster-wide history replication, no tracing. |
 | Data integration | `message_export` / `log_export`; SQL filters/projections; HTTP(S), DB and Kafka sinks; Kafka source; persistent SQLite queue; dead-letter topic; ingress JSON Schema validation (`xmq_publish_schemas.json`); export schema validation | Export side is not a broker policy engine; ingress schema config is file-based and needs a restart; no Protobuf. |
 | Extensions | C ABI: observer, authenticator, authorizer, message tap, log tap, sink, source; shipped LDAP, JWT, HTTP auth, user DB, webhook/data integration; SDK helper `new-extension.py` | Extensions are shared libraries loaded into the broker process (crash/blocking caveat documented). |
 | Tooling | `xmq_con`, `xmq_pub`, `xmq_sub`, `xmq_rr`, `xmq_passwd`, `xmq_signal`, `xmq_query`, `xmq_scn`, `xmq_runner`, `xmq_scn_cluster`; Mosquitto import | No broker-level backup tool. |
@@ -223,12 +223,13 @@ with reasons; client event history (Enterprise); browser notifications area. Pro
 metrics, JMX and InfluxDB are available through monitoring extensions; there is also a
 commercial Distributed Tracing Extension.
 
-**XMQ today:** `doc/Prometheus.md` documents "What it does not do": no OpenTelemetry export
-(metrics, logs, traces), no TLS/per-metric filtering on the scrape endpoint, no cluster-wide
-aggregation, no historical samples. The dashboard polls `GetStatistics` every 10 s and
-computes rates in the browser; `$SYS` is per node by explicit decision (`doc/Cluster.md`:
-"`$SYS` is local to each node. A cluster-wide `$SYS` will not be implemented."); no alerts or
-notification rules.
+**XMQ today:** `doc/Prometheus.md` and `doc/OpenTelemetry.md` document the pull endpoint and
+the push export; the broker keeps a per-node metric history (`metrics-history.jsonl`, charted
+on the Dashboard) and evaluates node-local alert rules (`xmq_node.alerts_json`, state on the
+Dashboard and in `xmq_alert_*` gauges). `$SYS` is per node by explicit decision (`doc/Cluster.md`:
+"`$SYS` is local to each node. A cluster-wide `$SYS` will not be implemented."). What remains
+missing is cluster-wide aggregation and cross-node history replication, plus notification
+channels beyond the log; no TLS or per-metric filtering on the scrape endpoint.
 
 **Why it matters:** without history an incident cannot be investigated after the fact; a
 cluster needs one view across nodes; operations expect Prometheus/OTel/Loki integration and
@@ -278,7 +279,7 @@ and on the hour; `MetricsHistory::read` answers a window over the file, oldest f
 chart of the last hours shows what a stopped node recorded before it stopped. `HistoryControl`
 and `GetMetricsHistory` carry the settings and the samples; the dashboard's Metrics history
 section charts CPU, memory, clients, publishes per second and the queues over a 6/24/72 h
-window the reader picks. The `alerts` configuration section and `AlertEngine` watch the same
+window the reader picks. `AlertEngine` watches the same
 figures: rules name a metric, a condition (`above`/`below`) and a threshold, with an optional
 `duration_seconds` the condition must hold for; a rule fires on its first breach when the
 duration is zero, writes a warning to the log, and clears - writing an info line, both prefixed
@@ -319,7 +320,7 @@ without flooding logs or restarting the broker.
   belongs in `ControlService`/UI.
 - diagnostic archive: bundle redacted configuration, node identity, version, logs, current
   stats, cluster membership, extension settings summary (secrets removed) and recent history
-  (once item 3 exists); zip creation and Control API/UI download.
+  (the item 3 `metrics-history.jsonl`); zip creation and Control API/UI download.
 - audit events for create/stop/download/delete.
 
 **Sizing:** 3–4 unknowns (hot-path filter cost; output format and bounds; secret redaction;

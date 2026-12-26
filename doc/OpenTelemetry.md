@@ -2,8 +2,8 @@
 
 XMQ can push its counters and log lines to an OpenTelemetry collector over OTLP/HTTP. It is the
 push side of observability: the Prometheus listener (`doc/Prometheus.md`) is pulled by the
-scraper, this is pushed by the broker, and the two carry the same figures. It is off unless the
-configuration enables it.
+scraper, this is pushed by the broker, and the two carry the same broker counters and host
+figures. It is off unless the configuration enables it.
 
 ## What is exported
 
@@ -101,6 +101,10 @@ in front of the endpoint on a network nobody else is on.
 ## What it does not do
 
 - No traces. The extension ABI's observer capabilities are a separate design.
-- No history: the broker pushes samples and keeps none; the collector's storage is the history.
+- No alert states: the `xmq_alert_*` gauges are served by the Prometheus endpoint only, not
+  pushed over OTLP.
+- No history in the push: the broker keeps its own local metric history (`metrics-history.jsonl`,
+  charted on the Dashboard), but only live samples are pushed; the collector's storage is still
+  the long-term history.
 - No cluster-wide aggregation or filtering per metric: each node answers for itself, as with
   the Prometheus listener.

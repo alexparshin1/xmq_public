@@ -11,9 +11,9 @@ export default function OtlpDocumentation() {
                 XMQ can push its counters and log lines to an OpenTelemetry collector over
                 OTLP/HTTP. It is the push side of observability: the Prometheus listener
                 (<Link to="/xmq_doc_prometheus">Prometheus metrics</Link>) is pulled by the
-                scraper, this is pushed by the broker, and the two carry the same figures. It is
-                off unless enabled, because a broker should not reach out to a collector without
-                being asked.
+                scraper, this is pushed by the broker, and the two carry the same broker
+                counters and host figures. It is off unless enabled, because a broker should not
+                reach out to a collector without being asked.
             </p>
 
             <h4 id="otlp-export">What is exported</h4>
@@ -54,7 +54,7 @@ export default function OtlpDocumentation() {
 
             <pre className="userManualCode">{`"otlp": {
   "enabled": true,
-  "endpoint": "http://collector.example:43181",
+  "endpoint": "http://collector.example:4318",
   "interval_seconds": 60,
   "username": "",
   "password": "",
@@ -109,6 +109,11 @@ POST <endpoint>/v1/logs      ExportLogsServiceRequest   (only when logs are enab
             </p>
 
             <p>
+                The endpoint may name a port; when it does not, 4318 is used. A literal IPv6 address
+                is enclosed in square brackets, as in <code>http://[::1]:4318</code>.
+            </p>
+
+            <p>
                 The endpoint is parsed once when the exporter starts: an endpoint that cannot be
                 parsed, or a host it cannot split into an address and a port, leaves the exporter
                 inactive rather than throwing into the caller.
@@ -142,7 +147,8 @@ POST <endpoint>/v1/logs      ExportLogsServiceRequest   (only when logs are enab
 
             <ul>
                 <li>No traces. The extension ABI's observer capabilities are a separate design.</li>
-                <li>No history: the broker pushes samples and keeps none; the collector's storage is the history.</li>
+                <li>No alert states: the <code>xmq_alert_*</code> gauges are served by the Prometheus endpoint only, not pushed over OTLP.</li>
+                <li>No history in the push: the broker keeps its own local metric history (<code>metrics-history.jsonl</code>, charted on the Dashboard), but only live samples are pushed; the collector's storage is still the long-term history.</li>
                 <li>No cluster-wide aggregation or filtering per metric: each node answers for itself, as with the Prometheus listener.</li>
             </ul>
             </section>
