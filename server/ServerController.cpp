@@ -116,10 +116,16 @@ ServerController::ServerController(const shared_ptr<Settings>& settings)
             {
                 return brokerMetrics();
             }))
+      , m_alerts(make_shared<AlertEngine>(
+            [this]
+            {
+                return brokerMetrics();
+            }))
       , m_logEngine(makeLogEngine(settings, m_otlpExporter))
 {
     m_otlpExporter->setLogEngine(m_logEngine);
     m_history->setLogEngine(m_logEngine);
+    m_alerts->setLogEngine(m_logEngine);
 }
 
 ServerController::~ServerController()
@@ -139,6 +145,11 @@ ServerController::~ServerController()
     {
         m_history->apply(HistoryConfig {});
         m_history->setLogEngine(nullptr);
+    }
+    if (m_alerts)
+    {
+        m_alerts->apply(AlertsConfig {});
+        m_alerts->setLogEngine(nullptr);
     }
 }
 
@@ -288,6 +299,10 @@ void ServerController::startService()
     // The same lifetime for the recorded history: the figures of a stopped node are what a chart
     // of the last hours is made of, and the sampler is built once with the controller.
     startHistory();
+
+    // The same lifetime for the watch: a rule fires on the node that holds the figures, and the
+    // engine is built once with the controller.
+    startAlerts();
 
     if (string reason;
         !startServing(reason))
@@ -458,6 +473,10 @@ bool ServerController::applyPrometheusSettings(std::string& reason)
             [this]
             {
                 return readiness();
+            },
+            [this]
+            {
+                return alertStates();
             });
         exporter->start();
         m_prometheusExporter = std::move(exporter);
@@ -607,6 +626,62 @@ bool ServerController::historyActive() const
 {
     // The history object is built once with the controller; active() is an atomic read.
     return m_history && m_history->active();
+}
+
+void ServerController::startAlerts()
+{
+    applyAlertsSettings();
+}
+
+void ServerController::applyAlertsSettings()
+{
+    const auto values = m_settings->alertsSettings();
+
+    AlertsConfig config;
+    config.enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
+    for (const auto& rule: values.m_rules)
+    {
+        AlertRuleConfig resolved;
+        resolved.name = std::string(rule.m_name.asString().c_str());
+        resolved.metric = std::string(rule.m_metric.asString().c_str());
+        resolved.condition = std::string(rule.m_condition.asString().c_str());
+        resolved.threshold = rule.m_threshold.asFloat();
+        resolved.durationSeconds = rule.m_duration_seconds.isNull()
+                                      ? 0
+                                      : static_cast<int>(rule.m_duration_seconds.asInteger());
+        config.rules.push_back(std::move(resolved));
+    }
+
+    const auto wasActive = m_alerts->active();
+    m_alerts->apply(config);
+
+    if (!m_logEngine)
+    {
+        return;
+    }
+    const Logger logger(*m_logEngine, "[Startup] ");
+    if (config.enabled)
+    {
+        if (m_alerts->active())
+        {
+            logger.info("Evaluating " + std::to_string(config.rules.size()) + " alert rules.");
+        }
+    }
+    else if (wasActive)
+    {
+        logger.info("The alert rules are stopped.");
+    }
+}
+
+bool ServerController::alertsActive() const
+{
+    // The engine object is built once with the controller; active() is an atomic read.
+    return m_alerts && m_alerts->active();
+}
+
+std::vector<AlertStateView> ServerController::alertStates() const
+{
+    return m_alerts ? m_alerts->states() : std::vector<AlertStateView> {};
 }
 
 Readiness ServerController::readiness() const

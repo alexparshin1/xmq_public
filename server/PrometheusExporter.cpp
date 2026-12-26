@@ -99,7 +99,8 @@ PrometheusExporter::PrometheusExporter(BrokerMetricsProvider            brokerMe
                                        const uint16_t                   port,
                                        string                           username,
                                        string                           passwordHash,
-                                       ReadinessProvider                readiness)
+                                       ReadinessProvider                readiness,
+                                       AlertStatesProvider              alertStates)
     : m_brokerMetrics(std::move(brokerMetrics))
     , m_nodeName(std::move(nodeName))
     , m_logEngine(std::move(logEngine))
@@ -108,6 +109,7 @@ PrometheusExporter::PrometheusExporter(BrokerMetricsProvider            brokerMe
     , m_username(std::move(username))
     , m_passwordHash(std::move(passwordHash))
     , m_readiness(std::move(readiness))
+    , m_alertStates(std::move(alertStates))
 {
 }
 
@@ -442,6 +444,32 @@ string PrometheusExporter::render()
                      host.m_memoryUsedByProcess);
         appendMetric(body, "xmq_process_uptime_seconds", "Seconds since this process started.", "gauge",
                      host.m_processUptimeSeconds);
+    }
+
+    // The alert gauges are additive: they appear only when the alert rules are configured, so a
+    // scraper that never saw an alert still parses every other sample, and an exporter built
+    // without a states provider - a test, or an endpoint on a node with no rules - omits them
+    // entirely.
+    if (m_alertStates)
+    {
+        for (const auto& state: m_alertStates())
+        {
+            const string labels = "rule=\"" + escapeLabel(state.rule) +
+                                  "\",metric=\"" + escapeLabel(state.metric) +
+                                  "\",condition=\"" + escapeLabel(state.condition) + "\"";
+            body += "# HELP xmq_alert_state Whether the alert rule is firing.\n"
+                    "# TYPE xmq_alert_state gauge\n"
+                    "xmq_alert_state{" + labels + "} " + (state.firing ? "1" : "0") + "\n";
+            body += "# HELP xmq_alert_value The metric's value at the last evaluation.\n"
+                    "# TYPE xmq_alert_value gauge\n"
+                    "xmq_alert_value{" + labels + "} " + to_string(state.value) + "\n";
+            if (state.firing && state.since.has_value())
+            {
+                body += "# HELP xmq_alert_since_seconds When the rule began firing, epoch seconds.\n"
+                        "# TYPE xmq_alert_since_seconds gauge\n"
+                        "xmq_alert_since_seconds{" + labels + "} " + to_string(*state.since) + "\n";
+            }
+        }
     }
 
     return body;

@@ -2198,3 +2198,80 @@ TEST(XMQ_Settings, otlpSectionIsCheckedAndDefaultsWhenAbsent)
     expectRefusal(R"({"password": "secret"})", "requires a username");
     expectRefusal(R"({"username": "bad:name", "password": "secret"})", "colon");
 }
+
+TEST(XMQ_Settings, alertsSectionIsCheckedAndDefaultsWhenAbsent)
+{
+    // The default an absent section leaves behind: off, no rules.
+    Settings settings;
+    const auto values = settings.alertsSettings();
+    EXPECT_FALSE(values.m_enabled.asBool());
+    EXPECT_EQ(0U, values.m_rules.size());
+
+    // The section is carried through a load of the full test configuration with it filled in.
+    auto text = String(g_testConfig);
+    text = text.replace(R"("cluster": {)", R"("alerts": {"enabled": true, "rules": [
+            {"name": "cpu-high", "metric": "cpu_percent_total", "condition": "above",
+             "threshold": 80.0, "duration_seconds": 60}
+        ]},
+        "cluster": {)");
+    Settings loaded;
+    EXPECT_NO_THROW(loaded.loadConfiguration(Buffer(text)));
+    const auto loadedValues = loaded.alertsSettings();
+    EXPECT_TRUE(loadedValues.m_enabled.asBool());
+    ASSERT_EQ(1U, loadedValues.m_rules.size());
+    EXPECT_STREQ("cpu-high", loadedValues.m_rules[0].m_name.asString().c_str());
+    EXPECT_STREQ("cpu_percent_total", loadedValues.m_rules[0].m_metric.asString().c_str());
+    EXPECT_STREQ("above", loadedValues.m_rules[0].m_condition.asString().c_str());
+    EXPECT_EQ(80.0, loadedValues.m_rules[0].m_threshold.asFloat());
+    EXPECT_EQ(60, loadedValues.m_rules[0].m_duration_seconds.asInteger());
+
+    // The values the field types cannot express are checked by name, in the sentence the
+    // operator needs. The same configuration with one key replaced, so a refusal is about that
+    // key alone.
+    const auto refused = [](const string& alerts)
+    {
+        auto text = String(g_testConfig);
+        text = text.replace(R"("cluster": {)", R"("alerts": )" + alerts + R"(,
+            "cluster": {)");
+        Settings settings;
+        try
+        {
+            settings.loadConfiguration(Buffer(text));
+        }
+        catch (const invalid_argument& e)
+        {
+            return string(e.what());
+        }
+        return string();
+    };
+
+    const auto expectRefusal = [&refused](const string& alerts, const string& fragment)
+    {
+        const auto message = refused(alerts);
+        // The message quotes the key in single quotes; a fragment that does not appear in the
+        // message is reported with the message, not left to a bare number.
+        EXPECT_NE(message.find(fragment), string::npos) << fragment << " in: " << message;
+    };
+    expectRefusal(R"({"rules": [{"name": "", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0}]})",
+                  "alerts.rules.name");
+    expectRefusal(R"({"rules": [{"name": "  ", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0}]})",
+                  "alerts.rules.name");
+    // An unknown metric is refused by the WSDL restriction before the Settings validator sees it;
+    // the message names the element, not the key. The restriction throws the sptk Exception.
+    {
+        auto text = String(g_testConfig);
+        text = text.replace(R"("cluster": {)", R"("alerts": {"rules": [{"name": "rule", "metric": "unknown_metric", "condition": "above", "threshold": 80.0}]},
+            "cluster": {)");
+        Settings settings;
+        EXPECT_THROW(settings.loadConfiguration(Buffer(text)), Exception);
+    }
+    // A non-finite threshold is refused by the validator; the JSON parser in sptk5 does not
+    // produce infinities from literals, so this case is not tested through loadConfiguration.
+    expectRefusal(R"({"rules": [{"name": "rule", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0, "duration_seconds": -1}]})",
+                  "alerts.rules.duration_seconds");
+    expectRefusal(R"({"rules": [
+            {"name": "rule1", "metric": "cpu_percent_total", "condition": "above", "threshold": 80.0},
+            {"name": "rule1", "metric": "memory_used", "condition": "above", "threshold": 80.0}
+        ]})",
+                  "alerts.rules.name");
+}

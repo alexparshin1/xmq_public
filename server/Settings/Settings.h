@@ -26,6 +26,7 @@
 #include "service/CInitialSetup.h"
 #include "service/CAudit.h"
 #include "service/CHistorySettings.h"
+#include "service/CAlerts.h"
 #include "service/CPrometheusSettings.h"
 #include "service/COtlpSettings.h"
 #include "service/CStartupSettings.h"
@@ -181,6 +182,18 @@ public:
      * @return the resolved path.
      */
     [[nodiscard]] static std::filesystem::path resolveHistoryPath(const std::string& configured);
+
+    /// The alert rules as the interface edits them, with the defaults filled in.
+    [[nodiscard]] CAlerts alertsSettings() const;
+
+    /// Stores the alert rules and writes them to the configuration file.
+    void setAlertsSettings(const CAlerts& values);
+
+    /**
+     * @brief Validate the alert rules before they are stored or loaded.
+     * @param alerts        The rules to check.
+     */
+    static void validateAlertsSettings(const CAlerts& alerts);
 
     uint64_t     bridgeControl(const std::string& action, const CBridge& bridge);
     uint64_t     listenerControl(const std::string& action, const CListener& listener);

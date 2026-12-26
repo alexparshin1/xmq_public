@@ -69,6 +69,7 @@ export default class DashboardScreen extends BasicScreen {
         cluster: null,      // last ClusterControl reply: the mode and what it works against
         historyHours: 24,   // window the history charts ask over; at least 24 h is the item's floor
         history: null,      // last GetMetricsHistory reply
+        alerts: null,       // last GetAlerts reply: the states of the node's rules
     }
 
     componentDidMount() {
@@ -76,6 +77,7 @@ export default class DashboardScreen extends BasicScreen {
         this.readStatistics();
         this.readCluster();
         this.readHistory();
+        this.readAlerts();
         this.startPolling();
     }
 
@@ -90,6 +92,7 @@ export default class DashboardScreen extends BasicScreen {
             // should not keep asking, nor keep a session alive by doing so.
             if (document.visibilityState === "visible") {
                 this.readStatistics();
+                this.readAlerts();
                 this.sendAction("status");
                 if (this.state.cleanStart === null) {
                     // Only while it is still unknown: the read on arrival did not get through,
@@ -211,6 +214,23 @@ export default class DashboardScreen extends BasicScreen {
 
     setHistoryHours(hours) {
         this.setState({historyHours: hours}, () => this.readHistory());
+    }
+
+    /**
+     * Reads the states of the node's alert rules.
+     *
+     * Quietly, like the other reads of this page: a node with no rules answers with an empty
+     * list, which is not news worth a window over the screen. The read is made on arrival and
+     * again with the polls, so an alert that fires or clears shows up without a reload.
+     */
+    readAlerts() {
+        return ControlAPI.asyncMakeAPICall("GetAlerts", {}, true)
+            .then(result => {
+                if (!result || ControlAPI.apiError(result)) {
+                    return;
+                }
+                this.setState({alerts: Array.isArray(result.alerts) ? result.alerts : []});
+            });
     }
 
     /**
@@ -384,6 +404,8 @@ export default class DashboardScreen extends BasicScreen {
 
             {this.renderCluster()}
 
+            {this.renderAlerts()}
+
             {this.renderHistory()}
 
             {this.renderPanels()}
@@ -504,6 +526,46 @@ export default class DashboardScreen extends BasicScreen {
             <p style={{color: "#666", fontSize: "0.9em", maxWidth: "46em"}}>
                 The mode is changed on the Cluster Configuration page, where a node starts a cluster,
                 joins one, or leaves it; this page only shows what the node is.
+            </p>
+        </fieldset>;
+    }
+
+    /**
+     * The node's alert rules as they stand: which are firing, and on what.
+     *
+     * A rule that is firing says so in one line each, with the value that made it fire and the
+     * condition it breached; a node with no rules or none firing says nothing here at all - an
+     * empty alert list is the normal state, not a gap to explain.
+     */
+    renderAlerts() {
+        const alerts = this.state.alerts;
+        if (!alerts || alerts.length === 0) {
+            return null;
+        }
+
+        const firing = alerts.filter(alert => alert.firing === true);
+        if (firing.length === 0) {
+            return null;
+        }
+
+        return <fieldset style={{borderColor: "#c62828"}}>
+            <legend style={{color: "#c62828"}}>Active alerts</legend>
+
+            {firing.map(alert =>
+                <div key={alert.rule} style={{margin: "4px 0"}}>
+                    <span style={{fontWeight: "bold", color: "#c62828"}}>{alert.rule}</span>
+                    {" — "}
+                    <span>{alert.metric} {alert.condition} {alert.threshold}</span>
+                    {alert.value !== undefined && alert.value !== null &&
+                        <span>, measured {alert.value}</span>}
+                    {alert.since !== undefined && alert.since !== null &&
+                        <span>, since {new Date(alert.since * 1000).toLocaleTimeString()}</span>}
+                </div>
+            )}
+
+            <p style={{color: "#666", fontSize: "0.9em", maxWidth: "46em", marginTop: "8px"}}>
+                The rules are configured on this node; an alert fires when its condition holds for
+                the rule's duration, and clears when the condition stops holding.
             </p>
         </fieldset>;
     }

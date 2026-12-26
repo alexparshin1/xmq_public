@@ -3086,4 +3086,108 @@ TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
     filesystem::remove(historyPath, ignored);
 }
 
+TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const auto settings = server()->getSettings();
+    const auto saved = settings->m_alerts;
+
+    // Absent section: off, no rules.
+    CAlertControl get;
+    get.m_action = "get";
+    CAlertControlResponse current;
+    m_controlService->AlertControl(get, current, &authentication);
+    ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
+    EXPECT_FALSE(current.m_settings.m_enabled.asBool());
+    EXPECT_EQ(0U, current.m_settings.m_rules.size());
+    EXPECT_FALSE(m_controller->alertsActive());
+
+    // Setting: on, with one rule. The double has no engine of its own, so "active" is what the
+    // double reports back - what was asked for.
+    CAlertControl set;
+    set.m_action = "set";
+    set.m_settings.m_enabled = true;
+    CAlertRule rule;
+    rule.m_name = "cpu-high";
+    rule.m_metric = "cpu_percent_total";
+    rule.m_condition = "above";
+    rule.m_threshold = 80.0;
+    rule.m_duration_seconds = 60;
+    set.m_settings.m_rules.push_back(rule);
+    CAlertControlResponse applied;
+    m_controlService->AlertControl(set, applied, &authentication);
+    ASSERT_TRUE(applied.m_result.m_success.asBool()) << applied.m_result.m_description.asString();
+    EXPECT_TRUE(applied.m_settings.m_enabled.asBool());
+    ASSERT_EQ(1U, applied.m_settings.m_rules.size());
+    EXPECT_STREQ("cpu-high", applied.m_settings.m_rules[0].m_name.asString().c_str());
+    EXPECT_STREQ("cpu_percent_total", applied.m_settings.m_rules[0].m_metric.asString().c_str());
+    EXPECT_STREQ("above", applied.m_settings.m_rules[0].m_condition.asString().c_str());
+    EXPECT_EQ(80.0, applied.m_settings.m_rules[0].m_threshold.asFloat());
+    EXPECT_EQ(60, applied.m_settings.m_rules[0].m_duration_seconds.asInteger());
+    EXPECT_TRUE(m_controller->alertsActive());
+    EXPECT_TRUE(settings->alertsSettings().m_enabled.asBool());
+    ASSERT_EQ(1U, settings->alertsSettings().m_rules.size());
+    EXPECT_STREQ("cpu-high", settings->alertsSettings().m_rules[0].m_name.asString().c_str());
+
+    // An empty name is refused with the key named, and nothing is written.
+    CAlertControl invalid;
+    invalid.m_action = "set";
+    invalid.m_settings.m_enabled = true;
+    CAlertRule badRule;
+    badRule.m_name = "";
+    badRule.m_metric = "cpu_percent_total";
+    badRule.m_condition = "above";
+    badRule.m_threshold = 80.0;
+    invalid.m_settings.m_rules.push_back(badRule);
+    CAlertControlResponse refused;
+    m_controlService->AlertControl(invalid, refused, &authentication);
+    EXPECT_FALSE(refused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(refused.m_result.m_description.asString().c_str()).find("alerts.rules.name"))
+        << refused.m_result.m_description.asString().c_str();
+    EXPECT_TRUE(settings->alertsSettings().m_enabled.asBool());
+    ASSERT_EQ(1U, settings->alertsSettings().m_rules.size());
+
+    // An unknown metric is refused with the key named, and nothing is written.
+    CAlertControl unknownMetric;
+    unknownMetric.m_action = "set";
+    unknownMetric.m_settings.m_enabled = true;
+    CAlertRule badMetricRule;
+    badMetricRule.m_name = "bad-metric";
+    badMetricRule.m_metric = "unknown_metric";
+    badMetricRule.m_condition = "above";
+    badMetricRule.m_threshold = 80.0;
+    unknownMetric.m_settings.m_rules.push_back(badMetricRule);
+    CAlertControlResponse metricRefused;
+    m_controlService->AlertControl(unknownMetric, metricRefused, &authentication);
+    EXPECT_FALSE(metricRefused.m_result.m_success.asBool());
+    EXPECT_NE(string::npos, string(metricRefused.m_result.m_description.asString().c_str()).find("alerts.rules.metric"))
+        << metricRefused.m_result.m_description.asString().c_str();
+
+    // An omitted enabled means off, the same as a configuration file without the key.
+    CAlertControl omitted;
+    omitted.m_action = "set";
+    omitted.m_settings.m_enabled = false;
+    CAlertControlResponse omittedResponse;
+    m_controlService->AlertControl(omitted, omittedResponse, &authentication);
+    ASSERT_TRUE(omittedResponse.m_result.m_success.asBool()) << omittedResponse.m_result.m_description.asString();
+    EXPECT_FALSE(omittedResponse.m_settings.m_enabled.asBool());
+    EXPECT_FALSE(m_controller->alertsActive());
+
+    settings->m_alerts = saved;
+    m_controller->applyAlertsSettings();
+    EXPECT_FALSE(server()->getSettings()->alertsSettings().m_enabled.asBool());
+}
+
+TEST_F(XMQ_ControlServiceTests, getAlertsAnswersWithTheEngineStates)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+
+    // The double answers with an empty state list; the interface must not invent entries.
+    CGetAlerts input;
+    CGetAlertsResponse output;
+    m_controlService->GetAlerts(input, output, &authentication);
+    ASSERT_TRUE(output.m_result.m_success.asBool()) << output.m_result.m_description.asString();
+    EXPECT_EQ(0U, output.m_alerts.size());
+}
+
 } // namespace xmq

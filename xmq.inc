@@ -5,6 +5,11 @@ SET (xmq_files
   service/CXmqServiceBase.cpp service/CXmqServiceBase.h
   service/CXmqWSDL.cpp service/CXmqWSDL.h
   service/CAclRule.cpp service/CAclRule.h
+  service/CAlertControl.cpp service/CAlertControl.h
+  service/CAlertControlResponse.cpp service/CAlertControlResponse.h
+  service/CAlertRule.cpp service/CAlertRule.h
+  service/CAlertState.cpp service/CAlertState.h
+  service/CAlerts.cpp service/CAlerts.h
   service/CAudit.cpp service/CAudit.h
   service/CAuditControl.cpp service/CAuditControl.h
   service/CAuditControlResponse.cpp service/CAuditControlResponse.h
@@ -34,6 +39,8 @@ SET (xmq_files
   service/CExtensionPreset.cpp service/CExtensionPreset.h
   service/CExtensionSetting.cpp service/CExtensionSetting.h
   service/CExtensionSettingValue.cpp service/CExtensionSettingValue.h
+  service/CGetAlerts.cpp service/CGetAlerts.h
+  service/CGetAlertsResponse.cpp service/CGetAlertsResponse.h
   service/CGetClientSessions.cpp service/CGetClientSessions.h
   service/CGetClientSessionsResponse.cpp service/CGetClientSessionsResponse.h
   service/CGetMetricsHistory.cpp service/CGetMetricsHistory.h

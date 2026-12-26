@@ -29,6 +29,8 @@
 #include "service/CUsers.h"
 
 #include <openssl/rand.h>
+#include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <set>
 #include <sptk5/JWT.h>
@@ -697,6 +699,11 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_history = startup.m_history;
     }
+    // The alert rules are local to this node like the history they run against.
+    if (!startup.m_alerts.isNull())
+    {
+        target.m_alerts = startup.m_alerts;
+    }
     if (!startup.m_database_uri.isNull())
     {
         target.m_cluster.m_database_uri = startup.m_database_uri;
@@ -1058,6 +1065,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_otlp = m_otlp;
     startup.m_audit = m_audit;
     startup.m_history = m_history;
+    startup.m_alerts = m_alerts;
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
     // the one readable place it had been moved out of.
     startup.unload(document.root());
@@ -1474,6 +1482,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                 }
             }
         }
+    }
+
+    if (!configuration.m_alerts.isNull())
+    {
+        Settings::validateAlertsSettings(configuration.m_alerts);
     }
 
     if (!configuration.m_logging.m_format.isNull())
@@ -2873,6 +2886,13 @@ void Settings::initialize()
     if (m_history.m_keep_hours.isNull())
     {
         m_history.m_keep_hours = 72;
+    }
+
+    // The alerts are off unless the configuration turns them on: a rule that fires writes to
+    // the log every interval it holds, so watching is an administrator's choice, not a default.
+    if (m_alerts.m_enabled.isNull())
+    {
+        m_alerts.m_enabled = false;
     }
 }
 
@@ -5386,6 +5406,86 @@ std::filesystem::path Settings::resolveHistoryPath(const std::string& configured
                                                                           : path.filename());
     }
     return path;
+}
+
+CAlerts Settings::alertsSettings() const
+{
+    const ReadLock lock(m_mutex);
+    return m_alerts;
+}
+
+void Settings::setAlertsSettings(const CAlerts& values)
+{
+    const WriteLock lock(m_mutex);
+    validateAlertsSettings(values);
+
+    const CAlerts previous = m_alerts;
+    m_alerts.m_enabled = values.m_enabled.isNull() ? false : values.m_enabled.asBool();
+    m_alerts.m_rules.clear();
+    for (const auto& rule: values.m_rules)
+    {
+        m_alerts.m_rules.push_back(rule);
+    }
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_alerts = previous;
+        throw;
+    }
+}
+
+void Settings::validateAlertsSettings(const CAlerts& alerts)
+{
+    static const std::vector<std::string> metrics = {
+        "clients_connected", "publish_received_rate", "publish_sent_rate", "publish_dropped_rate",
+        "queue_send", "queue_delivery", "cpu_percent_total", "cpu_percent_process",
+        "memory_used", "memory_available", "memory_used_by_process"};
+
+    std::set<std::string> names;
+    for (size_t i = 0; i < alerts.m_rules.size(); ++i)
+    {
+        const auto& rule = alerts.m_rules[i];
+        const auto name = std::string(rule.m_name.asString().c_str());
+        const auto first = name.find_first_not_of(" \t\r\n");
+        const auto last = name.find_last_not_of(" \t\r\n");
+        const string trimmed = first == string::npos ? string() : name.substr(first, last - first + 1);
+        if (trimmed.empty())
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.name' should not be empty.");
+        }
+        if (trimmed.find('\0') != string::npos)
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.name' cannot contain a NUL character.");
+        }
+        if (!names.insert(trimmed).second)
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.name' repeats the rule '" +
+                                        trimmed + "'.");
+        }
+        if (std::find(metrics.begin(), metrics.end(), std::string(rule.m_metric.asString().c_str())) ==
+            metrics.end())
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.metric' has an unknown metric: " +
+                                        std::string(rule.m_metric.asString().c_str()));
+        }
+        const auto condition = std::string(rule.m_condition.asString().c_str());
+        if (condition != "above" && condition != "below")
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.condition' should be 'above' or 'below'.");
+        }
+        const auto threshold = rule.m_threshold.asFloat();
+        if (std::isnan(threshold) || std::isinf(threshold))
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.threshold' should be a finite number.");
+        }
+        if (!rule.m_duration_seconds.isNull() && rule.m_duration_seconds.asInteger() < 0)
+        {
+            throw std::invalid_argument("The configuration key 'alerts.rules.duration_seconds' should not be negative.");
+        }
+    }
 }
 
 std::function<void()> Settings::saveNodeSettings(const CNodeSettings& values)

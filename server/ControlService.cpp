@@ -4170,6 +4170,104 @@ void ControlService::GetMetricsHistory(const CGetMetricsHistory& input, CGetMetr
     }
 }
 
+void ControlService::AlertControl(const CAlertControl& input, CAlertControlResponse& output,
+                                  HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "set";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+        if (action == "set")
+        {
+            auto values = input.m_settings;
+
+            // Normalise what the interface allows to be sent with padding, then let the shared
+            // validator refuse the values the engine and configuration loader both reject.
+            for (auto& rule: values.m_rules)
+            {
+                rule.m_name = String(rule.m_name.asString()).trim();
+            }
+
+            const auto previous = settings->alertsSettings();
+            settings->setAlertsSettings(values);
+            m_controller->applyAlertsSettings();
+            if (!m_controller->alertsActive() &&
+                !values.m_enabled.isNull() && values.m_enabled.asBool())
+            {
+                // The setting was written before the engine was replaced. Put back what was
+                // there and say why, rather than leaving rules that promise an evaluation which
+                // is not running.
+                settings->setAlertsSettings(previous);
+                m_controller->applyAlertsSettings();
+                throw Exception("The alert rules did not start.");
+            }
+        }
+        else if (action != "get")
+        {
+            throw Exception("Unknown alert action: " + action);
+        }
+
+        output.m_settings = settings->alertsSettings();
+        if (mutating)
+        {
+            auditEvent(user.m_username, "alerts.set", "alerts", authentication);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& output,
+                               HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+
+        for (const auto& state: m_controller->alertStates())
+        {
+            CAlertState record;
+            record.m_rule = String(state.rule.c_str());
+            record.m_firing = state.firing;
+            record.m_since = static_cast<int64_t>(state.since.value_or(0));
+            record.m_value = state.value;
+            record.m_metric = String(state.metric.c_str());
+            record.m_condition = String(state.condition.c_str());
+            record.m_threshold = state.threshold;
+            output.m_alerts.push_back(record);
+        }
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse& output, HttpAuthentication* authentication)
 {
     try

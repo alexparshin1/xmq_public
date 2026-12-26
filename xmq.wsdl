@@ -416,6 +416,10 @@
                          record survives its stop. -->
                     <xsd:element name="history"
                                  type="tns:History" maxOccurs="1" minOccurs="0"/>
+                    <!-- The alert rules, off unless configured. Evaluated on this node against
+                         the figures the history records; the events they raise enter the log. -->
+                    <xsd:element name="alerts"
+                                 type="tns:Alerts" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="bridges" type="tns:Bridge"
                                  maxOccurs="unbounded" minOccurs="0">
                     </xsd:element>
@@ -454,6 +458,9 @@
                     <!-- The metric history file is local to this machine too, for the same
                          reason: it is what this node recorded about itself. -->
                     <xsd:element name="history" type="tns:History" maxOccurs="1" minOccurs="0"/>
+                    <!-- The alert rules are local to this node like the history they run
+                         against, and stay in the file when the node's row holds the rest. -->
+                    <xsd:element name="alerts" type="tns:Alerts" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="cluster" type="tns:StartupCluster"
                                  maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
@@ -2286,6 +2293,121 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- One alert rule: a metric, a condition against a threshold, and how long the
+                 condition must hold before the alert fires. The rule is evaluated on the node
+                 against the same figures the history records and the Prometheus endpoint answers
+                 with, so an alert and a chart of the same window cannot disagree. -->
+            <xsd:complexType name="AlertRule">
+                <xsd:sequence>
+                    <!-- Rule name, unique within the node's rules; used in the alert events and
+                         the log lines they write. -->
+                    <xsd:element name="name" type="xsd:string"/>
+                    <!-- The metric to watch. A broker counter is absent while MQTT is stopped,
+                         and a rule on it stays quiet then rather than alerting on zero. -->
+                    <xsd:element name="metric">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:enumeration value="clients_connected"/>
+                                <xsd:enumeration value="publish_received_rate"/>
+                                <xsd:enumeration value="publish_sent_rate"/>
+                                <xsd:enumeration value="publish_dropped_rate"/>
+                                <xsd:enumeration value="queue_send"/>
+                                <xsd:enumeration value="queue_delivery"/>
+                                <xsd:enumeration value="cpu_percent_total"/>
+                                <xsd:enumeration value="cpu_percent_process"/>
+                                <xsd:enumeration value="memory_used"/>
+                                <xsd:enumeration value="memory_available"/>
+                                <xsd:enumeration value="memory_used_by_process"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- How the metric is compared with the threshold. A rate is measured over
+                         the sampling interval, the rest are gauges read as they stand. -->
+                    <xsd:element name="condition">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:enumeration value="above"/>
+                                <xsd:enumeration value="below"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- The threshold itself, in the metric's own unit: a count for the counts,
+                         a percent for the CPU figures, bytes for the memory figures. -->
+                    <xsd:element name="threshold" type="xsd:double"/>
+                    <!-- Seconds the condition must hold before the alert fires; a condition that
+                         drops back before the duration passes raises nothing. -->
+                    <xsd:element name="duration_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <!-- The alert rules as the configuration carries them: off by default, and a list
+                 that may be empty. The rules are local to this node, like the history they are
+                 evaluated against. -->
+            <xsd:complexType name="Alerts">
+                <xsd:sequence>
+                    <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="rules" type="tns:AlertRule"
+                                 maxOccurs="unbounded" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <!-- The state of one rule as the engine last evaluated it: whether it is firing,
+                 since when, and the value that made it fire. The events are the alert log the
+                 plan asks for; the state is what the interface shows. -->
+            <xsd:complexType name="AlertState">
+                <xsd:sequence>
+                    <xsd:element name="rule" type="xsd:string"/>
+                    <xsd:element name="firing" type="xsd:boolean"/>
+                    <!-- Epoch seconds when the rule began firing; absent while it is not. -->
+                    <xsd:element name="since" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <!-- The value of the metric when the rule last fired, in its own unit. -->
+                    <xsd:element name="value" type="xsd:double"/>
+                    <!-- The metric's name as the rule names it, for the event text. -->
+                    <xsd:element name="metric" type="xsd:string"/>
+                    <xsd:element name="condition" type="xsd:string"/>
+                    <xsd:element name="threshold" type="xsd:double"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:element name="AlertControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="get"/>
+                                    <xsd:enumeration value="set"/>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="settings" type="tns:Alerts" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="AlertControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="settings" type="tns:Alerts" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
+            <xsd:element name="GetAlerts">
+                <xsd:complexType>
+                    <xsd:sequence/>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="GetAlertsResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="alerts" type="tns:AlertState"
+                                     maxOccurs="unbounded" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:complexType name="Bridge">
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1"
@@ -3110,6 +3232,18 @@
     <wsdl:message name="GetMetricsHistoryResponse">
         <wsdl:part name="parameters" element="tns:GetMetricsHistoryResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="AlertControlRequest">
+        <wsdl:part name="parameters" element="tns:AlertControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="AlertControlResponse">
+        <wsdl:part name="parameters" element="tns:AlertControlResponse"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetAlertsRequest">
+        <wsdl:part name="parameters" element="tns:GetAlerts"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetAlertsResponse">
+        <wsdl:part name="parameters" element="tns:GetAlertsResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3231,6 +3365,14 @@
         <wsdl:operation name="GetMetricsHistory">
             <wsdl:input message="tns:GetMetricsHistoryRequest"></wsdl:input>
             <wsdl:output message="tns:GetMetricsHistoryResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="AlertControl">
+            <wsdl:input message="tns:AlertControlRequest"></wsdl:input>
+            <wsdl:output message="tns:AlertControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetAlerts">
+            <wsdl:input message="tns:GetAlertsRequest"></wsdl:input>
+            <wsdl:output message="tns:GetAlertsResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3494,6 +3636,26 @@
         <wsdl:operation name="GetMetricsHistory">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetMetricsHistory"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="AlertControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/AlertControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetAlerts">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/GetAlerts"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>
