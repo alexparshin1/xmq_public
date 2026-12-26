@@ -888,8 +888,12 @@ TEST(ServerSettingsTests, ResolvePrefersEnvironmentThenSettingsThenDefault)
     EnvironmentVariableGuard envGuard("FROM_FILE");
     setTestEnvironmentVariable("FROM_FILE", "env-value");
     EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or(""), "env-value");
+#ifndef _WIN32
+    // MSVC's _putenv_s() with an empty string removes the variable; the CRT has no way to set
+    // an empty one, so this case is exercised where setenv() can do it.
     setTestEnvironmentVariable("FROM_FILE", "");
     EXPECT_EQ(ServerSettings::resolve("FROM_FILE", settings, nullopt).value_or("fallback"), "");
+#endif
     removeTestEnvironmentVariable("FROM_FILE");
 
     // Without the environment the file value stands.

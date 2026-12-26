@@ -283,7 +283,7 @@ struct CapturedRequest
 };
 
 /**
- * @brief A minimal HTTP collector: records what the exporter pushes and answers 200 to everything.
+ * @brief A minimal HTTP collector: records what the exporter pushes and answers with a status.
  *
  * The exporter opens one connection per push and expects a status line, headers and a body;
  * Content-Length: 0 with Connection: close is a complete answer HttpReader completes on.
@@ -291,11 +291,18 @@ struct CapturedRequest
 class FakeCollector
 {
 public:
-    explicit FakeCollector(const uint16_t port)
+    explicit FakeCollector(const uint16_t port, const int responseStatus = 200)
+        : m_responseStatus(responseStatus)
     {
         m_server.host(Host("127.0.0.1", port));
         m_server.listen(port, true);
         m_thread = thread(&FakeCollector::run, this);
+    }
+
+    /// Change the status every following request is answered with, to simulate a failing collector.
+    void setResponseStatus(const int status)
+    {
+        m_responseStatus = status;
     }
 
     ~FakeCollector()
@@ -404,11 +411,14 @@ private:
         return request;
     }
 
-    static void answer(TCPSocket& client)
+    void answer(TCPSocket& client)
     {
         try
         {
-            client.write(String("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            const auto status = m_responseStatus.load();
+            const string reason = status == 200 ? "OK" : "Error";
+            client.write(String("HTTP/1.1 " + to_string(status) + " " + reason +
+                                "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
         }
         catch (const ConnectionException&)
         {
@@ -419,6 +429,7 @@ private:
     TCPSocket             m_server;
     thread                m_thread;
     atomic<bool>          m_running {true};
+    atomic<int>           m_responseStatus;
     mutable std::mutex    m_mutex;
     vector<CapturedRequest> m_requests;
 };
@@ -1077,6 +1088,10 @@ TEST(OtlpExporterTests, LogQueueDropsOldestRecordsAndReportsTheOverflow)
 TEST(OtlpExporterTests, ReportsFailedPushAndRecoveryToTheLogEngine)
 {
     const auto port = freePort();
+    // A collector that refuses the push with HTTP 500, rather than an empty port: a connection
+    // attempt to a closed port can stay pending for seconds on Windows and be accepted when a
+    // listener appears, so "nothing listens" is not a portable way to provoke a failed push.
+    FakeCollector collector(port, 500);
     auto recorder = make_shared<RecordingLogEngine>();
     auto exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
     exporter->setLogEngine(recorder);
@@ -1088,9 +1103,9 @@ TEST(OtlpExporterTests, ReportsFailedPushAndRecoveryToTheLogEngine)
     exporter->apply(config);
     ASSERT_TRUE(exporter->active());
 
-    // Nothing listens on the port yet, so the first push fails and is reported.
+    // The collector answers 500, so the first push fails and is reported.
     this_thread::sleep_for(2500ms);
-    FakeCollector collector(port);
+    collector.setResponseStatus(200);
     this_thread::sleep_for(2500ms);
 
     exporter->apply(OtlpConfig {});
