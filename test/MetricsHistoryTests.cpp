@@ -14,7 +14,6 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,18 +25,12 @@ using namespace xmq;
 
 namespace {
 
-/**
- * @brief The epoch seconds of a moment, measured once per call.
- */
 uint64_t nowSeconds()
 {
     return static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
                                      chrono::system_clock::now().time_since_epoch()).count());
 }
 
-/**
- * @brief A unique directory under the temp directory, removed with the test.
- */
 class HistoryTestDirectory
 {
 public:
@@ -58,16 +51,17 @@ public:
     }
 
     [[nodiscard]] const filesystem::path& path() const { return m_path; }
-
     [[nodiscard]] filesystem::path file(const string& name) const { return m_path / name; }
 
 private:
     filesystem::path m_path;
 };
 
-/**
- * @brief Waits until the predicate holds or the deadline passes.
- */
+shared_ptr<DatabaseConnectionPool> openDatabase(const filesystem::path& file)
+{
+    return make_shared<DatabaseConnectionPool>(DirectoryNames::sqliteUri(file), 2);
+}
+
 bool waitFor(const function<bool()>& condition, const chrono::seconds timeout = 10s)
 {
     const auto deadline = chrono::steady_clock::now() + timeout;
@@ -82,64 +76,68 @@ bool waitFor(const function<bool()>& condition, const chrono::seconds timeout = 
     return false;
 }
 
-/**
- * @brief Counts the non-empty lines of a file, or zero when it does not exist.
- */
-size_t lineCount(const filesystem::path& path)
+uint64_t rowCount(DatabaseConnectionPool& database)
 {
-    ifstream input(path, ios::binary);
-    if (!input)
-    {
-        return 0;
-    }
-    size_t count = 0;
-    string line;
-    while (getline(input, line))
-    {
-        if (!line.empty())
-        {
-            ++count;
-        }
-    }
+    const AutoDatabaseConnection connection(database);
+    Query                        query(connection.connection(),
+                                      "SELECT count(*) AS count FROM xmq_metric_history");
+    query.open();
+    const auto count = query.eof() ? uint64_t {0} : static_cast<uint64_t>(query["count"].asInteger());
+    query.close();
     return count;
 }
 
-/**
- * @brief Writes raw JSON-lines text into a file, as if the sampler had recorded it.
- */
-void writeFile(const filesystem::path& path, const vector<string>& lines)
+uint64_t rowCountAt(DatabaseConnectionPool& database, const uint64_t timestamp)
 {
-    ofstream output(path, ios::binary | ios::trunc);
-    for (const auto& line: lines)
-    {
-        output << line << "\n";
-    }
+    const AutoDatabaseConnection connection(database);
+    Query                        query(connection.connection(),
+                                      "SELECT count(*) AS count FROM xmq_metric_history WHERE ts = :ts");
+    query.param("ts") = static_cast<int64_t>(timestamp);
+    query.open();
+    const auto count = query.eof() ? uint64_t {0} : static_cast<uint64_t>(query["count"].asInteger());
+    query.close();
+    return count;
 }
 
-/**
- * @brief One recorded sample rendered by hand, for the retention tests.
- */
-string sampleLine(const uint64_t timestamp, const bool withBroker)
+MetricsSample makeSample(const uint64_t timestamp, const bool withBroker = true)
 {
-    string line = "{\"timestamp\":" + to_string(timestamp) + "," +
-                  "\"cpu_percent_total\":1.00,\"cpu_percent_process\":0.50," +
-                  "\"memory_used\":1,\"memory_available\":2,\"memory_used_by_process\":3";
+    MetricsSample sample;
+    sample.timestamp = timestamp;
     if (withBroker)
     {
-        line += ",\"clients_connected\":4,\"messages_sent\":5";
+        BrokerMetrics broker;
+        broker.clientsConnected = 7;
+        broker.messagesSent = 42;
+        broker.publishReceived = 100;
+        broker.publishSent = 90;
+        broker.publishDropped = 3;
+        broker.queueSend = 5;
+        broker.queueDelivery = 2;
+        broker.messagesReceived = 120;
+        broker.bytesReceived = 5000000000ULL;
+        broker.bytesSent = 4000000000ULL;
+        sample.broker = broker;
     }
-    return line + "}";
+    sample.host.m_available = true;
+    sample.host.m_cpuPercentTotal = 12.5;
+    sample.host.m_cpuPercentProcess = 3.25;
+    sample.host.m_memoryUsed = 11952214016ULL;       // above 2^31: the column is 64-bit
+    sample.host.m_memoryAvailable = 21088518144ULL;
+    sample.host.m_memoryUsedByProcess = 51634176;
+    return sample;
 }
 
 } // namespace
 
 /**
- * @brief The sampler writes what the provider gives, and read() gives it back oldest first.
+ * @brief The sampler writes rows into the configuration database and read() gives them back
+ * oldest first.
  */
-TEST(MetricsHistoryTests, RecordsSamplesAndReadsThemOldestFirst)
+TEST(MetricsHistoryTests, RecordsSamplesIntoTheConfigurationDatabaseAndReadsThemOldestFirst)
 {
-    HistoryTestDirectory directory("records");
-    const auto path = directory.file("metrics-history.jsonl");
+    HistoryTestDirectory       directory("records");
+    const auto                 database = openDatabase(directory.file("xmq_users.db"));
+    const string               nodeId = "node-a";
 
     BrokerMetrics counters;
     counters.clientsConnected = 7;
@@ -148,20 +146,19 @@ TEST(MetricsHistoryTests, RecordsSamplesAndReadsThemOldestFirst)
 
     HistoryConfig config;
     config.enabled = true;
-    config.path = path.string();
-    config.keepHours = 72;
+    config.database = database;
+    config.nodeId = nodeId;
     config.intervalSeconds = 1;
     history->apply(config);
-    ASSERT_TRUE(history->active());
+    ASSERT_TRUE(history->active()) << history->lastError();
 
-    // Two full intervals plus the thread's first wait: at least two samples must be on disk.
-    ASSERT_TRUE(waitFor([&] { return lineCount(path) >= 2; }, 10s)) << "the sampler did not record samples";
+    ASSERT_TRUE(waitFor([&] { return rowCount(*database) >= 2; }, 10s)) << "the sampler did not record rows";
 
     history->apply(HistoryConfig {});
     EXPECT_FALSE(history->active());
 
     vector<MetricsSample> samples;
-    MetricsHistory::read(path, 24, samples);
+    MetricsHistory::read(database, nodeId, 24, samples);
     ASSERT_GE(samples.size(), 2U);
     for (size_t index = 1; index < samples.size(); ++index)
     {
@@ -172,145 +169,196 @@ TEST(MetricsHistoryTests, RecordsSamplesAndReadsThemOldestFirst)
         ASSERT_TRUE(sample.broker.has_value());
         EXPECT_EQ(7U, sample.broker->clientsConnected);
         EXPECT_EQ(42U, sample.broker->messagesSent);
-        // The host figures are always recorded, because the process was running.
+        EXPECT_TRUE(sample.host.m_available);
         EXPECT_GT(sample.host.m_memoryUsed + sample.host.m_memoryAvailable, 0U);
     }
 }
 
 /**
- * @brief A provider with nothing to say - MQTT stopped - still records the host figures.
+ * @brief A provider with nothing to say - MQTT stopped - records the host figures and NULL
+ * broker columns.
  */
-TEST(MetricsHistoryTests, BrokerFieldsAreAbsentWhileTheProviderHasNothing)
+TEST(MetricsHistoryTests, BrokerColumnsAreNullWhileTheProviderHasNothing)
 {
-    HistoryTestDirectory directory("no-broker");
-    const auto path = directory.file("metrics-history.jsonl");
+    HistoryTestDirectory       directory("no-broker");
+    const auto                 database = openDatabase(directory.file("xmq_users.db"));
+    const string               nodeId = "node-a";
 
+    MetricsHistory::createSchema(database);
     auto history = make_unique<MetricsHistory>([] { return optional<BrokerMetrics> {}; });
-
     HistoryConfig config;
     config.enabled = true;
-    config.path = path.string();
-    config.keepHours = 72;
+    config.database = database;
+    config.nodeId = nodeId;
     config.intervalSeconds = 1;
     history->apply(config);
-    ASSERT_TRUE(history->active());
-    ASSERT_TRUE(waitFor([&] { return lineCount(path) >= 1; }, 10s));
+    ASSERT_TRUE(history->active()) << history->lastError();
+    ASSERT_TRUE(waitFor([&] { return rowCount(*database) >= 1; }, 10s));
 
     history->apply(HistoryConfig {});
 
     vector<MetricsSample> samples;
-    MetricsHistory::read(path, 24, samples);
+    MetricsHistory::read(database, nodeId, 24, samples);
     ASSERT_FALSE(samples.empty());
     for (const auto& sample: samples)
     {
         EXPECT_FALSE(sample.broker.has_value());
+        EXPECT_TRUE(sample.host.m_available);
     }
 }
 
 /**
- * @brief The retention prunes what the window cut, when the sampler starts over an old file.
+ * @brief Retention removes rows older than 24 hours by their timestamp, on start and after
+ * samples.
  */
-TEST(MetricsHistoryTests, RetentionPrunesOldSamplesAtStart)
+TEST(MetricsHistoryTests, RetentionPrunesRowsOlderThanTwentyFourHours)
 {
-    HistoryTestDirectory directory("retention");
-    const auto path = directory.file("metrics-history.jsonl");
+    HistoryTestDirectory       directory("retention");
+    const auto                 database = openDatabase(directory.file("xmq_users.db"));
+    const string               nodeId = "node-a";
 
-    const auto now = chrono::system_clock::now();
-    const auto oldTimestamp = nowSeconds() - 2 * 3600; // two hours old
-    const auto recentTimestamp = nowSeconds() - 60;    // one minute old
-    writeFile(path, {sampleLine(oldTimestamp, true), sampleLine(recentTimestamp, true)});
+    const auto now = nowSeconds();
+    const auto oldTimestamp = now - 25 * 3600; // outside the 24-hour window
+    const auto recentTimestamp = now - 60;
+    MetricsHistory::createSchema(database);
+    MetricsHistory::append(database, nodeId, makeSample(oldTimestamp));
+    MetricsHistory::append(database, nodeId, makeSample(recentTimestamp));
 
     auto history = make_unique<MetricsHistory>([] { return optional<BrokerMetrics> {}; });
     HistoryConfig config;
     config.enabled = true;
-    config.path = path.string();
-    config.keepHours = 1; // only the last hour survives
-    config.intervalSeconds = 3600; // the thread waits an hour before its first sample
+    config.database = database;
+    config.nodeId = nodeId;
+    config.intervalSeconds = 3600; // the thread waits an hour before its first new sample
     history->apply(config);
-    ASSERT_TRUE(history->active());
+    ASSERT_TRUE(history->active()) << history->lastError();
 
-    // The prune runs at the start of the thread; give it a moment and read the file directly.
-    ASSERT_TRUE(waitFor([&] {
-                            ifstream input(path, ios::binary);
-                            string    line;
-                            while (getline(input, line))
-                            {
-                                if (line.find(to_string(oldTimestamp)) != string::npos)
-                                {
-                                    return false;
-                                }
-                            }
-                            return true;
-                        }, 5s)) << "the old sample was not pruned";
-
+    // The prune runs at the start of the thread; wait for the old row to disappear.
+    ASSERT_TRUE(waitFor([&] { return rowCountAt(*database, oldTimestamp) == 0; }, 5s))
+        << "the old row was not pruned";
     history->apply(HistoryConfig {});
 
     vector<MetricsSample> samples;
-    MetricsHistory::read(path, 24, samples);
-    ASSERT_FALSE(samples.empty());
-    for (const auto& sample: samples)
-    {
-        EXPECT_GE(sample.timestamp, nowSeconds() - 3600);
-    }
+    MetricsHistory::read(database, nodeId, 48, samples);
+    ASSERT_EQ(1U, samples.size());
+    EXPECT_EQ(recentTimestamp, samples[0].timestamp);
 }
 
 /**
- * @brief read() takes the window from the file: an hour of hours keeps an hour of samples.
+ * @brief read() takes the window from the table: a requested number of hours cuts older rows.
  */
-TEST(MetricsHistoryTests, ReadWindowCutsOlderSamples)
+TEST(MetricsHistoryTests, ReadWindowCutsOlderRows)
 {
-    HistoryTestDirectory directory("window");
-    const auto path = directory.file("metrics-history.jsonl");
+    HistoryTestDirectory       directory("window");
+    const auto                 database = openDatabase(directory.file("xmq_users.db"));
+    const string               nodeId = "node-a";
 
-    const auto now = chrono::system_clock::now();
-    writeFile(path, {
-                        sampleLine(nowSeconds() - 5 * 3600, true),
-                        sampleLine(nowSeconds() - 2 * 3600, true),
-                        sampleLine(nowSeconds() - 30 * 60, true),
-                    });
+    const auto now = nowSeconds();
+    MetricsHistory::createSchema(database);
+    MetricsHistory::append(database, nodeId, makeSample(now - 5 * 3600));
+    MetricsHistory::append(database, nodeId, makeSample(now - 2 * 3600));
+    MetricsHistory::append(database, nodeId, makeSample(now - 30 * 60));
 
     vector<MetricsSample> samples;
-    MetricsHistory::read(path, 3, samples);
+    MetricsHistory::read(database, nodeId, 3, samples);
     ASSERT_EQ(2U, samples.size());
     for (const auto& sample: samples)
     {
-        EXPECT_GE(sample.timestamp, nowSeconds() - 3 * 3600);
+        EXPECT_GE(sample.timestamp, now - 3 * 3600);
     }
 }
 
 /**
- * @brief A missing or unreadable file is an empty history, not an error.
+ * @brief Rows of one node do not leak into another node's history in a shared database.
  */
-TEST(MetricsHistoryTests, MissingFileReadsEmpty)
+TEST(MetricsHistoryTests, RowsAreSeparatedByNodeId)
 {
-    HistoryTestDirectory directory("missing");
+    HistoryTestDirectory       directory("nodes");
+    const auto                 database = openDatabase(directory.file("xmq_users.db"));
+    const auto                 now = nowSeconds();
+
+    MetricsHistory::createSchema(database);
+    auto first = makeSample(now - 60);
+    first.broker->clientsConnected = 11;
+    auto second = makeSample(now - 60);
+    second.broker->clientsConnected = 22;
+    MetricsHistory::append(database, "node-a", first);
+    MetricsHistory::append(database, "node-b", second);
+
     vector<MetricsSample> samples;
-    MetricsHistory::read(directory.file("absent.jsonl"), 24, samples);
+    MetricsHistory::read(database, "node-a", 24, samples);
+    ASSERT_EQ(1U, samples.size());
+    EXPECT_EQ(11U, samples[0].broker->clientsConnected);
+
+    MetricsHistory::read(database, "node-b", 24, samples);
+    ASSERT_EQ(1U, samples.size());
+    EXPECT_EQ(22U, samples[0].broker->clientsConnected);
+}
+
+/**
+ * @brief A committed row survives closing the database and opening it again, as a broker
+ * restart or a system crash would.
+ */
+TEST(MetricsHistoryTests, CommittedRowsSurviveReopeningTheDatabase)
+{
+    HistoryTestDirectory       directory("durable");
+    const auto                 file = directory.file("xmq_users.db");
+    const string               nodeId = "node-a";
+    const auto                 timestamp = nowSeconds() - 30;
+
+    {
+        const auto database = openDatabase(file);
+        MetricsHistory::createSchema(database);
+        MetricsHistory::append(database, nodeId, makeSample(timestamp));
+    }
+
+    const auto database = openDatabase(file);
+    vector<MetricsSample> samples;
+    MetricsHistory::read(database, nodeId, 24, samples);
+    ASSERT_EQ(1U, samples.size());
+    EXPECT_EQ(timestamp, samples[0].timestamp);
+    ASSERT_TRUE(samples[0].broker.has_value());
+    EXPECT_EQ(7U, samples[0].broker->clientsConnected);
+    EXPECT_DOUBLE_EQ(12.5, samples[0].host.m_cpuPercentTotal);
+    EXPECT_EQ(11952214016ULL, samples[0].host.m_memoryUsed);
+    EXPECT_EQ(5000000000ULL, samples[0].broker->bytesReceived);
+}
+
+/**
+ * @brief A missing table is an empty history, not an error.
+ */
+TEST(MetricsHistoryTests, MissingTableReadsEmpty)
+{
+    HistoryTestDirectory       directory("missing");
+    const auto                 database = openDatabase(directory.file("empty.db"));
+    vector<MetricsSample>      samples;
+    MetricsHistory::read(database, "node-a", 24, samples);
     EXPECT_TRUE(samples.empty());
 }
 
 /**
- * @brief apply() with an empty configuration stops the thread and the file stops growing.
+ * @brief apply() with an empty configuration stops the thread and no further rows are written.
  */
-TEST(MetricsHistoryTests, DisablingStopsTheThread)
+TEST(MetricsHistoryTests, DisablingStopsTheThreadAndWrites)
 {
-    HistoryTestDirectory directory("disable");
-    const auto path = directory.file("metrics-history.jsonl");
+    HistoryTestDirectory       directory("disable");
+    const auto                 database = openDatabase(directory.file("xmq_users.db"));
+    const string               nodeId = "node-a";
 
     auto history = make_unique<MetricsHistory>([] { return optional<BrokerMetrics> {}; });
     HistoryConfig config;
     config.enabled = true;
-    config.path = path.string();
-    config.keepHours = 72;
+    config.database = database;
+    config.nodeId = nodeId;
     config.intervalSeconds = 1;
     history->apply(config);
-    ASSERT_TRUE(history->active());
-    ASSERT_TRUE(waitFor([&] { return lineCount(path) >= 1; }, 10s));
+    ASSERT_TRUE(history->active()) << history->lastError();
+    ASSERT_TRUE(waitFor([&] { return rowCount(*database) >= 1; }, 10s));
 
     history->apply(HistoryConfig {});
     EXPECT_FALSE(history->active());
 
-    const auto count = lineCount(path);
-    this_thread::sleep_for(3s);
-    EXPECT_EQ(count, lineCount(path)) << "the file grew after the history was disabled";
+    const auto count = rowCount(*database);
+    this_thread::sleep_for(2500ms);
+    EXPECT_EQ(count, rowCount(*database)) << "rows were written after the history was disabled";
 }

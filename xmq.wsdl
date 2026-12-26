@@ -411,9 +411,9 @@
                          interface certificate. -->
                     <xsd:element name="audit"
                                  type="tns:Audit" maxOccurs="1" minOccurs="0"/>
-                    <!-- The broker's own metric history, off unless configured. Appended to a
-                         local file so a chart can show the last hours and a stopped node's
-                         record survives its stop. -->
+                    <!-- The broker's own metric history, off unless configured. Written to the
+                         configuration database so a chart can show the last hours and a stopped
+                         node's record survives its stop and a crash. -->
                     <xsd:element name="history"
                                  type="tns:History" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="bridges" type="tns:Bridge"
@@ -451,8 +451,8 @@
                          interface certificate, and stays in the file when the row holds the
                          rest of the configuration. -->
                     <xsd:element name="audit" type="tns:Audit" maxOccurs="1" minOccurs="0"/>
-                    <!-- The metric history file is local to this machine too, for the same
-                         reason: it is what this node recorded about itself. -->
+                    <!-- Whether the node's metric history is recorded in its configuration
+                         database; the samples are the database's, not this file's. -->
                     <xsd:element name="history" type="tns:History" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="cluster" type="tns:StartupCluster"
                                  maxOccurs="1" minOccurs="0"/>
@@ -546,16 +546,10 @@
             <xsd:complexType name="History">
                 <xsd:sequence>
                     <!-- The broker's own figures - connections, publish rates, queued and dropped
-                         messages, CPU and memory - are appended to the history file as one JSON
-                         object per sampling interval, so a chart can show the last hours rather
-                         than only the last minute. Off by default. -->
+                         messages, CPU and memory - are written to the configuration database once
+                         every five minutes, one row with a column per metric, and rows older than
+                         24 hours are removed by their timestamp. Off by default. -->
                     <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
-                    <!-- History file path. A bare file name is resolved in the data directory; an
-                         empty value uses metrics-history.jsonl there. -->
-                    <xsd:element name="path" type="xsd:string" maxOccurs="1" minOccurs="0"/>
-                    <!-- Number of samples kept, in hours; the older ones are removed on the next
-                         start and on the day's first sample. -->
-                    <xsd:element name="keep_hours" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -2207,12 +2201,10 @@
                 </xsd:complexType>
             </xsd:element>
 
-            <!-- The metric history as the interface edits it, with the defaults filled in. -->
+            <!-- The metric history as the interface edits it. -->
             <xsd:complexType name="HistorySettings">
                 <xsd:sequence>
                     <xsd:element name="enabled" type="xsd:boolean"/>
-                    <xsd:element name="path" type="xsd:string" maxOccurs="1" minOccurs="0"/>
-                    <xsd:element name="keep_hours" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
             <xsd:element name="HistoryControl">
@@ -2236,16 +2228,17 @@
                         <xsd:element name="result" type="tns:Result"/>
                         <xsd:element name="settings" type="tns:HistorySettings" minOccurs="0"/>
                         <!-- Whether the history is configured and its sampler running after the
-                             action. Separate from enabled because a file that cannot be written
-                             leaves it off. -->
+                             action. Separate from enabled because a database that cannot be
+                             written leaves it off. -->
                         <xsd:element name="active" type="xsd:boolean"/>
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
 
-            <!-- One recorded sample of this node's figures, oldest first. The broker counters are
-                 absent while MQTT was stopped at the sample's moment; the host figures are always
-                 there, because the process itself was running. -->
+            <!-- One recorded sample of this node's figures, oldest first, read from the
+                 configuration database's xmq_metric_history table. The broker counters are absent
+                 while MQTT was stopped at the sample's moment; the host figures are always there,
+                 because the process itself was running. -->
             <xsd:complexType name="MetricsSample">
                 <xsd:sequence>
                     <xsd:element name="timestamp" type="xsd:int"/>

@@ -4064,16 +4064,7 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
         }
         if (action == "set")
         {
-            auto values = input.m_settings;
-
-            // Normalise what the interface allows to be sent with padding, then let the shared
-            // validator refuse the values the sampler and configuration loader both reject.
-            values.m_path = String(values.m_path.asString()).trim();
-
-            const auto keepHours = static_cast<int>(
-                values.m_keep_hours.isNull() ? 72 : values.m_keep_hours.asInteger());
-            values.m_keep_hours = keepHours;
-
+            const auto values = input.m_settings;
             const auto enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
             const auto previous = settings->historySettings();
             settings->setHistorySettings(values);
@@ -4082,7 +4073,7 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
             if (enabled && !m_controller->historyActive())
             {
                 // The setting was written before the sampler was replaced. Put back what was
-                // there and say why, rather than leaving a file that promises a history which
+                // there and say why, rather than leaving a setting that promises a history which
                 // is not recorded.
                 settings->setHistorySettings(previous);
                 string ignored;
@@ -4131,7 +4122,10 @@ void ControlService::GetMetricsHistory(const CGetMetricsHistory& input, CGetMetr
         }
 
         std::vector<MetricsSample> samples;
-        MetricsHistory::read(settings->historyFilePath(), hours, samples);
+        if (const auto pool = settings->accountsPool())
+        {
+            MetricsHistory::read(pool, settings->nodeIdentity().c_str(), hours, samples);
+        }
 
         for (const auto& sample: samples)
         {

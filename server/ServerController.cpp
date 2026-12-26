@@ -599,10 +599,8 @@ void ServerController::applyHistorySettings(std::string& reason)
 
     HistoryConfig config;
     config.enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
-    config.path = m_settings->historyFilePath().string();
-    config.keepHours = values.m_keep_hours.isNull()
-                           ? 72
-                           : static_cast<int>(values.m_keep_hours.asInteger());
+    config.database = m_settings->accountsPool();
+    config.nodeId = m_settings->nodeIdentity().c_str();
 
     const auto wasActive = m_history->active();
     m_history->apply(config);
@@ -616,15 +614,18 @@ void ServerController::applyHistorySettings(std::string& reason)
     {
         if (m_history->active())
         {
-            logger.info("Recording the metric history to " + config.path + ".");
+            logger.info("Recording the metric history to table " + String(MetricsHistory::TableName) +
+                        " in the configuration database every 5 minutes, keeping 24 hours.");
         }
         else
         {
-            // The interface and the file loader both refuse a path the sampler cannot open, so
-            // this is the belt-and-braces case: a configuration written by hand.
             if (reason.empty())
             {
-                reason = config.path + ": the history file could not be opened.";
+                reason = m_history->lastError();
+                if (reason.empty())
+                {
+                    reason = "the configuration database is not available.";
+                }
             }
             logger.error("The metric history did not start: " + reason);
         }
@@ -973,11 +974,22 @@ std::string ServerController::createDiagnosticArchive(std::string& fileName)
         files.push_back({"logs/" + auditPath.filename().string(),
                          readDiagnosticFileTail(auditPath, 1024U * 1024U)});
     }
-    const auto historyPath = settings->historyFilePath();
-    if (!historyPath.empty() && filesystem::is_regular_file(historyPath, errorCode))
+    if (const auto pool = settings->accountsPool(); pool && !nodeId.empty())
     {
-        files.push_back({"metrics-history.jsonl",
-                         readDiagnosticFileTail(historyPath, 10U * 1024U * 1024U)});
+        try
+        {
+            std::vector<MetricsSample> samples;
+            MetricsHistory::read(pool, nodeId, MetricHistoryRetentionHours, samples);
+            if (!samples.empty())
+            {
+                files.push_back({"metrics-history.jsonl", MetricsHistory::jsonLines(samples)});
+            }
+        }
+        catch (const std::exception&)
+        {
+            // The archive is still useful without the history when the configuration database
+            // cannot be read; the manifest lists what it does contain.
+        }
     }
 
     {

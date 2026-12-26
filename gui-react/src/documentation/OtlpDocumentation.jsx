@@ -148,7 +148,7 @@ POST <endpoint>/v1/logs      ExportLogsServiceRequest   (only when logs are enab
             <ul>
                 <li>No traces. The extension ABI's observer capabilities are a separate design.</li>
                 <li>No alert states: the <code>xmq_alert_*</code> gauges are served by the Prometheus endpoint only, not pushed over OTLP.</li>
-                <li>No history in the push: the broker keeps its own local metric history (<code>metrics-history.jsonl</code>, charted on the Dashboard), but only live samples are pushed; the collector's storage is still the long-term history.</li>
+                <li>No history in the push: the broker keeps its own metric history in the configuration database (<code>xmq_metric_history</code>, charted on the Dashboard), but only live samples are pushed; the collector's storage is still the long-term history.</li>
                 <li>No cluster-wide aggregation or filtering per metric: each node answers for itself, as with the Prometheus listener.</li>
             </ul>
             </section>

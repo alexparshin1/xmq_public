@@ -49,6 +49,24 @@ export function formatCount(value) {
 }
 
 /**
+ * A metric name that opens its recorded history when clicked.
+ *
+ * The underline is the link affordance: only the metrics that have historical values get it,
+ * so a plain label says there is nothing to chart for that figure.
+ */
+function MetricLink({label, onClick, active}) {
+    return <button type="button" className="metricHistoryLink" onClick={onClick}
+                   aria-pressed={active === true}
+                   title="Show this metric's history"
+                   style={{border: 0, background: "none", padding: 0, font: "inherit",
+                           color: "#1565c0", cursor: "pointer", textAlign: "left"}}>
+        <span style={{textDecoration: "underline", fontWeight: active === true ? "bold" : undefined}}>
+            {label}
+        </span>
+    </button>;
+}
+
+/**
  * A horizontal bar showing a proportion.
  *
  * Drawn rather than written because a proportion is what the eye reads fastest: "how full" is the
@@ -58,8 +76,10 @@ export function formatCount(value) {
  * @param {number} fraction  Filled part, 0..1.
  * @param {string} caption   Text shown above the bar.
  * @param {string} detail    Text shown at the right of the caption.
+ * @param {function} onClick Optional: chart this metric's history when the caption is clicked.
+ * @param {boolean} active   Whether this metric is the one currently charted.
  */
-export function Gauge({fraction, caption, detail}) {
+export function Gauge({fraction, caption, detail, onClick, active}) {
     const clamped = Math.max(0, Math.min(1, Number.isFinite(fraction) ? fraction : 0));
     // Green until it matters, amber when it starts to, red when it is nearly gone. The thresholds
     // are the points at which someone should look, not arbitrary quarters.
@@ -67,7 +87,9 @@ export function Gauge({fraction, caption, detail}) {
 
     return <div style={{margin: "6px 0"}}>
         <div style={{display: "flex", justifyContent: "space-between", fontSize: "0.85em", color: "#555"}}>
-            <span>{caption}</span>
+            {onClick
+                ? <MetricLink label={caption} onClick={onClick} active={active}/>
+                : <span>{caption}</span>}
             <span>{detail}</span>
         </div>
         <div style={{background: "#e8e8e8", borderRadius: "3px", height: "10px", overflow: "hidden"}}>
@@ -83,10 +105,15 @@ export function Gauge({fraction, caption, detail}) {
 
 /**
  * A labelled figure.
+ *
+ * A metric with historical values carries onClick and is shown as an underlined link; one
+ * without history stays a plain label.
  */
-export function Stat({label, value, hint}) {
+export function Stat({label, value, hint, onClick, active}) {
     return <div style={{display: "flex", justifyContent: "space-between", padding: "3px 0", gap: "12px"}}>
-        <span style={{color: "#555"}}>{label}</span>
+        {onClick
+            ? <MetricLink label={label} onClick={onClick} active={active}/>
+            : <span style={{color: "#555"}}>{label}</span>}
         <span style={{fontWeight: "bold", textAlign: "right"}} title={hint || ""}>{value}</span>
     </div>;
 }

@@ -2975,53 +2975,23 @@ TEST_F(XMQ_ControlServiceTests, historySettingsAreReadAndSetThroughTheInterface)
     m_controlService->HistoryControl(get, current, &authentication);
     ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
     EXPECT_FALSE(current.m_settings.m_enabled.asBool());
-    EXPECT_EQ(72, current.m_settings.m_keep_hours.asInteger());
     EXPECT_FALSE(current.m_active.asBool());
 
-    // Setting: on, with a path in the node's own configuration directory. The double has no
-    // sampler of its own, so "active" is what the double reports back - what was asked for.
-    const auto path = settings->configurationPath().parent_path() / "metrics-history.jsonl";
+    // Setting: on. The double has no sampler of its own, so "active" is what the double reports
+    // back - what was asked for.
     CHistoryControl set;
     set.m_action = "set";
     set.m_settings.m_enabled = true;
-    set.m_settings.m_path = path.string().c_str();
-    set.m_settings.m_keep_hours = 48;
     CHistoryControlResponse applied;
     m_controlService->HistoryControl(set, applied, &authentication);
     ASSERT_TRUE(applied.m_result.m_success.asBool()) << applied.m_result.m_description.asString();
     EXPECT_TRUE(applied.m_settings.m_enabled.asBool());
-    EXPECT_STREQ(path.string().c_str(), applied.m_settings.m_path.asString().c_str());
-    EXPECT_EQ(48, applied.m_settings.m_keep_hours.asInteger());
     EXPECT_TRUE(applied.m_active.asBool());
-    EXPECT_EQ(48, settings->historySettings().m_keep_hours.asInteger());
-
-    // A negative retention is refused with the key named, and nothing is written.
-    CHistoryControl invalid;
-    invalid.m_action = "set";
-    invalid.m_settings.m_enabled = true;
-    invalid.m_settings.m_keep_hours = -1;
-    CHistoryControlResponse refused;
-    m_controlService->HistoryControl(invalid, refused, &authentication);
-    EXPECT_FALSE(refused.m_result.m_success.asBool());
-    EXPECT_NE(string::npos, string(refused.m_result.m_description.asString().c_str()).find("history.keep_hours"))
-        << refused.m_result.m_description.asString().c_str();
-    EXPECT_EQ(48, settings->historySettings().m_keep_hours.asInteger());
-
-    // A path naming a directory is refused with the key and the resolved path.
-    CHistoryControl directorySet;
-    directorySet.m_action = "set";
-    directorySet.m_settings.m_enabled = true;
-    directorySet.m_settings.m_path = settings->configurationPath().parent_path().string().c_str();
-    CHistoryControlResponse directoryRefused;
-    m_controlService->HistoryControl(directorySet, directoryRefused, &authentication);
-    EXPECT_FALSE(directoryRefused.m_result.m_success.asBool());
-    EXPECT_NE(string::npos, string(directoryRefused.m_result.m_description.asString().c_str()).find("history.path"))
-        << directoryRefused.m_result.m_description.asString().c_str();
+    EXPECT_TRUE(settings->historySettings().m_enabled.asBool());
 
     // An omitted enabled means off, the same as a configuration file without the key.
     CHistoryControl omitted;
     omitted.m_action = "set";
-    omitted.m_settings.m_path = path.string().c_str();
     CHistoryControlResponse omittedResponse;
     m_controlService->HistoryControl(omitted, omittedResponse, &authentication);
     ASSERT_TRUE(omittedResponse.m_result.m_success.asBool()) << omittedResponse.m_result.m_description.asString();
@@ -3034,28 +3004,48 @@ TEST_F(XMQ_ControlServiceTests, historySettingsAreReadAndSetThroughTheInterface)
     EXPECT_FALSE(server()->getSettings()->historySettings().m_enabled.asBool());
 }
 
-TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
+TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheDatabaseKeeps)
 {
     HttpAuthentication authentication("bearer " + Login("admin", "admin"));
     const auto settings = server()->getSettings();
     const auto saved = settings->m_history;
+    const auto pool = settings->accountsPool();
+    ASSERT_TRUE(pool);
+    const string nodeId(settings->nodeIdentity().c_str());
+    MetricsHistory::createSchema(pool);
 
-    // A file with two samples: two hours old and thirty minutes old. The window of three hours
-    // must answer with both of them, oldest first; the window of one hour with the newest.
+    const auto removeRows = [&]
+    {
+        const AutoDatabaseConnection connection(*pool);
+        Query                        remove(connection.connection(),
+                                           "DELETE FROM xmq_metric_history WHERE node_id = :node_id");
+        remove.param("node_id") = String(nodeId.c_str());
+        remove.exec();
+    };
+    removeRows();
+
+    // Two rows in the configuration database: two hours old and thirty minutes old. The window
+    // of three hours must answer with both of them, oldest first.
     const auto nowSeconds = static_cast<uint64_t>(chrono::duration_cast<chrono::seconds>(
                                   chrono::system_clock::now().time_since_epoch()).count());
-    const auto historyPath = settings->configurationPath().parent_path() / "metrics-history.jsonl";
-    ofstream output(historyPath, ios::binary | ios::trunc);
-    output << "{\"timestamp\":" << (nowSeconds - 2 * 3600)
-           << ",\"clients_connected\":1,\"messages_sent\":2,\"cpu_percent_total\":1.00,"
-              "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
-              "\"memory_used_by_process\":5}\n";
-    output << "{\"timestamp\":" << (nowSeconds - 30 * 60)
-           << ",\"clients_connected\":6,\"messages_sent\":7,\"cpu_percent_total\":1.00,"
-              "\"cpu_percent_process\":0.50,\"memory_used\":3,\"memory_available\":4,"
-              "\"memory_used_by_process\":5}\n";
-    output.close();
-    settings->m_history.m_path = historyPath.string().c_str();
+    MetricsSample earlier;
+    earlier.timestamp = nowSeconds - 2 * 3600;
+    earlier.broker = BrokerMetrics {};
+    earlier.broker->clientsConnected = 1;
+    earlier.broker->messagesSent = 2;
+    earlier.host.m_available = true;
+    earlier.host.m_cpuPercentTotal = 1.0;
+    earlier.host.m_cpuPercentProcess = 0.5;
+    earlier.host.m_memoryUsed = 11952214016ULL;
+    earlier.host.m_memoryAvailable = 21088518144ULL;
+    earlier.host.m_memoryUsedByProcess = 5;
+    MetricsHistory::append(pool, nodeId, earlier);
+
+    MetricsSample newer = earlier;
+    newer.timestamp = nowSeconds - 30 * 60;
+    newer.broker->clientsConnected = 6;
+    newer.broker->messagesSent = 7;
+    MetricsHistory::append(pool, nodeId, newer);
 
     CGetMetricsHistory input;
     input.m_hours = 3;
@@ -3065,6 +3055,8 @@ TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
     ASSERT_EQ(2U, output3.m_samples.size());
     EXPECT_EQ(1, output3.m_samples[0].m_clients_connected.asInteger());
     EXPECT_EQ(6, output3.m_samples[1].m_clients_connected.asInteger());
+    EXPECT_EQ(11952214016LL, output3.m_samples[0].m_memory_used.asInt64());
+    EXPECT_EQ(21088518144LL, output3.m_samples[0].m_memory_available.asInt64());
 
     // The default window is a day; both samples are inside it.
     CGetMetricsHistory all;
@@ -3082,9 +3074,8 @@ TEST_F(XMQ_ControlServiceTests, getMetricsHistoryReadsWhatTheFileKeeps)
     EXPECT_NE(string::npos, string(zeroResponse.m_result.m_description.asString().c_str()).find("hours"))
         << zeroResponse.m_result.m_description.asString().c_str();
 
+    removeRows();
     settings->m_history = saved;
-    error_code ignored;
-    filesystem::remove(historyPath, ignored);
 }
 
 TEST_F(XMQ_ControlServiceTests, alertSettingsAreReadAndSetThroughTheInterface)

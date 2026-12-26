@@ -74,8 +74,8 @@ export default class DiagnosticArchiveScreen extends BasicScreen {
                 <p>
                     Builds one ZIP for support with the node's redacted configuration, node
                     identity, server version, logs, current statistics, cluster membership,
-                    extension settings summary and recent metric history
-                    (<code>metrics-history.jsonl</code>).
+                    extension settings summary and recent metric history (the last 24 hours from
+                    the configuration database, as <code>metrics-history.jsonl</code>).
                 </p>
                 <p>
                     The configuration database is included as a redacted logical snapshot

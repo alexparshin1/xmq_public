@@ -307,7 +307,7 @@ sum by (subject) (count_over_time({job="xmq", level="error"}[5m]))`}</pre>
                 <li>No traces, and no log lines over the scrape endpoint. Log lines and the same metrics go to an OpenTelemetry collector through <Link to="/xmq_doc_otlp">OpenTelemetry export</Link>.</li>
                 <li>No TLS and no per-metric filtering. HTTP Basic authentication is available; TLS is expected to be provided by a proxy or a private network.</li>
                 <li>No cluster-wide aggregation: each node answers for itself.</li>
-                <li>No historical samples over this endpoint: Prometheus keeps the scrape series. The broker's own recorded history (the Dashboard's Metrics history, <code>metrics-history.jsonl</code> in the data directory) is a local file, not part of a scrape.</li>
+                <li>No historical samples over this endpoint: Prometheus keeps the scrape series. The broker's own recorded history (the Dashboard's Metrics history, table <code>xmq_metric_history</code> in the configuration database) is not part of a scrape.</li>
             </ul>
 
             <p>
