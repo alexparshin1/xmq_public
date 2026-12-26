@@ -2328,9 +2328,11 @@
                          a percent for the CPU figures, bytes for the memory figures. -->
                     <xsd:element name="threshold" type="xsd:double"/>
                     <!-- Seconds the condition must hold before the alert fires; at least the
-                         5-second check interval, so a shorter duration is refused. A condition
-                         that drops back before the duration passes raises nothing. -->
-                    <xsd:element name="duration_seconds" type="xsd:int"/>
+                         5-second check interval, so a shorter or absent duration is refused.
+                         Optional in the schema so a row stored before the minimum was enforced
+                         still loads and its value can be raised on load. A condition that drops
+                         back before the duration passes raises nothing. -->
+                    <xsd:element name="duration_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

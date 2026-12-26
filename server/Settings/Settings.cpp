@@ -435,6 +435,26 @@ void applyAlertsJson(const String& text, CAlerts& alerts)
     }
 }
 
+/// Raises a stored rule's duration to the minimum the 5-second check interval can measure.
+///
+/// Rows written before the minimum was enforced can hold a shorter value (zero included); the
+/// row is the only store, so the value is fixed once on load rather than refusing to start the
+/// node over a setting the interface can no longer save.
+bool normalizeStoredAlertDurations(CAlerts& alerts)
+{
+    bool changed = false;
+    for (auto& rule: alerts.m_rules)
+    {
+        if (rule.m_duration_seconds.isNull() ||
+            rule.m_duration_seconds.asInteger() < AlertEngine::IntervalSeconds)
+        {
+            rule.m_duration_seconds = AlertEngine::IntervalSeconds;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 /// Reads that JSON back: the listeners, and nothing else - see listenersJson().
 void applyListenersJson(const String& text, CConnections& connections)
 {
@@ -2141,6 +2161,11 @@ void Settings::applyClusterConfigurationUnlocked(bool fileHasListeners)
             if (row->m_alerts && !row->m_alerts->empty())
             {
                 applyAlertsJson(*row->m_alerts, m_alerts);
+                if (normalizeStoredAlertDurations(m_alerts))
+                {
+                    updated.m_alerts = alertsJson(m_alerts);
+                    changed = true;
+                }
                 try
                 {
                     validateAlertsSettings(m_alerts);
