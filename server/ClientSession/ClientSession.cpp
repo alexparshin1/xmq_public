@@ -1698,9 +1698,9 @@ SendReceiveResult ClientSession::receiveMessages()
             {
                 ++result.anyMessages;
                 const auto packetId = packet.readId();
-                if (auto* trace = server().traceManager(); trace && trace->tracing())
+                if (auto* trace = serverUnlocked().traceManager(); trace && trace->tracing())
                 {
-                    trace->recordSimple(TraceDirection::Inbound, getClientId(), Message::Type::PublishAck,
+                    trace->recordSimple(TraceDirection::Inbound, getClientIdUnlocked(), Message::Type::PublishAck,
                                         "id=" + to_string(static_cast<int>(packetId)));
                 }
                 receivedAck(packetId, Message::Type::PublishAck);
@@ -1858,7 +1858,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
         return;
     }
 
-    if (auto* trace = server().traceManager(); trace && trace->tracing())
+    if (auto* trace = serverUnlocked().traceManager(); trace && trace->tracing())
     {
         if (const auto* connect = dynamic_cast<const ConnectMessage*>(msg))
         {
@@ -1866,7 +1866,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
         }
         else
         {
-            trace->recordMessage(TraceDirection::Inbound, getClientId(), *msg);
+            trace->recordMessage(TraceDirection::Inbound, getClientIdUnlocked(), *msg);
         }
     }
 

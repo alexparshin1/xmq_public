@@ -186,9 +186,9 @@ bool SocketWriteBuffer::appendMessageToBuffer(const Message& message, const Mess
     }
     if (rc && m_clientSession)
     {
-        if (auto* trace = m_clientSession->server().traceManager(); trace && trace->tracing())
+        if (auto* trace = m_clientSession->serverUnlockedForDiagnostics().traceManager(); trace && trace->tracing())
         {
-            trace->recordMessage(TraceDirection::Outbound, m_clientSession->getClientId(), message);
+            trace->recordMessage(TraceDirection::Outbound, m_clientSession->getClientIdUnlocked(), message);
         }
     }
     queueMessageIfBufferWasEmpty(bufferWasEmpty, notifySendWorker);
@@ -208,9 +208,9 @@ void SocketWriteBuffer::appendAckToBuffer(const Message* message, const ReasonCo
     m_writer->appendAckToBuffer(*m_buffer, message, reasonCode);
     if (m_clientSession)
     {
-        if (auto* trace = m_clientSession->server().traceManager(); trace && trace->tracing())
+        if (auto* trace = m_clientSession->serverUnlockedForDiagnostics().traceManager(); trace && trace->tracing())
         {
-            trace->recordOutboundAck(m_clientSession->getClientId(), message, reasonCode);
+            trace->recordOutboundAck(m_clientSession->getClientIdUnlocked(), message, reasonCode);
         }
     }
     queueMessageIfBufferWasEmpty(bufferWasEmpty);
@@ -224,9 +224,9 @@ void SocketWriteBuffer::appendDisconnectToBuffer(const ReasonCode reasonCode)
     m_writer->appendDisconnectToBuffer(*m_buffer, reasonCode);
     if (m_clientSession)
     {
-        if (auto* trace = m_clientSession->server().traceManager(); trace && trace->tracing())
+        if (auto* trace = m_clientSession->serverUnlockedForDiagnostics().traceManager(); trace && trace->tracing())
         {
-            trace->recordSimple(TraceDirection::Outbound, m_clientSession->getClientId(),
+            trace->recordSimple(TraceDirection::Outbound, m_clientSession->getClientIdUnlocked(),
                                 Message::Type::Disconnect, "reason=" + xmq::toString(reasonCode));
         }
     }
