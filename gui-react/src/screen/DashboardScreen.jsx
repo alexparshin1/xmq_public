@@ -535,6 +535,8 @@ export default class DashboardScreen extends BasicScreen {
                 <select value={historyHours}
                         onChange={event => this.setHistoryHours(parseInt(event.target.value))}
                         aria-label="History window">
+                    <option value={1}>1 hour</option>
+                    <option value={3}>3 hours</option>
                     <option value={6}>6 hours</option>
                     <option value={12}>12 hours</option>
                     <option value={24}>24 hours</option>

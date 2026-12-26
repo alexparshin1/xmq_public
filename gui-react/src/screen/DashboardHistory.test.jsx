@@ -89,6 +89,8 @@ describe("dashboard metric history", () => {
         expect(view.container.querySelector('svg[aria-label="CPU, whole machine"]')).not.toBeNull();
 
         const windowSelect = view.container.querySelector('select[aria-label="History window"]');
+        expect(Array.from(windowSelect.options).map(option => option.value))
+            .toEqual(["1", "3", "6", "12", "24"]);
         fireEvent.change(windowSelect, {target: {value: "6"}});
         await waitFor(() => expect(ControlAPI.asyncMakeAPICall).toHaveBeenCalledWith(
             "GetMetricsHistory", {hours: 6}, true));

@@ -286,7 +286,7 @@ only `enabled` (the old `history.path` and `history.keep_hours` file keys are ac
 ignored), and `GetMetricsHistory` returns the samples. The dashboard's Metrics history section
 shows one chart of one selected metric; live metrics that have stored history are underlined
 links, and clicking one switches the chart to that metric (gauges plot sampled values, counters
-plot per-second rates between neighbouring samples), over a 6/12/24 h window the reader picks.
+plot per-second rates between neighbouring samples), over a 1/3/6/12/24 h window the reader picks.
 `AlertEngine` watches the same
 figures: rules name a metric, a condition (`above`/`below`) and a threshold, with a required
 `duration_seconds` of at least 5 seconds (the check interval) the condition must hold for; the
