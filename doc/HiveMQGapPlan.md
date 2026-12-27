@@ -496,8 +496,9 @@ modules; machine-readable spec feeds generated clients.
 **XMQ today:** a JSON-over-HTTPS RPC control API: `ControlApiClient::post` sends
 `POST /<Operation>` with a bearer token, and operation schemas live in `xmq.wsdl`
 (`GetClientSessions`, `CountState`, `UserControl`, ...). It is usable by tools and already
-backs the UI and CLI, but it is neither REST nor described by OpenAPI, and it lacks many
-operations named in items 2, 4, 5.
+backs the UI and CLI, and its served OpenAPI document (`GET /api`) describes the implemented
+operations, their authentication and their HTTP statuses. It is still neither REST nor
+described by a resource-oriented facade, and it lacks many operations named in items 2, 4, 5.
 
 **Why it matters:** automation with standard tooling and generated clients; the REST API
 document is how HiveMQ customers integrate management into pipelines. The missing
@@ -506,10 +507,10 @@ items 2, 4 and 5.
 
 **Where it lands:**
 
-- an OpenAPI 3.0 document for the control surface, with `xmq_server --check-config` or a test
-  proving the spec and the implemented operations agree; decide whether the existing RPC
-  paths are documented or a resource-oriented facade (`/api/v1/...`) is added over
-  `ControlService` (prefer documenting first, facade only if client generation needs it).
+- an OpenAPI 3.0 document for the control surface, built from the implementation and
+  checked by a test that fails if an implemented operation is missing from the spec, so the
+  spec and the service cannot drift apart; the existing RPC paths are documented (no
+  resource-oriented facade was added).
 - token lifetime and refresh, scoped tokens per permission (item 6), TLS listener policy
   (already available in `web_service`), optional bind address separation.
 - audit coverage of API operations (item 1).
@@ -522,7 +523,9 @@ clients, get client detail, disconnect/delete a client (item 2) and read and upd
 configuration; when items 4 and 5 are present, the document also covers backup and trace
 operations; a request without a token returns 401, one lacking a permission returns 403 with
 a reason, and every state-changing call produces an audit record; the test fails if a route
-exists without a spec entry.
+exists without a spec entry. The document was delivered for the 37 implemented operations;
+the 401/403 statuses, the shared `Error` schema and the drift test landed with the OpenAPI
+work.
 
 ---
 

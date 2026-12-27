@@ -302,8 +302,16 @@ TEST_F(XMQ_AuditLogTests, loginRecordsSuccessAndFailure)
     failed.m_password = "wrong-password";
     CLoginResponse failedResponse;
     HttpAuthentication failedAuthentication("", "203.0.113.9");
-    m_controlService->Login(failed, failedResponse, &failedAuthentication);
-    EXPECT_FALSE(failedResponse.m_result.m_success.asBool());
+    try
+    {
+        m_controlService->Login(failed, failedResponse, &failedAuthentication);
+        FAIL() << "a refused sign-in answered with a session";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+        EXPECT_NE(string::npos, string(e.what()).find("Invalid username or password")) << e.what();
+    }
 
     CLogin success;
     success.m_username = "admin";
@@ -565,10 +573,16 @@ TEST_F(XMQ_AuditLogTests, unavailableAuditLogRefusesChangesAndSignIn)
     login.m_username = "admin";
     login.m_password = "admin";
     CLoginResponse loginOutput;
-    m_controlService->Login(login, loginOutput, nullptr);
-    EXPECT_FALSE(loginOutput.m_result.m_success.asBool());
-    EXPECT_NE(loginOutput.m_result.m_description.asString().find("Audit log"), string::npos)
-        << loginOutput.m_result.m_description.asString().c_str();
+    try
+    {
+        m_controlService->Login(login, loginOutput, nullptr);
+        FAIL() << "a sign-in without an audit record answered with a session";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+        EXPECT_NE(string::npos, string(e.message()).find("Audit log")) << e.what();
+    }
 
     // The restored destination accepts records again; the refused add was not applied, so this
     // one creates the account.
@@ -912,8 +926,16 @@ TEST_F(XMQ_AuditLogTests, permissionRefusalsAndRoleChangesAreRecorded)
     CLimitsControl limits;
     limits.m_action = "get";
     CLimitsControlResponse limitsResponse;
-    m_controlService->LimitsControl(limits, limitsResponse, &reader);
-    ASSERT_FALSE(limitsResponse.m_result.m_success.asBool());
+    try
+    {
+        m_controlService->LimitsControl(limits, limitsResponse, &reader);
+        FAIL() << "a call missing the needed permission answered with a success";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(403U, e.statusCode()) << e.what();
+        EXPECT_NE(string::npos, string(e.message()).find("Permission denied")) << e.what();
+    }
 
     auto admin = signIn("198.51.100.44");
     CUserGroupControl groupRequest;

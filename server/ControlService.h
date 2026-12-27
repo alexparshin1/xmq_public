@@ -98,6 +98,33 @@ public:
 
     void BridgeControl(const CBridgeControl& input, CBridgeControlResponse& output, sptk::HttpAuthentication* authentication) override;
 
+    /**
+     * @brief The OpenAPI document the interface and clients download.
+     *
+     * Generated from the WSDL by wsdl2cxx; the generated text is post-processed here so the
+     * document says what the API actually does: 401/403/400/404/406/500 responses with a shared
+     * Error schema, per-operation response codes and the two authentication scenarios.
+     * @return The document, as a JSON string.
+     */
+    sptk::String openapi() const override;
+
+    /**
+     * @brief Turn an uncaught error into an HTTP error response.
+     *
+     * The base implementation writes an error_code/error_description body with HTTP 200 - a
+     * refusal the interface has to read the body to notice. Here this throws the corresponding
+     * HTTPException so the wire carries the real status: 401/403 for authentication and permission
+     * failures (carried by the exceptions themselves), 404 for an operation this service does not
+     * have, and 500 for anything else unexpected.
+     * @param xmlContent   Incoming XML request, or nullptr if JSON.
+     * @param jsonContent  Incoming JSON request, or nullptr if XML.
+     * @param error        Error description.
+     * @param errorCode    HTTP status carried by the exception, or 0.
+     * @throws sptk::HTTPException always; this method does not produce a response.
+     */
+    void handleError(const sptk::xdoc::SNode& xmlContent, const sptk::xdoc::SNode& jsonContent,
+                     const sptk::String& error, int errorCode) const override;
+
     /// Internal execution after administrator or authenticated peer validation; runs off MQTT threads.
     void applyLocalClusterAction(const sptk::String& action);
 

@@ -238,7 +238,10 @@ export default class ControlAPI {
         if (!result) {
             return false;
         }
-        const reason = result.error_description ||
+        // Two shapes carry the reason: the JSON fault SPTK emits for an unhandled failure
+        // (error, status_code, status_text) and the envelope result.success=false the service
+        // returns for an operation-level refusal. Either one can carry a session expiry.
+        const reason = result.error || result.error_description ||
                        (result.result && !result.result.success ? result.result.description : null);
         if (!reason) {
             return false;
@@ -304,10 +307,13 @@ export default class ControlAPI {
     /**
      * Describes what went wrong with an API reply, or returns null when it succeeded.
      *
-     * Replies come back in two shapes. A request the service handled and refused carries
-     * result.success = false with a description. A request rejected before that - by the schema,
-     * or by authentication - carries error_code and error_description and no result at all, so
-     * reading result.result.success on one of those throws instead of reporting the reason.
+     * Replies come back in three shapes. A request the service handled and refused carries
+     * result.success = false with a description. A request rejected before that - malformed
+     * JSON, a schema conversion failure, a missing or invalid token, a missing permission,
+     * an unknown operation - carries a JSON fault (error, status_code, status_text) and no
+     * result at all, so reading result.result.success on one of those throws instead of
+     * reporting the reason. The legacy error_code/error_description envelope is kept for
+     * compatibility with servers that do not emit the fault shape.
      *
      * @param {Object} result   Reply from asyncMakeAPICall.
      * @return {?string} the reason, or null if the call succeeded.
@@ -318,6 +324,9 @@ export default class ControlAPI {
         // would put a "Not authenticated" dialog over a page that is already going away.
         if (ControlAPI.isSessionExpired(result)) {
             return null;
+        }
+        if (result.error) {
+            return result.error;
         }
         if (result.error_description) {
             return result.error_description;

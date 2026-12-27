@@ -146,6 +146,21 @@ Requires SPTK 5.6.26.
 
 ### Changed
 
+- **The control API answers with HTTP status codes and an accurate OpenAPI document.**
+  Calls are no longer answered with HTTP 200 carrying a `result.success = false` envelope when
+  the request never reached the service: an unauthenticated or invalid call is HTTP 401, a
+  permission-checked call missing the permission is HTTP 403, a body that fails schema
+  conversion is HTTP 400, malformed JSON is HTTP 406, an unknown operation is HTTP 404 and an
+  unexpected failure is HTTP 500, each with a JSON fault body `{"error", "status_code",
+  "status_text"}`. Operation-level refusals (a named action refused by the service) keep their
+  envelope shape and HTTP 200. `GET /api` now serves an OpenAPI 3.0 document built from the
+  implementation: exactly the 37 implemented operations, post-only, no security requirement on
+  `Login`/`SetupState` and `bearerAuth` on the rest, shared `Error` schema for every non-200
+  response, 403 only on the permission-checked operations, and no `basicAuth` on `Login`. A test
+  fails if an implemented operation is missing from the spec or an extra path appears.
+  `ControlApiClient` and the web interface read the same fault shape; the interface signs out
+  on a 401 and shows the server's reason on a refused sign-in.
+
 - **One storage contract for Redis and SQL.** Redis operations, connection lanes, key builders and
   scripts now sit behind the same `StorageBackend` interface as the SQL backends, and cluster
   coordination is its own `ClusterRegistry`. Existing Redis configurations behave as before.

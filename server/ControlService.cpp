@@ -39,12 +39,14 @@
 #include "TlsMaterial.h"
 
 #include <sptk5/Base64.h>
+#include <sptk5/xdoc/Document.h>
 
 #include <array>
 #include <algorithm>
 #include <chrono>
 #include <cctype>
 #include <fstream>
+#include <set>
 #include <climits>
 #include <ctime>
 #include <regex>
@@ -185,6 +187,7 @@ void ControlService::requireReachableRedis(const CInitialSetup& setup)
         RedisStorage::probeReachable(redisHost.c_str(), static_cast<uint16_t>(redisPort),
                                      username, password, database);
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& exception)
     {
         // The reason as it came, without a full stop of our own: SPTK's messages already end
@@ -243,6 +246,7 @@ void ControlService::requireReachableDatabase(const CInitialSetup& setup)
             }
         }
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception&)
     {
         throw;
@@ -276,20 +280,20 @@ void ControlService::authenticate(HttpAuthentication* authentication, CUser& use
     prepareJwtState();
     if (authentication == nullptr || authentication->type() != HttpAuthentication::Type::BEARER)
     {
-        throw Exception("Not authenticated");
+        throw sptk::HTTPException(401, "Not authenticated");
     }
     constexpr auto jwtOffset = 7;
     const String jwt = authentication->getHeader().substr(jwtOffset);
     if (!m_jwtManager.validateToken(jwt))
     {
-        throw Exception("Not authenticated or session expired");
+        throw sptk::HTTPException(401, "Not authenticated or session expired");
     }
 
     const auto data = authentication->getData();
     const auto userData = data ? data->findFirst("user") : nullptr;
     if (userData == nullptr)
     {
-        throw Exception("Not authenticated: invalid JWT data");
+        throw sptk::HTTPException(401, "Not authenticated: invalid JWT data");
     }
     const auto username = userData->getString("username");
     const auto password = userData->getString("password");
@@ -329,11 +333,11 @@ void ControlService::authenticate(HttpAuthentication* authentication, CUser& use
         }
         if (!users.authenticate(username, password))
         {
-            throw Exception("Not authenticated");
+            throw sptk::HTTPException(401, "Not authenticated");
         }
         if (!users.findUser(username).m_is_enabled.asBool())
         {
-            throw Exception("User access is disabled");
+            throw sptk::HTTPException(401, "User access is disabled");
         }
         permissions = users.permissionsOf(username);
         return;
@@ -356,11 +360,11 @@ void ControlService::authenticate(HttpAuthentication* authentication, CUser& use
     }
     if (!users.hasUser(username))
     {
-        throw Exception("Not authenticated");
+        throw sptk::HTTPException(401, "Not authenticated");
     }
     if (!users.findUser(username).m_is_enabled.asBool())
     {
-        throw Exception("User access is disabled");
+        throw sptk::HTTPException(401, "User access is disabled");
     }
     permissions = users.permissionsForGroups(idpGroups);
 }
@@ -381,9 +385,9 @@ void ControlService::requirePermission(const CUser& user, const std::set<std::st
     }
     catch (const std::exception& auditError)
     {
-        throw Exception(message + " (audit log: " + auditError.what() + ")");
+        throw sptk::HTTPException(403, message + " (audit log: " + auditError.what() + ")");
     }
-    throw Exception(message);
+    throw sptk::HTTPException(403, message);
 }
 
 void ControlService::ClientControl(const CClientControl& input, CClientControlResponse& output,
@@ -474,6 +478,7 @@ void ControlService::ClientControl(const CClientControl& input, CClientControlRe
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -536,6 +541,7 @@ void ControlService::GetClientSessions(const CGetClientSessions& input, CGetClie
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -568,6 +574,11 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
         }
         output.m_result.m_success = false;
         output.m_result.m_description = description.c_str();
+        // A login that cannot be audited is refused rather than granting a session, and a login
+        // the server refuses is a refusal the client reads from the status, not from a body it
+        // might not parse - so it is here, as an HTTP 401, rather than as a 200 carrying
+        // result.success = false.
+        throw sptk::HTTPException(401, description);
     };
     const auto recordStandardFailure = [this, &output, &username, authentication](const std::exception& original)
     {
@@ -582,6 +593,7 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
         }
         output.m_result.m_success = false;
         output.m_result.m_description = description.c_str();
+        throw sptk::HTTPException(401, description);
     };
 
     try
@@ -707,6 +719,7 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
         output.m_setup_required = !settings->administratorPasswordSet();
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         recordFailure(e);
@@ -824,6 +837,7 @@ void ControlService::AuditControl(const CAuditControl& input, CAuditControlRespo
         output.m_settings = applied;
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -909,6 +923,7 @@ void ControlService::LoggingControl(const CLoggingControl& input, CLoggingContro
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -946,6 +961,7 @@ void ControlService::GetSubscriptions(const CGetSubscriptions&, CGetSubscription
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -959,6 +975,150 @@ void ControlService::GetSubscriptions(const CGetSubscriptions&, CGetSubscription
         output.m_result.m_success = false;
         output.m_result.m_description = e.what();
     }
+}
+
+namespace
+{
+/// The operations that check a permission before doing anything.
+///
+/// The set is a statement about the API surface, not something derived from the code: it is what
+/// the OpenAPI document promises that a caller is refused with 403, and the tests assert the
+/// document against it. Every operation except Login and SetupState is one of these; a drift
+/// between this set and requirePermission()'s call sites fails a test.
+const std::set<std::string>& permissionCheckedOperations()
+{
+    static const std::set<std::string> operations {
+        "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
+        "CountState", "ExtensionControl", "ExportUsers", "GetAlerts", "GetBackupArchive",
+        "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
+        "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
+        "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
+        "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
+        "PrometheusControl", "RestoreBackup", "ServerControl", "ServiceControl",
+        "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl", "UserGroupControl"
+    };
+    return operations;
+}
+} // namespace
+
+void ControlService::handleError(const xdoc::SNode& /*xmlContent*/, const xdoc::SNode& /*jsonContent*/,
+                                 const String& error, const int errorCode) const
+{
+    // The base implementation writes an error_code/error_description body and answers 200 - a
+    // refusal the interface has to parse the body to notice. Here the status is the verdict: a
+    // real status is carried by the exception that reached this method, an unknown operation is a
+    // 404, and anything else is a 500.
+    if (errorCode != 0)
+    {
+        throw sptk::HTTPException(static_cast<size_t>(errorCode), error);
+    }
+    const auto unknownOperation = error.starts_with("Request '") &&
+                                  error.ends_with("' is not defined in this service");
+    if (unknownOperation)
+    {
+        throw sptk::HTTPException(404, error);
+    }
+    throw sptk::HTTPException(500, error);
+}
+
+String ControlService::openapi() const
+{
+    // The generated document describes the service as wsdl2cxx sees it: paths, schemas and
+    // request bodies, plus hard-coded 200/401/404/500 responses and two security schemes. It is
+    // post-processed here so the document says what the API actually does: the per-operation
+    // responses a client can see, the shared Error schema behind every fault, and the two
+    // authentication scenarios - no security for Login and SetupState, bearerAuth for the rest.
+    const auto generated = CXmqServiceBase::openapi();
+
+    xdoc::Document document;
+    document.root()->load(xdoc::DataFormat::JSON, generated);
+
+    const auto components = document.root()->findFirst("components");
+    const auto schemas = components ? components->findFirst("schemas", xdoc::SearchMode::ImmediateChild) : nullptr;
+    const auto securitySchemes = components ? components->findFirst("securitySchemes", xdoc::SearchMode::ImmediateChild) : nullptr;
+    if (securitySchemes)
+    {
+        // Accounts take their credentials in the Login body now, not in HTTP basic auth.
+        securitySchemes->remove("basicAuth");
+    }
+
+    // The shared fault object, carried by every 4xx/5xx response.
+    if (schemas && !schemas->findFirst("Error", xdoc::SearchMode::ImmediateChild))
+    {
+        const auto& errorSchema = schemas->pushNode("Error", xdoc::Node::Type::Object);
+        errorSchema->set("type", "object");
+        const auto& properties = errorSchema->pushNode("properties", xdoc::Node::Type::Object);
+        auto errorProperty = properties->pushNode("error", xdoc::Node::Type::Object);
+        errorProperty->set("type", "string");
+        auto statusCode = properties->pushNode("status_code", xdoc::Node::Type::Object);
+        statusCode->set("type", "integer");
+        statusCode->set("format", "int32");
+        auto statusText = properties->pushNode("status_text", xdoc::Node::Type::Object);
+        statusText->set("type", "string");
+        const auto& required = errorSchema->pushNode("required", xdoc::Node::Type::Array);
+        for (const auto& name: {"error", "status_code", "status_text"})
+        {
+            const auto& element = required->pushNode("", xdoc::Node::Type::Text);
+            element->set(name);
+        }
+    }
+
+    const auto paths = document.root()->findFirst("paths");
+    for (const auto& pathNode: paths->nodes())
+    {
+        const auto operation = pathNode->findFirst("post", xdoc::SearchMode::ImmediateChild);
+        if (!operation)
+        {
+            continue;
+        }
+        const auto operationName = operation->findFirst("operationId", xdoc::SearchMode::ImmediateChild)->getString();
+
+        // Security: every operation but the two unauthenticated ones takes a bearer token.
+        // Security: every operation but the two unauthenticated ones takes a bearer token. The
+        // generated document already names bearerAuth for them, so only the two exceptions need
+        // the security node removed.
+        const bool unauthenticated = operationName == "Login" || operationName == "SetupState";
+        if (unauthenticated)
+        {
+            operation->remove("security");
+        }
+
+        // Responses: 200 keeps the operation's own schema; every fault carries Error.
+        const auto responses = operation->findFirst("responses", xdoc::SearchMode::ImmediateChild);
+        const auto okSchemaRef = responses->findFirst("200", xdoc::SearchMode::ImmediateChild)
+                                             ->findFirst("content", xdoc::SearchMode::ImmediateChild)
+                                             ->findFirst("application/json", xdoc::SearchMode::ImmediateChild)
+                                             ->findFirst("schema", xdoc::SearchMode::ImmediateChild)
+                                             ->getString("$ref");
+        responses->clearChildren();
+        const auto addResponse = [responses](const String& code, const String& description, const String& ref)
+        {
+            const auto& response = responses->pushNode(code, xdoc::Node::Type::Object);
+            response->set("description", description);
+            const auto& content = response->pushNode("content", xdoc::Node::Type::Object);
+            const auto& appJson = content->pushNode("application/json", xdoc::Node::Type::Object);
+            const auto& schema = appJson->pushNode("schema", xdoc::Node::Type::Object);
+            schema->set("$ref", ref);
+        };
+
+        addResponse("200", "Ok", okSchemaRef);
+        addResponse("400", "Bad request", "#/components/schemas/Error");
+        if (operationName == "Login" || !unauthenticated)
+        {
+            addResponse("401", "Unauthorized", "#/components/schemas/Error");
+        }
+        if (permissionCheckedOperations().contains(operationName))
+        {
+            addResponse("403", "Forbidden", "#/components/schemas/Error");
+        }
+        addResponse("404", "Not found", "#/components/schemas/Error");
+        addResponse("406", "Not acceptable", "#/components/schemas/Error");
+        addResponse("500", "Server error", "#/components/schemas/Error");
+    }
+
+    Buffer output;
+    document.exportTo(xdoc::DataFormat::JSON, output, true);
+    return {output.c_str(), output.bytes()};
 }
 
 void ControlService::SetupState(const CSetupState& /*input*/, CSetupStateResponse& output,
@@ -1302,6 +1462,7 @@ void ControlService::ExtensionControl(const CExtensionControl& input, CExtension
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -1398,6 +1559,7 @@ void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroup
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -1613,6 +1775,7 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -1658,6 +1821,7 @@ void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse
         auditEvent(user.m_username, "users.export", "accounts", authentication);
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -1859,6 +2023,7 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -2292,6 +2457,7 @@ void ControlService::PermissionsControl(const CPermissionsControl& input, CPermi
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -2446,6 +2612,7 @@ void ControlService::MosquittoImportControl(const CMosquittoImportControl& input
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -2690,6 +2857,7 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -2856,6 +3024,7 @@ void ControlService::ClusterControl(const CClusterControl& input, CClusterContro
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -3013,6 +3182,7 @@ void ControlService::reportClusterState(CClusterControlResponse& output) const
             {
                 position->second = redisStorage()->snapshotAt(URL(uri), chrono::milliseconds(1000));
             }
+            catch (const sptk::HTTPException&) { throw; }
             catch (const Exception&)
             {
                 // Unknown is distinct from an empty membership list.
@@ -3216,6 +3386,7 @@ void ControlService::removeClusterNode(const CClusterControl& input, CClusterCon
                 }
             }
         }
+        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception&)
         {
             if (row->m_clusterEnabled)
@@ -3290,6 +3461,7 @@ void ControlService::joinClusterNode(const CClusterControl& input, CClusterContr
                 {
                     position->second = redisStorage()->snapshotAt(URL(n.m_redisUri), chrono::milliseconds(1000));
                 }
+                catch (const sptk::HTTPException&) { throw; }
                 catch (const Exception&)
                 {
                     // Unreachable storage: not the cluster this node joins.
@@ -3764,6 +3936,7 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -3934,6 +4107,7 @@ void ControlService::reloadPskKeys(Settings& settings)
         }
         runningServer->setSSLKeys(sslKeys);
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         runningServer->logMessage(LogSubject::ServerEvents, LogPriority::Error,
@@ -4045,6 +4219,7 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4115,6 +4290,7 @@ bool isLocalHost(const string& hostName)
             return true;
         }
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception&)
     {
         // An address that cannot be resolved is not one we can call local.
@@ -4229,6 +4405,7 @@ void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometh
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4304,6 +4481,7 @@ void ControlService::OtlpControl(const COtlpControl& input, COtlpControlResponse
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4366,6 +4544,7 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4429,6 +4608,7 @@ void ControlService::GetMetricsHistory(const CGetMetricsHistory& input, CGetMetr
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4500,6 +4680,7 @@ void ControlService::AlertControl(const CAlertControl& input, CAlertControlRespo
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4540,6 +4721,7 @@ void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& outp
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4666,6 +4848,7 @@ void ControlService::TraceControl(const CTraceControl& input, CTraceControlRespo
             auditEvent(user.m_username, "trace." + action, target, authentication);
             return;
         }
+        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             if (audited)
@@ -4683,6 +4866,7 @@ void ControlService::TraceControl(const CTraceControl& input, CTraceControlRespo
             throw;
         }
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4713,6 +4897,7 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
         {
             bytes = m_controller->createDiagnosticArchive(fileName);
         }
+        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             auditEvent(user.m_username, "diagnostic.download", fileName, authentication, false,
@@ -4734,6 +4919,7 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
         output.m_result.m_success = true;
         auditEvent(user.m_username, "diagnostic.download", fileName, authentication);
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4789,6 +4975,7 @@ void ControlService::GetBackupArchive(const CGetBackupArchive& input, CGetBackup
                 filePath = saved.filePath;
             }
         }
+        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             const auto target = filePath.empty() ? fileName : filePath;
@@ -4821,6 +5008,7 @@ void ControlService::GetBackupArchive(const CGetBackupArchive& input, CGetBackup
         auditEvent(user.m_username, "backup.create", filePath.empty() ? fileName : filePath,
                    authentication);
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4876,6 +5064,7 @@ void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTe
                 filePath = saved.filePath;
             }
         }
+        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             const auto target = filePath.empty() ? fileName : filePath;
@@ -4908,6 +5097,7 @@ void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTe
         auditEvent(user.m_username, "template.create", filePath.empty() ? fileName : filePath,
                    authentication);
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -4981,6 +5171,7 @@ void ControlService::GetBackupDefaults(const CGetBackupDefaults& input, CGetBack
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -5101,6 +5292,7 @@ void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupRe
         {
             m_controller->restoreBackup(string_view(archiveBytes), dataMode, message);
         }
+        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             auditEvent(user.m_username, "backup.restore", nodeName, authentication, false,
@@ -5118,6 +5310,7 @@ void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupRe
         auditEvent(user.m_username, "backup.restore", nodeName, authentication, true,
                    "data mode: " + dataMode + (archiveSource.empty() ? "" : " from " + archiveSource));
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -5239,6 +5432,7 @@ void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -5330,6 +5524,7 @@ void ControlService::CountState(const CCountState& input, CCountStateResponse& o
         output.m_count = static_cast<int>(std::min(count, static_cast<size_t>(INT_MAX)));
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -5453,6 +5648,7 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
         output.m_version = Server::getVersion();
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_running = m_controller->isServing();
@@ -5545,6 +5741,7 @@ void ControlService::ServiceControl(const CServiceControl& input, CServiceContro
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;
@@ -5923,6 +6120,7 @@ void ControlService::InitialSetupControl(const CInitialSetupControl& input, CIni
 
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_running = m_controller->isServing();
@@ -6033,6 +6231,7 @@ void ControlService::BridgeControl(const CBridgeControl& input, CBridgeControlRe
         }
         output.m_result.m_success = true;
     }
+    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         output.m_result.m_success = false;

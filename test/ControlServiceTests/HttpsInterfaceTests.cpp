@@ -12,6 +12,10 @@
 */
 
 #include "ControlServiceTests.h"
+
+#include <cstring>
+#include <fstream>
+#include <sstream>
 #include "common/DirectoryNames.h"
 #include "common/SocketFactory.h"
 #include "server/ControlApiClient.h"
@@ -276,6 +280,83 @@ protected:
     [[nodiscard]] filesystem::path privateKeyFile() const { return m_certificateDirectory / "webface.key"; }
 
     /**
+     * @brief Sign in over the interface and return the session token.
+     *
+     * A token issued in-process is not valid in the listener's own service instance, so every
+     * authenticated request needs a token the interface itself handed out.
+     * @param username          Account to sign in as.
+     * @param password          Its password.
+     * @return The bearer token.
+     */
+    [[nodiscard]] String interfaceToken(const String& username, const String& password) const
+    {
+        const auto body = String("{\"username\":\"") + username + "\",\"password\":\"" + password + "\"}";
+        const auto request = "POST /Login HTTP/1.1\r\nHost: localhost:" + to_string(httpsTestPort) + "\r\n"
+                             + "Content-Type: application/json\r\n"
+                             + "Content-Length: " + to_string(body.length()) + "\r\n\r\n" + body;
+        const auto response = tlsRequest(request);
+        const auto tokenOffset = response.find("\"token\":\"");
+        if (tokenOffset == String::npos)
+        {
+            throw Exception("the interface did not hand out a token: " + response);
+        }
+        const auto valueStart = tokenOffset + 9;
+        const auto valueEnd = response.find("\"", valueStart);
+        return response.substr(valueStart, valueEnd - valueStart);
+    }
+
+    /**
+     * @brief Sign in over the interface without encryption and return the session token.
+     * @param username          Account to sign in as.
+     * @param password          Its password.
+     * @return The bearer token.
+     */
+    [[nodiscard]] String plainToken(const String& username, const String& password) const
+    {
+        const auto body = String("{\"username\":\"") + username + "\",\"password\":\"" + password + "\"}";
+        const auto request = "POST /Login HTTP/1.1\r\nHost: localhost:" + to_string(httpsTestPort) + "\r\n"
+                             + "Content-Type: application/json\r\n"
+                             + "Content-Length: " + to_string(body.length()) + "\r\n\r\n" + body;
+        const auto response = plainRequest(request);
+        const auto tokenOffset = response.find("\"token\":\"");
+        if (tokenOffset == String::npos)
+        {
+            throw Exception("the interface did not hand out a token: " + response);
+        }
+        const auto valueStart = tokenOffset + 9;
+        const auto valueEnd = response.find("\"", valueStart);
+        return response.substr(valueStart, valueEnd - valueStart);
+    }
+
+    /**
+     * @brief Build an authenticated POST request to the interface.
+     * @param path              Operation name, e.g. "/ServerControl".
+     * @param body              The request body.
+     * @param token             A token from interfaceToken().
+     * @return The request, ready to send.
+     */
+    [[nodiscard]] String authenticatedRequest(const String& path, const String& body, const String& token) const
+    {
+        return "POST " + path + " HTTP/1.1\r\nHost: localhost:" + to_string(httpsTestPort) + "\r\n"
+               + "Authorization: Bearer " + token + "\r\n"
+               + "Content-Type: application/json\r\n"
+               + "Content-Length: " + to_string(body.length()) + "\r\n\r\n" + body;
+    }
+
+    /**
+     * @brief Build a POST request to the interface with no credentials at all.
+     * @param path              Operation name, e.g. "/ServerControl".
+     * @param body              The request body.
+     * @return The request, ready to send.
+     */
+    [[nodiscard]] String unauthenticatedRequest(const String& path, const String& body) const
+    {
+        return "POST " + path + " HTTP/1.1\r\nHost: localhost:" + to_string(httpsTestPort) + "\r\n"
+               + "Content-Type: application/json\r\n"
+               + "Content-Length: " + to_string(body.length()) + "\r\n\r\n" + body;
+    }
+
+    /**
      * @brief Call SSLKeysControl the way the interface does, signed in as the administrator.
      * @param input             Request to make.
      * @return The reply.
@@ -301,19 +382,112 @@ protected:
 TEST_F(XMQ_HttpsInterfaceTests, servesTheApiOverTls)
 {
     const String body = R"({"action":"status"})";
-    const auto   response = tlsRequest("POST /ServerControl HTTP/1.1\r\n"
-                                       "Host: localhost:" +
-                                     to_string(httpsTestPort) +
-                                     "\r\n"
-                                       "Content-Type: application/json\r\n"
-                                       "Content-Length: " +
-                                     to_string(body.length()) + "\r\n\r\n" + body);
+    const auto   response = tlsRequest(authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin")));
 
     EXPECT_TRUE(response.starts_with("HTTP/1.1 200")) << response.c_str();
 
     // The service answered, rather than the connection merely being encrypted: an unauthenticated
-    // call is refused by name, which is a reply only the service produces.
-    EXPECT_NE(String::npos, response.find("Not authenticated")) << response.c_str();
+    // call is refused with a 401 carrying the reason, which is a reply only the service produces.
+    const auto   refused = tlsRequest(unauthenticatedRequest("/ServerControl", body));
+    EXPECT_TRUE(refused.starts_with("HTTP/1.1 401")) << refused.c_str();
+    EXPECT_TRUE(refused.find("Not authenticated") != String::npos) << refused.c_str();
+}
+
+TEST_F(XMQ_HttpsInterfaceTests, answersWithNamedStatusCodesOverTheWire)
+{
+    const auto adminToken = interfaceToken("admin", "admin");
+
+    // Success is still an ordinary 200.
+    const auto ok = tlsRequest(authenticatedRequest("/ServerControl", R"({"action":"status"})", adminToken));
+    EXPECT_TRUE(ok.starts_with("HTTP/1.1 200")) << ok.c_str();
+
+    // A business refusal is still 200, with the reason in the body.
+    const auto businessRefusal = tlsRequest(authenticatedRequest("/CountState", R"({"query":"SELECT * FROM clients"})", adminToken));
+    EXPECT_TRUE(businessRefusal.starts_with("HTTP/1.1 200")) << businessRefusal.c_str();
+    EXPECT_NE(String::npos, businessRefusal.find("only a count can be read")) << businessRefusal.c_str();
+
+    // A body that parses but fails schema conversion is a 400.
+    const auto badSchema = tlsRequest(authenticatedRequest("/ServerControl", R"({"action":123})", adminToken));
+    EXPECT_TRUE(badSchema.starts_with("HTTP/1.1 400")) << badSchema.c_str();
+
+    // An operation the service does not define is a 404.
+    const auto unknownOperation = tlsRequest(authenticatedRequest("/NotARealOperation", R"({"action":"status"})", adminToken));
+    EXPECT_TRUE(unknownOperation.starts_with("HTTP/1.1 404")) << unknownOperation.c_str();
+
+    // A body that is not JSON at all is a 406.
+    const auto malformed = tlsRequest(authenticatedRequest("/ServerControl", R"({"action":)", adminToken));
+    EXPECT_TRUE(malformed.starts_with("HTTP/1.1 406")) << malformed.c_str();
+
+    // No credentials at all is a 401 that names the authentication failure.
+    const auto noCredentials = tlsRequest(unauthenticatedRequest("/ServerControl", R"({"action":"status"})"));
+    EXPECT_TRUE(noCredentials.starts_with("HTTP/1.1 401")) << noCredentials.c_str();
+    EXPECT_NE(String::npos, noCredentials.find("Not authenticated")) << noCredentials.c_str();
+
+    // A well-formed token the listener has never issued is also a 401: the caller cannot
+    // borrow a token from another instance of the service, or one that has expired.
+    const auto foreignToken = Login("admin", "admin");
+    const auto foreign = tlsRequest(authenticatedRequest("/ServerControl", R"({"action":"status"})", foreignToken));
+    EXPECT_TRUE(foreign.starts_with("HTTP/1.1 401")) << foreign.c_str();
+    EXPECT_NE(String::npos, foreign.find("Not authenticated")) << foreign.c_str();
+
+    // A signed-in account missing the required permission is a 403, with the missing permission
+    // named in the body and an audit failure record written.
+    auto& users = server()->getSettings()->userManager();
+    const std::string limitedName = "limited-interface-user";
+    if (users.hasUser(limitedName))
+    {
+        users.removeUser(users.findUser(limitedName));
+    }
+    CUser limited;
+    limited.m_username = limitedName.c_str();
+    limited.m_password = "Limited-Pass1!";
+    limited.m_is_enabled = true;
+    users.addUser(limited);
+    const auto limitedToken = interfaceToken(limitedName, "Limited-Pass1!");
+
+    const auto forbiddenBody = R"({"action":"get"})";
+    const auto forbidden = tlsRequest("POST /LimitsControl HTTP/1.1\r\nHost: localhost:" +
+                                      to_string(httpsTestPort) +
+                                      "\r\nAuthorization: Bearer " + limitedToken +
+                                      "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                      to_string(std::strlen(forbiddenBody)) + "\r\n\r\n" + forbiddenBody);
+    EXPECT_TRUE(forbidden.starts_with("HTTP/1.1 403")) << forbidden.c_str();
+    EXPECT_NE(String::npos, forbidden.find("Permission denied")) << forbidden.c_str();
+    EXPECT_NE(String::npos, forbidden.find("edit_config")) << forbidden.c_str();
+
+    const auto auditPath = server()->getSettings()->auditFilePath();
+    std::ifstream auditStream(auditPath);
+    std::ostringstream auditText;
+    auditText << auditStream.rdbuf();
+    EXPECT_NE(std::string::npos, auditText.str().find("missing permission: edit_config"))
+        << "the refusal left no audit failure record";
+
+    users.removeUser(users.findUser(limitedName));
+
+    // Login with bad credentials is a 401 with the reason.
+    const auto badLoginBody = R"({"username":"admin","password":"wrong"})";
+    const auto badLogin = tlsRequest("POST /Login HTTP/1.1\r\nHost: localhost:" +
+                                    to_string(httpsTestPort) +
+                                    "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                    to_string(std::strlen(badLoginBody)) + "\r\n\r\n" + badLoginBody);
+    EXPECT_TRUE(badLogin.starts_with("HTTP/1.1 401")) << badLogin.c_str();
+    EXPECT_NE(String::npos, badLogin.find("Invalid username or password")) << badLogin.c_str();
+
+    // Login with good credentials is a 200 with a token.
+    const auto goodLoginBody = R"({"username":"admin","password":"admin"})";
+    const auto goodLogin = tlsRequest("POST /Login HTTP/1.1\r\nHost: localhost:" +
+                                     to_string(httpsTestPort) +
+                                     "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                     to_string(std::strlen(goodLoginBody)) + "\r\n\r\n" + goodLoginBody);
+    EXPECT_TRUE(goodLogin.starts_with("HTTP/1.1 200")) << goodLogin.c_str();
+    EXPECT_NE(String::npos, goodLogin.find("token")) << goodLogin.c_str();
+
+    // The OpenAPI document the same listener serves, as the client would fetch it.
+    const auto openApi = tlsRequest("GET /api HTTP/1.1\r\nHost: localhost:" +
+                                    to_string(httpsTestPort) + "\r\n\r\n");
+    EXPECT_TRUE(openApi.starts_with("HTTP/1.1 200")) << openApi.c_str();
+    EXPECT_NE(String::npos, openApi.find("3.0.0")) << openApi.c_str();
+
 }
 
 TEST_F(XMQ_HttpsInterfaceTests, redirectsPlainHttpToHttps)
@@ -383,13 +557,7 @@ TEST_F(XMQ_HttpsInterfaceTests, keepsServingTlsAfterAPlainRequest)
     // The plain request is answered on the accepting thread and its socket closed there. This is
     // what says that doing so leaves the listener able to accept the next connection normally.
     const String body = R"({"action":"status"})";
-    const auto   response = tlsRequest("POST /ServerControl HTTP/1.1\r\n"
-                                       "Host: localhost:" +
-                                     to_string(httpsTestPort) +
-                                     "\r\n"
-                                       "Content-Type: application/json\r\n"
-                                       "Content-Length: " +
-                                     to_string(body.length()) + "\r\n\r\n" + body);
+    const auto   response = tlsRequest(authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin")));
 
     EXPECT_TRUE(response.starts_with("HTTP/1.1 200")) << response.c_str();
 }
@@ -401,10 +569,7 @@ TEST_F(XMQ_HttpsInterfaceTests, endsHeaderLinesTheWayHttpSaysTo)
     // difference stayed invisible until something read the response by the book. The reader in
     // this file now accepts either, which is exactly why the shape is asserted here instead.
     const String body = R"({"action":"status"})";
-    const auto   apiReply = tlsRequest("POST /ServerControl HTTP/1.1\r\nHost: localhost:" +
-                                     to_string(httpsTestPort) +
-                                     "\r\nContent-Type: application/json\r\nContent-Length: " +
-                                     to_string(body.length()) + "\r\n\r\n" + body);
+    const auto   apiReply = tlsRequest(authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin")));
 
     // A static file, reached through the fallback that serves the interface's own pages.
     const auto page = tlsRequest("GET /dashboard HTTP/1.1\r\nHost: localhost:" +
@@ -538,10 +703,7 @@ TEST_F(XMQ_HttpsInterfaceTests, installsAnUploadedCertificate)
     // The listener took the keys and is still answering: installing a certificate does not
     // interrupt the session that installed it.
     const String body = R"({"action":"status"})";
-    const auto   served = tlsRequest("POST /ServerControl HTTP/1.1\r\nHost: localhost:" +
-                                   to_string(httpsTestPort) +
-                                   "\r\nContent-Type: application/json\r\nContent-Length: " +
-                                   to_string(body.length()) + "\r\n\r\n" + body);
+    const auto   served = tlsRequest(authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin")));
     EXPECT_TRUE(served.starts_with("HTTP/1.1 200")) << served.c_str();
 }
 
@@ -606,10 +768,7 @@ TEST_F(XMQ_HttpsInterfaceTests, issuesAFreshSelfSignedCertificateOnRequest)
               response.m_web_service_keys.m_description.asString());
 
     const String body = R"({"action":"status"})";
-    const auto   served = tlsRequest("POST /ServerControl HTTP/1.1\r\nHost: localhost:" +
-                                   to_string(httpsTestPort) +
-                                   "\r\nContent-Type: application/json\r\nContent-Length: " +
-                                   to_string(body.length()) + "\r\n\r\n" + body);
+    const auto   served = tlsRequest(authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin")));
     EXPECT_TRUE(served.starts_with("HTTP/1.1 200")) << served.c_str();
 }
 
@@ -643,10 +802,7 @@ TEST_F(XMQ_HttpsInterfaceTests, theInterfaceAdmitsOnlyAddressesItsAllowListMatch
     };
 
     const String body = R"({"action":"status"})";
-    const auto   request = "POST /ServerControl HTTP/1.1\r\nHost: localhost:" +
-                           to_string(httpsTestPort) +
-                           "\r\nContent-Type: application/json\r\nContent-Length: " +
-                           to_string(body.length()) + "\r\n\r\n" + body;
+    const auto   request = authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin"));
 
     // The address the test itself comes from, admitted. Nothing restarted: the list is applied to
     // connections accepted from then on.
@@ -690,7 +846,9 @@ TEST_F(XMQ_HttpsInterfaceTests, servesPlainHttpWhenEncryptionIsTurnedOff)
     const String body = R"({"action":"status"})";
     const auto   response = plainRequestOnceServed("POST /ServerControl HTTP/1.1\r\nHost: localhost:" +
                                                    to_string(httpsTestPort) +
-                                                   "\r\nContent-Type: application/json\r\nContent-Length: " +
+                                                   "\r\nAuthorization: Bearer " +
+                                                   plainToken("admin", "admin") + "\r\n"
+                                                   "Content-Type: application/json\r\nContent-Length: " +
                                                    to_string(body.length()) + "\r\n\r\n" + body);
     EXPECT_TRUE(response.starts_with("HTTP/1.1 200")) << response.c_str();
     EXPECT_TRUE(headerValue(response, "location").empty()) << response.c_str();
@@ -720,10 +878,7 @@ TEST_F(XMQ_HttpsInterfaceTests, servesHttpsAgainWhenEncryptionIsTurnedBackOn)
 
     // Back to TLS, on the same port, with nothing restarted in between.
     const String body = R"({"action":"status"})";
-    const auto   served = tlsRequest("POST /ServerControl HTTP/1.1\r\nHost: localhost:" +
-                                   to_string(httpsTestPort) +
-                                   "\r\nContent-Type: application/json\r\nContent-Length: " +
-                                   to_string(body.length()) + "\r\n\r\n" + body);
+    const auto   served = tlsRequest(authenticatedRequest("/ServerControl", body, interfaceToken("admin", "admin")));
     EXPECT_TRUE(served.starts_with("HTTP/1.1 200")) << served.c_str();
 
     // And the redirect is back with it: plain requests are a mistake again.
