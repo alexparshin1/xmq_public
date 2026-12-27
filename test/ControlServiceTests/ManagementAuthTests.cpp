@@ -223,11 +223,18 @@ TEST_F(XMQ_ManagementAuthTests, localAccountInReadOnlyGroupCanReadAndIsRefusedWr
     CLimitsControl limitsRequest;
     limitsRequest.m_action = "get";
     CLimitsControlResponse limitsResponse;
-    m_controlService->LimitsControl(limitsRequest, limitsResponse, &authentication);
-    EXPECT_FALSE(limitsResponse.m_result.m_success.asBool());
-    const std::string refusal(limitsResponse.m_result.m_description.asString().c_str());
-    EXPECT_NE(std::string::npos, refusal.find("Permission denied")) << refusal;
-    EXPECT_NE(std::string::npos, refusal.find("edit_config")) << refusal;
+    try
+    {
+        m_controlService->LimitsControl(limitsRequest, limitsResponse, &authentication);
+        FAIL() << "a call missing the needed permission answered with a success";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(403U, e.statusCode()) << e.what();
+        const std::string refusal(e.message().c_str());
+        EXPECT_NE(std::string::npos, refusal.find("Permission denied")) << refusal;
+        EXPECT_NE(std::string::npos, refusal.find("edit_config")) << refusal;
+    }
 
     // Granting the permission to the same group applies to the live session at once, because
     // local permissions are resolved from the group definitions on every call.
@@ -383,18 +390,30 @@ TEST_F(XMQ_ManagementAuthTests, jwtBearerHeaderSignsInWithMappedReadOnlyGroup)
     CLimitsControl limitsRequest;
     limitsRequest.m_action = "get";
     CLimitsControlResponse limitsResponse;
-    m_controlService->LimitsControl(limitsRequest, limitsResponse, &authentication);
-    EXPECT_FALSE(limitsResponse.m_result.m_success.asBool());
-    EXPECT_NE(std::string::npos,
-              std::string(limitsResponse.m_result.m_description.asString().c_str()).find("edit_config"));
+    try
+    {
+        m_controlService->LimitsControl(limitsRequest, limitsResponse, &authentication);
+        FAIL() << "a call missing the needed permission answered with a success";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(403U, e.statusCode()) << e.what();
+        EXPECT_NE(std::string::npos, string(e.message().c_str()).find("edit_config")) << e.what();
+    }
 
     CUserControl userRequest;
     userRequest.m_action = "list";
     CUserControlResponse userResponse;
-    m_controlService->UserControl(userRequest, userResponse, &authentication);
-    EXPECT_FALSE(userResponse.m_result.m_success.asBool());
-    EXPECT_NE(std::string::npos,
-              std::string(userResponse.m_result.m_description.asString().c_str()).find("manage_users"));
+    try
+    {
+        m_controlService->UserControl(userRequest, userResponse, &authentication);
+        FAIL() << "a call missing the needed permission answered with a success";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(403U, e.statusCode()) << e.what();
+        EXPECT_NE(std::string::npos, string(e.message().c_str()).find("manage_users")) << e.what();
+    }
 }
 
 TEST_F(XMQ_ManagementAuthTests, jwtRefusalsAreClearAndLeaveNoSession)
@@ -406,33 +425,35 @@ TEST_F(XMQ_ManagementAuthTests, jwtRefusalsAreClearAndLeaveNoSession)
     config().m_jwt.m_issuer = "https://idp.example";
 
     const auto username = uniqueName("sso-bad");
-    const auto tryLogin = [&](const std::string& token)
+    const auto tryLogin = [&](const std::string& token) -> std::string
     {
         CLogin request;
         request.m_password = token.c_str();
         CLoginResponse response;
-        m_controlService->Login(request, response, nullptr);
-        return response;
+        try
+        {
+            m_controlService->Login(request, response, nullptr);
+        }
+        catch (const sptk::HTTPException& e)
+        {
+            EXPECT_EQ(401U, e.statusCode()) << e.what();
+            return string(e.message().c_str());
+        }
+        EXPECT_TRUE(false) << "a refused sign-in answered with a session";
+        return std::string();
     };
 
     const auto wrongSignature = tryLogin(makeHsJwt("wrong-secret", "https://idp.example", username,
                                                    {"xmq-admins"}, static_cast<int64_t>(time(nullptr)) + 300));
-    EXPECT_FALSE(wrongSignature.m_result.m_success.asBool());
-    EXPECT_NE(std::string::npos,
-              std::string(wrongSignature.m_result.m_description.asString().c_str()).find("JWT login failed"));
+    EXPECT_NE(std::string::npos, wrongSignature.find("JWT login failed")) << wrongSignature;
 
     const auto wrongIssuer = tryLogin(makeHsJwt("management-jwt-secret", "https://other.example", username,
                                                 {"xmq-admins"}, static_cast<int64_t>(time(nullptr)) + 300));
-    EXPECT_FALSE(wrongIssuer.m_result.m_success.asBool());
-    EXPECT_NE(std::string::npos,
-              std::string(wrongIssuer.m_result.m_description.asString().c_str()).find("issuer"));
+    EXPECT_NE(std::string::npos, wrongIssuer.find("issuer")) << wrongIssuer;
 
     const auto expired = tryLogin(makeHsJwt("management-jwt-secret", "https://idp.example", username,
                                             {"xmq-admins"}, static_cast<int64_t>(time(nullptr)) - 60));
-    EXPECT_FALSE(expired.m_result.m_success.asBool());
-    EXPECT_NE(std::string::npos,
-              std::string(expired.m_result.m_description.asString().c_str()).find("expired"));
-    EXPECT_TRUE(expired.m_token.asString().empty());
+    EXPECT_NE(std::string::npos, expired.find("expired")) << expired;
     EXPECT_FALSE(server()->getSettings()->userManager().hasUser(username));
 }
 
@@ -451,10 +472,16 @@ TEST_F(XMQ_ManagementAuthTests, jwtMappingToMissingGroupIsRefused)
     CLogin request;
     request.m_password = token.c_str();
     CLoginResponse response;
-    m_controlService->Login(request, response, nullptr);
-    EXPECT_FALSE(response.m_result.m_success.asBool());
-    EXPECT_NE(std::string::npos,
-              std::string(response.m_result.m_description.asString().c_str()).find("Mapped XMQ group"));
+    try
+    {
+        m_controlService->Login(request, response, nullptr);
+        FAIL() << "a refused sign-in answered with a session";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+        EXPECT_NE(std::string::npos, string(e.message().c_str()).find("Mapped XMQ group")) << e.what();
+    }
 }
 
 // Optional integration case: a live directory is external. It runs when the environment names a
@@ -532,8 +559,15 @@ TEST_F(XMQ_ManagementAuthTests, jwtLoginAuditRecordsSourceMappedGroupsAndFailure
     failedRequest.m_password = makeHsJwt("wrong-secret", "https://idp.example", username,
                                          {"xmq-admins"}, static_cast<int64_t>(time(nullptr)) + 300).c_str();
     CLoginResponse failedResponse;
-    m_controlService->Login(failedRequest, failedResponse, nullptr);
-    EXPECT_FALSE(failedResponse.m_result.m_success.asBool());
+    try
+    {
+        m_controlService->Login(failedRequest, failedResponse, nullptr);
+        FAIL() << "a refused sign-in answered with a session";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+    }
 
     vector<string> lines;
     {
@@ -578,20 +612,32 @@ TEST_F(XMQ_ManagementAuthTests, ldapFailureIsClearAndLeavesNoSession)
     CLogin emptyPassword;
     emptyPassword.m_username = "alice";
     CLoginResponse emptyResponse;
-    m_controlService->Login(emptyPassword, emptyResponse, nullptr);
-    EXPECT_FALSE(emptyResponse.m_result.m_success.asBool());
-    const std::string emptyMessage(emptyResponse.m_result.m_description.asString().c_str());
-    EXPECT_NE(std::string::npos, emptyMessage.find("LDAP login failed")) << emptyMessage;
-    EXPECT_TRUE(emptyResponse.m_token.asString().empty());
+    try
+    {
+        m_controlService->Login(emptyPassword, emptyResponse, nullptr);
+        FAIL() << "a refused sign-in answered with a session";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+        const std::string emptyMessage(e.message().c_str());
+        EXPECT_NE(std::string::npos, emptyMessage.find("LDAP login failed")) << emptyMessage;
+    }
 
     CLogin unreachable;
     unreachable.m_username = "alice";
     unreachable.m_password = "test-alice";
     CLoginResponse unreachableResponse;
-    m_controlService->Login(unreachable, unreachableResponse, nullptr);
-    EXPECT_FALSE(unreachableResponse.m_result.m_success.asBool());
-    const std::string unreachableMessage(unreachableResponse.m_result.m_description.asString().c_str());
-    EXPECT_NE(std::string::npos, unreachableMessage.find("LDAP login failed")) << unreachableMessage;
-    EXPECT_TRUE(unreachableResponse.m_token.asString().empty());
+    try
+    {
+        m_controlService->Login(unreachable, unreachableResponse, nullptr);
+        FAIL() << "a refused sign-in answered with a session";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+        const std::string unreachableMessage(e.message().c_str());
+        EXPECT_NE(std::string::npos, unreachableMessage.find("LDAP login failed")) << unreachableMessage;
+    }
     EXPECT_FALSE(server()->getSettings()->userManager().hasUser("alice"));
 }

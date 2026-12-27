@@ -24,6 +24,8 @@
 #include <sptk5/net/TCPSocket.h>
 #include "test/ClusterTests/TestCluster.h"
 #include "common/RedisCredentials.h"
+#include <sptk5/xdoc/Document.h>
+#include <set>
 
 #include <cstdlib>
 #include <filesystem>
@@ -2955,12 +2957,21 @@ TEST_F(XMQ_ControlServiceTests, countStateRefusesRowsAndWritesAndReportsAStopped
     EXPECT_NE(refusal("DELETE FROM clients").find("read-only"), string::npos);
     EXPECT_NE(refusal("SELECT COUNT(nothing)").find("not a count target"), string::npos);
 
-    // Without credentials the answer is the interface's usual refusal, not a count.
+    // Without credentials the interface answers with a real status, not a body the caller must
+    // parse to notice.
     CCountState         input;
     CCountStateResponse output;
     input.m_query = "SELECT COUNT(clients)";
-    m_controlService->CountState(input, output, nullptr);
-    EXPECT_FALSE(output.m_result.m_success.asBool());
+    try
+    {
+        m_controlService->CountState(input, output, nullptr);
+        FAIL() << "an unauthenticated call answered with a success";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(401U, e.statusCode()) << e.what();
+        EXPECT_NE(string::npos, string(e.message()).find("Not authenticated")) << e.what();
+    }
 
     // A stopped broker holds no state, and zero would read as "nothing matched" - the one thing
     // the answer must not say when there is nothing to count.
@@ -3255,6 +3266,130 @@ TEST_F(XMQ_ControlServiceTests, getAlertsAnswersWithTheEngineStates)
     EXPECT_DOUBLE_EQ(1024.0, states.m_alerts[1].m_value.asFloat());
 
     m_controller->setAlertStates({});
+}
+
+TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceImplements)
+{
+    // The operations the service implements, as the generated service declares them: every one
+    // of these must appear exactly once in the document, and no other path may appear.
+    const std::vector<std::string> implementedOperations {
+        "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
+        "CountState", "ExportUsers", "ExtensionControl", "GetAlerts", "GetBackupArchive",
+        "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
+        "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
+        "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
+        "Login", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
+        "PersistenceControl", "PrometheusControl", "RestoreBackup", "SSLKeysControl",
+        "ServerControl", "ServiceControl", "SettingsControl", "SetupState", "TraceControl",
+        "UserControl", "UserGroupControl"
+    };
+    const std::set<std::string> permissionChecked {
+        "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
+        "CountState", "ExtensionControl", "ExportUsers", "GetAlerts", "GetBackupArchive",
+        "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
+        "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
+        "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
+        "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
+        "PrometheusControl", "RestoreBackup", "ServerControl", "ServiceControl",
+        "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl", "UserGroupControl"
+    };
+    EXPECT_EQ(37U, implementedOperations.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(35U, permissionChecked.size()) << "the test's list is out of date with the service";
+
+    xdoc::Document document;
+    document.root()->load(xdoc::DataFormat::JSON, m_controlService->openapi());
+
+    EXPECT_STREQ("3.0.0", document.root()->getString("openapi").c_str());
+
+    // The shared fault schema the document points at.
+    const auto schemas = document.root()->findFirst("components")->findFirst("schemas", xdoc::SearchMode::ImmediateChild);
+    ASSERT_TRUE(schemas);
+    const auto& errorSchema = schemas->findFirst("Error", xdoc::SearchMode::ImmediateChild);
+    ASSERT_TRUE(errorSchema);
+    EXPECT_STREQ("object", errorSchema->getString("type").c_str());
+    for (const auto& property: {"error", "status_code", "status_text"})
+    {
+        EXPECT_TRUE(errorSchema->findFirst("properties", xdoc::SearchMode::ImmediateChild)->findFirst(property, xdoc::SearchMode::ImmediateChild))
+            << "Error schema is missing " << property;
+    }
+
+    const auto paths = document.root()->findFirst("paths");
+    ASSERT_TRUE(paths);
+    EXPECT_EQ(implementedOperations.size(), static_cast<size_t>(paths->nodes().size()))
+        << "the document promises an operation the service does not implement, or misses one it does";
+
+    for (const auto& pathNode: paths->nodes())
+    {
+        const auto pathName = std::string(pathNode->getName());
+        const auto operationName = pathName.starts_with("/") ? pathName.substr(1) : pathName;
+        const auto& post = pathNode->findFirst("post", xdoc::SearchMode::ImmediateChild);
+        ASSERT_TRUE(post) << "path " << pathName << " has no post operation";
+        EXPECT_STREQ(operationName.c_str(), post->findFirst("operationId", xdoc::SearchMode::ImmediateChild)->getString().c_str());
+
+        // No other HTTP method is served; the operation is post-only.
+        for (const auto& method: {"get", "put", "patch", "delete", "head", "options"})
+        {
+            EXPECT_FALSE(pathNode->findFirst(method, xdoc::SearchMode::ImmediateChild)) << method << " on " << pathName;
+        }
+
+        const bool unauthenticated = operationName == "Login" || operationName == "SetupState";
+        const auto& security = post->findFirst("security", xdoc::SearchMode::ImmediateChild);
+        if (unauthenticated)
+        {
+            EXPECT_FALSE(security) << pathName << " must not require a token";
+        }
+        else
+        {
+            ASSERT_TRUE(security) << pathName << " must require a token";
+            const auto securedBy = ranges::any_of(security->nodes(), [](const auto& entry) {
+                return entry && entry->findFirst("bearerAuth", xdoc::SearchMode::ImmediateChild) != nullptr;
+            });
+            EXPECT_TRUE(securedBy) << pathName << " must be secured with bearerAuth";
+        }
+
+        const auto responses = post->findFirst("responses", xdoc::SearchMode::ImmediateChild);
+        ASSERT_TRUE(responses) << pathName;
+        auto hasCode = [&responses](const char* code) {
+            return responses->findFirst(code, xdoc::SearchMode::ImmediateChild) != nullptr;
+        };
+        EXPECT_TRUE(hasCode("200")) << pathName << " must document 200";
+        EXPECT_TRUE(hasCode("400")) << pathName << " must document 400";
+        EXPECT_TRUE(hasCode("404")) << pathName << " must document 404";
+        EXPECT_TRUE(hasCode("406")) << pathName << " must document 406";
+        EXPECT_TRUE(hasCode("500")) << pathName << " must document 500";
+        if (operationName == "SetupState")
+        {
+            EXPECT_FALSE(hasCode("401")) << pathName << " must not document 401";
+        }
+        else
+        {
+            EXPECT_TRUE(hasCode("401")) << pathName << " must document 401";
+        }
+        EXPECT_EQ(permissionChecked.count(operationName) == 1U, hasCode("403"))
+            << pathName << " 403 must be documented exactly for the permission-checked operations";
+
+        for (const auto& code: {"400", "401", "403", "404", "406", "500"})
+        {
+            const auto& response = responses->findFirst(code, xdoc::SearchMode::ImmediateChild);
+            if (!response)
+            {
+                continue;
+            }
+            const auto& content = response->findFirst("content", xdoc::SearchMode::ImmediateChild);
+            ASSERT_TRUE(content) << code << " on " << pathName;
+            const auto& appJson = content->findFirst("application/json", xdoc::SearchMode::ImmediateChild);
+            ASSERT_TRUE(appJson) << code << " on " << pathName;
+            const auto& schema = appJson->findFirst("schema", xdoc::SearchMode::ImmediateChild);
+            ASSERT_TRUE(schema) << code << " on " << pathName;
+            EXPECT_STREQ("#/components/schemas/Error", schema->getString("$ref").c_str()) << code << " on " << pathName;
+        }
+    }
+
+    // The security schemes the document offers: bearerAuth for callers, no basicAuth scheme left.
+    const auto securitySchemes = document.root()->findFirst("components")->findFirst("securitySchemes", xdoc::SearchMode::ImmediateChild);
+    ASSERT_TRUE(securitySchemes);
+    EXPECT_FALSE(securitySchemes->findFirst("basicAuth", xdoc::SearchMode::ImmediateChild));
+    EXPECT_TRUE(securitySchemes->findFirst("bearerAuth", xdoc::SearchMode::ImmediateChild));
 }
 
 } // namespace xmq

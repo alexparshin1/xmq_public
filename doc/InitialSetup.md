@@ -117,7 +117,7 @@ The successful response contains a `token` and normally
 configuration but not the accounts. The starting configuration points at the
 local SQLite accounts file, so on a machine that has been set up before,
 `admin` there may already have a password, and the empty-password login above
-is refused with `"success": false` and a description. Decide which case applies
+is refused with HTTP 401 and a JSON fault. Decide which case applies
 from the startup log:
 
 - `No password is set for the 'admin' account` is present: the account is still
@@ -126,11 +126,15 @@ from the startup log:
   one instead of an empty string, or reset it with
   `printf '%s\n' '<password>' | xmq_server --set-password admin` and restart.
 
-A login reply is JSON. Check `result.success`; when it is `false`, the
-`result.description` field says why (wrong password, unknown account). Do not
-retry the same request blindly, and do not treat a non-JSON reply as a
-credential problem: that means the request did not reach the interface, or it
-arrived over plain HTTP on an HTTPS port.
+A login reply is JSON. A successful reply carries a `token` (and normally
+`setup_required`). A refused login is HTTP 401 with a fault body -
+`{"error": "<reason>", "status_code": 401, "status_text": "Unauthorized"}` -
+where `error` says why (wrong password, unknown account, disabled account).
+`jq -er '.token'` exits non-zero and prints nothing in that case, so the
+checks below stop at the refusal instead of sending the request with an empty
+token. Do not retry the same request blindly, and do not treat a non-JSON reply
+as a credential problem: that means the request did not reach the interface, or
+it arrived over plain HTTP on an HTTPS port.
 
 `InitialSetupControl` with `"action":"get"` returns the installed template
 values to prefill the form; it is **not** a read-back of the active

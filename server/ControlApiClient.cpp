@@ -109,8 +109,27 @@ void ControlApiClient::post(const String& method, const WSComplexType& input, WS
                                       token.empty() ? nullptr : &authorization, m_options.m_timeout);
     if (status != 200)
     {
-        throw Exception("Control API " + method + " at " + m_options.m_host + ":" +
-                        to_string(m_options.m_port) + " returned HTTP " + to_string(status));
+        // A refusal carries the server's own reason in the fault object; keep it, do not replace
+        // it with the status alone.
+        String reason;
+        try
+        {
+            xdoc::Document fault;
+            fault.load(response);
+            const auto errorNode = fault.root()->findFirst("error", xdoc::SearchMode::ImmediateChild);
+            reason = errorNode ? errorNode->getString() : String();
+        }
+        catch (const std::exception&)
+        {
+            reason = String();
+        }
+        auto message = "Control API " + method + " at " + m_options.m_host + ":" +
+                       to_string(m_options.m_port) + " returned HTTP " + to_string(status);
+        if (!reason.empty())
+        {
+            message += ": " + reason;
+        }
+        throw Exception(message);
     }
     xdoc::Document result;
     result.load(response);

@@ -73,8 +73,10 @@ public:
     /**
      * @brief Call a Control API operation with the current bearer token.
      *
-     * Signs in on the first call. @p output receives the reply, whose `result` the caller checks:
-     * the API answers refusals in the body with HTTP 200, not in the status code.
+     * Signs in on the first call. @p output receives the reply, whose `result` the caller checks.
+     * A refusal that is a refusal in the HTTP sense - unauthenticated, missing a permission,
+     * bad input, unknown operation - is answered with a non-200 status and the server's own
+     * reason in the fault body, which is what the exception carries.
      *
      * @param method Operation name, e.g. "PermissionsControl".
      * @param input  Generated request type.

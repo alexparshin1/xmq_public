@@ -417,12 +417,17 @@ TEST_F(XMQ_ClientControlTests, clientActionsAreRefusedWithoutManageSessionsPermi
     ASSERT_FALSE(users.isAdministrator(username));
 
     HttpAuthentication authentication("bearer " + token);
-    const auto         response = callClientControl(authentication, "disconnect", uniqueClientId("not-connected"));
-    EXPECT_FALSE(response.m_result.m_success.asBool());
-    EXPECT_NE(response.m_result.m_description.asString().find("manage_sessions"), string::npos)
-        << response.m_result.m_description.asString();
-    EXPECT_NE(response.m_result.m_description.asString().find("Permission denied"), string::npos)
-        << response.m_result.m_description.asString();
+    try
+    {
+        callClientControl(authentication, "disconnect", uniqueClientId("not-connected"));
+        FAIL() << "a call missing the needed permission answered with a success";
+    }
+    catch (const sptk::HTTPException& e)
+    {
+        EXPECT_EQ(403U, e.statusCode()) << e.what();
+        EXPECT_NE(string::npos, string(e.message()).find("Permission denied")) << e.what();
+        EXPECT_NE(string::npos, string(e.message()).find("manage_sessions")) << e.what();
+    }
 
     // Remove the temporary account; the suite's admin remains.
     users.removeUser(users.findUser(username));
