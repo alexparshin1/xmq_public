@@ -4,6 +4,7 @@ import PageTitle from '../components/PageTitle';
 import {confirmationWindow, errorWindow} from '../components/MessageWindow';
 import './InputScreen.css';
 import './SessionsScreen.css';
+import {MANAGE_SESSIONS, hasPermission} from '../utils/permissions';
 
 export default class SessionsScreen extends React.Component {
     state = {
@@ -242,6 +243,7 @@ export default class SessionsScreen extends React.Component {
 
     render() {
         const {prefix, limit, sessions, hasMore, searched, loading, error} = this.state;
+        const canManage = hasPermission(ControlAPI.permissions, MANAGE_SESSIONS);
         return <div className="InputScreen SessionsScreen">
             <PageTitle>Sessions</PageTitle>
             <form className="sessionsSearch" onSubmit={this.search}>
@@ -265,7 +267,7 @@ export default class SessionsScreen extends React.Component {
                     <thead><tr>
                         <th>Client ID</th><th>Connected at</th><th>Status</th><th>Persistent</th>
                         <th title="Waiting or sent but not yet acknowledged">Queued messages</th><th>Subscriptions</th>
-                        <th>Actions</th>
+                        {canManage && <th>Actions</th>}
                     </tr></thead>
                     <tbody>
                     {sessions.map(session => <tr key={session.client_id}>
@@ -275,7 +277,7 @@ export default class SessionsScreen extends React.Component {
                         <td>{session.persistent ? 'Yes' : 'No'}</td>
                         <td>{session.queued_messages}</td>
                         <td>{session.subscription_count}</td>
-                        {this.renderActions(session)}
+                        {canManage && this.renderActions(session)}
                     </tr>)}
                     </tbody>
                 </table>

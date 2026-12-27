@@ -866,3 +866,84 @@ TEST_F(XMQ_AuditLogTests, pauseResumeReloadAndRestoreAreAvailableAndAudited)
         })) << operation;
     }
 }
+
+// Permission refusals and role changes are security decisions and stay in the audit trail: who was
+// refused what permission, and who changed which group's permissions.
+TEST_F(XMQ_AuditLogTests, permissionRefusalsAndRoleChangesAreRecorded)
+{
+    auto& users = server()->getSettings()->userManager();
+    const string suffix = to_string(chrono::steady_clock::now().time_since_epoch().count());
+    const string groupName = "audit-readers-" + suffix;
+    const string username = "audit-reader-" + suffix;
+    users.addGroup(String(groupName.c_str()));
+    users.setGroupPermissions(String(groupName.c_str()), Strings {"read_state"});
+    CUser account;
+    account.m_username = username.c_str();
+    account.m_password = "Reader-Pass1!";
+    account.m_is_enabled = true;
+    users.addUserWithGroups(account, Strings {"Default", String(groupName.c_str())});
+    struct Cleanup
+    {
+        UserManager& users;
+        string       username;
+        string       group;
+        ~Cleanup()
+        {
+            try
+            {
+                if (users.hasUser(username)) users.removeUser(users.findUser(username));
+                if (users.hasGroup(group)) users.removeGroup(String(group.c_str()));
+            }
+            catch (const std::exception&)
+            {
+            }
+        }
+    } cleanup {users, username, groupName};
+
+    CLogin loginRequest;
+    loginRequest.m_username = username.c_str();
+    loginRequest.m_password = "Reader-Pass1!";
+    CLoginResponse loginResponse;
+    m_controlService->Login(loginRequest, loginResponse, nullptr);
+    ASSERT_TRUE(loginResponse.m_result.m_success.asBool())
+        << loginResponse.m_result.m_description.asString();
+    HttpAuthentication reader(("bearer " + string(loginResponse.m_token.asString().c_str())).c_str());
+
+    CLimitsControl limits;
+    limits.m_action = "get";
+    CLimitsControlResponse limitsResponse;
+    m_controlService->LimitsControl(limits, limitsResponse, &reader);
+    ASSERT_FALSE(limitsResponse.m_result.m_success.asBool());
+
+    auto admin = signIn("198.51.100.44");
+    CUserGroupControl groupRequest;
+    groupRequest.m_action = "update";
+    groupRequest.m_group.m_name = groupName.c_str();
+    for (const auto* permission: {"read_state", "backup"})
+    {
+        WSString entry;
+        entry = permission;
+        groupRequest.m_group.m_permissions.push_back(entry);
+    }
+    CUserGroupControlResponse groupResponse;
+    m_controlService->UserGroupControl(groupRequest, groupResponse, &admin);
+    ASSERT_TRUE(groupResponse.m_result.m_success.asBool())
+        << groupResponse.m_result.m_description.asString();
+
+    const auto lines = readLines(m_auditPath);
+    const auto hasEvent = [&lines](const string& operation, const string& user, const string& result,
+                                   const string& detailPart)
+    {
+        return ranges::any_of(lines, [&](const string& line)
+        {
+            return hasField(line, "operation", operation) && hasField(line, "user", user) &&
+                   hasField(line, "result", result) &&
+                   line.find("\"detail\":\"") != string::npos &&
+                   line.find(detailPart) != string::npos;
+        });
+    };
+    EXPECT_TRUE(hasEvent("LimitsControl", username, "failure", "missing permission: edit_config"))
+        << joinLines(lines);
+    EXPECT_TRUE(hasEvent("group.update", "admin", "success", "permissions: read_state,backup"))
+        << joinLines(lines);
+}

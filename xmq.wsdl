@@ -108,6 +108,12 @@
                         <xsd:element name="token"
                                      type="xsd:string">
                         </xsd:element>
+                        <!-- The administrative permissions the session carries. Each operation
+                             checks one; the interface uses this list to show only what the
+                             signed-in account may do. -->
+                        <xsd:element name="permissions" type="xsd:string"
+                                     maxOccurs="unbounded" minOccurs="0">
+                        </xsd:element>
                         <!-- Set while the administrator account still has no password, which is
                              how a server that has been installed and never set up arrives. The
                              interface answers on the loopback address alone until it is set, and
@@ -351,13 +357,17 @@
                 </xsd:sequence>
             </xsd:complexType>
 
-            <!-- A group, which for now is a name. Its permissions arrive with the ACL work; the
-                 group exists already because membership does, and a group nobody has given rules
-                 to is still a group somebody has been put in. -->
+            <!-- A group is a name and the administrative permissions it grants. The
+                 Administrators group always has all of them and is not edited here. -->
             <xsd:complexType name="UserGroup">
                 <xsd:sequence>
                     <xsd:element name="id" type="xsd:int" maxOccurs="1" minOccurs="0"></xsd:element>
                     <xsd:element name="name" type="xsd:string"/>
+                    <!-- Named administrative permissions: read_state, edit_config, edit_security,
+                         manage_users, manage_cluster, manage_sessions, backup,
+                         manage_extensions. -->
+                    <xsd:element name="permissions" type="xsd:string"
+                                 maxOccurs="unbounded" minOccurs="0"></xsd:element>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -389,6 +399,11 @@
                     <xsd:element name="authentication"
                                  type="tns:Authentication">
                     </xsd:element>
+                    <!-- Authentication of the management interface: local username/password
+                         (the default), or an identity provider (JWT/OIDC or LDAP) mapped to XMQ
+                         groups. -->
+                    <xsd:element name="management_auth"
+                                 type="tns:ManagementAuth" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="persistence"
                                  type="tns:Persistence">
                     </xsd:element>
@@ -437,6 +452,7 @@
                                  maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="connections" type="tns:StartupConnections"/>
                     <xsd:element name="authentication" type="tns:Authentication"/>
+                    <xsd:element name="management_auth" type="tns:ManagementAuth" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="web_service" type="tns:StartupWebService"
                                  maxOccurs="1" minOccurs="0"/>
                     <!-- Kept in the file rather than the node's row: the address and port are
@@ -1029,6 +1045,51 @@
                 </xsd:sequence>
             </xsd:complexType>
 
+            <!-- Management interface identity federation. "local" checks the accounts
+                 database as before; "jwt" verifies a bearer token or a token sent in the password
+                 field; "ldap" binds the supplied username and password against a directory.
+                 Directory/claim groups map to XMQ groups through group_mappings. -->
+            <xsd:complexType name="ManagementAuth">
+                <xsd:sequence>
+                    <xsd:element name="mode" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="group_mappings" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="jwt" type="tns:ManagementJwt" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="ldap" type="tns:ManagementLdap" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:complexType name="ManagementJwt">
+                <xsd:sequence>
+                    <xsd:element name="algorithm" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="secret" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="public_key" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="jwks_url" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="jwks_ca_file" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="issuer" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="audience" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="username_claim" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="groups_claim" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="clock_skew_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="timeout_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:complexType name="ManagementLdap">
+                <xsd:sequence>
+                    <xsd:element name="uri" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="start_tls" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="directory_type" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="nested_groups" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="base" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="bind_dn" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="bind_password" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="user_filter" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="group_filter" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="ca_file" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="timeout_seconds" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
             <!-- Contents of the users file: the accounts, and nothing else. -->
             <xsd:complexType name="Users">
                 <xsd:sequence>
@@ -1262,6 +1323,7 @@
                             <xsd:simpleType>
                                 <xsd:restriction base="xsd:string">
                                     <xsd:enumeration value="add"></xsd:enumeration>
+                                    <xsd:enumeration value="update"></xsd:enumeration>
                                     <xsd:enumeration value="remove"></xsd:enumeration>
                                     <xsd:enumeration value="list"></xsd:enumeration>
                                 </xsd:restriction>

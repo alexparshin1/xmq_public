@@ -20,6 +20,9 @@
 #include "service/CXmqServiceBase.h"
 #include "storage/RedisStorage.h"
 
+#include <set>
+#include <string_view>
+
 namespace xmq {
 
 class ControlService final : public CXmqServiceBase
@@ -209,7 +212,19 @@ private:
      */
     HostMetrics m_hostMetrics;
 
-    void authenticate(sptk::HttpAuthentication* authentication, CUser& user);
+    /**
+     * @brief Authenticates a control API call and returns the account and its permissions.
+     * @throws sptk::Exception when the token is missing, expired or the account is disabled.
+     */
+    void authenticate(sptk::HttpAuthentication* authentication, CUser& user,
+                      std::set<std::string>& permissions);
+
+    /**
+     * @brief Refuses an operation when one permission is missing, recording the refusal.
+     */
+    void requirePermission(const CUser& user, const std::set<std::string>& permissions,
+                           const std::string& operation, std::string_view permission,
+                           sptk::HttpAuthentication* authentication);
 
     /// Points the token manager at the state file beside the broker configuration, so a token
     /// issued before a restart is still accepted after it.

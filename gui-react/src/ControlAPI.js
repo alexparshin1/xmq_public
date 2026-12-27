@@ -1,4 +1,5 @@
 import {errorWindow, informationWindow} from "./components/MessageWindow";
+import {hasPermission} from "./utils/permissions";
 
 /**
  * The session survives a page reload. A browser refresh throws away every JS variable, so a token
@@ -23,10 +24,12 @@ function storedSession() {
     }
 }
 
-function saveSession(token, setupRequired) {
+function saveSession(token, setupRequired, permissions) {
     try {
         if (typeof window !== "undefined" && window.sessionStorage) {
-            window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({token, setupRequired}));
+            window.sessionStorage.setItem(SESSION_KEY, JSON.stringify({
+                token, setupRequired, permissions: Array.from(permissions || [])
+            }));
         }
     }
     catch (error) {
@@ -175,6 +178,19 @@ export default class ControlAPI {
      * loopback address alone, so setting a password is the one thing worth doing next.
      */
     static setupRequired = storedSession().setupRequired === true;
+
+    /**
+     * Administrative permissions the signed-in account has, as a Set of names.
+     *
+     * Filled from the Login reply and restored with the token. The interface uses it to hide
+     * pages and controls the account may not use; the server enforces every operation anyway.
+     */
+    static permissions = new Set(storedSession().permissions || []);
+
+    /// Whether the session has the named permission.
+    static hasPermission(permission) {
+        return hasPermission(ControlAPI.permissions, permission);
+    }
 
     /**
      * Version of the server this interface is talking to.
@@ -330,7 +346,9 @@ export default class ControlAPI {
                 }
                 ControlAPI.token = result.token;
                 ControlAPI.setupRequired = result.setup_required === true;
-                saveSession(ControlAPI.token, ControlAPI.setupRequired);
+                ControlAPI.permissions = new Set(Array.isArray(result.permissions)
+                    ? result.permissions : []);
+                saveSession(ControlAPI.token, ControlAPI.setupRequired, ControlAPI.permissions);
                 ControlAPI.onConnectedChanged(true);
                 return true;
             });
@@ -339,6 +357,7 @@ export default class ControlAPI {
     static logout() {
         ControlAPI.token = "";
         ControlAPI.setupRequired = false;
+        ControlAPI.permissions = new Set();
         forgetSession();
         ControlAPI.onConnectedChanged(false);
     }

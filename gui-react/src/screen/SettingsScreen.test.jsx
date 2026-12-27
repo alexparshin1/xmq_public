@@ -4,6 +4,7 @@ import SettingsScreen from "./SettingsScreen";
 import ControlAPI from "../ControlAPI";
 import {confirmationWindow} from "../components/MessageWindow";
 import MainMenu from "../components/MainMenu";
+import {ALL_PERMISSIONS} from "../utils/permissions";
 import {MemoryRouter} from "react-router-dom";
 
 jest.mock("../components/MessageWindow", () => ({confirmationWindow: jest.fn()}));
@@ -16,7 +17,7 @@ beforeEach(() => {
             : {result: {success: true}, settings, pending: request.action === "set", message: "Connections verified."}));
     confirmationWindow.mockResolvedValue(true);
 });
-afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); });
+afterEach(() => { jest.restoreAllMocks(); jest.clearAllMocks(); ControlAPI.permissions = new Set(); });
 const fieldset = legend => screen.getByText(legend).closest("fieldset");
 
 test("loads existing values, retains password masks, and tests without saving", async () => {
@@ -38,6 +39,7 @@ test("loads existing values, retains password masks, and tests without saving", 
 
 test("Settings follows Initial Setup in the configuration menu", () => {
     jest.spyOn(ControlAPI, "connected").mockReturnValue(true);
+    ControlAPI.permissions = new Set(ALL_PERMISSIONS);
     render(<MemoryRouter><MainMenu/></MemoryRouter>);
     // The configuration group is opened from its header; the menu shows the group holding the
     // current page, and the test starts on the home page.

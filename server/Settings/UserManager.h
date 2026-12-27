@@ -19,7 +19,9 @@
 #include "service/CAuthentication.h"
 #include "service/CUserGroup.h"
 #include <optional>
+#include <set>
 #include <shared_mutex>
+#include <string_view>
 #include <sptk5/cutils>
 
 namespace xmq {
@@ -145,8 +147,18 @@ public:
     /// Removes a group and everybody's membership of it. The accounts themselves stay.
     void removeGroup(const sptk::String& name);
 
-    /// Every group there is, by name.
+    /// Every group there is, by name, with the administrative permissions it grants.
     [[nodiscard]] sptk::WSArray<CUserGroup> getGroups() const;
+
+    /// Whether a group of this name exists. The standard groups exist even without a database.
+    [[nodiscard]] bool hasGroup(const std::string& name) const;
+
+    /**
+     * @brief Replaces the named administrative permissions of a group.
+     * @remarks Unknown permission names are refused before anything is written. The
+     *          Administrators group always has all permissions and cannot be changed.
+     */
+    void setGroupPermissions(const sptk::String& name, const sptk::Strings& permissions);
 
     /**
      * @brief Whether this account may administer the broker.
@@ -155,6 +167,25 @@ public:
      *          disagree.
      */
     [[nodiscard]] bool isAdministrator(const std::string& username) const;
+
+    /**
+     * @brief The named administrative permissions this account has through its groups.
+     * @remarks Members of the Administrators group get every permission. Other groups contribute
+     *          their stored permissions. An account without a database store is the setup
+     *          administrator when named admin, and has nothing otherwise.
+     */
+    [[nodiscard]] std::set<std::string> permissionsOf(const std::string& username) const;
+
+    /// Whether the account has the named permission.
+    [[nodiscard]] bool hasPermission(const std::string& username, std::string_view permission) const;
+
+    /**
+     * @brief The named administrative permissions a set of group names grants.
+     *
+     * For an identity-provider session the groups come from the token or directory rather than
+     * from the account's stored membership. Unknown names contribute nothing.
+     */
+    [[nodiscard]] std::set<std::string> permissionsForGroups(const sptk::Strings& groupNames) const;
 
     /// The groups one account belongs to, by name.
     [[nodiscard]] sptk::Strings groupsOf(const std::string& username) const;

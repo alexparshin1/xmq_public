@@ -134,6 +134,9 @@ public:
         return m_userManager;
     }
 
+    /// Management interface authentication settings (local, JWT/OIDC or LDAP).
+    [[nodiscard]] CManagementAuth managementAuth() const;
+
     void setAccountDatabaseUri(const std::string& uri);
     [[nodiscard]] CNodeSettings nodeSettings(bool hideSecrets = true) const;
     /// Writes only the editable node fields, returning a rollback for SQL and configuration.

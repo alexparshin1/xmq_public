@@ -22,8 +22,10 @@
 #include "ServerController.h"
 #include "Settings/ClusterStore.h"
 #include "Settings/Settings.h"
+#include "Settings/AdminPermissions.h"
 #include "Settings/PasswordHash.h"
 #include "Settings/UserStore.h"
+#include "ManagementAuth.h"
 #include "Settings/PermissionsImport.h"
 #include "Settings/PasswordImport.h"
 #include "Settings/PasswordHash.h"
@@ -69,6 +71,20 @@ std::string auditSourceAddress(const HttpAuthentication* authentication)
         return {};
     }
     return std::string(authentication->remoteAddress().c_str());
+}
+
+std::string joinStrings(const Strings& values)
+{
+    std::string result;
+    for (const auto& value: values)
+    {
+        if (!result.empty())
+        {
+            result += ',';
+        }
+        result += value.c_str();
+    }
+    return result;
 }
 } // namespace
 
@@ -253,48 +269,121 @@ void ControlService::prepareJwtState()
     }
 }
 
-void ControlService::authenticate(HttpAuthentication* authentication, CUser& user)
+void ControlService::authenticate(HttpAuthentication* authentication, CUser& user,
+                                   std::set<std::string>& permissions)
 {
+    permissions.clear();
     prepareJwtState();
-    if (authentication && authentication->type() == HttpAuthentication::Type::BEARER)
+    if (authentication == nullptr || authentication->type() != HttpAuthentication::Type::BEARER)
     {
-        constexpr auto jwtOffset = 7;
-        if (const String jwt = authentication->getHeader().substr(jwtOffset);
-            !m_jwtManager.validateToken(jwt))
-        {
-            throw Exception("Not authenticated or session expired");
-        }
+        throw Exception("Not authenticated");
+    }
+    constexpr auto jwtOffset = 7;
+    const String jwt = authentication->getHeader().substr(jwtOffset);
+    if (!m_jwtManager.validateToken(jwt))
+    {
+        throw Exception("Not authenticated or session expired");
+    }
 
-        const auto userData = authentication->getData()->findFirst("user");
-        if (userData == nullptr)
+    const auto data = authentication->getData();
+    const auto userData = data ? data->findFirst("user") : nullptr;
+    if (userData == nullptr)
+    {
+        throw Exception("Not authenticated: invalid JWT data");
+    }
+    const auto username = userData->getString("username");
+    const auto password = userData->getString("password");
+
+    std::string authSource = "local";
+    Strings idpGroups;
+    if (data)
+    {
+        const auto sessionNode = data->findFirst("session");
+        if (sessionNode)
         {
-            throw Exception("Not authenticated: invalid JWT data");
+            const auto sourceNode = sessionNode->findFirst("auth_source", xdoc::SearchMode::ImmediateChild);
+            if (sourceNode && sourceNode->textValue())
+            {
+                authSource = std::string(*sourceNode->textValue());
+            }
+            const auto groupsNode = sessionNode->findFirst("groups", xdoc::SearchMode::ImmediateChild);
+            if (groupsNode)
+            {
+                for (const auto& value: groupsNode->textValues())
+                {
+                    idpGroups.push_back(value);
+                }
+            }
         }
-        const auto username = userData->getString("username");
-        const auto password = userData->getString("password");
+    }
+
+    auto& users = getSettings()->userManager();
+    user.m_username = username;
+
+    if (authSource == "local")
+    {
         if (isUnconfiguredAdministrator(username, password))
         {
-            user.m_username = username;
+            permissions = admin_permissions::all();
             return;
         }
-
-        auto& users = getSettings()->userManager();
         if (!users.authenticate(username, password))
         {
             throw Exception("Not authenticated");
-        }
-        if (!users.isAdministrator(username))
-        {
-            throw Exception("User doesn't have administrative privileges");
         }
         if (!users.findUser(username).m_is_enabled.asBool())
         {
             throw Exception("User access is disabled");
         }
-        user.m_username = username;
+        permissions = users.permissionsOf(username);
         return;
     }
-    throw Exception("Not authenticated");
+
+    // An identity-provider session was verified at sign-in and carries its mapped XMQ groups.
+    // The local account still has to exist and be enabled, and permissions are resolved from the
+    // current group definitions, so editing a role applies to live sessions at once.
+    if (!users.hasUser(username) && users.store())
+    {
+        // Another node may have provisioned this IdP account; read it from the shared store before
+        // refusing a session that its own node has just issued.
+        try
+        {
+            users.refreshUser(username);
+        }
+        catch (const std::exception&)
+        {
+        }
+    }
+    if (!users.hasUser(username))
+    {
+        throw Exception("Not authenticated");
+    }
+    if (!users.findUser(username).m_is_enabled.asBool())
+    {
+        throw Exception("User access is disabled");
+    }
+    permissions = users.permissionsForGroups(idpGroups);
+}
+
+void ControlService::requirePermission(const CUser& user, const std::set<std::string>& permissions,
+                                       const std::string& operation, const std::string_view permission,
+                                       HttpAuthentication* authentication)
+{
+    if (permissions.contains(std::string(permission)))
+    {
+        return;
+    }
+    const std::string message = "Permission denied: missing '" + std::string(permission) + "' for " + operation;
+    try
+    {
+        auditEvent(user.m_username, operation, "", authentication, false,
+                   "missing permission: " + std::string(permission));
+    }
+    catch (const std::exception& auditError)
+    {
+        throw Exception(message + " (audit log: " + auditError.what() + ")");
+    }
+    throw Exception(message);
 }
 
 void ControlService::ClientControl(const CClientControl& input, CClientControlResponse& output,
@@ -302,8 +391,11 @@ void ControlService::ClientControl(const CClientControl& input, CClientControlRe
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "ClientControl",
+                          admin_permissions::manage_sessions, authentication);
 
         const auto            action = input.m_action.asString();
         const std::string     actionName(action.c_str());
@@ -398,8 +490,11 @@ void ControlService::GetClientSessions(const CGetClientSessions& input, CGetClie
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetClientSessions",
+                          admin_permissions::read_state, authentication);
 
         const std::string prefix = input.m_prefix.asString();
         const auto limit = input.m_limit.asInteger();
@@ -458,14 +553,14 @@ void ControlService::GetClientSessions(const CGetClientSessions& input, CGetClie
 
 void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuthentication* authentication)
 {
-    const auto username = input.m_username.asString();
+    std::string username = input.m_username.asString();
 
     const auto recordFailure = [this, &output, &username, authentication](const Exception& original)
     {
         std::string description(original.message().c_str());
         try
         {
-            auditEvent(username, "login", std::string(username.c_str()), authentication, false, description);
+            auditEvent(username, "login", username, authentication, false, description);
         }
         catch (const std::exception& auditError)
         {
@@ -479,7 +574,7 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
         std::string description(original.what());
         try
         {
-            auditEvent(username, "login", std::string(username.c_str()), authentication, false, description);
+            auditEvent(username, "login", username, authentication, false, description);
         }
         catch (const std::exception& auditError)
         {
@@ -492,41 +587,124 @@ void ControlService::Login(const CLogin& input, CLoginResponse& output, HttpAuth
     try
     {
         prepareJwtState();
+        const auto settings = getSettings();
+        const auto configuration = settings->managementAuth();
+        const auto mode = ManagementAuth::mode(configuration);
+        auto& users = settings->userManager();
         const auto password = input.m_password.asString();
 
-        if (!isUnconfiguredAdministrator(username, password) &&
-            !getSettings()->userManager().authenticate(username, password))
+        std::string sessionPassword;
+        std::set<std::string> permissions;
+        Strings effectiveGroups;
+        std::string auditDetail;
+
+        if (mode == "local")
         {
-            throw Exception("Invalid username or password");
+            const bool unconfiguredAdministrator = isUnconfiguredAdministrator(username, password);
+            if (!unconfiguredAdministrator && !users.authenticate(username, password))
+            {
+                throw Exception("Invalid username or password");
+            }
+            const auto stored = users.findUser(username);
+            if (!stored.m_is_enabled.asBool())
+            {
+                throw Exception("User access is disabled");
+            }
+            sessionPassword = password;
+            permissions = unconfiguredAdministrator ? admin_permissions::all() : users.permissionsOf(username);
         }
-
-        const auto user = getSettings()->userManager().findUser(username);
-
-        if (!user.m_is_enabled.asBool())
+        else
         {
-            throw Exception("User access is disabled");
-        }
+            ManagementIdentity identity;
+            if (mode == "jwt")
+            {
+                identity = ManagementAuth::authenticateJwt(configuration, authentication, username, password);
+            }
+            else if (mode == "ldap")
+            {
+                identity = ManagementAuth::authenticateLdap(configuration, username, password);
+            }
+            else
+            {
+                throw Exception("Unknown management authentication mode: " + mode);
+            }
 
-        if (!getSettings()->userManager().isAdministrator(username))
-        {
-            throw Exception("User doesn't have administrative privileges");
+            username = identity.username;
+            if (!users.hasUser(username) && users.store())
+            {
+                try
+                {
+                    users.refreshUser(username);
+                }
+                catch (const std::exception&)
+                {
+                }
+            }
+            if (!users.hasUser(username))
+            {
+                // An IdP-provisioned account has no local password, so it cannot sign in through
+                // the local path until an administrator explicitly gives it one.
+                CUser provisioned;
+                provisioned.m_username = username;
+                provisioned.m_password = "";
+                provisioned.m_is_enabled = true;
+                users.addUser(provisioned);
+                if (const auto runningServer = server())
+                {
+                    runningServer->accountsChanged();
+                    if (const auto cluster = runningServer->cluster())
+                    {
+                        cluster->notifyAccountsChanged();
+                    }
+                }
+            }
+            const auto stored = users.findUser(username);
+            if (!stored.m_is_enabled.asBool())
+            {
+                throw Exception("User access is disabled");
+            }
+
+            const auto mappingText = configuration.m_group_mappings.isNull()
+                                         ? std::string()
+                                         : std::string(configuration.m_group_mappings.asString().c_str());
+            const bool mappingConfigured = mappingText.find_first_not_of(" \t\r\n") != std::string::npos;
+            for (const auto& group: identity.groups)
+            {
+                if (users.hasGroup(group))
+                {
+                    effectiveGroups.push_back(String(group.c_str()));
+                }
+                else if (mappingConfigured)
+                {
+                    throw Exception("Mapped XMQ group doesn't exist: " + group);
+                }
+            }
+            permissions = users.permissionsForGroups(effectiveGroups);
+            auditDetail = "source=" + identity.source + " groups=" + joinStrings(effectiveGroups);
         }
 
         CUser tempUser;
         tempUser.m_username = username;
-        tempUser.m_password = password;
-        const auto token = m_jwtManager.generateToken(tempUser);
+        tempUser.m_password = sessionPassword;
+        const auto token = m_jwtManager.generateToken(tempUser, mode == "local" ? "local" : mode,
+                                                       effectiveGroups);
 
         // Written before the token is handed out: a login that cannot be audited is refused rather
         // than granting a session that leaves no record.
-        auditEvent(username, "login", std::string(username.c_str()), authentication, true);
+        auditEvent(username, "login", username, authentication, true, auditDetail);
 
         output.m_token = token;
+
+        // The permission set, so the interface can decide which controls to show.
+        for (const auto& permission: permissions)
+        {
+            output.m_permissions.push_back(sptk::WSString(permission.c_str()));
+        }
 
         // Told at sign-in rather than left for a page to discover: it is what decides where the
         // browser goes next, and a server nobody has set up has one thing to do before anything
         // else on it means much.
-        output.m_setup_required = !getSettings()->administratorPasswordSet();
+        output.m_setup_required = !settings->administratorPasswordSet();
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -547,8 +725,11 @@ void ControlService::AuditControl(const CAuditControl& input, CAuditControlRespo
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "AuditControl",
+                          admin_permissions::edit_security, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -689,8 +870,11 @@ void ControlService::LoggingControl(const CLoggingControl& input, CLoggingContro
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "LoggingControl",
+                          admin_permissions::edit_config, authentication);
 
         const auto settings = getSettings();
 
@@ -744,8 +928,11 @@ void ControlService::GetSubscriptions(const CGetSubscriptions&, CGetSubscription
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetSubscriptions",
+                          admin_permissions::read_state, authentication);
 
         if (const auto runningServer = server())
         {
@@ -910,9 +1097,11 @@ void ControlService::ExtensionControl(const CExtensionControl& input, CExtension
     {
         ExtensionHost::Report report;
 
+        std::set<std::string> permissions;
         CUser caller;
-        // authenticate() already refuses anyone who is not an administrator.
-        authenticate(authentication, caller);
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "ExtensionControl",
+                          admin_permissions::manage_extensions, authentication);
 
         const auto action = input.m_action.asString();
         const bool mutating = action == "enable" || action == "disable" ||
@@ -1130,20 +1319,47 @@ void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroup
 {
     try
     {
+        std::set<std::string> permissions;
         CUser caller;
-        authenticate(authentication, caller);
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "UserGroupControl",
+                          admin_permissions::manage_users, authentication);
 
         auto& groups = getSettings()->userManager();
         const auto action = input.m_action.asString();
-        const bool mutating = action == "add" || action == "remove";
+        const bool mutating = action == "add" || action == "update" || action == "remove";
         if (mutating)
         {
             auditPrepare();
         }
+        Strings groupPermissions;
+        if (!input.m_group.isNull())
+        {
+            for (const auto& permission: input.m_group.m_permissions)
+            {
+                groupPermissions.push_back(String(permission.asString()));
+            }
+        }
 
         if (action == "add")
         {
-            groups.addGroup(String(input.m_group.m_name.asString()));
+            for (const auto& permission: groupPermissions)
+            {
+                if (!admin_permissions::isValid(permission.c_str()))
+                {
+                    throw Exception("Unknown administrative permission: " + std::string(permission.c_str()));
+                }
+            }
+            const auto name = String(input.m_group.m_name.asString());
+            groups.addGroup(name);
+            if (!groupPermissions.empty())
+            {
+                groups.setGroupPermissions(name, groupPermissions);
+            }
+        }
+        else if (action == "update")
+        {
+            groups.setGroupPermissions(String(input.m_group.m_name.asString()), groupPermissions);
         }
         else if (action == "remove")
         {
@@ -1173,8 +1389,11 @@ void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroup
 
         if (mutating)
         {
-            auditEvent(caller.m_username, "group." + action,
-                       std::string(input.m_group.m_name.asString().c_str()), authentication);
+            const auto target = std::string(input.m_group.m_name.asString().c_str());
+            const auto detail = action == "update" || action == "add" && !groupPermissions.empty()
+                                    ? "permissions: " + joinStrings(groupPermissions)
+                                    : std::string();
+            auditEvent(caller.m_username, "group." + action, target, authentication, true, detail);
         }
 
         output.m_result.m_success = true;
@@ -1197,8 +1416,11 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "UserControl",
+                          admin_permissions::manage_users, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -1374,8 +1596,14 @@ void ControlService::UserControl(const CUserControl& input, CUserControlResponse
             }
             else if (!input.m_user.isNull())
             {
+                std::string detail;
+                if ((action == "add" || action == "modify") && !input.m_user.m_groups.empty())
+                {
+                    detail = "groups: " + joinStrings(groupNames(input.m_user));
+                }
                 auditEvent(user.m_username, "user." + action,
-                           std::string(input.m_user.m_username.asString().c_str()), authentication);
+                           std::string(input.m_user.m_username.asString().c_str()), authentication, true,
+                           detail);
             }
             else if (!input.m_allow_anonymous.isNull())
             {
@@ -1404,8 +1632,11 @@ void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "ExportUsers",
+                          admin_permissions::manage_users, authentication);
         auditPrepare(true);
 
         // The only operation that answers with verifiers. UserControl list masks them for the
@@ -1471,8 +1702,11 @@ void ControlService::ListenerControl(const CListenerControl& input, CListenerCon
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "ListenerControl",
+                          admin_permissions::edit_config, authentication);
 
         const auto   action = input.m_action.asString();
         const bool   mutating = action == "add" || action == "modify" || action == "remove";
@@ -1704,8 +1938,11 @@ void ControlService::PermissionsControl(const CPermissionsControl& input, CPermi
 {
     try
     {
+        std::set<std::string> permissions;
         CUser caller;
-        authenticate(authentication, caller);
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "PermissionsControl",
+                          admin_permissions::manage_users, authentication);
 
         const auto storePointer = getSettings()->userManager().store();
         if (!storePointer)
@@ -2073,8 +2310,11 @@ void ControlService::MosquittoImportControl(const CMosquittoImportControl& input
 {
     try
     {
+        std::set<std::string> permissions;
         CUser caller;
-        authenticate(authentication, caller);
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "MosquittoImportControl",
+                          admin_permissions::manage_users, authentication);
 
         const auto action = input.m_action.asString();
         const bool mutating = action == "apply";
@@ -2222,8 +2462,11 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "PersistenceControl",
+                          admin_permissions::edit_config, authentication);
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
         const bool mutating = action == "set" || action == "apply";
@@ -2496,8 +2739,11 @@ void ControlService::ClusterControl(const CClusterControl& input, CClusterContro
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "ClusterControl",
+                          admin_permissions::manage_cluster, authentication);
 
         const String action = input.m_action.asString();
         const bool mutating = action != "get";
@@ -3326,8 +3572,11 @@ void ControlService::SSLKeysControl(const CSSLKeysControl& input, CSSLKeysContro
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "SSLKeysControl",
+                          admin_permissions::edit_security, authentication);
 
         auto& settings = *getSettings();
 
@@ -3755,8 +4004,11 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "LimitsControl",
+                          admin_permissions::edit_config, authentication);
         const auto action = input.m_action.asString();
         const bool mutating = action == "set";
         if (mutating)
@@ -3879,8 +4131,11 @@ void ControlService::PrometheusControl(const CPrometheusControl& input, CPrometh
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "PrometheusControl",
+                          admin_permissions::manage_extensions, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -3991,8 +4246,11 @@ void ControlService::OtlpControl(const COtlpControl& input, COtlpControlResponse
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "OtlpControl",
+                          admin_permissions::manage_extensions, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -4063,8 +4321,11 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "HistoryControl",
+                          admin_permissions::manage_extensions, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -4122,8 +4383,11 @@ void ControlService::GetMetricsHistory(const CGetMetricsHistory& input, CGetMetr
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetMetricsHistory",
+                          admin_permissions::read_state, authentication);
 
         const auto settings = getSettings();
         const auto hours = input.m_hours.isNull() ? 24 : static_cast<int>(input.m_hours.asInteger());
@@ -4182,8 +4446,11 @@ void ControlService::AlertControl(const CAlertControl& input, CAlertControlRespo
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "AlertControl",
+                          admin_permissions::manage_extensions, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -4250,8 +4517,11 @@ void ControlService::GetAlerts(const CGetAlerts& input, CGetAlertsResponse& outp
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetAlerts",
+                          admin_permissions::read_state, authentication);
 
         for (const auto& state: m_controller->alertStates())
         {
@@ -4287,8 +4557,11 @@ void ControlService::TraceControl(const CTraceControl& input, CTraceControlRespo
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "TraceControl",
+                          admin_permissions::manage_extensions, authentication);
 
         const auto manager = m_controller->traceManager();
         if (!manager)
@@ -4427,8 +4700,11 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetDiagnosticArchive",
+                          admin_permissions::backup, authentication);
         auditPrepare(true);
 
         std::string fileName;
@@ -4475,8 +4751,11 @@ void ControlService::GetBackupArchive(const CGetBackupArchive& input, CGetBackup
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetBackupArchive",
+                          admin_permissions::backup, authentication);
         auditPrepare(true);
 
         const auto fieldText = [](const sptk::WSString& field)
@@ -4559,8 +4838,11 @@ void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTe
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetTemplateArchive",
+                          admin_permissions::backup, authentication);
         auditPrepare(true);
 
         const auto fieldText = [](const sptk::WSString& field)
@@ -4643,8 +4925,11 @@ void ControlService::GetBackupDefaults(const CGetBackupDefaults& input, CGetBack
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetBackupDefaults",
+                          admin_permissions::backup, authentication);
         const auto settings = m_controller->getSettings();
         if (!settings)
         {
@@ -4713,8 +4998,11 @@ void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupRe
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "RestoreBackup",
+                          admin_permissions::backup, authentication);
         auditPrepare(true);
 
         const auto settings = getSettings();
@@ -4846,8 +5134,11 @@ void ControlService::GetStatistics(const CGetStatistics&, CGetStatisticsResponse
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "GetStatistics",
+                          admin_permissions::read_state, authentication);
 
         const auto runningServer = server();
         output.m_server_running = runningServer != nullptr;
@@ -4972,8 +5263,11 @@ void ControlService::CountState(const CCountState& input, CCountStateResponse& o
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "CountState",
+                          admin_permissions::read_state, authentication);
 
         const auto query = StateQuery::parse(input.m_query.asString());
 
@@ -5052,8 +5346,11 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "ServerControl",
+                          admin_permissions::edit_config, authentication);
 
         const auto action = input.m_action.asString();
         const bool mutating = action == "start" || action == "stop" || action == "reload-extensions" ||
@@ -5174,8 +5471,11 @@ void ControlService::ServiceControl(const CServiceControl& input, CServiceContro
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "ServiceControl",
+                          admin_permissions::edit_config, authentication);
 
         const auto action = input.m_action.asString();
         const bool mutating = action == "set";
@@ -5282,8 +5582,11 @@ void ControlService::SettingsControl(const CSettingsControl& input, CSettingsCon
     CNodeSettings values;
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "SettingsControl",
+                          admin_permissions::edit_config, authentication);
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
         if (action != "get" && action != "test" && action != "set") throw Exception("Unknown Settings action.");
@@ -5506,8 +5809,11 @@ void ControlService::InitialSetupControl(const CInitialSetupControl& input, CIni
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "InitialSetupControl",
+                          admin_permissions::edit_security, authentication);
 
         const auto settings = getSettings();
         const auto action = input.m_action.asString();
@@ -5651,8 +5957,11 @@ void ControlService::BridgeControl(const CBridgeControl& input, CBridgeControlRe
 {
     try
     {
+        std::set<std::string> permissions;
         CUser user;
-        authenticate(authentication, user);
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "BridgeControl",
+                          admin_permissions::edit_config, authentication);
 
         const auto action = input.m_action.asString();
         const auto settings = getSettings();

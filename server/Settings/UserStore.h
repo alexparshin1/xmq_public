@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -64,15 +65,15 @@ public:
         sptk::String  m_updatedBy;
     };
 
-    /// One group. Its permissions arrive in a later version; the table is here because membership
-    /// is, and a group with no rules yet is still a group somebody has been put in.
+    /// One group and the named administrative permissions it grants.
     struct Group
     {
-        int64_t      m_id {0};
-        sptk::String m_name;
-        int          m_revision {1};
-        sptk::String m_updatedAt;
-        sptk::String m_updatedBy;
+        int64_t                  m_id {0};
+        sptk::String             m_name;
+        std::set<std::string>    m_permissions;
+        int                      m_revision {1};
+        sptk::String             m_updatedAt;
+        sptk::String             m_updatedBy;
     };
 
     explicit UserStore(std::shared_ptr<sptk::DatabaseConnectionPool> database);
@@ -150,6 +151,15 @@ public:
 
     /// Every group, by name.
     [[nodiscard]] std::vector<Group> groups();
+
+    /**
+     * @brief Replaces the named administrative permissions of one group.
+     *
+     * The permissions and the group's revision move together in one transaction. The group is
+     * identified by its id; the caller reads the group first so that a missing group is reported
+     * by name before any write is made.
+     */
+    void setGroupPermissions(const Group& group);
 
     /// Removes a group, and with it every membership of it. The accounts themselves stay.
     void removeGroup(int64_t groupId);

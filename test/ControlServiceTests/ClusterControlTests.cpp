@@ -81,7 +81,7 @@ vector<pair<String, String>> reachableClusterDatabases()
 /// farm while they passed on a machine whose database happened to be clean.
 void dropClusterTables(DatabaseConnectionPool& pool)
 {
-    for (const auto* table: {"xmq_user_to_user_group", "xmq_user_group", "xmq_user",
+    for (const auto* table: {"xmq_user_to_user_group", "xmq_user_group_permission", "xmq_user_group", "xmq_user",
                              "xmq_listener", "xmq_extension_instance", "xmq_node"})
     {
         try

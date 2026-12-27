@@ -3,6 +3,7 @@ import {render, screen, fireEvent, waitFor} from "@testing-library/react";
 import {MemoryRouter} from "react-router-dom";
 import App from "../App";
 import ControlAPI from "../ControlAPI";
+import {ALL_PERMISSIONS} from "../utils/permissions";
 
 /**
  * The bridge editor is a dialog over the list, opened by Add or Edit, and it stays open when it
@@ -11,6 +12,7 @@ import ControlAPI from "../ControlAPI";
 describe("bridge dialog", () => {
     beforeEach(() => {
         ControlAPI.token = "a session";
+        ControlAPI.permissions = new Set(ALL_PERMISSIONS);
         jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation((service, request) => {
             if (service === "BridgeControl" && request.action === "list") {
                 return Promise.resolve({result: {success: true}, list: []});
@@ -19,7 +21,10 @@ describe("bridge dialog", () => {
         });
     });
 
-    afterEach(() => jest.restoreAllMocks());
+    afterEach(() => {
+        ControlAPI.permissions = new Set();
+        jest.restoreAllMocks();
+    });
 
     it("opens from Add, refuses an empty bridge in place, and closes on Cancel", async () => {
         render(<MemoryRouter initialEntries={["/bridges"]}><App/></MemoryRouter>);

@@ -95,7 +95,7 @@ void dropEverything(DatabaseConnectionPool& pool)
     // Left in place, the next run inherits a node with somebody else's name, state and limits - and
     // a row from an older build carries whatever columns that build had.
     for (const auto* table: {"xmq_acl_rule", "xmq_cluster_credential", "xmq_user_to_user_group",
-                             "xmq_user", "xmq_user_group", "xmq_extension_instance",
+                             "xmq_user_group_permission", "xmq_user", "xmq_user_group", "xmq_extension_instance",
                              "xmq_store_version", "xmq_node"})
     {
         try
@@ -856,4 +856,51 @@ TEST(XMQ_UserStoreAtomicImport, rollsBackAccountsWhenARulesWriteFails)
     EXPECT_TRUE(store.aclRules().empty());
     EXPECT_FALSE(store.defaultDeny());
     test::removeQuietly(file);
+}
+
+// Group permissions persist with the group, come back with every membership query, can be
+// replaced as one atomic update, and disappear when the group is removed.
+TEST_F(XMQ_UserStoreTests, groupPermissionsSurviveAndAreReplacedAtomically)
+{
+    for (const auto& [name, uri]: m_databases)
+    {
+        SCOPED_TRACE(name);
+        auto store = storeOn(uri);
+
+        UserStore::Group group;
+        group.m_name = "operators";
+        group.m_permissions = {"read_state", "edit_config"};
+        group.m_updatedBy = "test";
+        const auto groupId = store.addGroup(group);
+        ASSERT_GT(groupId, 0);
+
+        const auto found = store.findGroup("operators");
+        ASSERT_TRUE(found);
+        EXPECT_EQ((std::set<std::string>{"edit_config", "read_state"}), found->m_permissions);
+
+        const auto userId = store.addUser({.m_username = "permission-user", .m_password = "x"});
+        store.addUserToGroup(userId, groupId);
+        const auto memberGroups = store.groupsOfUser(userId);
+        ASSERT_EQ(1U, memberGroups.size());
+        EXPECT_EQ((std::set<std::string>{"edit_config", "read_state"}), memberGroups[0].m_permissions);
+
+        auto updated = *store.findGroup("operators");
+        updated.m_permissions = {"read_state"};
+        updated.m_updatedBy = "test-update";
+        store.setGroupPermissions(updated);
+
+        const auto replaced = store.findGroup("operators");
+        ASSERT_TRUE(replaced);
+        EXPECT_EQ((std::set<std::string>{"read_state"}), replaced->m_permissions);
+        EXPECT_GT(replaced->m_revision, updated.m_revision - 1);
+
+        store.removeGroup(groupId);
+        EXPECT_FALSE(store.findGroup("operators"));
+        const auto recreatedId = store.addGroup({.m_name = "operators", .m_updatedBy = "test"});
+        const auto recreated = store.findGroup("operators");
+        ASSERT_TRUE(recreated);
+        EXPECT_TRUE(recreated->m_permissions.empty())
+            << name << ": removed group permissions survived";
+        (void) recreatedId;
+    }
 }

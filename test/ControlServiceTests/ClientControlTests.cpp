@@ -397,7 +397,7 @@ TEST_F(XMQ_ClientControlTests, clientActionsAreAudited)
     expectRecord("delete_session", deletedClientId);
 }
 
-TEST_F(XMQ_ClientControlTests, clientActionsAreRefusedForNonAdministrators)
+TEST_F(XMQ_ClientControlTests, clientActionsAreRefusedWithoutManageSessionsPermission)
 {
     auto& users = server()->getSettings()->userManager();
     const string username = uniqueClientId("non-admin");
@@ -419,7 +419,9 @@ TEST_F(XMQ_ClientControlTests, clientActionsAreRefusedForNonAdministrators)
     HttpAuthentication authentication("bearer " + token);
     const auto         response = callClientControl(authentication, "disconnect", uniqueClientId("not-connected"));
     EXPECT_FALSE(response.m_result.m_success.asBool());
-    EXPECT_NE(response.m_result.m_description.asString().find("administrative privileges"), string::npos)
+    EXPECT_NE(response.m_result.m_description.asString().find("manage_sessions"), string::npos)
+        << response.m_result.m_description.asString();
+    EXPECT_NE(response.m_result.m_description.asString().find("Permission denied"), string::npos)
         << response.m_result.m_description.asString();
 
     // Remove the temporary account; the suite's admin remains.

@@ -136,22 +136,26 @@ export default class UsersScreen extends React.Component {
             <div className="inputScreenIntro">
                 <p>
                     These accounts are used both by MQTT clients connecting to the server and for
-                    signing in to this interface. An administrator may change the configuration;
-                    a non-administrator can connect but not administer.
+                    signing in to this interface. What an account may do here is decided by the
+                    permissions of its groups: a read-only operator sees monitoring pages, while
+                    configuration, security, cluster, session, backup and extension controls stay
+                    hidden and are refused by the server.
                 </p>
                 <p>
                     Passwords are shown as ***** and stay unchanged unless typed over. The admin
-                    account cannot be deleted or demoted.
+                    account cannot be deleted or demoted. Accounts provisioned by an identity
+                    provider (JWT/OIDC or LDAP) have no local password until one is set here.
                 </p>
                 <p>
                     Groups are chosen from those the server knows; saving an account sets its
-                    membership to exactly what is selected. Groups themselves are created on the
-                    Groups page.
+                    membership to exactly what is selected. Groups and their permissions are
+                    created and edited on the Groups page.
                 </p>
                 <p>
-                    An account administers this server by being in the Administrators group; there
-                    is no separate flag for it. Every account is in Default, which is what an
-                    ordinary MQTT client needs.
+                    An account has full administrative rights by being in the Administrators group;
+                    every other group grants only the permissions chosen for it. Every account is
+                    in Default, which is what an ordinary MQTT client needs and grants no
+                    administrative permission.
                 </p>
             </div>
 

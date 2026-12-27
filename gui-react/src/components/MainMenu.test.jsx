@@ -3,6 +3,7 @@ import {fireEvent, render, screen} from "@testing-library/react";
 import {MemoryRouter, useLocation} from "react-router-dom";
 import MainMenu from "./MainMenu";
 import ControlAPI from "../ControlAPI";
+import {ALL_PERMISSIONS} from "../utils/permissions";
 
 function LocationProbe() {
     const location = useLocation();
@@ -11,6 +12,7 @@ function LocationProbe() {
 
 function showMenu(path = "/") {
     ControlAPI.token = "a session";
+    ControlAPI.permissions = new Set(ALL_PERMISSIONS);
     return render(<MemoryRouter initialEntries={[path]}>
         <MainMenu/>
         <LocationProbe/>
@@ -28,6 +30,7 @@ beforeEach(() => {
 
 afterEach(() => {
     ControlAPI.token = "";
+    ControlAPI.permissions = new Set();
     jest.restoreAllMocks();
 });
 
@@ -130,4 +133,27 @@ test("signed out, the menu offers signing in, the documentation, and nothing els
     expect(groupHeader("System")).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("button", {name: "Configuration"})).not.toBeInTheDocument();
     expect(groupHeader("Documentation")).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a read-only account sees monitoring pages and no configuration sections", () => {
+    ControlAPI.token = "a session";
+    ControlAPI.permissions = new Set(["read_state"]);
+    render(<MemoryRouter initialEntries={["/dashboard"]}><MainMenu/></MemoryRouter>);
+
+    expect(screen.getByRole("link", {name: "Dashboard"})).toBeInTheDocument();
+    expect(screen.getByRole("link", {name: "Sessions"})).toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Configuration"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "User Management"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Extensions"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Cluster"})).not.toBeInTheDocument();
+});
+
+test("session-management and backup links follow their permissions", () => {
+    ControlAPI.token = "a session";
+    ControlAPI.permissions = new Set(["read_state", "backup"]);
+    render(<MemoryRouter initialEntries={["/dashboard"]}><MainMenu/></MemoryRouter>);
+
+    fireEvent.click(groupHeader("Operation"));
+    expect(screen.getByRole("link", {name: "Diagnostic archive"})).toHaveAttribute("href", "/diagnostic");
+    expect(screen.queryByRole("link", {name: "Trace recordings"})).not.toBeInTheDocument();
 });

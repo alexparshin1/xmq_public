@@ -14,6 +14,7 @@
 
 #include "UserManager.h"
 
+#include "AdminPermissions.h"
 #include "PasswordHash.h"
 #include <algorithm>
 #include <ranges>
@@ -767,6 +768,57 @@ void UserManager::addGroup(const String& name)
     m_store->addGroup({.m_name = name, .m_updatedBy = "interface"});
 }
 
+bool UserManager::hasGroup(const std::string& name) const
+{
+    const shared_lock lock(m_mutex);
+
+    if (!m_store)
+    {
+        return name == std::string(UserStore::administratorsGroupName) ||
+               name == std::string(UserStore::defaultGroupName);
+    }
+    return m_store->findGroup(String(name.c_str())).has_value();
+}
+
+void UserManager::setGroupPermissions(const String& name, const Strings& permissions)
+{
+    const unique_lock lock(m_mutex);
+
+    if (!m_store)
+    {
+        throw Exception(noStoreMessage);
+    }
+    const auto group = m_store->findGroup(name);
+    if (!group)
+    {
+        throw Exception("Group doesn't exist: " + name);
+    }
+    if (name == String(string(UserStore::administratorsGroupName)))
+    {
+        throw Exception("The Administrators group always has every permission and cannot be changed");
+    }
+
+    std::set<std::string> wanted;
+    for (const auto& permission: permissions)
+    {
+        const std::string value(permission.c_str());
+        if (value.empty())
+        {
+            continue;
+        }
+        if (!admin_permissions::isValid(value))
+        {
+            throw Exception("Unknown administrative permission: " + value);
+        }
+        wanted.insert(value);
+    }
+
+    auto updated = *group;
+    updated.m_permissions = std::move(wanted);
+    updated.m_updatedBy = "interface";
+    m_store->setGroupPermissions(updated);
+}
+
 void UserManager::removeGroup(const String& name)
 {
     const unique_lock lock(m_mutex);
@@ -809,7 +861,16 @@ WSArray<CUserGroup> UserManager::getGroups() const
         CUserGroup entry;
         entry.m_id.setInt64(group.m_id);
         entry.m_name = group.m_name;
-        groups.push_back(entry);
+        const auto effective = group.m_name == String(string(UserStore::administratorsGroupName))
+                                   ? admin_permissions::all()
+                                   : group.m_permissions;
+        for (const auto& permission: effective)
+        {
+            WSString value;
+            value = permission.c_str();
+            entry.m_permissions.push_back(std::move(value));
+        }
+        groups.push_back(std::move(entry));
     }
     return groups;
 }
@@ -839,6 +900,69 @@ bool UserManager::isAdministrator(const std::string& username) const
         }
     }
     return false;
+}
+
+std::set<std::string> UserManager::permissionsOf(const std::string& username) const
+{
+    const shared_lock lock(m_mutex);
+
+    if (!m_store)
+    {
+        // No database, so no groups: the only account that can administer anything in a users
+        // file is the setup administrator, as isAdministrator() has always answered.
+        return username == "admin" ? admin_permissions::all() : std::set<std::string>{};
+    }
+
+    const auto user = m_store->findUser(String(username.c_str()));
+    if (!user)
+    {
+        return {};
+    }
+
+    std::set<std::string> permissions;
+    for (const auto& group: m_store->groupsOfUser(user->m_id))
+    {
+        if (group.m_name == String(string(UserStore::administratorsGroupName)))
+        {
+            return admin_permissions::all();
+        }
+        permissions.insert(group.m_permissions.begin(), group.m_permissions.end());
+    }
+    return permissions;
+}
+
+bool UserManager::hasPermission(const std::string& username, const std::string_view permission) const
+{
+    const auto permissions = permissionsOf(username);
+    return permissions.contains(std::string(permission));
+}
+
+std::set<std::string> UserManager::permissionsForGroups(const Strings& groupNames) const
+{
+    const shared_lock lock(m_mutex);
+
+    std::set<std::string> permissions;
+    for (const auto& rawName: groupNames)
+    {
+        const std::string name(rawName.c_str());
+        if (!m_store)
+        {
+            if (name == std::string(UserStore::administratorsGroupName))
+            {
+                return admin_permissions::all();
+            }
+            continue;
+        }
+        if (const auto group = m_store->findGroup(String(name.c_str())))
+        {
+            if (group->m_name == String(string(UserStore::administratorsGroupName)))
+            {
+                return admin_permissions::all();
+            }
+            permissions.insert(group->m_permissions.begin(), group->m_permissions.end());
+        }
+    }
+    return permissions;
 }
 
 Strings UserManager::groupsOf(const std::string& username) const

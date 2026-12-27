@@ -2,6 +2,7 @@ import React from "react";
 import {fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import SessionsScreen from "./SessionsScreen";
 import ControlAPI from "../ControlAPI";
+import {ALL_PERMISSIONS} from "../utils/permissions";
 import {confirmationWindow, errorWindow} from "../components/MessageWindow";
 
 jest.mock("../components/MessageWindow", () => ({
@@ -42,10 +43,12 @@ function rowOf(clientId) {
 beforeEach(() => {
     jest.clearAllMocks();
     ControlAPI.token = "a session";
+    ControlAPI.permissions = new Set(ALL_PERMISSIONS);
     confirmationWindow.mockResolvedValue(true);
 });
 
 afterEach(() => {
+    ControlAPI.permissions = new Set();
     jest.restoreAllMocks();
 });
 
@@ -158,4 +161,14 @@ test("a failed subscription list is shown in the dialog", async () => {
     fireEvent.click(within(rowOf("online-persistent")).getByRole("button", {name: "Subscriptions"}));
     const dialog = await screen.findByRole("dialog", {name: "Subscriptions"});
     await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("does not exist"));
+});
+
+test("a read-only account sees sessions but no action controls", async () => {
+    ControlAPI.permissions = new Set(["read_state"]);
+    await renderScreen();
+
+    expect(screen.queryByRole("columnheader", {name: "Actions"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Disconnect"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Delete"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", {name: "Subscriptions"})).not.toBeInTheDocument();
 });

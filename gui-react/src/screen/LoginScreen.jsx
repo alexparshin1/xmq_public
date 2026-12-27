@@ -96,6 +96,12 @@ export default class LoginScreen extends React.Component {
                                        style={{width: "200px"}}/></td>
                 </tr>
                 <tr>
+                    <td colSpan={2} style={{textAlign: "center", color: "#666", maxWidth: "420px"}}>
+                        With a configured identity provider (JWT/OIDC or LDAP), sign in with
+                        the directory password or paste the JWT token into the password field.
+                    </td>
+                </tr>
+                <tr>
                     <td colSpan={2} style={{textAlign: "center", paddingTop: "10px"}}>
                         <button type="submit" className="inputScreenSaveButton inputScreenActionButton"
                                 >Login to XMQ</button>
