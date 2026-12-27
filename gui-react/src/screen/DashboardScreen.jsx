@@ -7,6 +7,7 @@ import HistoryChart from "../components/HistoryChart";
 import PowerSwitch from "../components/PowerSwitch";
 import PageTitle from "../components/PageTitle";
 import {errorWindow, serviceWindow} from "../components/MessageWindow";
+import {MANAGE_SERVER, hasPermission} from "../utils/permissions";
 
 function displayDatabaseUri(uri) {
     return (uri || "").replace(/^([a-z][a-z0-9+.-]*:\/\/[^:/?#@]*):[^/]*@/i, "$1@");
@@ -455,6 +456,7 @@ export default class DashboardScreen extends BasicScreen {
 
     render() {
         const {running, version, message, busy} = this.state;
+        const canManageServer = hasPermission(ControlAPI.permissions, MANAGE_SERVER);
         // The node name belongs beside the version: the screen looks the same on every node, and
         // this is what says which one is being looked at. It comes with the cluster state, which
         // carries it whether the server is running or not - the settings know it either way.
@@ -469,10 +471,17 @@ export default class DashboardScreen extends BasicScreen {
                 <legend>MQTT broker</legend>
 
                 <div style={{display: "flex", alignItems: "center", gap: "24px", margin: "10px 0"}}>
-                    <PowerSwitch running={running}
-                                 busy={busy}
-                                 onStart={() => this.startServer()}
-                                 onStop={() => this.stopServer()}/>
+                    {canManageServer
+                        ? <PowerSwitch running={running}
+                                       busy={busy}
+                                       onStart={() => this.startServer()}
+                                       onStop={() => this.stopServer()}/>
+                        : <div style={{
+                            fontWeight: "bold",
+                            color: running === null ? "#888" : (running ? "#18a300" : "#a70000")
+                        }}>
+                            {running === null ? "Checking…" : (running ? "Serving" : "Stopped")}
+                        </div>}
                     {(nodeName || version)
                         ? <div style={{color: "#666"}}>
                             {nodeName ? <>node <b>{nodeName}</b></> : null}
@@ -491,8 +500,8 @@ export default class DashboardScreen extends BasicScreen {
                         : (running
                             ? "The MQTT broker is serving. Clients can connect and the bridge links are up."
                             : "The MQTT broker is stopped: its listeners are closed and clients are disconnected. " +
-                              "The process itself is still running, which is what serves this page - Start brings " +
-                              "the broker back.")}
+                              "The process itself is still running, which is what serves this page." +
+                              (canManageServer ? " Start brings the broker back." : ""))}
                 </div>
 
                 {message

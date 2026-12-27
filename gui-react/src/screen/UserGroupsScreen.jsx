@@ -63,8 +63,9 @@ export default class UserGroupsScreen extends React.Component {
                 <p>
                     Select the administrative permissions the group grants. Every account in the
                     group receives their union: read_state, edit_config, edit_security,
-                    manage_users, manage_cluster, manage_sessions, backup and manage_extensions.
-                    The Administrators group always grants every permission and is not edited.
+                    manage_users, manage_cluster, manage_sessions, manage_server, backup and
+                    manage_extensions. The Administrators group always grants every permission
+                    and is not edited.
                 </p>
                 <p>
                     Removing a group takes everybody's membership of it with it. The accounts

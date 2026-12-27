@@ -7,6 +7,7 @@ export const EDIT_SECURITY = "edit_security";
 export const MANAGE_USERS = "manage_users";
 export const MANAGE_CLUSTER = "manage_cluster";
 export const MANAGE_SESSIONS = "manage_sessions";
+export const MANAGE_SERVER = "manage_server";
 export const BACKUP = "backup";
 export const MANAGE_EXTENSIONS = "manage_extensions";
 
@@ -17,6 +18,7 @@ export const ALL_PERMISSIONS = [
     MANAGE_USERS,
     MANAGE_CLUSTER,
     MANAGE_SESSIONS,
+    MANAGE_SERVER,
     BACKUP,
     MANAGE_EXTENSIONS,
 ];

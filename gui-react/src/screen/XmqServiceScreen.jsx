@@ -6,6 +6,7 @@ import HelpButton from "../components/HelpButton";
 import PageTitle from "../components/PageTitle";
 import {confirmationWindow, errorWindow} from "../components/MessageWindow";
 import {isValidWhitelist} from "../ipWhitelist";
+import {EDIT_CONFIG, MANAGE_SERVER, hasPermission} from "../utils/permissions";
 
 /**
  * How long the result is left on screen before the browser is sent to the interface's new port.
@@ -34,6 +35,9 @@ export default class XmqServiceScreen extends BasicScreen {
     }
 
     componentDidMount() {
+        if (!hasPermission(ControlAPI.permissions, EDIT_CONFIG)) {
+            return;
+        }
         ControlAPI.asyncMakeAPICall("ServiceControl", {action: "get"})
             .then(result => {
                 if (!result || !result.web_service) {
@@ -153,6 +157,8 @@ export default class XmqServiceScreen extends BasicScreen {
     }
 
     render() {
+        const canEditConfig = hasPermission(ControlAPI.permissions, EDIT_CONFIG);
+        const canManageServer = hasPermission(ControlAPI.permissions, MANAGE_SERVER);
         return <div className="inputScreen">
             <PageTitle>Service</PageTitle>
 
@@ -175,40 +181,42 @@ export default class XmqServiceScreen extends BasicScreen {
                 </p>
             </div>
 
-            {this.renderInput("Service port number", "listener_port",
-                              "web_service.listener_port", "90px")}
+            {canEditConfig ? <>
+                {this.renderInput("Service port number", "listener_port",
+                                  "web_service.listener_port", "90px")}
 
-            <div className="inputScreenRow">
-                <label htmlFor="encrypted" className="inputScreenLabel">Serve over HTTPS:</label>
-                <input name="encrypted" type="checkbox"
-                       checked={this.state.encrypted}
-                       onChange={e => this.setState({encrypted: e.target.checked})}/>
-                <HelpButton helpKey="web_service.encrypted"/>
-            </div>
-
-            <div className="inputScreenRow">
-                <label htmlFor="whitelist" className="inputScreenLabel">IP white list:</label>
-                <input name="whitelist" type="text" style={{width: "320px"}}
-                       value={this.state.whitelist}
-                       onChange={e => this.setState({whitelist: e.target.value})}/>
-                <HelpButton helpKey="web_service.whitelist"/>
-            </div>
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <div style={{fontSize: "12px", color: "#666", maxWidth: "640px"}}>
-                    Comma-separated IPv4 addresses, each with an optional /prefix, for example
-                    10.1.1.1/24,10.1.2.123/32,10.1.1.242. Empty means anyone may reach the interface.
+                <div className="inputScreenRow">
+                    <label htmlFor="encrypted" className="inputScreenLabel">Serve over HTTPS:</label>
+                    <input name="encrypted" type="checkbox"
+                           checked={this.state.encrypted}
+                           onChange={e => this.setState({encrypted: e.target.checked})}/>
+                    <HelpButton helpKey="web_service.encrypted"/>
                 </div>
-            </div>
 
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <button className="inputScreenSaveButton" onClick={e => this.saveSettings()}>
-                    Save
-                </button>
-            </div>
+                <div className="inputScreenRow">
+                    <label htmlFor="whitelist" className="inputScreenLabel">IP white list:</label>
+                    <input name="whitelist" type="text" style={{width: "320px"}}
+                           value={this.state.whitelist}
+                           onChange={e => this.setState({whitelist: e.target.value})}/>
+                    <HelpButton helpKey="web_service.whitelist"/>
+                </div>
+                <div className="inputScreenRow">
+                    <label className="inputScreenLabel"/>
+                    <div style={{fontSize: "12px", color: "#666", maxWidth: "640px"}}>
+                        Comma-separated IPv4 addresses, each with an optional /prefix, for example
+                        10.1.1.1/24,10.1.2.123/32,10.1.1.242. Empty means anyone may reach the interface.
+                    </div>
+                </div>
 
-            <div className="inputScreenRow">
+                <div className="inputScreenRow">
+                    <label className="inputScreenLabel"/>
+                    <button className="inputScreenSaveButton" onClick={e => this.saveSettings()}>
+                        Save
+                    </button>
+                </div>
+            </> : null}
+
+            {canManageServer ? <div className="inputScreenRow">
                 <label className="inputScreenLabel">MQTT service:</label>
                 <button type="button" className="inputScreenSaveButton inputScreenActionButton"
                         disabled={this.state.busy}
@@ -219,7 +227,7 @@ export default class XmqServiceScreen extends BasicScreen {
                 <button type="button" className="inputScreenSaveButton inputScreenActionButton"
                         disabled={this.state.busy}
                         onClick={() => this.serverAction("reload-configuration")}>Reload configuration</button>
-            </div>
+            </div> : null}
 
             {this.state.message
                 ? <div style={{

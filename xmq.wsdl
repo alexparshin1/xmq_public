@@ -364,7 +364,7 @@
                     <xsd:element name="id" type="xsd:int" maxOccurs="1" minOccurs="0"></xsd:element>
                     <xsd:element name="name" type="xsd:string"/>
                     <!-- Named administrative permissions: read_state, edit_config, edit_security,
-                         manage_users, manage_cluster, manage_sessions, backup,
+                         manage_users, manage_cluster, manage_sessions, manage_server, backup,
                          manage_extensions. -->
                     <xsd:element name="permissions" type="xsd:string"
                                  maxOccurs="unbounded" minOccurs="0"></xsd:element>

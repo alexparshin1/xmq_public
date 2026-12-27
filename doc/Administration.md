@@ -9,11 +9,12 @@ Other groups grant only the named administrative permissions assigned to them.
 | Permission | Allows |
 |---|---|
 | `read_state` | Dashboard, client sessions, statistics, subscriptions, metrics history, alerts |
-| `edit_config` | Listeners, limits, logging, persistence, bridges, server/service/settings |
+| `edit_config` | Listeners, limits, logging, persistence, bridges, the web service and settings |
 | `edit_security` | TLS keys/certificates, audit settings, initial setup |
 | `manage_users` | Users, groups and their permissions, topic permissions, Mosquitto import, user export |
 | `manage_cluster` | Cluster control |
 | `manage_sessions` | Client control: disconnect, delete session, subscriptions |
+| `manage_server` | Server control: start/stop MQTT, pause/resume, reload configuration and extensions |
 | `backup` | Diagnostic archive download |
 | `manage_extensions` | Extensions, data integrations, Prometheus, OpenTelemetry, history, alerts, traces |
 
@@ -23,7 +24,7 @@ its answer and is written to the audit log with `result=failure` and
 `Login` returns the authenticated account's permission set, and `SetupState` answers before
 anyone has signed in.
 
-`Administrators` members have all eight permissions. Assigning permissions to another group is
+`Administrators` members have all nine permissions. Assigning permissions to another group is
 an `update` action on `UserGroupControl`; the group's permissions are returned by `list`.
 Permissions are stored in the accounts database (`xmq_user_group_permission`) and are read on
 every call, so editing a role applies to existing sessions immediately.

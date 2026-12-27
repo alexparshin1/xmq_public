@@ -6,7 +6,7 @@ import AccordionGroup from "./AccordionGroup";
 import {documentationPagesIn, documentationSections} from "../documentation/pages";
 import {
     BACKUP, EDIT_CONFIG, EDIT_SECURITY, MANAGE_CLUSTER, MANAGE_EXTENSIONS,
-    MANAGE_USERS, READ_STATE, hasPermission
+    MANAGE_SERVER, MANAGE_USERS, READ_STATE, hasPermission
 } from "../utils/permissions";
 
 /**
@@ -153,7 +153,7 @@ const pathPermissions = {
     "/otlp": MANAGE_EXTENSIONS,
     "/alerts": MANAGE_EXTENSIONS,
     "/audit": EDIT_SECURITY,
-    "/service": EDIT_CONFIG,
+    "/service": [EDIT_CONFIG, MANAGE_SERVER],
     "/extensions": MANAGE_EXTENSIONS,
     "/users": MANAGE_USERS,
     "/usergroups": MANAGE_USERS,
@@ -166,7 +166,10 @@ const pathPermissions = {
 function permittedItems(items, permissions) {
     return Object.fromEntries(Object.entries(items).filter(([path]) => {
         const required = pathPermissions[path];
-        return !required || hasPermission(permissions, required);
+        if (!required) return true;
+        return Array.isArray(required)
+            ? required.some(permission => hasPermission(permissions, permission))
+            : hasPermission(permissions, required);
     }));
 }
 

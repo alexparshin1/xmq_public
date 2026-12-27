@@ -157,3 +157,13 @@ test("session-management and backup links follow their permissions", () => {
     expect(screen.getByRole("link", {name: "Diagnostic archive"})).toHaveAttribute("href", "/diagnostic");
     expect(screen.queryByRole("link", {name: "Trace recordings"})).not.toBeInTheDocument();
 });
+
+test("server control exposes Service without configuration editing", () => {
+    ControlAPI.token = "a session";
+    ControlAPI.permissions = new Set(["read_state", "manage_server"]);
+    render(<MemoryRouter initialEntries={["/dashboard"]}><MainMenu/></MemoryRouter>);
+
+    fireEvent.click(groupHeader("Configuration"));
+    expect(screen.getByRole("link", {name: "Service"})).toHaveAttribute("href", "/service");
+    expect(screen.queryByRole("link", {name: "Settings"})).not.toBeInTheDocument();
+});

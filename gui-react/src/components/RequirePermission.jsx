@@ -29,10 +29,14 @@ export default class RequirePermission extends React.Component {
 
     render() {
         const {permission, children} = this.props;
-        if (!hasPermission(this.state.permissions, permission)) {
+        const required = Array.isArray(permission) ? permission : [permission];
+        if (!required.some(name => hasPermission(this.state.permissions, name))) {
+            const need = required.length === 1
+                ? `the '${required[0]}' permission`
+                : `one of the ${required.map(name => `'${name}'`).join(", ")} permissions`;
             return <div className="permissionDenied" role="alert"
                         style={{padding: "20px", textAlign: "center"}}>
-                Permission denied: you need the '{permission}' permission.
+                Permission denied: you need {need}.
             </div>;
         }
         return children;

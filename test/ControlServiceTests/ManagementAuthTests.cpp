@@ -14,6 +14,14 @@
 #include "ControlServiceTests.h"
 #include "server/Settings/AdminPermissions.h"
 #include "server/ManagementAuth.h"
+#include "service/CClusterControl.h"
+#include "service/CClusterControlResponse.h"
+#include "service/CHistoryControl.h"
+#include "service/CHistoryControlResponse.h"
+#include "service/CPersistenceControl.h"
+#include "service/CPersistenceControlResponse.h"
+#include "service/CServerControl.h"
+#include "service/CServerControlResponse.h"
 #include "service/CGetStatistics.h"
 #include "service/CGetStatisticsResponse.h"
 #include "service/CLimitsControl.h"
@@ -220,21 +228,74 @@ TEST_F(XMQ_ManagementAuthTests, localAccountInReadOnlyGroupCanReadAndIsRefusedWr
     ASSERT_TRUE(statisticsResponse.m_result.m_success.asBool())
         << statisticsResponse.m_result.m_description.asString();
 
+    // The read-only Dashboard needs the broker state and the read-only settings it displays.
+    CServerControl statusRequest;
+    statusRequest.m_action = "status";
+    CServerControlResponse statusResponse;
+    m_controlService->ServerControl(statusRequest, statusResponse, &authentication);
+    ASSERT_TRUE(statusResponse.m_result.m_success.asBool())
+        << statusResponse.m_result.m_description.asString();
+
+    CPersistenceControl persistenceRequest;
+    persistenceRequest.m_action = "get";
+    CPersistenceControlResponse persistenceResponse;
+    m_controlService->PersistenceControl(persistenceRequest, persistenceResponse, &authentication);
+    ASSERT_TRUE(persistenceResponse.m_result.m_success.asBool())
+        << persistenceResponse.m_result.m_description.asString();
+
+    CHistoryControl historyRequest;
+    historyRequest.m_action = "get";
+    CHistoryControlResponse historyResponse;
+    m_controlService->HistoryControl(historyRequest, historyResponse, &authentication);
+    ASSERT_TRUE(historyResponse.m_result.m_success.asBool())
+        << historyResponse.m_result.m_description.asString();
+
+    CClusterControl clusterRequest;
+    clusterRequest.m_action = "get";
+    CClusterControlResponse clusterResponse;
+    m_controlService->ClusterControl(clusterRequest, clusterResponse, &authentication);
+    ASSERT_TRUE(clusterResponse.m_result.m_success.asBool())
+        << clusterResponse.m_result.m_description.asString();
+
+    const auto expectRefusal = [](auto&& call, const std::string& permission)
+    {
+        try
+        {
+            call();
+            FAIL() << "a call missing the needed permission answered with a success";
+        }
+        catch (const sptk::HTTPException& e)
+        {
+            EXPECT_EQ(403U, e.statusCode()) << e.what();
+            const std::string refusal(e.message().c_str());
+            EXPECT_NE(std::string::npos, refusal.find("Permission denied")) << refusal;
+            EXPECT_NE(std::string::npos, refusal.find(permission)) << refusal;
+        }
+    };
+
     CLimitsControl limitsRequest;
     limitsRequest.m_action = "get";
     CLimitsControlResponse limitsResponse;
-    try
-    {
-        m_controlService->LimitsControl(limitsRequest, limitsResponse, &authentication);
-        FAIL() << "a call missing the needed permission answered with a success";
-    }
-    catch (const sptk::HTTPException& e)
-    {
-        EXPECT_EQ(403U, e.statusCode()) << e.what();
-        const std::string refusal(e.message().c_str());
-        EXPECT_NE(std::string::npos, refusal.find("Permission denied")) << refusal;
-        EXPECT_NE(std::string::npos, refusal.find("edit_config")) << refusal;
-    }
+    expectRefusal([&] { m_controlService->LimitsControl(limitsRequest, limitsResponse, &authentication); },
+                  "edit_config");
+
+    CServerControl stopRequest;
+    stopRequest.m_action = "stop";
+    CServerControlResponse stopResponse;
+    expectRefusal([&] { m_controlService->ServerControl(stopRequest, stopResponse, &authentication); },
+                  "manage_server");
+
+    persistenceRequest.m_action = "set";
+    expectRefusal([&] { m_controlService->PersistenceControl(persistenceRequest, persistenceResponse, &authentication); },
+                  "edit_config");
+
+    historyRequest.m_action = "set";
+    expectRefusal([&] { m_controlService->HistoryControl(historyRequest, historyResponse, &authentication); },
+                  "manage_extensions");
+
+    clusterRequest.m_action = "enable";
+    expectRefusal([&] { m_controlService->ClusterControl(clusterRequest, clusterResponse, &authentication); },
+                  "manage_cluster");
 
     // Granting the permission to the same group applies to the live session at once, because
     // local permissions are resolved from the group definitions on every call.
@@ -246,6 +307,18 @@ TEST_F(XMQ_ManagementAuthTests, localAccountInReadOnlyGroupCanReadAndIsRefusedWr
     m_controlService->LimitsControl(getRequest, getResponse, &authentication);
     EXPECT_TRUE(getResponse.m_result.m_success.asBool())
         << getResponse.m_result.m_description.asString();
+
+    // Editing configuration does not grant control of the running broker, and the separate
+    // manage_server permission does not require edit_config.
+    CServerControl pauseRequest;
+    pauseRequest.m_action = "pause";
+    CServerControlResponse pauseResponse;
+    expectRefusal([&] { m_controlService->ServerControl(pauseRequest, pauseResponse, &authentication); },
+                  "manage_server");
+    users.setGroupPermissions(String(groupName.c_str()), Strings {"read_state", "manage_server"});
+    m_controlService->ServerControl(pauseRequest, pauseResponse, &authentication);
+    EXPECT_TRUE(pauseResponse.m_result.m_success.asBool())
+        << pauseResponse.m_result.m_description.asString();
 }
 
 TEST_F(XMQ_ManagementAuthTests, administratorCanEditGroupPermissionsThroughTheInterface)

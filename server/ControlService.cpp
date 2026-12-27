@@ -2631,10 +2631,12 @@ void ControlService::PersistenceControl(const CPersistenceControl& input, CPersi
         std::set<std::string> permissions;
         CUser user;
         authenticate(authentication, user, permissions);
-        requirePermission(user, permissions, "PersistenceControl",
-                          admin_permissions::edit_config, authentication);
-        const auto settings = getSettings();
         const auto action = input.m_action.asString();
+        requirePermission(user, permissions, "PersistenceControl",
+                          action == "get" ? admin_permissions::read_state
+                                          : admin_permissions::edit_config,
+                          authentication);
+        const auto settings = getSettings();
         const bool mutating = action == "set" || action == "apply";
         if (mutating)
         {
@@ -2909,10 +2911,11 @@ void ControlService::ClusterControl(const CClusterControl& input, CClusterContro
         std::set<std::string> permissions;
         CUser user;
         authenticate(authentication, user, permissions);
-        requirePermission(user, permissions, "ClusterControl",
-                          admin_permissions::manage_cluster, authentication);
-
         const String action = input.m_action.asString();
+        requirePermission(user, permissions, "ClusterControl",
+                          action == "get" ? admin_permissions::read_state
+                                          : admin_permissions::manage_cluster,
+                          authentication);
         const bool mutating = action != "get";
         if (mutating)
         {
@@ -4496,11 +4499,13 @@ void ControlService::HistoryControl(const CHistoryControl& input, CHistoryContro
         std::set<std::string> permissions;
         CUser user;
         authenticate(authentication, user, permissions);
+        const auto action = input.m_action.asString();
         requirePermission(user, permissions, "HistoryControl",
-                          admin_permissions::manage_extensions, authentication);
+                          action == "get" ? admin_permissions::read_state
+                                          : admin_permissions::manage_extensions,
+                          authentication);
 
         const auto settings = getSettings();
-        const auto action = input.m_action.asString();
         const bool mutating = action == "set";
         if (mutating)
         {
@@ -5533,10 +5538,12 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
         std::set<std::string> permissions;
         CUser user;
         authenticate(authentication, user, permissions);
-        requirePermission(user, permissions, "ServerControl",
-                          admin_permissions::edit_config, authentication);
-
         const auto action = input.m_action.asString();
+        requirePermission(user, permissions, "ServerControl",
+                          action == "status" ? admin_permissions::read_state
+                                             : admin_permissions::manage_server,
+                          authentication);
+
         const bool mutating = action == "start" || action == "stop" || action == "reload-extensions" ||
                               action == "pause" || action == "resume" || action == "reload-configuration";
         if (mutating)

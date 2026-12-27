@@ -16,9 +16,10 @@ Requires SPTK 5.6.26.
 
 - **Administrative RBAC and identity-provider management login.** Administrative rights are named
   permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,
-  `manage_sessions`, `backup`, `manage_extensions`) assigned to groups; the `Administrators`
-  group keeps all of them. Every control operation checks its permission, a refusal names the
-  missing permission and is written to the audit log, and `Login` returns the permission set so
+  `manage_sessions`, `manage_server`, `backup`, `manage_extensions`) assigned to groups; the
+  `Administrators` group keeps all of them. Server start/stop/pause/resume and configuration or
+  extension reloads are `manage_server`, separate from `edit_config`. Every control operation
+  checks its permission, a refusal names the missing permission and is written to the audit log, and `Login` returns the permission set so
   the web interface hides pages and controls the account may not use and refuses direct visits
   with a clear message. Groups and their permissions are edited on the Groups page; changes are
   audited and apply to live sessions at once. The new `management_auth` configuration section

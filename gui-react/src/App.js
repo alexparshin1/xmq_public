@@ -10,7 +10,7 @@ import RequireAuth from "./components/RequireAuth";
 import RequirePermission from "./components/RequirePermission";
 import {
     BACKUP, EDIT_CONFIG, EDIT_SECURITY, MANAGE_CLUSTER, MANAGE_EXTENSIONS,
-    MANAGE_USERS, READ_STATE
+    MANAGE_SERVER, MANAGE_USERS, READ_STATE
 } from "./utils/permissions";
 import ControlAPI from "./ControlAPI";
 import MainMenu from "./components/MainMenu";
@@ -133,7 +133,7 @@ class App extends React.Component {
                                     <Route path="/otlp" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><OtlpScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/alerts" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><AlertsScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/audit" element={<RequireAuth><RequirePermission permission={EDIT_SECURITY}><AuditScreen/></RequirePermission></RequireAuth>}/>
-                                    <Route path="/service" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><XmqServiceScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/service" element={<RequireAuth><RequirePermission permission={[EDIT_CONFIG, MANAGE_SERVER]}><XmqServiceScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/bridges" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><BridgesScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/cluster" element={<RequireAuth><RequirePermission permission={MANAGE_CLUSTER}><ClusterScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/setup" element={<RequireAuth><RequirePermission permission={EDIT_SECURITY}><InitialSetupScreen/></RequirePermission></RequireAuth>}/>

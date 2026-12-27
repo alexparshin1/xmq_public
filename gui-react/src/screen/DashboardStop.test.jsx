@@ -2,6 +2,7 @@ import React from "react";
 import {render, screen, fireEvent, waitFor, act} from "@testing-library/react";
 import ControlAPI from "../ControlAPI";
 import DashboardScreen from "./DashboardScreen";
+import {ALL_PERMISSIONS} from "../utils/permissions";
 
 jest.mock("../ControlAPI", () => {
     const actual = jest.requireActual("../ControlAPI");
@@ -30,12 +31,38 @@ describe("dashboard stop", () => {
 
     beforeEach(() => {
         serving = true;
+        ControlAPI.permissions = new Set(ALL_PERMISSIONS);
         ControlAPI.asyncMakeAPICall.mockReset();
         ControlAPI.asyncMakeAPICall.mockImplementation((method) =>
             Promise.resolve((answers[method] || (() => ({result: {success: true}})))()));
     });
 
+    afterEach(() => {
+        ControlAPI.permissions = new Set();
+    });
+
     const stopSwitch = container => container.querySelector('[title="Stop the server"]');
+
+    it("shows the broker state without a control for a read-only account", async () => {
+        ControlAPI.permissions = new Set(["read_state"]);
+
+        const view = render(<DashboardScreen/>);
+        await waitFor(() => expect(screen.getByText("Serving")).toBeInTheDocument());
+
+        expect(view.container.querySelector('[role="switch"]')).toBeNull();
+        expect(view.container.querySelector('[title="Start the server"]')).toBeNull();
+        expect(view.container.querySelector('[title="Stop the server"]')).toBeNull();
+    });
+
+    it("offers the switch with manage_server and without edit_config", async () => {
+        ControlAPI.permissions = new Set(["read_state", "manage_server"]);
+
+        const view = render(<DashboardScreen/>);
+        await waitFor(() => expect(screen.getByText("Serving")).toBeInTheDocument());
+
+        expect(view.container.querySelector('[role="switch"]')).not.toBeNull();
+        expect(stopSwitch(view.container)).not.toBeNull();
+    });
 
     it("asks, then sends the stop", async () => {
         ControlAPI.asyncMakeAPICall.mockImplementation(method => {
