@@ -1012,6 +1012,23 @@ StorageBackend* openOfflineStorage(const Settings& settings, shared_ptr<StorageB
 
 } // namespace
 
+std::string defaultBackupDirectory(const Settings&)
+{
+    return (DirectoryNames::confDirectory() / "backups").lexically_normal().string();
+}
+
+std::string defaultBackupFileName(const Settings& settings)
+{
+    const auto nodeName = toString(settings.m_cluster.m_this_node.m_node_name.asString());
+    return "xmq-backup-" + safeComponent(nodeName) + "-" + safeStamp(nowIso()) + ".zip";
+}
+
+std::string defaultTemplateFileName(const Settings& settings)
+{
+    const auto nodeName = toString(settings.m_cluster.m_this_node.m_node_name.asString());
+    return "xmq-template-" + safeComponent(nodeName) + "-" + safeStamp(nowIso()) + ".zip";
+}
+
 BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend* liveStorage)
 {
     const auto createdAt = nowIso();
@@ -1912,6 +1929,61 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
                                     child(clusterSection, "enabled")->getBoolean();
         restoreStorageRecords(clusterEnabled, targetStorageUri, records, nodeId);
     }
+}
+
+SavedArchiveFile saveArchiveFile(const std::string& bytes, const std::string& directory,
+                                    const std::string& fileName, const bool ownerOnly)
+{
+    const auto trim = [](const std::string& text)
+    {
+        const auto first = text.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos)
+        {
+            return std::string {};
+        }
+        const auto last = text.find_last_not_of(" \t\r\n");
+        return text.substr(first, last - first + 1);
+    };
+    const auto directoryText = trim(directory);
+    const auto name = trim(fileName);
+    if (directoryText.empty())
+    {
+        throw Exception("A backup archive directory is required");
+    }
+    if (name.empty() || name == "." || name == ".." ||
+        name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
+    {
+        throw Exception("The archive name must be a single file name without a directory: '" + name + "'");
+    }
+    const auto targetDirectory = fs::absolute(directoryText).lexically_normal();
+    error_code error;
+    fs::create_directories(targetDirectory, error);
+    if (error || !fs::is_directory(targetDirectory, error))
+    {
+        throw Exception("Cannot create archive directory " + targetDirectory.string() +
+                        (error ? ": " + error.message() : ""));
+    }
+    const auto filePath = targetDirectory / name;
+    {
+        ofstream output(filePath, ios::binary | ios::trunc);
+        if (!output)
+        {
+            throw Exception("Cannot write archive file " + filePath.string());
+        }
+        output.write(bytes.data(), static_cast<streamsize>(bytes.size()));
+        if (!output.flush())
+        {
+            throw Exception("Cannot write archive file " + filePath.string());
+        }
+    }
+#ifndef _WIN32
+    error_code permissionError;
+    fs::permissions(filePath,
+                    ownerOnly ? (fs::perms::owner_read | fs::perms::owner_write)
+                              : (fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read),
+                    fs::perm_options::replace, permissionError);
+#endif
+    return {filePath.string(), name, bytes.size()};
 }
 
 } // namespace xmq

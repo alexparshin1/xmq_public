@@ -13,6 +13,7 @@
 */
 
 #include "ControlService.h"
+#include "BackupArchive.h"
 #include "ClientSession/ServerConnectionExt.h"
 #include "ListenerKey.h"
 #include "StateQuery.h"
@@ -20,6 +21,7 @@
 #include "SelfSignedCertificate.h"
 #include "ServerController.h"
 #include "Settings/ClusterStore.h"
+#include "Settings/Settings.h"
 #include "Settings/PasswordHash.h"
 #include "Settings/UserStore.h"
 #include "Settings/PermissionsImport.h"
@@ -4459,7 +4461,7 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
     }
 }
 
-void ControlService::GetBackupArchive(const CGetBackupArchive&, CGetBackupArchiveResponse& output,
+void ControlService::GetBackupArchive(const CGetBackupArchive& input, CGetBackupArchiveResponse& output,
                                       HttpAuthentication* authentication)
 {
     try
@@ -4468,32 +4470,68 @@ void ControlService::GetBackupArchive(const CGetBackupArchive&, CGetBackupArchiv
         authenticate(authentication, user);
         auditPrepare();
 
+        const auto fieldText = [](const sptk::WSString& field)
+        {
+            return field.isNull() ? std::string {} : std::string(field.asString().c_str());
+        };
+        const auto trim = [](const std::string& text)
+        {
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return std::string {};
+            }
+            const auto last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        };
+        const auto directory = trim(fieldText(input.m_directory));
+        const auto requestedName = trim(fieldText(input.m_name));
+
         std::string fileName;
         std::string bytes;
+        std::string filePath;
         try
         {
             bytes = m_controller->createBackupArchive(fileName);
+            if (!directory.empty())
+            {
+                const auto saved = saveArchiveFile(bytes, directory,
+                                                   requestedName.empty() ? fileName : requestedName, true);
+                fileName = saved.fileName;
+                filePath = saved.filePath;
+            }
         }
         catch (const Exception& e)
         {
-            auditEvent(user.m_username, "backup.download", fileName, authentication, false,
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "backup.create", target, authentication, false,
                        e.message().c_str());
             throw;
         }
         catch (const std::exception& e)
         {
-            auditEvent(user.m_username, "backup.download", fileName, authentication, false, e.what());
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "backup.create", target, authentication, false, e.what());
             throw;
         }
 
-        Buffer source(bytes.c_str(), bytes.size());
-        String encoded;
-        Base64::encode(encoded, source);
         output.m_file_name = String(fileName.c_str());
-        output.m_content = encoded;
         output.m_size_bytes = static_cast<int>(bytes.size());
+        if (filePath.empty())
+        {
+            Buffer source(bytes.c_str(), bytes.size());
+            String encoded;
+            Base64::encode(encoded, source);
+            output.m_content = encoded;
+        }
+        else
+        {
+            output.m_content = String("");
+            output.m_file_path = String(filePath.c_str());
+        }
         output.m_result.m_success = true;
-        auditEvent(user.m_username, "backup.download", fileName, authentication);
+        auditEvent(user.m_username, "backup.create", filePath.empty() ? fileName : filePath,
+                   authentication);
     }
     catch (const Exception& e)
     {
@@ -4507,7 +4545,7 @@ void ControlService::GetBackupArchive(const CGetBackupArchive&, CGetBackupArchiv
     }
 }
 
-void ControlService::GetTemplateArchive(const CGetTemplateArchive&, CGetTemplateArchiveResponse& output,
+void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTemplateArchiveResponse& output,
                                         HttpAuthentication* authentication)
 {
     try
@@ -4516,32 +4554,97 @@ void ControlService::GetTemplateArchive(const CGetTemplateArchive&, CGetTemplate
         authenticate(authentication, user);
         auditPrepare();
 
+        const auto fieldText = [](const sptk::WSString& field)
+        {
+            return field.isNull() ? std::string {} : std::string(field.asString().c_str());
+        };
+        const auto trim = [](const std::string& text)
+        {
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return std::string {};
+            }
+            const auto last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        };
+        const auto directory = trim(fieldText(input.m_directory));
+        const auto requestedName = trim(fieldText(input.m_name));
+
         std::string fileName;
         std::string bytes;
+        std::string filePath;
         try
         {
             bytes = m_controller->createTemplateArchive(fileName);
+            if (!directory.empty())
+            {
+                const auto saved = saveArchiveFile(bytes, directory,
+                                                   requestedName.empty() ? fileName : requestedName, false);
+                fileName = saved.fileName;
+                filePath = saved.filePath;
+            }
         }
         catch (const Exception& e)
         {
-            auditEvent(user.m_username, "template.download", fileName, authentication, false,
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "template.create", target, authentication, false,
                        e.message().c_str());
             throw;
         }
         catch (const std::exception& e)
         {
-            auditEvent(user.m_username, "template.download", fileName, authentication, false, e.what());
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "template.create", target, authentication, false, e.what());
             throw;
         }
 
-        Buffer source(bytes.c_str(), bytes.size());
-        String encoded;
-        Base64::encode(encoded, source);
         output.m_file_name = String(fileName.c_str());
-        output.m_content = encoded;
         output.m_size_bytes = static_cast<int>(bytes.size());
+        if (filePath.empty())
+        {
+            Buffer source(bytes.c_str(), bytes.size());
+            String encoded;
+            Base64::encode(encoded, source);
+            output.m_content = encoded;
+        }
+        else
+        {
+            output.m_content = String("");
+            output.m_file_path = String(filePath.c_str());
+        }
         output.m_result.m_success = true;
-        auditEvent(user.m_username, "template.download", fileName, authentication);
+        auditEvent(user.m_username, "template.create", filePath.empty() ? fileName : filePath,
+                   authentication);
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetBackupDefaults(const CGetBackupDefaults&, CGetBackupDefaultsResponse& output,
+                                       HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        const auto settings = m_controller->getSettings();
+        if (!settings)
+        {
+            throw Exception("The node settings are not available.");
+        }
+        output.m_directory = String(defaultBackupDirectory(*settings).c_str());
+        output.m_backup_name = String(defaultBackupFileName(*settings).c_str());
+        output.m_template_name = String(defaultTemplateFileName(*settings).c_str());
+        output.m_result.m_success = true;
     }
     catch (const Exception& e)
     {

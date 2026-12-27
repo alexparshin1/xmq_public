@@ -43,6 +43,8 @@ SET (xmq_files
   service/CGetAlertsResponse.cpp service/CGetAlertsResponse.h
   service/CGetBackupArchive.cpp service/CGetBackupArchive.h
   service/CGetBackupArchiveResponse.cpp service/CGetBackupArchiveResponse.h
+  service/CGetBackupDefaults.cpp service/CGetBackupDefaults.h
+  service/CGetBackupDefaultsResponse.cpp service/CGetBackupDefaultsResponse.h
   service/CGetClientSessions.cpp service/CGetClientSessions.h
   service/CGetClientSessionsResponse.cpp service/CGetClientSessionsResponse.h
   service/CGetDiagnosticArchive.cpp service/CGetDiagnosticArchive.h

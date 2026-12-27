@@ -8,6 +8,7 @@
 
 #include "base/xmq.h"
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -57,6 +58,40 @@ struct BackupArchiveResult
  * @return the archive bytes and a suggested file name.
  */
 [[nodiscard]] XMQ_EXPORT BackupArchiveResult createTemplateArchive(const Settings& settings);
+
+/**
+ * @brief Default directory offered for backup and template archives on this node.
+ *
+ * The node's configuration directory with a backups subdirectory beside it. The directory is
+ * created when an archive is saved there.
+ */
+[[nodiscard]] XMQ_EXPORT std::string defaultBackupDirectory(const Settings& settings);
+
+/// Default generated file name for a backup archive.
+[[nodiscard]] XMQ_EXPORT std::string defaultBackupFileName(const Settings& settings);
+
+/// Default generated file name for a deployment template archive.
+[[nodiscard]] XMQ_EXPORT std::string defaultTemplateFileName(const Settings& settings);
+
+/// Where a saved archive was written and how large it is.
+struct SavedArchiveFile
+{
+    std::string filePath;
+    std::string fileName;
+    size_t      sizeBytes {0};
+};
+
+/**
+ * @brief Writes archive bytes to a directory under a single file name.
+ *
+ * The directory is created when absent. The name must be a bare file name; it cannot contain a
+ * path separator. Returns the absolute file path. For a backup, @p ownerOnly keeps the file
+ * readable and writable only by its owner; a template can keep group read access.
+ */
+[[nodiscard]] XMQ_EXPORT SavedArchiveFile saveArchiveFile(const std::string& bytes,
+                                                           const std::string& directory,
+                                                           const std::string& fileName,
+                                                           bool ownerOnly = false);
 
 /**
  * @brief Where a backup archive is restored.

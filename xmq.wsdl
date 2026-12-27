@@ -2491,7 +2491,13 @@
                  response contains secrets and must be handled as a protected file. -->
             <xsd:element name="GetBackupArchive">
                 <xsd:complexType>
-                    <xsd:sequence/>
+                    <xsd:sequence>
+                        <!-- When directory is supplied, the archive is written to that directory
+                             under name (or the generated file_name when name is empty) and content
+                             is left empty; otherwise the ZIP is returned as Base64 in content. -->
+                        <xsd:element name="directory" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="name" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
             <xsd:element name="GetBackupArchiveResponse">
@@ -2501,15 +2507,20 @@
                         <xsd:element name="file_name" type="xsd:string"/>
                         <xsd:element name="content" type="xsd:string"/>
                         <xsd:element name="size_bytes" type="xsd:int"/>
+                        <xsd:element name="file_path" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
 
             <!-- One sanitized deployment template archive: standalone configuration without
-                 secrets, private keys or broker state. content is Base64 of the ZIP bytes. -->
+                 secrets, private keys or broker state. content is Base64 of the ZIP bytes when
+                 directory is empty; with directory it is written on the server under name. -->
             <xsd:element name="GetTemplateArchive">
                 <xsd:complexType>
-                    <xsd:sequence/>
+                    <xsd:sequence>
+                        <xsd:element name="directory" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="name" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
             <xsd:element name="GetTemplateArchiveResponse">
@@ -2519,6 +2530,24 @@
                         <xsd:element name="file_name" type="xsd:string"/>
                         <xsd:element name="content" type="xsd:string"/>
                         <xsd:element name="size_bytes" type="xsd:int"/>
+                        <xsd:element name="file_path" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
+            <!-- Default directory and generated archive names offered by the backup dialog. -->
+            <xsd:element name="GetBackupDefaults">
+                <xsd:complexType>
+                    <xsd:sequence/>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="GetBackupDefaultsResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="directory" type="xsd:string"/>
+                        <xsd:element name="backup_name" type="xsd:string"/>
+                        <xsd:element name="template_name" type="xsd:string"/>
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
@@ -3384,6 +3413,12 @@
     <wsdl:message name="GetTemplateArchiveResponse">
         <wsdl:part name="parameters" element="tns:GetTemplateArchiveResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="GetBackupDefaultsRequest">
+        <wsdl:part name="parameters" element="tns:GetBackupDefaults"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="GetBackupDefaultsResponse">
+        <wsdl:part name="parameters" element="tns:GetBackupDefaultsResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3529,6 +3564,10 @@
         <wsdl:operation name="GetTemplateArchive">
             <wsdl:input message="tns:GetTemplateArchiveRequest"></wsdl:input>
             <wsdl:output message="tns:GetTemplateArchiveResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetBackupDefaults">
+            <wsdl:input message="tns:GetBackupDefaultsRequest"></wsdl:input>
+            <wsdl:output message="tns:GetBackupDefaultsResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3852,6 +3891,16 @@
         <wsdl:operation name="GetTemplateArchive">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetTemplateArchive"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="GetBackupDefaults">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/GetBackupDefaults"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

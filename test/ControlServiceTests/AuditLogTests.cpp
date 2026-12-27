@@ -712,14 +712,80 @@ TEST_F(XMQ_AuditLogTests, backupAndTemplateArchivesAreBase64EncodedAndAudited)
     const auto lines = readLines(m_auditPath);
     EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
     {
-        return hasField(line, "operation", "backup.download") &&
+        return hasField(line, "operation", "backup.create") &&
                hasField(line, "target", "xmq-backup-node-a.zip") &&
                hasField(line, "result", "success");
     }));
     EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
     {
-        return hasField(line, "operation", "template.download") &&
+        return hasField(line, "operation", "template.create") &&
                hasField(line, "target", "xmq-template-node-a.zip") &&
                hasField(line, "result", "success");
     }));
+}
+
+TEST_F(XMQ_AuditLogTests, backupAndTemplateCanBeSavedIntoADirectoryWithChosenName)
+{
+    auto authentication = signIn();
+    const auto directory = testDirectory("backup_save");
+    struct Cleanup
+    {
+        filesystem::path path;
+        ~Cleanup() { error_code ignored; filesystem::remove_all(path, ignored); }
+    } cleanup {directory};
+
+    const string backupPayload = string("PK\x03\x04", 4) + "backup-file";
+    const string templatePayload = string("PK\x03\x04", 4) + "template-file";
+    m_controller->setBackupArchive(backupPayload, "generated-backup.zip");
+    m_controller->setTemplateArchive(templatePayload, "generated-template.zip");
+
+    {
+        CGetBackupArchive query;
+        query.m_directory = String(directory.string().c_str());
+        CGetBackupArchiveResponse response;
+        m_controlService->GetBackupArchive(query, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_STREQ("generated-backup.zip", response.m_file_name.asString().c_str());
+        EXPECT_EQ(0, response.m_content.asString().length());
+        const auto filePath = filesystem::path(response.m_file_path.asString().c_str());
+        EXPECT_EQ((directory / "generated-backup.zip").lexically_normal(), filePath.lexically_normal());
+        EXPECT_EQ(backupPayload, readText(filePath));
+        EXPECT_EQ(15, response.m_size_bytes.asInteger());
+    }
+    {
+        CGetTemplateArchive query;
+        query.m_directory = String(directory.string().c_str());
+        query.m_name = String("chosen-template.zip");
+        CGetTemplateArchiveResponse response;
+        m_controlService->GetTemplateArchive(query, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_STREQ("chosen-template.zip", response.m_file_name.asString().c_str());
+        const auto filePath = filesystem::path(response.m_file_path.asString().c_str());
+        EXPECT_EQ((directory / "chosen-template.zip").lexically_normal(), filePath.lexically_normal());
+        EXPECT_EQ(templatePayload, readText(filePath));
+    }
+
+    const auto lines = readLines(m_auditPath);
+    const auto backupPath = (directory / "generated-backup.zip").lexically_normal().string();
+    EXPECT_TRUE(ranges::any_of(lines, [&](const string& line)
+    {
+        return hasField(line, "operation", "backup.create") &&
+               hasField(line, "target", backupPath) &&
+               hasField(line, "result", "success");
+    }));
+    const auto templatePath = (directory / "chosen-template.zip").lexically_normal().string();
+    EXPECT_TRUE(ranges::any_of(lines, [&](const string& line)
+    {
+        return hasField(line, "operation", "template.create") &&
+               hasField(line, "target", templatePath) &&
+               hasField(line, "result", "success");
+    }));
+
+    CGetBackupDefaults query;
+    CGetBackupDefaultsResponse response;
+    m_controlService->GetBackupDefaults(query, response, &authentication);
+    ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+    EXPECT_TRUE(response.m_backup_name.asString().starts_with("xmq-backup-"));
+    EXPECT_TRUE(response.m_template_name.asString().starts_with("xmq-template-"));
+    EXPECT_NE("", response.m_directory.asString().c_str());
 }

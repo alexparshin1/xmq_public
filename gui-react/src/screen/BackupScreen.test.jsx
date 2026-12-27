@@ -1,5 +1,5 @@
 import React from "react";
-import {fireEvent, render, screen, waitFor} from "@testing-library/react";
+import {fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import BackupScreen from "./BackupScreen";
 import ControlAPI from "../ControlAPI";
 import {errorWindow} from "../components/MessageWindow";
@@ -8,7 +8,22 @@ jest.mock("../components/MessageWindow", () => ({
     confirmationWindow: jest.fn(), errorWindow: jest.fn(), informationWindow: jest.fn()
 }));
 
-const zipBase64 = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x74, 0x65, 0x73, 0x74]).toString("base64");
+function defaultReply()
+{
+    return {
+        result: {success: true},
+        directory: "/srv/backups/xmq",
+        backup_name: "xmq-backup-node-a-20261227.zip",
+        template_name: "xmq-template-node-a-20261227.zip"
+    };
+}
+
+async function openDialog(buttonName, dialogName)
+{
+    await waitFor(() => expect(screen.getByRole("button", {name: buttonName})).not.toBeDisabled());
+    fireEvent.click(screen.getByRole("button", {name: buttonName}));
+    return screen.getByRole("dialog", {name: dialogName});
+}
 
 beforeEach(() => {
     jest.clearAllMocks();
@@ -17,112 +32,121 @@ beforeEach(() => {
 
 afterEach(() => {
     jest.restoreAllMocks();
-    delete window.showSaveFilePicker;
 });
 
-test("downloads the backup archive returned by GetBackupArchive", async () => {
-    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
-        result: {success: true},
-        file_name: "xmq-backup-node-a-20261227.zip",
-        content: zipBase64,
-        size_bytes: 8
+test("asks for directory and backup name and saves the archive on the host", async () => {
+    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation((operation, payload) => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        if (operation === "GetBackupArchive") {
+            return Promise.resolve({
+                result: {success: true},
+                file_name: payload.name,
+                file_path: payload.directory + "/" + payload.name,
+                size_bytes: 8,
+                content: ""
+            });
+        }
+        return Promise.reject(new Error("unexpected " + operation));
     });
-    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    URL.createObjectURL = jest.fn(() => "blob:backup");
-    URL.revokeObjectURL = jest.fn();
 
     render(<BackupScreen/>);
-    fireEvent.click(screen.getByRole("button", {name: "Make backup"}));
+    const dialog = await openDialog("Make backup", "Make backup");
+    expect(within(dialog).getByLabelText("Directory:")).toHaveValue("/srv/backups/xmq");
+    expect(within(dialog).getByLabelText("Backup name:")).toHaveValue("xmq-backup-node-a-20261227.zip");
 
-    await waitFor(() => expect(api).toHaveBeenCalledWith("GetBackupArchive", {}));
-    await waitFor(() => expect(click).toHaveBeenCalled());
-    const blob = URL.createObjectURL.mock.calls[0][0];
-    expect(blob.size).toBe(8);
-    expect(blob.type).toBe("application/zip");
-    await waitFor(() => expect(screen.getByText(
-        "Last archive saved: xmq-backup-node-a-20261227.zip (8 bytes).")).toBeInTheDocument());
+    fireEvent.change(within(dialog).getByLabelText("Directory:"), {target: {value: "/var/backups"}});
+    fireEvent.change(within(dialog).getByLabelText("Backup name:"), {target: {value: "nightly.zip"}});
+    fireEvent.click(within(dialog).getByRole("button", {name: "Save"}));
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith("GetBackupArchive",
+        {directory: "/var/backups", name: "nightly.zip"}));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByText("Last archive saved: /var/backups/nightly.zip (8 bytes).")).toBeInTheDocument();
     expect(errorWindow).not.toHaveBeenCalled();
 });
 
-test("asks for the destination directory and file name through the Save As dialog", async () => {
-    jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
-        result: {success: true},
-        file_name: "xmq-backup-node-a-20261227.zip",
-        content: zipBase64,
-        size_bytes: 8
+test("offers the generated template name and default directory", async () => {
+    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation((operation, payload) => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        if (operation === "GetTemplateArchive") {
+            return Promise.resolve({
+                result: {success: true},
+                file_name: payload.name,
+                file_path: payload.directory + "/" + payload.name,
+                size_bytes: 12,
+                content: ""
+            });
+        }
+        return Promise.reject(new Error("unexpected " + operation));
     });
-    const write = jest.fn(() => Promise.resolve());
-    const close = jest.fn(() => Promise.resolve());
-    window.showSaveFilePicker = jest.fn(() => Promise.resolve({
-        name: "my-backup.zip",
-        createWritable: () => Promise.resolve({write, close})
-    }));
-    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
     render(<BackupScreen/>);
-    fireEvent.click(screen.getByRole("button", {name: "Make backup"}));
+    const dialog = await openDialog("Make template", "Make template");
+    expect(within(dialog).getByLabelText("Directory:")).toHaveValue("/srv/backups/xmq");
+    expect(within(dialog).getByLabelText("Template name:")).toHaveValue("xmq-template-node-a-20261227.zip");
 
-    await waitFor(() => expect(window.showSaveFilePicker).toHaveBeenCalledWith(expect.objectContaining({
-        suggestedName: "xmq-backup-node-a-20261227.zip"
-    })));
-    await waitFor(() => expect(close).toHaveBeenCalled());
-    expect(write).toHaveBeenCalledWith(expect.any(Blob));
-    expect(write.mock.calls[0][0].size).toBe(8);
-    expect(click).not.toHaveBeenCalled();
-    expect(errorWindow).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.getByText(
-        "Last archive saved: my-backup.zip (8 bytes).")).toBeInTheDocument());
+    fireEvent.click(within(dialog).getByRole("button", {name: "Save"}));
+    await waitFor(() => expect(api).toHaveBeenCalledWith("GetTemplateArchive",
+        {directory: "/srv/backups/xmq", name: "xmq-template-node-a-20261227.zip"}));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByText(
+        "Last archive saved: /srv/backups/xmq/xmq-template-node-a-20261227.zip (12 bytes).")).toBeInTheDocument();
 });
 
-test("does not report an error when the Save As dialog is cancelled", async () => {
-    jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
-        result: {success: true},
-        file_name: "xmq-template-node-a-20261227.zip",
-        content: zipBase64,
-        size_bytes: 8
+test("validates the directory before calling the server", async () => {
+    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation(operation => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        return Promise.resolve(null);
     });
-    window.showSaveFilePicker = jest.fn(() => Promise.reject(Object.assign(new Error("cancelled"), {name: "AbortError"})));
-    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
 
     render(<BackupScreen/>);
-    fireEvent.click(screen.getByRole("button", {name: "Make template"}));
-
-    await waitFor(() => expect(window.showSaveFilePicker).toHaveBeenCalled());
-    expect(errorWindow).not.toHaveBeenCalled();
-    expect(click).not.toHaveBeenCalled();
-});
-
-test("downloads the deployment template returned by GetTemplateArchive", async () => {
-    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
-        result: {success: true},
-        file_name: "xmq-template-node-a-20261227.zip",
-        content: zipBase64,
-        size_bytes: 8
-    });
-    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    URL.createObjectURL = jest.fn(() => "blob:template");
-    URL.revokeObjectURL = jest.fn();
-
-    render(<BackupScreen/>);
-    fireEvent.click(screen.getByRole("button", {name: "Make template"}));
-
-    await waitFor(() => expect(api).toHaveBeenCalledWith("GetTemplateArchive", {}));
-    await waitFor(() => expect(click).toHaveBeenCalled());
-    expect(errorWindow).not.toHaveBeenCalled();
-});
-
-test("reports a refusal and does not start a download", async () => {
-    jest.spyOn(ControlAPI, "asyncMakeAPICall").mockResolvedValue({
-        result: {success: false, description: "The configuration database is not available"}
-    });
-    const click = jest.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    URL.createObjectURL = jest.fn();
-
-    render(<BackupScreen/>);
-    fireEvent.click(screen.getByRole("button", {name: "Make backup"}));
+    const dialog = await openDialog("Make backup", "Make backup");
+    fireEvent.change(within(dialog).getByLabelText("Directory:"), {target: {value: "   "}});
+    fireEvent.click(within(dialog).getByRole("button", {name: "Save"}));
 
     await waitFor(() => expect(errorWindow).toHaveBeenCalledWith(
-        "Can't build the backup: The configuration database is not available"));
-    expect(click).not.toHaveBeenCalled();
-    expect(URL.createObjectURL).not.toHaveBeenCalled();
+        "Enter a directory for the archive.", "Make backup"));
+    expect(api).not.toHaveBeenCalledWith("GetBackupArchive", expect.anything());
+    expect(screen.getByRole("dialog", {name: "Make backup"})).toBeInTheDocument();
+});
+
+test("reports a server refusal and keeps the dialog open", async () => {
+    jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation(operation => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        return Promise.resolve({
+            result: {success: false, description: "Cannot create archive directory /root/backups"}
+        });
+    });
+
+    render(<BackupScreen/>);
+    const dialog = await openDialog("Make backup", "Make backup");
+    fireEvent.click(within(dialog).getByRole("button", {name: "Save"}));
+
+    await waitFor(() => expect(errorWindow).toHaveBeenCalledWith(
+        "Can't save the backup: Cannot create archive directory /root/backups"));
+    expect(screen.getByRole("dialog", {name: "Make backup"})).toBeInTheDocument();
+});
+
+test("cancelling the dialog does not call the server", async () => {
+    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation(operation => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        return Promise.resolve(null);
+    });
+
+    render(<BackupScreen/>);
+    const dialog = await openDialog("Make template", "Make template");
+    fireEvent.click(within(dialog).getByRole("button", {name: "Cancel"}));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(api).not.toHaveBeenCalledWith("GetTemplateArchive", expect.anything());
 });

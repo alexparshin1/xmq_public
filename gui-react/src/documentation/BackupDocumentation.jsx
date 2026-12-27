@@ -26,12 +26,16 @@ export default function BackupDocumentation() {
         <pre><code>xmq_server -c /etc/xmq/xmq_server.conf --backup /secure/backup/xmq-backup.zip</code></pre>
         <p>
             The command does not start the broker. When the broker is already running, the
-            interface's <b>Operation → Backup and template → Make backup</b> button builds the same
-            archive from the running node and opens the browser's Save As dialog, asking for the
-            destination directory and file name with a generated default name, then writes it
-            there; the control API operation <code>GetBackupArchive</code> returns it as Base64.
-            For a strictly consistent copy of active state, run the command-line backup while the
-            broker is stopped.
+            interface's <b>Operation → Backup and template → Make backup</b> button opens a dialog
+            asking for the destination directory on the XMQ host and the backup file name. The
+            dialog starts with the default directory (<code>backups</code> beside the configuration
+            directory) and a generated name such as <code>xmq-backup-node-20261227.zip</code>; the
+            server creates a missing directory and writes the archive there, then shows the saved
+            path. The control API operation <code>GetBackupArchive</code> takes the same optional
+            <code>directory</code> and <code>name</code>; <code>GetBackupDefaults</code> answers the
+            defaults offered by the dialog, and a request without a directory returns the ZIP as
+            Base64 in <code>content</code>. For a strictly consistent copy of active state, run the
+            command-line backup while the broker is stopped.
         </p>
         <p>The archive is one compressed ZIP with a versioned <code>manifest.json</code> and:</p>
         <ul>
@@ -63,9 +67,9 @@ export default function BackupDocumentation() {
         <pre><code>xmq_server -c /etc/xmq/xmq_server.conf --template /tmp/xmq-template.zip</code></pre>
         <p>
             The interface exposes the same operation as <b>Make template</b>
-            (<code>GetTemplateArchive</code>), with the same Save As dialog for the destination
-            directory and file name. The template ZIP unpacks directly into a new directory and
-            contains:
+            (<code>GetTemplateArchive</code>), with the same directory-and-name dialog and default
+            directory, suggesting a generated template name. The template ZIP unpacks directly into
+            a new directory and contains:
         </p>
         <ul>
             <li><code>xmq_server.conf</code> — a complete standalone configuration with persistence
@@ -126,10 +130,11 @@ export default function BackupDocumentation() {
 
         <h2 id="backup-audit">Audit and limits</h2>
         <p>
-            Backup and template downloads through the control interface record
-            <code>backup.download</code> and <code>template.download</code> events in the audit log
-            with the file name and result. The command-line commands are local administrative
-            operations and do not write a control-service audit record.
+            Backup and template operations through the control interface record
+            <code>backup.create</code> and <code>template.create</code> events in the audit log
+            with the saved path (or the file name when the archive is returned as Base64) and the
+            result. The command-line commands are local administrative operations and do not write
+            a control-service audit record.
         </p>
         <p>
             The backup format is identified by <code>manifest.json</code> format and version; a

@@ -393,8 +393,11 @@ full configuration with secrets, `xmq_node.id`, referenced TLS/CA/CRL/PSK and ex
 a logical `configuration-database.jsonl` dump of all configuration tables (accounts, ACL,
 cluster credential, node/listener/PSK/extension/history rows) and backend-neutral
 `storage-records.jsonl` records exported through `StorageBackend::forEach` (sessions, queued
-messages, QoS 2 IDs, ownership, node links, retained and node records); `xmq_server --template
-FILE`, `GetTemplateArchive` and **Make template** build a sanitized standalone deployment ZIP
+messages, QoS 2 IDs, ownership, node links, retained and node records); the web dialog asks for
+the destination directory and file name (default `backups` beside the configuration directory
+and a generated name, served by `GetBackupDefaults`), creates a missing directory and the server
+writes the archive there. `xmq_server --template FILE`, `GetTemplateArchive` and **Make
+template** use the same dialog and build a sanitized standalone deployment ZIP
 with a fresh node GUID, local SQLite `xmq_users.db` containing users/groups/ACL with empty
 password verifiers and no cluster credential, PSK rows or history, no secrets/private keys/URI
 credentials and persistence, cluster, OTLP and Prometheus disabled. `xmq_server -c
@@ -404,7 +407,8 @@ explicit `--restore-database-uri` target and inserting the records into SQLite, 
 backend named by `--restore-storage-uri`; a non-empty configuration database or storage is
 refused. `BackupArchiveTests` covers the ZIP format, backup contents, template sanitization and
 restore round-trip (SQL backend and SQLite configuration database), `XMQ_AuditLogTests` covers
-the `backup.download` and `template.download` audit events, and a live CLI round-trip on a local
+the `backup.create` and `template.create` audit events and saving into a chosen directory/name,
+and a live CLI round-trip on a local
 node verified that a persistent session, its queued QoS 1 message and a retained message survive
 the restore. Still open: merging a backup into a running broker with documented conflict
 resolution, cancelling a backup when cluster topology changes during export, cluster runtime
