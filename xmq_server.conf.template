@@ -53,6 +53,9 @@
   "authentication": {
     "allow_anonymous": false
   },
+  "management_auth": {
+    "mode": "local"
+  },
   "persistence": {
     "uri": "redis://localhost:6379",
     "clean_start": true,

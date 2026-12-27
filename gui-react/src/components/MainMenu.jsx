@@ -4,6 +4,10 @@ import ControlAPI from "../ControlAPI";
 import {groupLabel, groupOf, groupPath} from "../extensionGroups";
 import AccordionGroup from "./AccordionGroup";
 import {documentationPagesIn, documentationSections} from "../documentation/pages";
+import {
+    BACKUP, EDIT_CONFIG, EDIT_SECURITY, MANAGE_CLUSTER, MANAGE_EXTENSIONS,
+    MANAGE_USERS, READ_STATE, hasPermission
+} from "../utils/permissions";
 
 /**
  * @brief The main menu, an accordion in the manner of the XMQ web site.
@@ -23,6 +27,7 @@ import {documentationPagesIn, documentationSections} from "../documentation/page
  */
 export default function MainMenu() {
     const [connected, setConnected] = useState(() => ControlAPI.connected());
+    const [permissions, setPermissions] = useState(() => new Set(ControlAPI.permissions));
 
     /**
      * Follows the connection state, so the menu shows what can actually be reached.
@@ -33,8 +38,10 @@ export default function MainMenu() {
     useEffect(() => {
         const unsubscribe = ControlAPI.setOnConnectedChange((isConnected) => {
             setConnected(isConnected);
+            setPermissions(new Set(ControlAPI.permissions));
         });
         setConnected(ControlAPI.connected());
+        setPermissions(new Set(ControlAPI.permissions));
         return unsubscribe;
     }, []);
 
@@ -68,7 +75,8 @@ export default function MainMenu() {
         return () => { live = false; };
     }, [connected]);
 
-    const groups = useMemo(() => buildGroups(connected, sections), [connected, sections]);
+    const groups = useMemo(() => buildGroups(connected, sections, permissions),
+        [connected, sections, permissions]);
 
     const location = useLocation();
     const navigate = useNavigate();
@@ -128,7 +136,46 @@ const KNOWN_SECTIONS = [
     {key: "authentication", label: "Authentication"}
 ];
 
-function buildGroups(connected, sections) {
+const pathPermissions = {
+    "/dashboard": READ_STATE,
+    "/sessions": READ_STATE,
+    "/traces": MANAGE_EXTENSIONS,
+    "/diagnostic": BACKUP,
+    "/setup": EDIT_SECURITY,
+    "/settings": EDIT_CONFIG,
+    "/listeners": EDIT_CONFIG,
+    "/sslkeys": EDIT_SECURITY,
+    "/persistence": EDIT_CONFIG,
+    "/serverlimits": EDIT_CONFIG,
+    "/logging": EDIT_CONFIG,
+    "/prometheus": MANAGE_EXTENSIONS,
+    "/otlp": MANAGE_EXTENSIONS,
+    "/alerts": MANAGE_EXTENSIONS,
+    "/audit": EDIT_SECURITY,
+    "/service": EDIT_CONFIG,
+    "/extensions": MANAGE_EXTENSIONS,
+    "/users": MANAGE_USERS,
+    "/usergroups": MANAGE_USERS,
+    "/permissions": MANAGE_USERS,
+    "/import": MANAGE_USERS,
+    "/bridges": EDIT_CONFIG,
+    "/cluster": MANAGE_CLUSTER
+};
+
+function permittedItems(items, permissions) {
+    return Object.fromEntries(Object.entries(items).filter(([path]) => {
+        const required = pathPermissions[path];
+        return !required || hasPermission(permissions, required);
+    }));
+}
+
+function permissionGroups(permissions) {
+    return groups => groups
+        .map(group => ({...group, items: permittedItems(group.items, permissions)}))
+        .filter(group => Object.keys(group.items).length > 0 || group.title === "Documentation");
+}
+
+function buildGroups(connected, sections, permissions) {
     const loginGroup = {
         title: "System",
         // Signed out there is one thing to do; signed in, the same group signs out.
@@ -170,10 +217,14 @@ function buildGroups(connected, sections) {
         const path = groupPath(section.key);
         if (!(path in extensionItems)) extensionItems[path] = section.label;
     }
+    for (const path of Object.keys(extensionItems)) {
+        if (!(path in pathPermissions)) pathPermissions[path] = MANAGE_EXTENSIONS;
+    }
 
     // Its own group: the dashboard is where the server is watched and operated, which is a
-    // different activity from editing what it will do when it next starts.
-    return [
+    // different activity from editing what it will do when it next starts. Groups and entries
+    // the signed-in account lacks the permission for are left out rather than shown disabled.
+    return permissionGroups(permissions)([
         {title: "System", items: {"/": "Logout"}},
         {title: "Operation", items: {"/dashboard": "Dashboard", "/sessions": "Sessions", "/traces": "Trace recordings", "/diagnostic": "Diagnostic archive"}},
         {title: "Configuration", items: configurationItems},
@@ -195,7 +246,7 @@ function buildGroups(connected, sections) {
             }
         },
         ...documentationGroups()
-    ];
+    ]);
 }
 
 /**

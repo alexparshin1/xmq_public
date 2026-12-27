@@ -15,6 +15,7 @@
 #include <regex>
 #include "Settings.h"
 #include "AccountAdmin.h"
+#include "server/ManagementAuth.h"
 #include "common/RedisCredentials.h"
 #include "ClusterStore.h"
 #include "common/DirectoryNames.h"
@@ -236,6 +237,9 @@ const char* defaultConfigurationText()
   },
   "authentication": {
     "allow_anonymous": false
+  },
+  "management_auth": {
+    "mode": "local"
   },
   "persistence": {
     "uri": "redis://localhost:6379",
@@ -721,6 +725,10 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
         }
     }
     target.m_authentication = startup.m_authentication;
+    if (!startup.m_management_auth.isNull())
+    {
+        target.m_management_auth = startup.m_management_auth;
+    }
     target.m_web_service.m_certfile = startup.m_web_service.m_certfile;
     target.m_web_service.m_keyfile = startup.m_web_service.m_keyfile;
     // The exporter's address and port are kept in the file, so a trimmed configuration must
@@ -1069,6 +1077,12 @@ String Settings::startupWarning() const
     return m_startupWarning;
 }
 
+CManagementAuth Settings::managementAuth() const
+{
+    const ReadLock lock(m_mutex);
+    return m_management_auth;
+}
+
 void Settings::updateUsers()
 {
     const WriteLock lock(m_mutex);
@@ -1101,6 +1115,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_database_uri = m_cluster.m_database_uri;
     startup.m_connections.m_ssl_keys = m_connections.m_ssl_keys;
     startup.m_authentication = m_authentication;
+    startup.m_management_auth = m_management_auth;
     startup.m_web_service.m_certfile = m_web_service.m_certfile;
     startup.m_web_service.m_keyfile = m_web_service.m_keyfile;
     startup.m_prometheus = m_prometheus;
@@ -1524,6 +1539,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     if (!configuration.m_otlp.isNull())
     {
         Settings::validateOtlpSettings(configuration.m_otlp);
+    }
+
+    if (!configuration.m_management_auth.isNull())
+    {
+        ManagementAuth::validateConfiguration(configuration.m_management_auth);
     }
 
     if (!configuration.m_audit.isNull())
@@ -2947,6 +2967,17 @@ void Settings::initialize()
     if (m_connections.m_ssl_keys.m_keyfile.asString().empty())
     {
         m_connections.m_ssl_keys.m_keyfile = nodeKey.string();
+    }
+
+    // Management login is local until an identity provider is configured. The nested defaults are
+    // filled by ManagementAuth when it reads the section, so only the mode is materialized here.
+    if (m_management_auth.isNull())
+    {
+        m_management_auth = CManagementAuth{};
+    }
+    if (m_management_auth.m_mode.isNull() || m_management_auth.m_mode.asString().trim().empty())
+    {
+        m_management_auth.m_mode = "local";
     }
 
     // The audit log is on unless the configuration turns it off: an administrator's actions

@@ -70,6 +70,9 @@ SET (xmq_files
   service/CLoggingControlResponse.cpp service/CLoggingControlResponse.h
   service/CLogin.cpp service/CLogin.h
   service/CLoginResponse.cpp service/CLoginResponse.h
+  service/CManagementAuth.cpp service/CManagementAuth.h
+  service/CManagementJwt.cpp service/CManagementJwt.h
+  service/CManagementLdap.cpp service/CManagementLdap.h
   service/CMessageProperty.cpp service/CMessageProperty.h
   service/CMetricsSample.cpp service/CMetricsSample.h
   service/CMosquittoImportControl.cpp service/CMosquittoImportControl.h

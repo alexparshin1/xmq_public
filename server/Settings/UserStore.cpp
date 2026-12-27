@@ -209,6 +209,17 @@ void UserStore::createSchema()
             "CREATE INDEX ix_user_to_group_by_group ON " + String(string(membershipTable)) + " (user_group_id)");
     }
 
+    if (!tableExists("xmq_user_group_permission"))
+    {
+        executeStatement(
+            "CREATE TABLE xmq_user_group_permission ("
+            "  user_group_id int NOT NULL,"
+            "  permission    varchar(80) NOT NULL,"
+            "  CONSTRAINT pk_xmq_user_group_permission PRIMARY KEY (user_group_id, permission),"
+            "  CONSTRAINT fk_xmq_group_permission_group FOREIGN KEY (user_group_id)"
+            "      REFERENCES " + String(string(userGroupTable)) + " (id) ON DELETE CASCADE)" + tableSuffix());
+    }
+
     if (!tableExists("xmq_permissions_policy"))
     {
         executeStatement("CREATE TABLE xmq_permissions_policy (id int PRIMARY KEY, default_deny int NOT NULL DEFAULT 0)" + tableSuffix());
@@ -367,6 +378,21 @@ UserStore::Group readGroup(Query& query)
                              .m_revision = query["revision"].asInteger(),
                              .m_updatedAt = query["updated_at"].asString(),
                              .m_updatedBy = query["updated_by"].asString()};
+}
+
+void readGroupPermissions(const AutoDatabaseConnection& connection, UserStore::Group& group)
+{
+    Query query(connection.connection(),
+                "SELECT permission FROM xmq_user_group_permission"
+                " WHERE user_group_id = :id ORDER BY permission");
+    query.param("id") = group.m_id;
+    query.open();
+    while (!query.eof())
+    {
+        group.m_permissions.insert(std::string(query["permission"].asString().c_str()));
+        query.fetch();
+    }
+    query.close();
 }
 
 UserStore::AclRule readAclRule(Query& query)
@@ -1097,19 +1123,42 @@ void UserStore::removeUser(const int64_t userId)
 
 int64_t UserStore::addGroup(const Group& group)
 {
-    const AutoDatabaseConnection connection(*m_database);
+    const auto connection = make_shared<AutoDatabaseConnection>(*m_database);
+    Transaction transaction(connection);
+    transaction.begin();
 
-    Query insert(connection.connection(),
+    Query insert(connection->connection(),
                  "INSERT INTO " + String(string(userGroupTable)) +
                  " (name, revision, updated_at, updated_by) VALUES (:name, 1, :updated_at, :updated_by)");
     insert.param("name") = group.m_name;
     insert.param("updated_at") = group.m_updatedAt.empty() ? nowUtc() : group.m_updatedAt;
     insert.param("updated_by") = group.m_updatedBy;
     insert.exec();
-    raiseVersion(connection);
 
-    const auto added = findGroup(group.m_name);
-    return added ? added->m_id : 0;
+    Query idQuery(connection->connection(),
+                  "SELECT id FROM " + String(string(userGroupTable)) + " WHERE name = :name");
+    idQuery.param("name") = group.m_name;
+    idQuery.open();
+    int64_t groupId = 0;
+    if (!idQuery.eof())
+    {
+        groupId = idQuery["id"].asInt64();
+    }
+    idQuery.close();
+
+    for (const auto& permission: group.m_permissions)
+    {
+        Query grant(connection->connection(),
+                    "INSERT INTO xmq_user_group_permission (user_group_id, permission)"
+                    " VALUES (:group_id, :permission)");
+        grant.param("group_id") = groupId;
+        grant.param("permission") = String(permission.c_str());
+        grant.exec();
+    }
+
+    raiseVersion(*connection);
+    transaction.commit();
+    return groupId;
 }
 
 std::optional<UserStore::Group> UserStore::findGroup(const String& name)
@@ -1128,6 +1177,10 @@ std::optional<UserStore::Group> UserStore::findGroup(const String& name)
         group = readGroup(query);
     }
     query.close();
+    if (group)
+    {
+        readGroupPermissions(connection, *group);
+    }
 
     return group;
 }
@@ -1148,8 +1201,46 @@ std::vector<UserStore::Group> UserStore::groups()
         query.fetch();
     }
     query.close();
+    for (auto& group: groups)
+    {
+        readGroupPermissions(connection, group);
+    }
 
     return groups;
+}
+
+void UserStore::setGroupPermissions(const Group& group)
+{
+    const auto connection = make_shared<AutoDatabaseConnection>(*m_database);
+    Transaction transaction(connection);
+    transaction.begin();
+
+    Query update(connection->connection(),
+                 "UPDATE " + String(string(userGroupTable)) +
+                 " SET revision = revision + 1, updated_at = :updated_at, updated_by = :updated_by"
+                 " WHERE id = :id");
+    update.param("updated_at") = nowUtc();
+    update.param("updated_by") = group.m_updatedBy;
+    update.param("id") = group.m_id;
+    update.exec();
+
+    Query clear(connection->connection(),
+                "DELETE FROM xmq_user_group_permission WHERE user_group_id = :group_id");
+    clear.param("group_id") = group.m_id;
+    clear.exec();
+
+    for (const auto& permission: group.m_permissions)
+    {
+        Query grant(connection->connection(),
+                    "INSERT INTO xmq_user_group_permission (user_group_id, permission)"
+                    " VALUES (:group_id, :permission)");
+        grant.param("group_id") = group.m_id;
+        grant.param("permission") = String(permission.c_str());
+        grant.exec();
+    }
+
+    raiseVersion(*connection);
+    transaction.commit();
 }
 
 void UserStore::removeGroup(const int64_t groupId)
@@ -1241,6 +1332,10 @@ std::vector<UserStore::Group> UserStore::groupsOfUser(const int64_t userId)
         query.fetch();
     }
     query.close();
+    for (auto& group: groups)
+    {
+        readGroupPermissions(connection, group);
+    }
 
     return groups;
 }

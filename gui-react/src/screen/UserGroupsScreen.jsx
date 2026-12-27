@@ -4,13 +4,14 @@ import DataTable from "../components/DataTable";
 import ControlAPI from "../ControlAPI";
 import "./InputScreen.css";
 import PageTitle from "../components/PageTitle";
+import {ALL_PERMISSIONS} from "../utils/permissions";
 
 /**
  * Groups screen.
  *
- * A group is a name and nothing else for now - what a group is allowed to do arrives with the
- * permissions work. It exists already because membership does: accounts are put in groups on the
- * Users page, and they have to be put in something that was created here first.
+ * A group is a name and the administrative permissions (a role) it grants. Accounts are put in
+ * groups on the Users page; the permissions chosen here decide what those accounts may do.
+ * The Administrators group always has every permission and is shown with all of them.
  */
 export default class UserGroupsScreen extends React.Component {
 
@@ -21,7 +22,16 @@ export default class UserGroupsScreen extends React.Component {
                 headerName: "Id", field: "id", hide: true,
                 context: {hide: true, inputType: 'hidden'}
             },
-            {headerName: "Group", field: "name", width: 300, cellClass: "ViewCellLeftAligned"}
+            {
+                headerName: "Group", field: "name", width: 220, cellClass: "ViewCellLeftAligned",
+                context: {readOnlyOnEdit: true}
+            },
+            {
+                headerName: "Permissions", field: "permissions", width: 420,
+                cellClass: "ViewCellLeftAligned",
+                valueFormatter: params => Array.isArray(params.value) ? params.value.join(", ") : "",
+                context: {inputType: "multiselect", options: ALL_PERMISSIONS}
+            }
         ],
         rows: []
     }
@@ -32,7 +42,10 @@ export default class UserGroupsScreen extends React.Component {
                 if (!data) {
                     return;
                 }
-                this.setState({rows: data.list ? data.list : []});
+                this.setState({rows: (data.list || []).map(group => ({
+                    ...group,
+                    permissions: Array.isArray(group.permissions) ? group.permissions : []
+                }))});
             });
     }
 
@@ -48,8 +61,14 @@ export default class UserGroupsScreen extends React.Component {
                     of quietly becoming a group of its own.
                 </p>
                 <p>
+                    Select the administrative permissions the group grants. Every account in the
+                    group receives their union: read_state, edit_config, edit_security,
+                    manage_users, manage_cluster, manage_sessions, backup and manage_extensions.
+                    The Administrators group always grants every permission and is not edited.
+                </p>
+                <p>
                     Removing a group takes everybody's membership of it with it. The accounts
-                    themselves are not touched.
+                    themselves are not touched. A group cannot be renamed.
                 </p>
             </div>
 
@@ -57,21 +76,23 @@ export default class UserGroupsScreen extends React.Component {
                        rows={this.state.rows}
                        getRowId={params => String(params.data.id)}
                        onRowDataChange={this.onRowDataChange}
-                       editorWidth={"420px"} editorHeight={"200px"}/>
+                       editorWidth={"520px"} editorHeight={"520px"}/>
         </div>;
     }
 
     onRowDataChange = (action, data) => {
-        // The server knows add and remove only: a group is a name, and renaming one would be
-        // indistinguishable from removing it and adding another - which is what it would do to
-        // everybody's membership, so it is not offered.
-        if (action === "modify") {
-            errorWindow("A group cannot be renamed. Remove it and add the new name, "
-                  + "remembering that its members go with it.");
+        if (action === "modify" && data.name === "Administrators") {
+            errorWindow("The Administrators group always has every permission and cannot be changed.");
             return;
         }
 
-        ControlAPI.asyncMakeAPICall("UserGroupControl", {action: action, group: data})
+        // The server calls an edit of a group's permissions "update"; DataTable calls it "modify".
+        const requestAction = action === "modify" ? "update" : action;
+        const group = {
+            ...data,
+            permissions: Array.isArray(data.permissions) ? data.permissions : []
+        };
+        ControlAPI.asyncMakeAPICall("UserGroupControl", {action: requestAction, group: group})
             .then(result => {
                 if (result === null) {
                     // XMQ server is offline

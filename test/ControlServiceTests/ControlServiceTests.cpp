@@ -249,13 +249,28 @@ TEST_F(XMQ_ControlServiceTests, refusesToSaveAnInvalidSqlRule)
 
 TEST_F(XMQ_ControlServiceTests, login)
 {
-    // As admin:
-    string token;
-    EXPECT_NO_THROW({ token = Login("admin", "admin"); });
-    EXPECT_FALSE(token.empty());
+    const auto login = [this](const string& username, const string& password)
+    {
+        CLogin request;
+        request.m_username = username;
+        request.m_password = password;
+        CLoginResponse response;
+        m_controlService->Login(request, response, nullptr);
+        return response;
+    };
 
-    // As regular user:
-    EXPECT_ANY_THROW({ token = Login("user", "secret"); });
+    // As admin: sign-in carries every permission.
+    const auto admin = login("admin", "admin");
+    ASSERT_TRUE(admin.m_result.m_success.asBool()) << admin.m_result.m_description.asString();
+    EXPECT_FALSE(admin.m_token.asString().empty());
+    EXPECT_EQ(8U, admin.m_permissions.size());
+
+    // A regular account signs in too; what it may do is decided by its groups, not by sign-in.
+    // This one is only in Default, which grants no administrative permission.
+    const auto user = login("user", "secret");
+    ASSERT_TRUE(user.m_result.m_success.asBool()) << user.m_result.m_description.asString();
+    EXPECT_FALSE(user.m_token.asString().empty());
+    EXPECT_TRUE(user.m_permissions.empty());
 }
 
 TEST_F(XMQ_ControlServiceTests, startServiceRefusesListenerHeldByAnotherBroker)
@@ -1017,9 +1032,8 @@ TEST_F(XMQ_ControlServiceTests, userControl)
     verifyResult(output.m_result);
     // SQL assigns the persistent ID; edits use the ID the list will return.
     user.m_id = server()->getSettings()->userManager().findUser("user1").m_id;
-    // The password is checked directly rather than by signing in: signing in also requires the
-    // account to be an administrator, which is a membership now, and this test is about the
-    // account's password rather than about what the account is allowed to do.
+    // The password is checked directly here: this test is about the account's password, not
+    // about the groups that decide what the account may do.
     EXPECT_TRUE(server()->getSettings()->userManager().authenticate(user.m_username, "Password-1!"));
 
     // Count users:

@@ -7,6 +7,11 @@ import HomeScreen from "./screen/Home";
 import DashboardScreen from "./screen/DashboardScreen";
 import SessionsScreen from "./screen/SessionsScreen";
 import RequireAuth from "./components/RequireAuth";
+import RequirePermission from "./components/RequirePermission";
+import {
+    BACKUP, EDIT_CONFIG, EDIT_SECURITY, MANAGE_CLUSTER, MANAGE_EXTENSIONS,
+    MANAGE_USERS, READ_STATE
+} from "./utils/permissions";
 import ControlAPI from "./ControlAPI";
 import MainMenu from "./components/MainMenu";
 import LoginScreen from "./screen/LoginScreen";
@@ -98,36 +103,39 @@ class App extends React.Component {
                                     {documentationPages.map(page =>
                                         <Route key={page.id} path={page.path}
                                                element={<Documentation page={page.id}/>}/>)}
-                                    <Route path="/extensions" Component={InstalledExtensionsScreen}/>
-                                    <Route path="/data-integrations" Component={DataIntegrationsScreen}/>
-                                    <Route path="/authentication" Component={AuthenticationScreen}/>
-                                    <Route path="/configurations/:group" element={<RequireAuth><ConfigurationsByGroup/></RequireAuth>}/>
+                                    {/* Extension-management pages need a session and the
+                                        extension permission; the server checks the same. */}
+                                    <Route path="/extensions" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><InstalledExtensionsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/data-integrations" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><DataIntegrationsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/authentication" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><AuthenticationScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/configurations/:group" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><ConfigurationsByGroup/></RequirePermission></RequireAuth>}/>
 
-                                    {/* Everything else needs a session. Wrapped rather than
-                                        checked inside each screen, so a page cannot stay on
-                                        display after the session behind it has expired. */}
-                                    <Route path="/dashboard" element={<RequireAuth><DashboardScreen/></RequireAuth>}/>
-                                    <Route path="/sessions" element={<RequireAuth><SessionsScreen/></RequireAuth>}/>
-                                    <Route path="/traces" element={<RequireAuth><TracesScreen/></RequireAuth>}/>
-                                    <Route path="/diagnostic" element={<RequireAuth><DiagnosticArchiveScreen/></RequireAuth>}/>
-                                    <Route path="/users" element={<RequireAuth><UsersScreen/></RequireAuth>}/>
-                                    <Route path="/usergroups" element={<RequireAuth><UserGroupsScreen/></RequireAuth>}/>
-                                    <Route path="/permissions" element={<RequireAuth><PermissionsScreen/></RequireAuth>}/>
-                                    <Route path="/import" element={<RequireAuth><MosquittoImportScreen/></RequireAuth>}/>
-                                    <Route path="/listeners" element={<RequireAuth><ListenersScreen/></RequireAuth>}/>
-                                    <Route path="/persistence" element={<RequireAuth><PersistenceScreen/></RequireAuth>}/>
-                                    <Route path="/sslkeys" element={<RequireAuth><SSLKeysScreen/></RequireAuth>}/>
-                                    <Route path="/serverlimits" element={<RequireAuth><ServerLimitsScreen/></RequireAuth>}/>
-                                    <Route path="/logging" element={<RequireAuth><LoggingScreen/></RequireAuth>}/>
-                                    <Route path="/prometheus" element={<RequireAuth><PrometheusScreen/></RequireAuth>}/>
-                                    <Route path="/otlp" element={<RequireAuth><OtlpScreen/></RequireAuth>}/>
-                                    <Route path="/alerts" element={<RequireAuth><AlertsScreen/></RequireAuth>}/>
-                                    <Route path="/audit" element={<RequireAuth><AuditScreen/></RequireAuth>}/>
-                                    <Route path="/service" element={<RequireAuth><XmqServiceScreen/></RequireAuth>}/>
-                                    <Route path="/bridges" element={<RequireAuth><BridgesScreen/></RequireAuth>}/>
-                                    <Route path="/cluster" element={<RequireAuth><ClusterScreen/></RequireAuth>}/>
-                                    <Route path="/setup" element={<RequireAuth><InitialSetupScreen/></RequireAuth>}/>
-                                    <Route path="/settings" element={<RequireAuth><SettingsScreen/></RequireAuth>}/>
+                                    {/* Everything else needs a session and the permission its
+                                        controls call for. Wrapped rather than checked inside each
+                                        screen, so a page cannot stay on display after the session
+                                        behind it expired or after its role changed. */}
+                                    <Route path="/dashboard" element={<RequireAuth><RequirePermission permission={READ_STATE}><DashboardScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/sessions" element={<RequireAuth><RequirePermission permission={READ_STATE}><SessionsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/traces" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><TracesScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/diagnostic" element={<RequireAuth><RequirePermission permission={BACKUP}><DiagnosticArchiveScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/users" element={<RequireAuth><RequirePermission permission={MANAGE_USERS}><UsersScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/usergroups" element={<RequireAuth><RequirePermission permission={MANAGE_USERS}><UserGroupsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/permissions" element={<RequireAuth><RequirePermission permission={MANAGE_USERS}><PermissionsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/import" element={<RequireAuth><RequirePermission permission={MANAGE_USERS}><MosquittoImportScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/listeners" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><ListenersScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/persistence" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><PersistenceScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/sslkeys" element={<RequireAuth><RequirePermission permission={EDIT_SECURITY}><SSLKeysScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/serverlimits" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><ServerLimitsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/logging" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><LoggingScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/prometheus" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><PrometheusScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/otlp" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><OtlpScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/alerts" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><AlertsScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/audit" element={<RequireAuth><RequirePermission permission={EDIT_SECURITY}><AuditScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/service" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><XmqServiceScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/bridges" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><BridgesScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/cluster" element={<RequireAuth><RequirePermission permission={MANAGE_CLUSTER}><ClusterScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/setup" element={<RequireAuth><RequirePermission permission={EDIT_SECURITY}><InitialSetupScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/settings" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><SettingsScreen/></RequirePermission></RequireAuth>}/>
                                 </Routes>
                             </div>
                         </td>

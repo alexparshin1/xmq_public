@@ -96,6 +96,12 @@ JWTManager::~JWTManager()
 
 String JWTManager::generateToken(const CUser& user)
 {
+    return generateToken(user, "local", {});
+}
+
+String JWTManager::generateToken(const CUser& user, const std::string& authSource,
+                                 const Strings& groups)
+{
     static const String key256("012345678901234567890123456789XY");
 
     JWT jwt;
@@ -110,6 +116,14 @@ String JWTManager::generateToken(const CUser& user)
         userPassNode != nullptr)
     {
         userNode->remove(userPassNode);
+    }
+
+    const auto sessionNode = dataNode->pushNode("session", xdoc::Node::Type::Object);
+    sessionNode->set("auth_source", authSource);
+    const auto groupsNode = sessionNode->pushNode("groups", xdoc::Node::Type::Array);
+    for (const auto& group: groups)
+    {
+        groupsNode->pushValue(group);
     }
 
     DateTime issued = DateTime::Now();

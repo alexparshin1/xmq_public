@@ -14,6 +14,20 @@ Requires SPTK 5.6.26.
 
 ### Added
 
+- **Administrative RBAC and identity-provider management login.** Administrative rights are named
+  permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,
+  `manage_sessions`, `backup`, `manage_extensions`) assigned to groups; the `Administrators`
+  group keeps all of them. Every control operation checks its permission, a refusal names the
+  missing permission and is written to the audit log, and `Login` returns the permission set so
+  the web interface hides pages and controls the account may not use and refuses direct visits
+  with a clear message. Groups and their permissions are edited on the Groups page; changes are
+  audited and apply to live sessions at once. The new `management_auth` configuration section
+  (in the file and in the split configuration shape) authenticates the management interface with
+  `local` accounts (default), `jwt`/OIDC (HS256/RS256/ES256, PEM key or JWKS, issuer/expiry/audience
+  checks, configurable username and groups claims) or `ldap`/Active Directory (LDAPS or StartTLS,
+  user search and mapped group membership), with claim/directory groups mapped to existing XMQ
+  groups and bearer tokens issued through the existing session mechanism.
+
 - **Audit log of administrative actions.** The control API appends one JSON object per line to an
   audit file for sign-in success and failure, account and group changes, topic permissions,
   listeners, server start/stop/reload, limits, persistence, logging, Prometheus, web interface,
