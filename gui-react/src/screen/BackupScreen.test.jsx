@@ -2,7 +2,7 @@ import React from "react";
 import {fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import BackupScreen from "./BackupScreen";
 import ControlAPI from "../ControlAPI";
-import {errorWindow} from "../components/MessageWindow";
+import {confirmationWindow, errorWindow} from "../components/MessageWindow";
 
 jest.mock("../components/MessageWindow", () => ({
     confirmationWindow: jest.fn(), errorWindow: jest.fn(), informationWindow: jest.fn()
@@ -146,4 +146,52 @@ test("cancelling the dialog does not call the server", async () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(api).not.toHaveBeenCalledWith("GetTemplateArchive", expect.anything());
+});
+
+test("restores a chosen backup with the selected data mode", async () => {
+    confirmationWindow.mockResolvedValue(true);
+    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation((operation, payload) => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        if (operation === "RestoreBackup") {
+            return Promise.resolve({result: {success: true}, message: "Backup restored (data mode: restore)."});
+        }
+        return Promise.reject(new Error("unexpected " + operation));
+    });
+
+    render(<BackupScreen/>);
+    await waitFor(() => expect(screen.getByRole("button", {name: "Make backup"})).not.toBeDisabled());
+    const bytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+    const file = new File([bytes], "xmq-backup-node-a-20261227-11-15.zip", {type: "application/zip"});
+    fireEvent.change(screen.getByLabelText("Backup file:"), {target: {files: [file]}});
+    fireEvent.change(screen.getByLabelText("Data:"), {target: {value: "restore"}});
+    fireEvent.click(screen.getByRole("button", {name: "Restore backup"}));
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith("RestoreBackup", {
+        content: "UEsDBA==",
+        data_mode: "restore"
+    }));
+    await waitFor(() => expect(screen.getByText("Backup restored (data mode: restore).")).toBeInTheDocument());
+    expect(confirmationWindow).toHaveBeenCalled();
+    expect(errorWindow).not.toHaveBeenCalled();
+});
+
+test("does not restore when confirmation is cancelled", async () => {
+    confirmationWindow.mockResolvedValue(false);
+    const api = jest.spyOn(ControlAPI, "asyncMakeAPICall").mockImplementation(operation => {
+        if (operation === "GetBackupDefaults") {
+            return Promise.resolve(defaultReply());
+        }
+        return Promise.resolve(null);
+    });
+
+    render(<BackupScreen/>);
+    await waitFor(() => expect(screen.getByRole("button", {name: "Make backup"})).not.toBeDisabled());
+    const file = new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], "xmq-backup-node-a.zip", {type: "application/zip"});
+    fireEvent.change(screen.getByLabelText("Backup file:"), {target: {files: [file]}});
+    fireEvent.click(screen.getByRole("button", {name: "Restore backup"}));
+
+    await waitFor(() => expect(confirmationWindow).toHaveBeenCalled());
+    expect(api).not.toHaveBeenCalledWith("RestoreBackup", expect.anything());
 });

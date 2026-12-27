@@ -29,7 +29,8 @@ export default class XmqServiceScreen extends BasicScreen {
         // the address the interface has moved to, which is worth having on screen.
         message: "",
         failed: false,
-        movedTo: ""
+        movedTo: "",
+        busy: false
     }
 
     componentDidMount() {
@@ -130,6 +131,27 @@ export default class XmqServiceScreen extends BasicScreen {
         });
     }
 
+    serverAction(action) {
+        this.setState({message: "", failed: false});
+        this.setState({busy: true});
+        return ControlAPI.asyncMakeAPICall("ServerControl", {action})
+            .then(result => {
+                this.setState({busy: false});
+                if (result === null) {
+                    return false;
+                }
+                const error = ControlAPI.apiError(result);
+                if (error) {
+                    this.setState({failed: true, message: "Can't " + action + " MQTT: " + error});
+                    return false;
+                }
+                const text = result.message || (action === "pause" ? "MQTT paused."
+                    : action === "resume" ? "MQTT resumed." : "Configuration reloaded.");
+                this.setState({failed: false, message: text});
+                return true;
+            });
+    }
+
     render() {
         return <div className="inputScreen">
             <PageTitle>Service</PageTitle>
@@ -184,6 +206,19 @@ export default class XmqServiceScreen extends BasicScreen {
                 <button className="inputScreenSaveButton" onClick={e => this.saveSettings()}>
                     Save
                 </button>
+            </div>
+
+            <div className="inputScreenRow">
+                <label className="inputScreenLabel">MQTT service:</label>
+                <button type="button" className="inputScreenSaveButton inputScreenActionButton"
+                        disabled={this.state.busy}
+                        onClick={() => this.serverAction("pause")}>Pause MQTT</button>
+                <button type="button" className="inputScreenSaveButton inputScreenActionButton"
+                        disabled={this.state.busy}
+                        onClick={() => this.serverAction("resume")}>Resume MQTT</button>
+                <button type="button" className="inputScreenSaveButton inputScreenActionButton"
+                        disabled={this.state.busy}
+                        onClick={() => this.serverAction("reload-configuration")}>Reload configuration</button>
             </div>
 
             {this.state.message

@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cctype>
 #include <ctime>
+#include <thread>
 
 using namespace std;
 using namespace sptk;
@@ -144,6 +145,17 @@ ServerController::ServerController(const shared_ptr<Settings>& settings)
 
 ServerController::~ServerController()
 {
+    {
+        const std::lock_guard lock(m_maintenanceThreadsMutex);
+        for (auto& worker: m_maintenanceThreads)
+        {
+            if (worker.joinable())
+            {
+                worker.join();
+            }
+        }
+        m_maintenanceThreads.clear();
+    }
     // Stop the exporter while the controller and its log engine are still alive: its thread
     // calls back into brokerMetrics() on this object and reports failures through m_logEngine.
     // Clearing the log engine also breaks the exporter's reference to the bridge before the
@@ -1019,6 +1031,70 @@ std::string ServerController::createDiagnosticArchive(std::string& fileName)
     return buildDiagnosticZip(files);
 }
 
+namespace {
+
+struct ClusterTopology
+{
+    int64_t                                       term {0};
+    std::vector<cluster::Coordinator::Member>     members;
+    std::string                                   signature;
+};
+
+std::string topologySignature(const std::vector<cluster::Coordinator::Member>& members)
+{
+    std::string signature;
+    for (const auto& member: members)
+    {
+        signature += member.m_nodeId;
+        signature += '|';
+        signature += member.m_name;
+        signature += '|';
+        signature += member.m_hostPort;
+        signature += '|';
+        signature += member.m_alive ? '1' : '0';
+        signature += ';';
+    }
+    return signature;
+}
+
+ClusterTopology readClusterTopology(cluster::Cluster& cluster)
+{
+    auto* coordinator = cluster.coordinator();
+    if (coordinator == nullptr || !coordinator->isParticipating())
+    {
+        throw Exception("This node is not taking part in a cluster coordinator.");
+    }
+    ClusterTopology topology;
+    topology.term = coordinator->term();
+    topology.members = coordinator->members();
+    topology.signature = topologySignature(topology.members);
+    return topology;
+}
+
+void requireClusterMembersAlive(const ClusterTopology& topology, const char* operation)
+{
+    for (const auto& member: topology.members)
+    {
+        if (!member.m_alive)
+        {
+            throw Exception("A cluster " + std::string(operation) + " requires every member to be running: node '" +
+                            member.m_name + "' is offline.");
+        }
+    }
+}
+
+void verifyClusterTopology(cluster::Cluster& cluster, const ClusterTopology& expected, const char* operation)
+{
+    const auto current = readClusterTopology(cluster);
+    if (current.term != expected.term || current.signature != expected.signature)
+    {
+        throw Exception("Cluster topology or coordinator term changed during " + std::string(operation) +
+                        "; the operation was aborted.");
+    }
+}
+
+} // namespace
+
 std::string ServerController::createBackupArchive(std::string& fileName)
 {
     const auto settings = m_settings;
@@ -1026,11 +1102,182 @@ std::string ServerController::createBackupArchive(std::string& fileName)
     {
         throw Exception("The node settings are not available.");
     }
-    const scoped_lock lock(m_mutex);
-    StorageBackend*  storage = m_xmqServer ? m_xmqServer->getStorageBackend().get() : nullptr;
-    const auto       result = xmq::createBackupArchive(*settings, storage);
-    fileName = result.fileName;
-    return result.content;
+    const bool clusterEnabled = !settings->m_cluster.m_enabled.isNull() &&
+                                settings->m_cluster.m_enabled.asBool();
+    if (!clusterEnabled)
+    {
+        const std::lock_guard maintenance(m_maintenanceMutex);
+        const bool wasPaused = m_mqttPaused.load(std::memory_order_acquire);
+        if (!wasPaused)
+        {
+            pauseMqtt();
+        }
+        std::string content;
+        try
+        {
+            {
+                const scoped_lock lock(m_mutex);
+                StorageBackend*  storage = m_xmqServer ? m_xmqServer->getStorageBackend().get() : nullptr;
+                const auto       result = xmq::createBackupArchive(*settings, storage);
+                fileName = result.fileName;
+                content = result.content;
+            }
+        }
+        catch (...)
+        {
+            if (!wasPaused)
+            {
+                resumeMqtt();
+            }
+            throw;
+        }
+        if (!wasPaused)
+        {
+            resumeMqtt();
+        }
+        return content;
+    }
+
+    const std::lock_guard maintenance(m_maintenanceMutex);
+    const auto          server = getServer();
+    if (!server)
+    {
+        throw Exception("A cluster backup requires the MQTT server to be running.");
+    }
+    const auto cluster = server->getCluster();
+    if (!cluster)
+    {
+        throw Exception("A cluster backup requires the cluster link manager.");
+    }
+    const auto redis = server->getRedisStorage();
+    if (!redis)
+    {
+        throw Exception("A cluster backup requires the shared Redis storage.");
+    }
+
+    const auto topology = readClusterTopology(*cluster);
+    requireClusterMembersAlive(topology, "backup");
+
+    const bool wasPaused = m_mqttPaused.load(std::memory_order_acquire);
+    bool       localPaused = false;
+    std::vector<std::string> pausedPeers;
+    const auto localName = server->getNodeName();
+    const auto localNodeId = cluster->nodeId();
+
+    const auto resumeAll = [&]() noexcept
+    {
+        for (const auto& name: pausedPeers)
+        {
+            try
+            {
+                (void) cluster->sendMaintenanceRequest(name, "resume", {}, std::chrono::seconds(5));
+            }
+            catch (...)
+            {
+            }
+        }
+        pausedPeers.clear();
+        if (localPaused)
+        {
+            try
+            {
+                resumeMqtt();
+            }
+            catch (...)
+            {
+            }
+            localPaused = false;
+        }
+    };
+
+    std::string content;
+    try
+    {
+        if (!wasPaused)
+        {
+            localPaused = true;
+            pauseMqtt();
+        }
+        constexpr auto pauseTimeout = std::chrono::seconds(120);
+        for (const auto& member: topology.members)
+        {
+            if (member.m_name == localName)
+            {
+                continue;
+            }
+            pausedPeers.push_back(member.m_name);
+            const auto reply = cluster->sendMaintenanceRequest(member.m_name, "pause", {}, pauseTimeout);
+            if (!reply.success)
+            {
+                throw Exception("Can't pause cluster node '" + member.m_name + "' for backup: " + reply.error);
+            }
+            if (!reply.nodeId.empty() && reply.nodeId != member.m_nodeId)
+            {
+                throw Exception("Cluster node '" + member.m_name + "' answered as node " + reply.nodeId +
+                                " instead of " + member.m_nodeId + "; backup aborted.");
+            }
+        }
+        verifyClusterTopology(*cluster, topology, "the backup pause barrier");
+
+        ClusterBackupSnapshot snapshot;
+        snapshot.clusterId = redis->storageIdentity(true);
+        snapshot.term = to_string(topology.term);
+        map<string, ClusterBackupNode> bundles;
+        bundles[localNodeId] = {localNodeId, localName, createLocalNodeArtefacts(*settings)};
+        for (const auto& member: topology.members)
+        {
+            if (member.m_name == localName)
+            {
+                continue;
+            }
+            const auto reply = cluster->sendMaintenanceRequest(member.m_name, "local_artefacts", {},
+                                                               std::chrono::seconds(60));
+            if (!reply.success)
+            {
+                throw Exception("Can't collect local artefacts from node '" + member.m_name + "': " + reply.error);
+            }
+            if (!reply.nodeId.empty() && reply.nodeId != member.m_nodeId)
+            {
+                throw Exception("Local artefacts from '" + member.m_name + "' came from node " + reply.nodeId +
+                                " instead of " + member.m_nodeId + ".");
+            }
+            if (reply.data.empty())
+            {
+                throw Exception("Cluster node '" + member.m_name + "' returned no local artefacts.");
+            }
+            bundles[member.m_nodeId] = {member.m_nodeId, member.m_name, reply.data};
+        }
+        for (const auto& member: topology.members)
+        {
+            const auto found = bundles.find(member.m_nodeId);
+            if (found == bundles.end())
+            {
+                throw Exception("Cluster backup is missing local artefacts for node '" + member.m_name + "'.");
+            }
+            snapshot.nodes.push_back(found->second);
+        }
+        verifyClusterTopology(*cluster, topology, "local artefacts collection");
+
+        {
+            const scoped_lock lock(m_mutex);
+            if (!m_xmqServer)
+            {
+                throw Exception("The MQTT server stopped during backup.");
+            }
+            StorageBackend* storage = m_xmqServer->getStorageBackend().get();
+            const auto      result = xmq::createBackupArchive(*settings, storage, &snapshot);
+            fileName = result.fileName;
+            content = result.content;
+        }
+        verifyClusterTopology(*cluster, topology, "the backup snapshot");
+    }
+    catch (...)
+    {
+        resumeAll();
+        throw;
+    }
+    resumeAll();
+    return content;
 }
 
 std::string ServerController::createTemplateArchive(std::string& fileName)
@@ -1043,6 +1290,79 @@ std::string ServerController::createTemplateArchive(std::string& fileName)
     const auto result = xmq::createTemplateArchive(*settings);
     fileName = result.fileName;
     return result.content;
+}
+
+void ServerController::installMaintenanceHandler(Server& server)
+{
+    if (const auto cluster = server.getCluster())
+    {
+        cluster->setMaintenanceHandler(
+            [this](const std::string& action, const std::string& payload)
+            {
+                return handleClusterMaintenance(action, payload);
+            });
+    }
+}
+
+cluster::MaintenanceReply ServerController::handleClusterMaintenance(const std::string& action,
+                                                                     const std::string& payload)
+{
+    cluster::MaintenanceReply reply;
+    try
+    {
+        if (action == "pause")
+        {
+            pauseMqtt();
+            reply.success = true;
+        }
+        else if (action == "resume")
+        {
+            resumeMqtt();
+            reply.success = true;
+        }
+        else if (action == "restore_local")
+        {
+            const auto settings = m_settings;
+            if (!settings)
+            {
+                throw Exception("The node settings are not available.");
+            }
+            restoreLocalNodeArtefacts(*settings, payload);
+            // Publish the reply before the server goes down: a link that carries the answer must
+            // not be torn down under the reply. The reload itself runs just after.
+            std::thread worker(
+                [this]
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                    std::string reason;
+                    if (!reloadConfiguration(reason))
+                    {
+                        const Logger logger(*m_logEngine, "[Maintenance] ");
+                        logger.error("Configuration reload after cluster restore failed: " + reason + ".");
+                    }
+                });
+            {
+                const std::lock_guard lock(m_maintenanceThreadsMutex);
+                m_maintenanceThreads.push_back(std::move(worker));
+            }
+            reply.success = true;
+        }
+        else
+        {
+            reply.error = "Unknown cluster maintenance action '" + action + "'.";
+        }
+    }
+    catch (const Exception& error)
+    {
+        reply.success = false;
+        reply.error = error.message().c_str();
+    }
+    catch (const std::exception& error)
+    {
+        reply.success = false;
+        reply.error = error.what();
+    }
+    return reply;
 }
 
 Readiness ServerController::readiness() const
@@ -1233,6 +1553,449 @@ ExtensionHost::Report ServerController::setExtensionSettings(const string& name,
     return m_xmqServer->setExtensionSettings(name, settings);
 }
 
+void ServerController::pauseMqtt()
+{
+    const scoped_lock lock(m_mutex);
+    m_mqttPaused.store(true, std::memory_order_release);
+    if (m_history)
+    {
+        m_history->setPaused(true);
+    }
+    if (m_xmqServer)
+    {
+        m_xmqServer->pauseMqtt();
+    }
+}
+
+void ServerController::resumeMqtt()
+{
+    const scoped_lock lock(m_mutex);
+    m_mqttPaused.store(false, std::memory_order_release);
+    if (m_xmqServer)
+    {
+        m_xmqServer->resumeMqtt();
+    }
+    if (m_history)
+    {
+        m_history->setPaused(false);
+    }
+}
+
+bool ServerController::isMqttPaused() const
+{
+    return m_mqttPaused.load(std::memory_order_acquire);
+}
+
+bool ServerController::reloadConfiguration(std::string& reason)
+{
+    const bool wasServing = isServing();
+    const bool wasPaused = m_mqttPaused.load(std::memory_order_acquire);
+    if (wasServing)
+    {
+        stopServing();
+    }
+    try
+    {
+        m_settings->loadConfiguration(m_settings->configurationPath());
+    }
+    catch (const Exception& e)
+    {
+        reason = e.message().c_str();
+        if (wasServing)
+        {
+            string restartReason;
+            if (!startServing(restartReason))
+            {
+                reason += "; restart after failed reload also failed: " + restartReason;
+            }
+            else if (wasPaused && m_xmqServer)
+            {
+                m_xmqServer->pauseMqtt();
+            }
+        }
+        return false;
+    }
+    catch (const std::exception& e)
+    {
+        reason = e.what();
+        if (wasServing)
+        {
+            string restartReason;
+            if (!startServing(restartReason))
+            {
+                reason += "; restart after failed reload also failed: " + restartReason;
+            }
+            else if (wasPaused && m_xmqServer)
+            {
+                m_xmqServer->pauseMqtt();
+            }
+        }
+        return false;
+    }
+
+    string ignored;
+    applyPrometheusSettings(ignored);
+    applyOtlpSettings(ignored);
+    applyHistorySettings(ignored);
+    applyAlertsSettings();
+
+    if (wasServing)
+    {
+        if (!startServing(reason))
+        {
+            return false;
+        }
+        if (wasPaused && m_xmqServer)
+        {
+            m_xmqServer->pauseMqtt();
+        }
+    }
+    return true;
+}
+
+void ServerController::restoreClusterBackup(const std::string_view archiveBytes, const std::string& dataMode,
+                                            std::string& message)
+{
+    const auto settings = m_settings;
+    if (!settings)
+    {
+        throw Exception("The node settings are not available.");
+    }
+    const std::lock_guard maintenance(m_maintenanceMutex);
+    const auto          server = getServer();
+    if (!server)
+    {
+        throw Exception("A cluster restore requires the MQTT server to be running.");
+    }
+    const auto cluster = server->getCluster();
+    const auto redis = server->getRedisStorage();
+    if (!cluster || !redis)
+    {
+        throw Exception("A cluster restore requires the cluster link manager and shared Redis storage.");
+    }
+
+    const auto info = inspectBackupArchive(archiveBytes);
+    if (!info.isCluster)
+    {
+        throw Exception("The archive is not a cluster backup; restore a standalone backup into a standalone node.");
+    }
+    const auto clusterId = redis->storageIdentity(true);
+    if (info.clusterId != clusterId)
+    {
+        throw Exception("The backup belongs to another cluster (" +
+                        (info.clusterId.empty() ? string("no cluster id") : info.clusterId) +
+                        "); restore a backup of another cluster offline.");
+    }
+
+    const auto topology = readClusterTopology(*cluster);
+    requireClusterMembersAlive(topology, "restore");
+    if (info.nodes.size() != topology.members.size())
+    {
+        throw Exception("The cluster backup has local artefacts for " + to_string(info.nodes.size()) +
+                        " node(s), the cluster has " + to_string(topology.members.size()) +
+                        "; restore it offline.");
+    }
+    map<string, string> archiveNodes;
+    for (const auto& [nodeId, nodeName]: info.nodes)
+    {
+        archiveNodes[nodeId] = nodeName;
+    }
+    for (const auto& member: topology.members)
+    {
+        const auto found = archiveNodes.find(member.m_nodeId);
+        if (found == archiveNodes.end() || found->second != member.m_name)
+        {
+            throw Exception("The cluster backup topology does not match the running cluster (node '" +
+                            member.m_name + "', " + member.m_nodeId + "); restore it offline.");
+        }
+    }
+
+    const bool               wasPaused = m_mqttPaused.load(std::memory_order_acquire);
+    bool                     localPaused = false;
+    bool                     localRestarted = false;
+    std::vector<std::string> pausedPeers;
+    const auto               localName = server->getNodeName();
+    const auto               localNodeId = cluster->nodeId();
+
+    const auto resumePeers = [&]() noexcept
+    {
+        if (const auto currentServer = getServer(); currentServer != nullptr)
+        {
+            if (const auto currentCluster = currentServer->getCluster())
+            {
+                for (const auto& name: pausedPeers)
+                {
+                    try
+                    {
+                        (void) currentCluster->sendMaintenanceRequest(name, "resume", {},
+                                                                      std::chrono::seconds(5));
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+            }
+        }
+        pausedPeers.clear();
+    };
+
+    std::string peersThatFailedToResume;
+    try
+    {
+        if (!wasPaused)
+        {
+            localPaused = true;
+            pauseMqtt();
+        }
+        constexpr auto pauseTimeout = std::chrono::seconds(300);
+        for (const auto& member: topology.members)
+        {
+            if (member.m_name == localName)
+            {
+                continue;
+            }
+            pausedPeers.push_back(member.m_name);
+            const auto reply = cluster->sendMaintenanceRequest(member.m_name, "pause", {}, pauseTimeout);
+            if (!reply.success)
+            {
+                throw Exception("Can't pause cluster node '" + member.m_name + "' for restore: " + reply.error);
+            }
+            if (!reply.nodeId.empty() && reply.nodeId != member.m_nodeId)
+            {
+                throw Exception("Cluster node '" + member.m_name + "' answered as node " + reply.nodeId +
+                                " instead of " + member.m_nodeId + "; restore aborted.");
+            }
+        }
+        verifyClusterTopology(*cluster, topology, "the restore pause barrier");
+
+        restoreClusterSharedState(*settings, archiveBytes, dataMode);
+
+        for (const auto& member: topology.members)
+        {
+            if (member.m_name == localName)
+            {
+                continue;
+            }
+            const auto bundle = clusterNodeBundle(archiveBytes, member.m_nodeId);
+            const auto reply = cluster->sendMaintenanceRequest(member.m_name, "restore_local", bundle,
+                                                               std::chrono::seconds(30));
+            if (!reply.success)
+            {
+                throw Exception("Node '" + member.m_name + "' refused its local restore: " + reply.error);
+            }
+        }
+
+        const auto localBundle = clusterNodeBundle(archiveBytes, localNodeId);
+        restoreLocalNodeArtefacts(*settings, localBundle);
+
+        // Recreate the local broker with the restored configuration; the new server restores the
+        // restored shared state and places this node back in the cluster while keeping MQTT paused.
+        stopServing();
+        localRestarted = true;
+        settings->loadConfiguration(settings->configurationPath());
+        string ignored;
+        applyPrometheusSettings(ignored);
+        applyOtlpSettings(ignored);
+        applyHistorySettings(ignored);
+        applyAlertsSettings();
+        string startReason;
+        if (!startServing(startReason))
+        {
+            throw Exception("Cluster backup restored, but MQTT did not restart: " + startReason);
+        }
+
+        // Wait until every restored member has rejoined and is linked again.
+        const auto deadline = chrono::steady_clock::now() + chrono::seconds(60);
+        bool       rejoinComplete = false;
+        while (chrono::steady_clock::now() < deadline)
+        {
+            const auto currentServer = getServer();
+            if (!currentServer)
+            {
+                this_thread::sleep_for(chrono::milliseconds(100));
+                continue;
+            }
+            const auto currentCluster = currentServer->getCluster();
+            auto* coordinator = currentCluster ? currentCluster->coordinator() : nullptr;
+            if (!currentCluster || coordinator == nullptr || !coordinator->isParticipating())
+            {
+                this_thread::sleep_for(chrono::milliseconds(100));
+                continue;
+            }
+            try
+            {
+                const auto members = coordinator->members();
+                bool       complete = members.size() == topology.members.size();
+                for (const auto& expected: topology.members)
+                {
+                    const auto member = ranges::find_if(members, [&expected](const auto& candidate)
+                                                        {
+                                                            return candidate.m_nodeId == expected.m_nodeId &&
+                                                                   candidate.m_name == expected.m_name;
+                                                        });
+                    if (member == members.end() || !member->m_alive)
+                    {
+                        complete = false;
+                        break;
+                    }
+                    if (expected.m_name != localName &&
+                        currentCluster->getConnectedNodeCount(expected.m_name) == 0)
+                    {
+                        complete = false;
+                        break;
+                    }
+                }
+                if (complete)
+                {
+                    rejoinComplete = true;
+                    break;
+                }
+            }
+            catch (const Exception&)
+            {
+            }
+            this_thread::sleep_for(chrono::milliseconds(100));
+        }
+        if (!rejoinComplete)
+        {
+            throw Exception("Cluster backup restored, but the nodes did not rejoin within 60 s.");
+        }
+
+        const auto newServer = getServer();
+        const auto newCluster = newServer ? newServer->getCluster() : nullptr;
+        if (!newCluster)
+        {
+            throw Exception("Cluster backup restored, but the cluster links did not come back.");
+        }
+        for (const auto& member: topology.members)
+        {
+            if (member.m_name == localName)
+            {
+                continue;
+            }
+            try
+            {
+                const auto reply = newCluster->sendMaintenanceRequest(member.m_name, "resume", {},
+                                                                      std::chrono::seconds(30));
+                if (!reply.success)
+                {
+                    peersThatFailedToResume += (peersThatFailedToResume.empty() ? "" : ", ") +
+                                               member.m_name + " (" + reply.error + ")";
+                }
+            }
+            catch (const Exception& error)
+            {
+                peersThatFailedToResume += (peersThatFailedToResume.empty() ? "" : ", ") +
+                                           member.m_name + " (" + error.message() + ")";
+            }
+        }
+        pausedPeers.clear();
+        if (!wasPaused)
+        {
+            resumeMqtt();
+            localPaused = false;
+        }
+        message = "Cluster backup restored (data mode: " + dataMode + ").";
+        if (!peersThatFailedToResume.empty())
+        {
+            message += " Some nodes did not resume: " + peersThatFailedToResume + ".";
+        }
+    }
+    catch (...)
+    {
+        resumePeers();
+        if (!localRestarted && localPaused)
+        {
+            try
+            {
+                resumeMqtt();
+            }
+            catch (...)
+            {
+            }
+        }
+        throw;
+    }
+}
+
+void ServerController::restoreBackup(const std::string_view archiveBytes, const std::string& dataMode,
+                                     std::string& message)
+{
+    const auto settings = m_settings;
+    if (!settings)
+    {
+        throw Exception("The node settings are not available.");
+    }
+    const bool clusterEnabled = !settings->m_cluster.m_enabled.isNull() &&
+                                settings->m_cluster.m_enabled.asBool();
+    if (clusterEnabled)
+    {
+        restoreClusterBackup(archiveBytes, dataMode, message);
+        return;
+    }
+    const std::lock_guard maintenance(m_maintenanceMutex);
+    const bool wasServing = isServing();
+    const bool wasPaused = m_mqttPaused.load(std::memory_order_acquire);
+    if (wasServing)
+    {
+        stopServing();
+    }
+    if (m_history)
+    {
+        m_history->setPaused(true);
+    }
+    try
+    {
+        restoreBackupToCurrentNode(*settings, archiveBytes, dataMode);
+        settings->loadConfiguration(settings->configurationPath());
+        string ignored;
+        applyPrometheusSettings(ignored);
+        applyOtlpSettings(ignored);
+        applyHistorySettings(ignored);
+        applyAlertsSettings();
+        if (m_history)
+        {
+            m_history->setPaused(false);
+        }
+        if (wasServing)
+        {
+            string reason;
+            if (!startServing(reason))
+            {
+                throw Exception("Backup restored, but MQTT did not restart: " + reason);
+            }
+            if (wasPaused)
+            {
+                pauseMqtt();
+            }
+        }
+        message = "Backup restored (data mode: " + dataMode + ").";
+    }
+    catch (...)
+    {
+        if (m_history)
+        {
+            m_history->setPaused(false);
+        }
+        try
+        {
+            if (wasServing && !isServing())
+            {
+                settings->loadConfiguration(settings->configurationPath());
+                string restartReason;
+                if (startServing(restartReason) && wasPaused)
+                {
+                    pauseMqtt();
+                }
+            }
+        }
+        catch (...)
+        {
+        }
+        throw;
+    }
+}
+
 bool ServerController::startServing(string& reason, const std::optional<bool> cleanStart)
 {
     const scoped_lock lock(m_mutex);
@@ -1245,6 +2008,11 @@ bool ServerController::startServing(string& reason, const std::optional<bool> cl
     try
     {
         m_xmqServer = make_unique<Server>(m_settings, m_logEngine, sptk::LogPriority::Info, cleanStart, m_trace.get());
+        installMaintenanceHandler(*m_xmqServer);
+        if (m_mqttPaused.load(std::memory_order_acquire))
+        {
+            m_xmqServer->pauseMqtt();
+        }
 
         // From here a scan is expected to complete every second, and the service watchdog holds the
         // broker to it. Set after the server exists, so the first expectation cannot outlive it.
@@ -1288,6 +2056,7 @@ bool ServerController::startServing(string& reason, const std::optional<bool> cl
             // Deliberately without the caller's clean-start answer: the recovery is trying to keep
             // what is stored, and a second wipe would turn one bad start into data loss.
             m_xmqServer = make_unique<Server>(m_settings, m_logEngine, sptk::LogPriority::Info, std::nullopt, m_trace.get());
+            installMaintenanceHandler(*m_xmqServer);
             reason += " Previous MQTT configuration restored.";
         }
     }

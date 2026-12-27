@@ -1974,6 +1974,16 @@
                                          a broker running for months needs: a setting changed
                                          without dropping every client to pick it up. -->
                                     <xsd:enumeration value="reload-extensions"></xsd:enumeration>
+                                    <!-- Stop serving client MQTT connections while keeping the process,
+                                         cluster links and the configuration interface alive. New client
+                                         CONNECTs are refused with ServerUnavailable (MQTT 5) or
+                                         ErrorServerNotAvailable (MQTT 3.x); existing client sessions
+                                         are closed without publishing their wills. -->
+                                    <xsd:enumeration value="pause"></xsd:enumeration>
+                                    <!-- Resume client MQTT service after pause. -->
+                                    <xsd:enumeration value="resume"></xsd:enumeration>
+                                    <!-- Reload the configuration and recreate the MQTT server. -->
+                                    <xsd:enumeration value="reload-configuration"></xsd:enumeration>
                                 </xsd:restriction>
                             </xsd:simpleType>
                         </xsd:element>
@@ -2548,6 +2558,26 @@
                         <xsd:element name="directory" type="xsd:string"/>
                         <xsd:element name="backup_name" type="xsd:string"/>
                         <xsd:element name="template_name" type="xsd:string"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
+            <!-- Restore a full backup archive into this node. Configuration is always overwritten
+                 from the archive; data_mode chooses preserve, restore or clear for stored broker
+                 data. content is Base64 of the backup ZIP. -->
+            <xsd:element name="RestoreBackup">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="content" type="xsd:string"/>
+                        <xsd:element name="data_mode" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="RestoreBackupResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"/>
+                        <xsd:element name="message" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
@@ -3419,6 +3449,12 @@
     <wsdl:message name="GetBackupDefaultsResponse">
         <wsdl:part name="parameters" element="tns:GetBackupDefaultsResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="RestoreBackupRequest">
+        <wsdl:part name="parameters" element="tns:RestoreBackup"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="RestoreBackupResponse">
+        <wsdl:part name="parameters" element="tns:RestoreBackupResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="GetStatisticsRequest">
         <wsdl:part name="parameters" element="tns:GetStatistics"></wsdl:part>
     </wsdl:message>
@@ -3568,6 +3604,10 @@
         <wsdl:operation name="GetBackupDefaults">
             <wsdl:input message="tns:GetBackupDefaultsRequest"></wsdl:input>
             <wsdl:output message="tns:GetBackupDefaultsResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="RestoreBackup">
+            <wsdl:input message="tns:RestoreBackupRequest"></wsdl:input>
+            <wsdl:output message="tns:RestoreBackupResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="GetStatistics">
             <wsdl:input message="tns:GetStatisticsRequest"></wsdl:input>
@@ -3901,6 +3941,16 @@
         <wsdl:operation name="GetBackupDefaults">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/GetBackupDefaults"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="RestoreBackup">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/RestoreBackup"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

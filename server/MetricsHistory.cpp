@@ -398,6 +398,10 @@ void MetricsHistory::run()
     // rows past their 24-hour window even before the next sample is due.
     const auto pruneNow = [this]
     {
+        if (m_paused.load(std::memory_order_acquire))
+        {
+            return;
+        }
         try
         {
             prune(m_database, retentionCutoff(nowSeconds()));
@@ -434,6 +438,10 @@ void MetricsHistory::run()
 
 void MetricsHistory::sample()
 {
+    if (m_paused.load(std::memory_order_acquire))
+    {
+        return;
+    }
     MetricsSample record;
     record.timestamp = nowSeconds();
     record.broker = m_brokerMetrics ? m_brokerMetrics() : std::nullopt;

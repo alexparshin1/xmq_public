@@ -109,6 +109,13 @@ public:
     void resynchronize();
 
     /**
+     * @brief Wait until every retained change queued before this call has been committed.
+     * @param timeout           How long to wait.
+     * @return True when queues are empty and no commit is in flight.
+     */
+    bool waitForPending(std::chrono::milliseconds timeout);
+
+    /**
      * @brief For tests: commit changes but send none to the other nodes, as a node that dies
      *        between the two does.
      * @param lost              True to send nothing.
@@ -151,6 +158,7 @@ private:
     std::condition_variable                                m_wake;
     bool                                                   m_stopping {false};
     bool                                                   m_resynchronize {false};
+    bool                                                   m_busy {false};
     std::deque<Commit>                                     m_commits;
     std::deque<std::pair<std::string, RetainedMessages::Record>> m_received;
     std::thread                                            m_thread;

@@ -34,9 +34,19 @@ export default function BackupDocumentation() {
             and writes the archive there. The control API operation <code>GetBackupArchive</code>
             takes the same optional <code>directory</code> and <code>name</code>;
             <code>GetBackupDefaults</code> answers the defaults offered by the dialog, and a request
-            without a directory returns the ZIP as Base64 in <code>content</code>. For a strictly
-            consistent copy of active state, run the command-line backup while the broker is
-            stopped.
+            without a directory returns the ZIP as Base64 in <code>content</code>.
+        </p>
+        <p>
+            A live backup pauses MQTT service for the snapshot: existing client sessions are closed
+            without publishing their wills, new client connections are refused with
+            <code>ServerUnavailable</code> (MQTT 5) or <code>ErrorServerNotAvailable</code> (MQTT 3.x),
+            configuration changes are refused, metric-history writes stop and pending session and
+            retained-message writes are flushed before the archive is read. Cluster links and the
+            control interface stay alive. On a cluster, every member is paused through a cluster
+            barrier before anything is read; the backup aborts and resumes all members if any
+            member is offline or if cluster topology or the coordinator term changes during the
+            snapshot. A pause on a member is automatically released if the barrier is not completed
+            within its timeout.
         </p>
         <p>The archive is one compressed ZIP with a versioned <code>manifest.json</code> and:</p>
         <ul>
@@ -55,8 +65,22 @@ export default function BackupDocumentation() {
                 configuration, and <code>xmq_extensions.conf</code> /
                 <code>xmq_extensions.d/*.conf</code>;</li>
             <li><code>manifest.json</code> — format <code>xmq-backup</code>, version 1, node name,
-                node ID, server version, row counts and record counts.</li>
+                node ID, server version, row counts and record counts; a cluster backup also carries
+                a <code>cluster</code> section with the cluster ID, coordination term and the list
+                of member nodes.</li>
         </ul>
+        <p>
+            A backup of a running cluster represents the whole cluster: it adds
+            <code>cluster-state.jsonl</code> with the persistent cluster Redis keys (retained-message
+            shards <code>cluster:retained:&lt;shard&gt;</code> and their revision counters,
+            <code>cluster:id</code>, membership, names, node records and storage identity) and one
+            compressed local-artefacts bundle per member under
+            <code>cluster/nodes/&lt;node-id&gt;.zip</code> (that node's configuration, identity, TLS
+            material and extension configuration). Volatile coordination state — leases,
+            <code>cluster:alive:&lt;id&gt;</code>, the coordinator key, the term counter and adoption
+            or recovery queues — and runtime node connection records are excluded; they are rebuilt
+            when the restored nodes start.
+        </p>
         <p>
             The backup is protected data: it contains passwords, password verifiers, the cluster
             credential, PSK keys and private keys. Store it with owner-only permissions and do not
@@ -100,7 +124,43 @@ export default function BackupDocumentation() {
 
         <h2 id="backup-restore">Restoring a backup</h2>
         <p>
-            Stop the target broker and restore into an empty target directory:
+            In the interface, choose a backup archive file under <b>Restore backup</b>, select what
+            to do with stored broker data (<b>Data: Preserve / Restore / Clear</b>) and confirm.
+            The current node's configuration is always overwritten from the archive (hard restore,
+            no merge): configuration database tables, local configuration, TLS material and
+            extension configuration files are replaced. <b>Preserve</b> leaves current sessions,
+            queues and retained messages untouched; <b>Restore</b> clears the node's stored records
+            and replaces them with records from the archive; <b>Clear</b> removes them without
+            restoring records from the archive. MQTT service is stopped during the operation and
+            restarted with the restored configuration. Restore through the interface is available
+            for a standalone node and for a cluster backup restored into the same running cluster;
+            it refuses a backup belonging to another node, cluster or topology, and another host or
+            cluster uses the offline restore below. The control operation is
+            <code>RestoreBackup</code> with Base64 <code>content</code> and <code>data_mode</code>.
+        </p>
+        <p>
+            A live cluster restore requires every member to be running and the backup's cluster ID
+            and member list to match the current cluster. It pauses all nodes through the same
+            barrier, overwrites the shared configuration database and handles shared storage and
+            retained data according to <b>Preserve</b>, <b>Restore</b> or <b>Clear</b>, restores each
+            member's local-artefacts bundle on that member, reloads configuration and restarts MQTT
+            while the cluster rejoins, then resumes every node. Local node files and the shared
+            configuration are always overwritten; there is no merge and no conflict resolution.
+        </p>
+        <p>
+            The <b>Service</b> page also offers <b>Pause MQTT</b>, <b>Resume MQTT</b> and
+            <b>Reload configuration</b> (<code>ServerControl</code> actions <code>pause</code>,
+            <code>resume</code>, <code>reload-configuration</code>). Pause closes client sessions
+            without wills, refuses new client connections with <code>ServerUnavailable</code> (MQTT 5)
+            or <code>ErrorServerNotAvailable</code> (MQTT 3.x), keeps cluster links and Control
+            interface alive, stops metric history writes, flushes pending session and retained
+            writes, and blocks configuration-changing control operations until resumed. Bridges lose
+            their client connections while paused and reconnect after resume; persistent sessions,
+            queued messages and retained messages are kept. Reload re-reads the configuration and
+            recreates the MQTT server.
+        </p>
+        <p>
+            For an empty target directory from the command line, stop the target broker and restore:
         </p>
         <pre><code>xmq_server -c /srv/xmq/xmq_server.conf --restore /secure/backup/xmq-backup.zip</code></pre>
         <p>
@@ -120,22 +180,25 @@ export default function BackupDocumentation() {
             of a SQL storage carry the same record format.
         </p>
         <p>
-            Restore refuses to write into a non-empty configuration database or a non-empty storage:
-            there is no merge or conflict resolution against a running broker in this release. A
-            backup is a snapshot for an empty target, not an online restore into a live cluster.
-            Cluster runtime registry entries (leases and membership) are not part of the backup;
-            they are rebuilt when a node starts, and a shared cluster configuration database
-            contains all nodes' rows as it was backed up. After a restore, start the broker and
-            verify a persistent session, queued messages and retained messages.
+            Command-line restore refuses to write into a non-empty configuration database or a
+            non-empty storage. It accepts a cluster backup too, restoring its configuration dump,
+            persistent records and cluster Redis data (retained shards, revisions and persistent
+            cluster metadata; volatile leases, coordinator and runtime registry keys are omitted or
+            rebuilt) into an empty target. Use this offline path for a backup of another cluster or
+            to bring a cluster back on new hosts; a live same-cluster restore is performed from the
+            interface as described above. A shared cluster configuration database contains all
+            nodes' rows as it was backed up. After a restore, start the broker and verify a
+            persistent session, queued messages and retained messages.
         </p>
 
         <h2 id="backup-audit">Audit and limits</h2>
         <p>
-            Backup and template operations through the control interface record
-            <code>backup.create</code> and <code>template.create</code> events in the audit log
-            with the saved path (or the file name when the archive is returned as Base64) and the
-            result. The command-line commands are local administrative operations and do not write
-            a control-service audit record.
+            Backup, template and restore operations through the control interface record
+            <code>backup.create</code>, <code>template.create</code> and
+            <code>backup.restore</code> events in the audit log with the saved path or node name
+            (and, for backup/template, the file name when the archive is returned as Base64), the
+            data mode for restore and the result. The command-line commands are local
+            administrative operations and do not write a control-service audit record.
         </p>
         <p>
             The backup format is identified by <code>manifest.json</code> format and version; a

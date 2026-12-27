@@ -37,7 +37,11 @@ enum class Command
     AccountsChanged,
     /// Pre-shared keys changed in the shared table; the message carries the database
     /// clock of the change, so a node already at that stamp has nothing to read.
-    PskKeysChanged
+    PskKeysChanged,
+    /// Cluster maintenance barrier request (pause/resume/local artefacts/restore).
+    MaintenanceRequest,
+    /// Reply to a cluster maintenance request.
+    MaintenanceResponse
 };
 
 /**

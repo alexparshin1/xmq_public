@@ -123,6 +123,9 @@ public:
     /// Whether the history is enabled and its sampler thread is running.
     [[nodiscard]] bool active() const;
 
+    /// While paused no samples or retention deletes are written, used by consistent backup.
+    void setPaused(bool paused) { m_paused.store(paused, std::memory_order_release); }
+
     /// Why apply() could not start the sampler, or empty when it started or was disabled.
     [[nodiscard]] std::string lastError() const;
 
@@ -180,6 +183,7 @@ private:
     std::string                        m_nodeId;
     std::thread                        m_thread;
     std::atomic<bool>                  m_running {false};
+    std::atomic<bool>                  m_paused {false};
     std::mutex                         m_waitMutex;    ///< Guards the condition variable only.
     std::condition_variable            m_wakeup;
 

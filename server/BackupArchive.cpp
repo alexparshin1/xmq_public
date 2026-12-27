@@ -334,12 +334,11 @@ const vector<Table>& configurationTables()
     return tables;
 }
 
-bool tableExists(DatabaseConnectionPool& database, const string& table)
+bool tableExists(const AutoDatabaseConnection& connection, const string& table)
 {
     try
     {
-        const AutoDatabaseConnection connection(database);
-        Query                        probe(connection.connection(), String("SELECT count(*) FROM ") + table);
+        Query probe(connection.connection(), String("SELECT count(*) FROM ") + table);
         probe.open();
         probe.close();
         return true;
@@ -358,72 +357,97 @@ string dumpConfigurationDatabase(const shared_ptr<DatabaseConnectionPool>& datab
         throw Exception("The configuration database is not available");
     }
     string jsonLines;
-    for (const auto& table: configurationTables())
+    // One connection and one read transaction: all tables are read from the same snapshot, so a
+    // concurrent write cannot leave the dump with a user from before it and an ACL rule from
+    // after it. The broker is paused during a backup, and this is the second line of defence
+    // for a writer that is not the broker's own path.
+    const AutoDatabaseConnection connection(*database);
+    connection.beginTransaction();
+    try
     {
-        if (!tableExists(*database, table.name))
+        if (database->driverName().toLowerCase().starts_with("postgres"))
         {
-            counts[table.name] = 0;
-            continue;
+            Query isolation(connection.connection(), "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+            isolation.exec();
         }
-        string columns;
-        for (size_t index = 0; index < table.columns.size(); ++index)
+        for (const auto& table: configurationTables())
         {
-            if (index > 0)
+            if (!tableExists(connection, table.name))
             {
-                columns += ", ";
+                counts[table.name] = 0;
+                continue;
             }
-            columns += table.columns[index].name;
-        }
-        const AutoDatabaseConnection connection(*database);
-        Query                        query(connection.connection(),
-                                          String("SELECT ") + columns + " FROM " + table.name);
-        query.open();
-        size_t rows = 0;
-        while (!query.eof())
-        {
-            string row = "{\"table\":" + jsonQuote(table.name) + ",\"row\":{";
+            string columns;
             for (size_t index = 0; index < table.columns.size(); ++index)
             {
-                const auto& column = table.columns[index];
                 if (index > 0)
                 {
-                    row += ",";
+                    columns += ", ";
                 }
-                row += jsonQuote(column.name) + ":";
-                const auto& field = query[column.name];
-                if (field.isNull())
+                columns += table.columns[index].name;
+            }
+            Query query(connection.connection(),
+                        String("SELECT ") + columns + " FROM " + table.name);
+            query.open();
+            size_t rows = 0;
+            while (!query.eof())
+            {
+                string row = "{\"table\":" + jsonQuote(table.name) + ",\"row\":{";
+                for (size_t index = 0; index < table.columns.size(); ++index)
                 {
-                    if (column.type == ColumnType::Text && !column.nullable)
+                    const auto& column = table.columns[index];
+                    if (index > 0)
                     {
-                        row += jsonQuote("");
+                        row += ",";
+                    }
+                    row += jsonQuote(column.name) + ":";
+                    const auto& field = query[column.name];
+                    if (field.isNull())
+                    {
+                        if (column.type == ColumnType::Text && !column.nullable)
+                        {
+                            row += jsonQuote("");
+                        }
+                        else
+                        {
+                            row += "null";
+                        }
+                    }
+                    else if (column.type == ColumnType::Text)
+                    {
+                        row += jsonQuote(toString(field.asString()));
+                    }
+                    else if (column.type == ColumnType::Int)
+                    {
+                        row += to_string(field.asInt64());
                     }
                     else
                     {
-                        row += "null";
+                        char value[64];
+                        snprintf(value, sizeof(value), "%.17g", field.asFloat());
+                        row += value;
                     }
                 }
-                else if (column.type == ColumnType::Text)
-                {
-                    row += jsonQuote(toString(field.asString()));
-                }
-                else if (column.type == ColumnType::Int)
-                {
-                    row += to_string(field.asInt64());
-                }
-                else
-                {
-                    char value[64];
-                    snprintf(value, sizeof(value), "%.17g", field.asFloat());
-                    row += value;
-                }
+                row += "}}\n";
+                jsonLines += row;
+                ++rows;
+                query.next();
             }
-            row += "}}\n";
-            jsonLines += row;
-            ++rows;
-            query.next();
+            query.close();
+            counts[table.name] = rows;
         }
-        query.close();
-        counts[table.name] = rows;
+        connection.commitTransaction();
+    }
+    catch (...)
+    {
+        try
+        {
+            connection.rollbackTransaction();
+        }
+        catch (...)
+        {
+        }
+        throw;
     }
     return jsonLines;
 }
@@ -467,11 +491,17 @@ const vector<RecordKind>& backupRecordKinds()
     return kinds;
 }
 
-vector<StorageRecord> collectStorageRecords(StorageBackend& backend)
+vector<StorageRecord> collectStorageRecords(StorageBackend& backend, const bool includeRuntimeRegistry = true)
 {
     vector<StorageRecord> records;
     for (const auto kind: backupRecordKinds())
     {
+        if (!includeRuntimeRegistry && kind == RecordKind::NodeRecord)
+        {
+            // A cluster node's connection record is runtime state, rebuilt on rejoin and never
+            // part of a consistent cluster snapshot.
+            continue;
+        }
         backend.forEach(storage::key(kind),
                         [&records, kind](const RecordKey& key, const RecordData& data)
                         {
@@ -806,6 +836,151 @@ void addExtensionFiles(const fs::path& configurationPath, const bool sanitize, v
 }
 
 // ---------------------------------------------------------------------------
+// Cluster persistent data and per-node local artefacts
+// ---------------------------------------------------------------------------
+
+string clusterFormName(const RedisStorage::ClusterKeyEntry::Form form)
+{
+    switch (form)
+    {
+        case RedisStorage::ClusterKeyEntry::Form::String: return "string";
+        case RedisStorage::ClusterKeyEntry::Form::Hash: return "hash";
+        case RedisStorage::ClusterKeyEntry::Form::Set: return "set";
+        case RedisStorage::ClusterKeyEntry::Form::SortedSet: return "zset";
+    }
+    return "string";
+}
+
+RedisStorage::ClusterKeyEntry::Form clusterFormFromName(const string& name)
+{
+    if (name == "string") return RedisStorage::ClusterKeyEntry::Form::String;
+    if (name == "hash") return RedisStorage::ClusterKeyEntry::Form::Hash;
+    if (name == "set") return RedisStorage::ClusterKeyEntry::Form::Set;
+    if (name == "zset") return RedisStorage::ClusterKeyEntry::Form::SortedSet;
+    throw Exception("Cluster state entry has unknown form '" + name + "'");
+}
+
+string dumpClusterKeys(const vector<RedisStorage::ClusterKeyEntry>& entries)
+{
+    string lines;
+    for (const auto& entry: entries)
+    {
+        xdoc::Document document;
+        const auto     root = document.root();
+        root->set("key", entry.key);
+        root->set("form", clusterFormName(entry.form));
+        if (entry.form == RedisStorage::ClusterKeyEntry::Form::String)
+        {
+            root->set("value", base64Encode(entry.value));
+        }
+        else if (entry.form == RedisStorage::ClusterKeyEntry::Form::Hash ||
+                 entry.form == RedisStorage::ClusterKeyEntry::Form::Set)
+        {
+            const auto fields = root->pushNode("fields", xdoc::Node::Type::Array);
+            for (const auto& [name, value]: entry.fields)
+            {
+                const auto item = fields->pushNode("", xdoc::Node::Type::Object);
+                item->set("name", name);
+                if (entry.form == RedisStorage::ClusterKeyEntry::Form::Hash)
+                {
+                    item->set("value", base64Encode(value));
+                }
+            }
+        }
+        else
+        {
+            const auto scored = root->pushNode("scored", xdoc::Node::Type::Array);
+            for (const auto& [member, score]: entry.scored)
+            {
+                char number[64];
+                snprintf(number, sizeof(number), "%.17g", score);
+                const auto item = scored->pushNode("", xdoc::Node::Type::Object);
+                item->set("member", member);
+                item->set("score", string(number));
+            }
+        }
+        lines += exportJson(document, false);
+        lines += "\n";
+    }
+    return lines;
+}
+
+vector<RedisStorage::ClusterKeyEntry> parseClusterKeys(const string& text)
+{
+    vector<RedisStorage::ClusterKeyEntry> entries;
+    size_t                                lineStart = 0;
+    while (lineStart < text.size())
+    {
+        auto lineEnd = text.find('\n', lineStart);
+        if (lineEnd == string::npos)
+        {
+            lineEnd = text.size();
+        }
+        const string line = text.substr(lineStart, lineEnd - lineStart);
+        lineStart = lineEnd + 1;
+        if (line.find_first_not_of(" \t\r\n") == string::npos)
+        {
+            continue;
+        }
+        xdoc::Document document;
+        document.load(String(line));
+        const auto root = document.root();
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = nodeString(root, "key");
+        if (entry.key.empty())
+        {
+            throw Exception("Cluster state entry has no key");
+        }
+        entry.form = clusterFormFromName(nodeString(root, "form"));
+        if (entry.form == RedisStorage::ClusterKeyEntry::Form::String)
+        {
+            Buffer decoded;
+            const auto value = child(root, "value");
+            if (value)
+            {
+                Base64::decode(decoded, value->getString());
+                entry.value.assign(decoded.c_str(), decoded.bytes());
+            }
+        }
+        else if (entry.form == RedisStorage::ClusterKeyEntry::Form::Hash ||
+                 entry.form == RedisStorage::ClusterKeyEntry::Form::Set)
+        {
+            if (const auto fields = child(root, "fields"))
+            {
+                for (const auto& item: fields->nodes())
+                {
+                    const auto name = nodeString(item, "name");
+                    string value;
+                    if (entry.form == RedisStorage::ClusterKeyEntry::Form::Hash)
+                    {
+                        Buffer decoded;
+                        if (const auto valueNode = child(item, "value"))
+                        {
+                            Base64::decode(decoded, valueNode->getString());
+                            value.assign(decoded.c_str(), decoded.bytes());
+                        }
+                    }
+                    entry.fields[name] = std::move(value);
+                }
+            }
+        }
+        else
+        {
+            if (const auto scored = child(root, "scored"))
+            {
+                for (const auto& item: scored->nodes())
+                {
+                    entry.scored.emplace_back(nodeString(item, "member"),
+                                              stod(nodeString(item, "score")));
+                }
+            }
+        }
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+// ---------------------------------------------------------------------------
 // Template database
 // ---------------------------------------------------------------------------
 
@@ -1031,7 +1206,8 @@ std::string defaultTemplateFileName(const Settings& settings)
     return "xmq-template-" + safeComponent(nodeName) + "-" + localArchiveStamp() + ".zip";
 }
 
-BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend* liveStorage)
+BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend* liveStorage,
+                                         const ClusterBackupSnapshot* cluster)
 {
     const auto createdAt = nowIso();
     const auto nodeName = toString(settings.m_cluster.m_this_node.m_node_name.asString());
@@ -1084,13 +1260,41 @@ BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend
     vector<StorageRecord> records;
     if (storage)
     {
-        records = collectStorageRecords(*storage);
+        records = collectStorageRecords(*storage, cluster == nullptr);
+    }
+    vector<RedisStorage::ClusterKeyEntry> clusterKeys;
+    if (cluster != nullptr)
+    {
+        auto* redis = dynamic_cast<RedisStorage*>(storage);
+        if (redis == nullptr)
+        {
+            if (ownedStorage)
+            {
+                ownedStorage->disconnect();
+            }
+            throw Exception("A cluster backup requires the shared Redis storage backend");
+        }
+        clusterKeys = redis->snapshotClusterData();
+        entries.push_back({"cluster-state.jsonl", dumpClusterKeys(clusterKeys)});
     }
     if (ownedStorage)
     {
         ownedStorage->disconnect();
     }
     entries.push_back({"storage-records.jsonl", dumpStorageRecords(records)});
+
+    if (cluster != nullptr)
+    {
+        for (const auto& node: cluster->nodes)
+        {
+            if (node.nodeId.empty() || node.bundle.empty())
+            {
+                throw Exception("Cluster backup node entry has no identity or local artefacts bundle");
+            }
+            const auto path = "cluster/nodes/" + safeComponent(node.nodeId) + ".zip";
+            entries.push_back({path, node.bundle});
+        }
+    }
 
     map<string, size_t> recordCounts;
     for (const auto& record: records)
@@ -1131,6 +1335,29 @@ BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend
         for (const auto& [name, count]: recordCounts)
         {
             countsNode->set(name, static_cast<int64_t>(count));
+        }
+
+        if (cluster != nullptr)
+        {
+            const auto clusterNode = root->pushNode("cluster", xdoc::Node::Type::Object);
+            clusterNode->set("cluster_id", cluster->clusterId);
+            clusterNode->set("term", cluster->term);
+            clusterNode->set("captured_at", createdAt);
+            clusterNode->set("node_count", static_cast<int64_t>(cluster->nodes.size()));
+            clusterNode->set("state_file", "cluster-state.jsonl");
+            clusterNode->set("excluded_volatile_state",
+                             "leases, liveness, coordinator, term and runtime node registry are rebuilt");
+            const auto nodes = clusterNode->pushNode("nodes", xdoc::Node::Type::Array);
+            for (const auto& node: cluster->nodes)
+            {
+                const auto item = nodes->pushNode("", xdoc::Node::Type::Object);
+                item->set("node_id", node.nodeId);
+                item->set("node_name", node.nodeName);
+                item->set("archive_path", "cluster/nodes/" + safeComponent(node.nodeId) + ".zip");
+            }
+            const auto keys = clusterNode->pushNode("state_keys", xdoc::Node::Type::Object);
+            keys->set("count", static_cast<int64_t>(clusterKeys.size()));
+            keys->set("file", "cluster-state.jsonl");
         }
 
         const auto filesNode = root->pushNode("files", xdoc::Node::Type::Array);
@@ -1276,15 +1503,15 @@ bool isSqliteUri(const string& uri)
 
 bool isNonEmptyDatabase(const shared_ptr<DatabaseConnectionPool>& pool)
 {
+    const AutoDatabaseConnection connection(*pool);
     for (const auto& table: configurationTables())
     {
-        if (!tableExists(*pool, table.name))
+        if (!tableExists(connection, table.name))
         {
             continue;
         }
-        const AutoDatabaseConnection connection(*pool);
-        Query                        query(connection.connection(),
-                                          String("SELECT count(*) AS count FROM ") + table.name);
+        Query query(connection.connection(),
+                    String("SELECT count(*) AS count FROM ") + table.name);
         query.open();
         const auto count = query.eof() ? int64_t {0} : query["count"].asInt64();
         query.close();
@@ -1374,9 +1601,9 @@ ParsedDumpRow parseDumpLine(const string& line)
 }
 
 void restoreConfigurationDatabase(const shared_ptr<DatabaseConnectionPool>& pool,
-                                  const string& dump)
+                                  const string& dump, const bool allowNonEmpty = false)
 {
-    if (isNonEmptyDatabase(pool))
+    if (!allowNonEmpty && isNonEmptyDatabase(pool))
     {
         throw Exception("The target configuration database is not empty; restore into an empty database");
     }
@@ -1579,6 +1806,66 @@ bool targetStorageEmpty(StorageBackend& backend)
     return true;
 }
 
+void writeStorageRecords(StorageBackend& backend, const vector<StorageRecord>& records)
+{
+    constexpr size_t batchSize = 512;
+    for (size_t offset = 0; offset < records.size(); offset += batchSize)
+    {
+        vector<BatchItem> batch;
+        const auto end = min(records.size(), offset + batchSize);
+        batch.reserve(end - offset);
+        for (size_t index = offset; index < end; ++index)
+        {
+            const auto& record = records[index];
+            RecordKey key;
+            key.push_back(static_cast<char>(record.kind));
+            for (const auto& part: record.parts)
+            {
+                storage::appendPart(key, part);
+            }
+            batch.push_back({std::move(key), Buffer(record.value.data(), record.value.size())});
+        }
+        backend.writeBatch(batch);
+        if (const auto* redis = dynamic_cast<RedisStorage*>(&backend))
+        {
+            if (!redis->waitForWrites(chrono::seconds(30)))
+            {
+                throw Exception("Redis did not finish writing the restored records");
+            }
+        }
+    }
+}
+
+void clearStorageRecords(StorageBackend& backend, const bool includeRuntimeRegistry = true)
+{
+    vector<RecordKey> keys;
+    for (const auto kind: backupRecordKinds())
+    {
+        if (!includeRuntimeRegistry && kind == RecordKind::NodeRecord)
+        {
+            continue;
+        }
+        backend.forEach(storage::key(kind), [&keys](const RecordKey& key, const RecordData&)
+        {
+            keys.push_back(key);
+        });
+    }
+    constexpr size_t batchSize = 512;
+    for (size_t offset = 0; offset < keys.size(); offset += batchSize)
+    {
+        const auto end = min(keys.size(), offset + batchSize);
+        span<const RecordKey> batch(keys.data() + offset, end - offset);
+        backend.eraseBatch(batch);
+        if (const auto* redis = dynamic_cast<RedisStorage*>(&backend))
+        {
+            if (!redis->waitForWrites(chrono::seconds(30)))
+            {
+                throw Exception("Redis did not finish clearing the stored records");
+            }
+        }
+    }
+}
+
 void restoreStorageRecords(const bool clusterEnabled, const string& storageUri,
                            const vector<StorageRecord>& records, const string& nodeId)
 {
@@ -1608,35 +1895,7 @@ void restoreStorageRecords(const bool clusterEnabled, const string& storageUri,
             backend->disconnect();
             throw Exception("The target storage is not empty; restore into empty storage");
         }
-
-        constexpr size_t batchSize = 512;
-        for (size_t offset = 0; offset < records.size(); offset += batchSize)
-        {
-            vector<BatchItem> batch;
-            const auto end = min(records.size(), offset + batchSize);
-            batch.reserve(end - offset);
-            for (size_t index = offset; index < end; ++index)
-            {
-                const auto& record = records[index];
-                vector<string_view> parts(record.parts.begin(), record.parts.end());
-                RecordKey key;
-                key.push_back(static_cast<char>(record.kind));
-                for (const auto part: parts)
-                {
-                    storage::appendPart(key, part);
-                }
-                batch.push_back({std::move(key), Buffer(record.value.data(), record.value.size())});
-            }
-            backend->writeBatch(batch);
-            if (const auto redis = dynamic_pointer_cast<RedisStorage>(backend))
-            {
-                if (!redis->waitForWrites(chrono::seconds(30)))
-                {
-                    backend->disconnect();
-                    throw Exception("Redis did not finish writing the restored records");
-                }
-            }
-        }
+        writeStorageRecords(*backend, records);
         backend->disconnect();
     }
     catch (const Exception& error)
@@ -1674,6 +1933,143 @@ string readOptionalArchiveFile(const map<string, string>& entries, const string&
 {
     const auto found = entries.find(name);
     return found == entries.end() ? string {} : found->second;
+}
+
+map<string, string> archiveEntryMap(const string_view archiveData)
+{
+    map<string, string> entries;
+    for (const auto& entry: extractZipArchive(archiveData))
+    {
+        entries[entry.path] = entry.content;
+    }
+    return entries;
+}
+
+string cleanNodeId(string nodeId)
+{
+    while (!nodeId.empty() && (nodeId.back() == '\n' || nodeId.back() == '\r'))
+    {
+        nodeId.pop_back();
+    }
+    return nodeId;
+}
+
+void overwriteExtensionConfiguration(const map<string, string>& entries, const fs::path& configurationDirectory)
+{
+    error_code error;
+    fs::remove(configurationDirectory / "xmq_extensions.conf", error);
+    const auto extensionDirectory = configurationDirectory / "xmq_extensions.d";
+    if (fs::is_directory(extensionDirectory, error))
+    {
+        for (const auto& entry: fs::directory_iterator(extensionDirectory, error))
+        {
+            if (!error && entry.is_regular_file(error) && entry.path().extension() == ".conf")
+            {
+                error_code ignored;
+                fs::remove(entry.path(), ignored);
+            }
+        }
+    }
+    for (const auto& [name, content]: entries)
+    {
+        if (!(name == "xmq_extensions.conf" || name.starts_with("xmq_extensions.d/")))
+        {
+            continue;
+        }
+        fs::path relative(name);
+        for (const auto& part: relative)
+        {
+            if (part == "..")
+            {
+                throw Exception("Backup archive has an unsafe extension path " + name);
+            }
+        }
+        writeRestoredFile(configurationDirectory / relative, content);
+    }
+}
+
+void restoreLocalFileEntries(const Settings& settings, const map<string, string>& entries,
+                             const xdoc::SNode& manifestRoot)
+{
+    const auto configurationPath = settings.configurationPath();
+    if (configurationPath.empty())
+    {
+        throw Exception("The node has no configuration file path for restore");
+    }
+    const auto configurationDirectory = fs::path(configurationPath).parent_path();
+    fs::create_directories(configurationDirectory);
+
+    if (const auto filesNode = child(manifestRoot, "files"))
+    {
+        for (const auto& item: filesNode->nodes())
+        {
+            const auto source = nodeString(item, "source_path");
+            const auto archivePath = nodeString(item, "archive_path");
+            if (source.empty() || archivePath.empty())
+            {
+                continue;
+            }
+            const auto found = entries.find(archivePath);
+            if (found == entries.end())
+            {
+                throw Exception("Backup archive is missing listed file " + archivePath);
+            }
+            fs::path destination(source);
+            if (destination.is_relative())
+            {
+                destination = configurationDirectory / destination;
+            }
+            writeRestoredFile(destination, found->second);
+        }
+    }
+    overwriteExtensionConfiguration(entries, configurationDirectory);
+    const auto configurationText = readOptionalArchiveFile(entries, "configuration.json");
+    if (configurationText.empty())
+    {
+        throw Exception("Backup archive has no configuration.json");
+    }
+    writeRestoredFile(configurationPath, configurationText);
+    auto nodeId = cleanNodeId(readOptionalArchiveFile(entries, cluster::NodeIdentity::FileName));
+    if (nodeId.empty())
+    {
+        nodeId = nodeString(manifestRoot, "node_id");
+    }
+    if (!nodeId.empty())
+    {
+        writeRestoredFile(configurationDirectory / cluster::NodeIdentity::FileName, nodeId + "\n");
+    }
+}
+
+void restoreClusterDataToBackend(StorageBackend& backend, const vector<RedisStorage::ClusterKeyEntry>& entries,
+                                 const bool includeMetadata)
+{
+    auto* redis = dynamic_cast<RedisStorage*>(&backend);
+    if (redis == nullptr)
+    {
+        if (!entries.empty())
+        {
+            throw Exception("Cluster state can only be restored into Redis storage");
+        }
+        return;
+    }
+    if (includeMetadata)
+    {
+        redis->clearClusterData(true);
+        redis->restoreClusterData(entries);
+    }
+    else
+    {
+        redis->clearClusterRetainedData();
+        vector<RedisStorage::ClusterKeyEntry> retained;
+        for (const auto& entry: entries)
+        {
+            if (entry.key.starts_with("cluster:retained:") || entry.key.starts_with("cluster:retained_rev:"))
+            {
+                retained.push_back(entry);
+            }
+        }
+        redis->restoreClusterData(retained);
+    }
 }
 
 } // namespace
@@ -1924,12 +2320,418 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     {
         throw Exception("The restored configuration has persistence enabled without a storage URI");
     }
+    const auto clusterSection = child(configRoot, "cluster");
+    const auto clusterEnabled = clusterSection && child(clusterSection, "enabled") &&
+                                child(clusterSection, "enabled")->getBoolean();
     if (!records.empty())
     {
-        const auto clusterSection = child(configRoot, "cluster");
-        const auto clusterEnabled = clusterSection && child(clusterSection, "enabled") &&
-                                    child(clusterSection, "enabled")->getBoolean();
         restoreStorageRecords(clusterEnabled, targetStorageUri, records, nodeId);
+    }
+    const auto clusterStateText = readOptionalArchiveFile(entries, "cluster-state.jsonl");
+    if (!clusterStateText.empty())
+    {
+        if (!storageEnabled || targetStorageUri.empty())
+        {
+            throw Exception("The backup carries cluster state but the restored configuration has persistence disabled");
+        }
+        const auto clusterKeys = parseClusterKeys(clusterStateText);
+        auto       backend = createStorageBackend(targetStorageUri, nullptr, 2, false);
+        backend->connect();
+        try
+        {
+            restoreClusterDataToBackend(*backend, clusterKeys, true);
+        }
+        catch (...)
+        {
+            backend->disconnect();
+            throw;
+        }
+        backend->disconnect();
+    }
+}
+
+std::string createLocalNodeArtefacts(const Settings& settings)
+{
+    const auto nodeName = toString(settings.m_cluster.m_this_node.m_node_name.asString());
+    const auto nodeId = nodeIdentity(settings);
+    const auto configurationPath = settings.configurationPath();
+
+    vector<ZipEntry>                                     entries;
+    vector<ZipEntry>                                     material;
+    vector<pair<string, string>>                         materialSources;
+    vector<string>                                       missingFiles;
+    size_t                                               fileIndex = 0;
+
+    entries.push_back({"configuration.json", settings.fullConfigurationJson()});
+    entries.push_back({cluster::NodeIdentity::FileName, nodeId + "\n"});
+    addExtensionFiles(configurationPath, false, entries);
+
+    for (const auto& source: configurationFileCandidates(settings))
+    {
+        error_code error;
+        if (!fs::is_regular_file(source, error))
+        {
+            missingFiles.push_back(source);
+            continue;
+        }
+        const auto path = fs::path(source);
+        const auto name = "files/" + to_string(fileIndex++) + "-" + path.filename().string();
+        material.push_back({name, readFile(path)});
+        materialSources.emplace_back(source, name);
+    }
+    for (const auto& entry: material)
+    {
+        entries.push_back(entry);
+    }
+
+    {
+        xdoc::Document manifest;
+        const auto     root = manifest.root();
+        root->set("format", "xmq-node-artefacts");
+        root->set("version", 1);
+        root->set("created_at", nowIso());
+        root->set("node_name", nodeName);
+        root->set("node_id", nodeId);
+        root->set("configuration_file", configurationPath.string());
+        root->set("contains_secrets", true);
+        const auto filesNode = root->pushNode("files", xdoc::Node::Type::Array);
+        for (size_t index = 0; index < materialSources.size(); ++index)
+        {
+            const auto item = filesNode->pushNode("", xdoc::Node::Type::Object);
+            item->set("source_path", materialSources[index].first);
+            item->set("archive_path", materialSources[index].second);
+            item->set("size_bytes", static_cast<int64_t>(material[index].content.size()));
+        }
+        if (!missingFiles.empty())
+        {
+            const auto missing = root->pushNode("missing_files", xdoc::Node::Type::Array);
+            for (const auto& path: missingFiles)
+            {
+                missing->pushValue(String(path.c_str()));
+            }
+        }
+        addContents(root, entries);
+        entries.insert(entries.begin(), {"manifest.json", exportJson(manifest, true)});
+    }
+    return buildZipArchive(entries, true);
+}
+
+void restoreLocalNodeArtefacts(const Settings& settings, const string_view bundle)
+{
+    const auto entries = archiveEntryMap(bundle);
+    const auto manifestText = readOptionalArchiveFile(entries, "manifest.json");
+    if (manifestText.empty())
+    {
+        throw Exception("Local artefacts bundle has no manifest.json");
+    }
+    xdoc::Document manifest;
+    manifest.load(String(manifestText));
+    const auto manifestRoot = manifest.root();
+    if (nodeString(manifestRoot, "format") != "xmq-node-artefacts")
+    {
+        throw Exception("The bundle is not a node artefacts bundle");
+    }
+    if (manifestRoot->findFirst("version") && manifestRoot->findFirst("version")->getInteger() != 1)
+    {
+        throw Exception("Unsupported node artefacts bundle version");
+    }
+    const auto currentNodeId = nodeIdentity(settings);
+    const auto bundleNodeId = nodeString(manifestRoot, "node_id");
+    if (currentNodeId.empty() || bundleNodeId != currentNodeId)
+    {
+        throw Exception("The local artefacts bundle belongs to another node (" +
+                        (bundleNodeId.empty() ? string("no node identity") : bundleNodeId) + ")");
+    }
+    restoreLocalFileEntries(settings, entries, manifestRoot);
+}
+
+ClusterBackupInfo inspectBackupArchive(const string_view archiveData)
+{
+    const auto entries = archiveEntryMap(archiveData);
+    const auto manifestText = readOptionalArchiveFile(entries, "manifest.json");
+    if (manifestText.empty())
+    {
+        throw Exception("Backup archive has no manifest.json");
+    }
+    xdoc::Document manifest;
+    manifest.load(String(manifestText));
+    const auto manifestRoot = manifest.root();
+    if (nodeString(manifestRoot, "format") != "xmq-backup")
+    {
+        throw Exception("The archive is not a full backup (manifest format is not xmq-backup)");
+    }
+    ClusterBackupInfo info;
+    info.initiatorNodeId = nodeString(manifestRoot, "node_id");
+    info.initiatorNodeName = nodeString(manifestRoot, "node_name");
+    if (const auto clusterNode = child(manifestRoot, "cluster"))
+    {
+        info.isCluster = true;
+        info.clusterId = nodeString(clusterNode, "cluster_id");
+        info.term = nodeString(clusterNode, "term");
+        if (const auto nodes = child(clusterNode, "nodes"))
+        {
+            for (const auto& item: nodes->nodes())
+            {
+                info.nodes.emplace_back(nodeString(item, "node_id"), nodeString(item, "node_name"));
+            }
+        }
+    }
+    return info;
+}
+
+std::string clusterNodeBundle(const string_view archiveData, const string_view nodeId)
+{
+    const auto entries = archiveEntryMap(archiveData);
+    const auto manifestText = readOptionalArchiveFile(entries, "manifest.json");
+    if (manifestText.empty())
+    {
+        throw Exception("Backup archive has no manifest.json");
+    }
+    xdoc::Document manifest;
+    manifest.load(String(manifestText));
+    const auto clusterNode = child(manifest.root(), "cluster");
+    if (!clusterNode)
+    {
+        throw Exception("The backup is not a cluster backup (manifest has no cluster section)");
+    }
+    if (const auto nodes = child(clusterNode, "nodes"))
+    {
+        for (const auto& item: nodes->nodes())
+        {
+            if (nodeString(item, "node_id") == nodeId)
+            {
+                const auto archivePath = nodeString(item, "archive_path");
+                const auto found = entries.find(archivePath);
+                if (found == entries.end())
+                {
+                    throw Exception("Cluster backup is missing node artefacts " + archivePath);
+                }
+                return found->second;
+            }
+        }
+    }
+    throw Exception("Cluster backup has no local artefacts for node " + string(nodeId));
+}
+
+void restoreClusterSharedState(const Settings& settings, const string_view archiveData, const string& dataMode)
+{
+    const auto targetMode = lowerAscii(dataMode);
+    if (targetMode != "preserve" && targetMode != "restore" && targetMode != "clear")
+    {
+        throw Exception("Unknown data mode '" + dataMode + "'; use preserve, restore or clear");
+    }
+    const auto entries = archiveEntryMap(archiveData);
+    const auto manifestText = readOptionalArchiveFile(entries, "manifest.json");
+    if (manifestText.empty())
+    {
+        throw Exception("Backup archive has no manifest.json");
+    }
+    xdoc::Document manifest;
+    manifest.load(String(manifestText));
+    const auto manifestRoot = manifest.root();
+    if (nodeString(manifestRoot, "format") != "xmq-backup")
+    {
+        throw Exception("The archive is not a full backup (manifest format is not xmq-backup)");
+    }
+    if (!child(manifestRoot, "cluster"))
+    {
+        throw Exception("The backup is not a cluster backup; use the node restore path");
+    }
+
+    const auto dumpText = readOptionalArchiveFile(entries, "configuration-database.jsonl");
+    const auto pool = settings.accountsPool();
+    if (!pool)
+    {
+        throw Exception("The configuration database is not available for restore");
+    }
+    restoreConfigurationDatabase(pool, dumpText, true);
+
+    if (targetMode == "preserve")
+    {
+        return;
+    }
+
+    shared_ptr<StorageBackend> ownedStorage;
+    StorageBackend*            storage = openOfflineStorage(settings, ownedStorage);
+    if (!storage)
+    {
+        throw Exception("The cluster has no persistent storage to " + targetMode);
+    }
+    try
+    {
+        clearStorageRecords(*storage, false);
+        if (targetMode == "restore")
+        {
+            const auto records = parseStorageRecords(readOptionalArchiveFile(entries, "storage-records.jsonl"));
+            writeStorageRecords(*storage, records);
+            const auto clusterKeys = parseClusterKeys(readOptionalArchiveFile(entries, "cluster-state.jsonl"));
+            restoreClusterDataToBackend(*storage, clusterKeys, false);
+        }
+        else if (auto* redis = dynamic_cast<RedisStorage*>(storage))
+        {
+            redis->clearClusterRetainedData();
+        }
+    }
+    catch (const Exception& error)
+    {
+        if (ownedStorage)
+        {
+            ownedStorage->disconnect();
+        }
+        throw Exception("Cannot " + targetMode + " cluster persistent storage: " + error.message().c_str());
+    }
+    if (ownedStorage)
+    {
+        ownedStorage->disconnect();
+    }
+}
+
+void restoreBackupToCurrentNode(const Settings& settings, const string_view archiveData, const std::string& dataMode)
+{
+    const auto targetMode = lowerAscii(dataMode);
+    if (targetMode != "preserve" && targetMode != "restore" && targetMode != "clear")
+    {
+        throw Exception("Unknown data mode '" + dataMode + "'; use preserve, restore or clear");
+    }
+    const auto entriesVector = extractZipArchive(archiveData);
+    map<string, string> entries;
+    for (const auto& entry: entriesVector)
+    {
+        entries[entry.path] = entry.content;
+    }
+    const auto manifestText = readOptionalArchiveFile(entries, "manifest.json");
+    if (manifestText.empty())
+    {
+        throw Exception("Backup archive has no manifest.json");
+    }
+    xdoc::Document manifest;
+    manifest.load(String(manifestText));
+    const auto manifestRoot = manifest.root();
+    if (nodeString(manifestRoot, "format") != "xmq-backup")
+    {
+        throw Exception("The archive is not a full backup (manifest format is not xmq-backup)");
+    }
+    if (manifestRoot->findFirst("version") && manifestRoot->findFirst("version")->getInteger() != 1)
+    {
+        throw Exception("Unsupported backup archive version");
+    }
+    const auto configurationText = readOptionalArchiveFile(entries, "configuration.json");
+    if (configurationText.empty())
+    {
+        throw Exception("Backup archive has no configuration.json");
+    }
+    const auto currentNodeId = nodeIdentity(settings);
+    const auto backupNodeId = nodeString(manifestRoot, "node_id");
+    if (currentNodeId.empty() || backupNodeId != currentNodeId)
+    {
+        throw Exception("The backup belongs to another node (" +
+                        (backupNodeId.empty() ? string("no node identity") : backupNodeId) +
+                        "); live restore is only for this node's own backup");
+    }
+    const auto configurationPath = settings.configurationPath();
+    if (configurationPath.empty())
+    {
+        throw Exception("The node has no configuration file path for live restore");
+    }
+    const auto configurationDirectory = fs::path(configurationPath).parent_path();
+    fs::create_directories(configurationDirectory);
+
+    // Material files are restored to the paths the backup configuration names. For the same node
+    // these are its own local paths.
+    if (const auto filesNode = manifestRoot->findFirst("files"))
+    {
+        for (const auto& item: filesNode->nodes())
+        {
+            const auto source = nodeString(item, "source_path");
+            const auto archivePath = nodeString(item, "archive_path");
+            if (source.empty() || archivePath.empty())
+            {
+                continue;
+            }
+            const auto found = entries.find(archivePath);
+            if (found == entries.end())
+            {
+                throw Exception("Backup archive is missing listed file " + archivePath);
+            }
+            fs::path destination(source);
+            if (destination.is_relative())
+            {
+                destination = configurationDirectory / destination;
+            }
+            writeRestoredFile(destination, found->second);
+        }
+    }
+
+    // Extension configuration files are overwritten as a set: remove the current live .conf set
+    // first so a backup that had none does not leave stale configuration in force.
+    {
+        error_code error;
+        fs::remove(configurationDirectory / "xmq_extensions.conf", error);
+        const auto extensionDirectory = configurationDirectory / "xmq_extensions.d";
+        if (fs::is_directory(extensionDirectory, error))
+        {
+            for (const auto& entry: fs::directory_iterator(extensionDirectory, error))
+            {
+                if (!error && entry.is_regular_file(error) && entry.path().extension() == ".conf")
+                {
+                    error_code ignored;
+                    fs::remove(entry.path(), ignored);
+                }
+            }
+        }
+        for (const auto& [name, content]: entries)
+        {
+            if (!(name == "xmq_extensions.conf" || name.starts_with("xmq_extensions.d/")))
+            {
+                continue;
+            }
+            fs::path relative(name);
+            for (const auto& part: relative)
+            {
+                if (part == "..")
+                {
+                    throw Exception("Backup archive has an unsafe extension path " + name);
+                }
+            }
+            writeRestoredFile(configurationDirectory / relative, content);
+        }
+    }
+
+    writeRestoredFile(configurationPath, configurationText);
+    writeRestoredFile(configurationDirectory / cluster::NodeIdentity::FileName, currentNodeId + "\n");
+
+    // Overwrite the configuration database tables from the archive dump.
+    auto dumpText = readOptionalArchiveFile(entries, "configuration-database.jsonl");
+    const auto pool = settings.accountsPool();
+    if (!pool)
+    {
+        throw Exception("The configuration database is not available for restore");
+    }
+    restoreConfigurationDatabase(pool, dumpText, true);
+
+    if (targetMode != "preserve")
+    {
+        shared_ptr<StorageBackend> ownedStorage;
+        StorageBackend*            storage = openOfflineStorage(settings, ownedStorage);
+        if (!storage)
+        {
+            throw Exception("The current node has no persistent storage to " + targetMode);
+        }
+        try
+        {
+            clearStorageRecords(*storage);
+            if (targetMode == "restore")
+            {
+                const auto records = parseStorageRecords(readOptionalArchiveFile(entries, "storage-records.jsonl"));
+                writeStorageRecords(*storage, records);
+            }
+        }
+        catch (const Exception& error)
+        {
+            ownedStorage->disconnect();
+            throw Exception("Cannot " + targetMode + " persistent storage: " + error.message().c_str());
+        }
+        ownedStorage->disconnect();
     }
 }
 

@@ -184,6 +184,16 @@ public:
      */
     void stopServer();
 
+    /// Pauses MQTT client service: refuses new client connections with the protocol's server
+    /// unavailable code and closes connected client sessions without publishing their wills.
+    /// Cluster links stay up. Used for consistent backups and maintenance.
+    void pauseMqtt();
+    void resumeMqtt();
+    [[nodiscard]] bool isMqttPaused() const noexcept
+    {
+        return m_mqttPaused.load(std::memory_order_acquire);
+    }
+
     /**
      * @brief Drops this node's stored state, after the broker has stopped.
      *
@@ -727,6 +737,7 @@ private:
     mutable std::mutex                   m_mutex;        ///< Mutex that protects internal data.
     AtomicSharedPtr<sptk::Timer>         m_sessionTimer; ///< Session events timer; see getTimer().
     sptk::Flag                           m_isStopped;    ///< True if the server is stopped.
+    std::atomic_bool                     m_mqttPaused {false}; ///< Client MQTT service is paused.
 
     /// Sorted intrusive list of accepted sessions waiting for their first CONNECT.
     mutable std::mutex                   m_connectTimeoutsMutex;

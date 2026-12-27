@@ -88,6 +88,40 @@ Requires SPTK 5.6.26.
   non-empty target), `AuditLogTests` and React `BackupScreen` tests; a live CLI round-trip restored
   a persistent session with a queued QoS 1 message and a retained message.
 
+- **Consistent live backup, hard-overwrite restore and cluster recovery.** Making a backup through
+  the control interface pauses MQTT service while the archive is built (closing client sessions
+  without wills, refusing new client connections with `ServerUnavailable` / `ErrorServerNotAvailable`
+  and flushing pending writes and metric history), then resumes it; configuration is read in a
+  snapshot transaction and retained-message commits are flushed first. A cluster backup pauses
+  every member through a distributed maintenance barrier, aborts and resumes all members if a
+  member is offline or the topology or coordinator term changes, records the whole cluster's
+  configuration database, persistent records and Redis state (`cluster-state.jsonl` with
+  `cluster:retained:<shard>` shards, revision counters, cluster identity, membership and node
+  records; volatile leases, liveness, coordinator, term and runtime node records are excluded) and
+  collects each member's local artefacts bundle under `cluster/nodes/<node-id>.zip`. The new
+  `RestoreBackup` control operation and **Restore backup** section of the Backup and template page
+  accept a ZIP and a data mode: configuration, database and local files are always overwritten
+  (no merge), while **Preserve** leaves stored data, **Restore** clears and imports backup records
+  and retained data, and **Clear** removes stored data. A cluster restore requires all members
+  running with matching cluster ID and topology: it pauses all nodes, restores shared state and
+  each node's local artefacts, reloads and restarts the brokers while the cluster rejoins, then
+  resumes service; another cluster or new host uses the offline `--restore` command, which now
+  imports cluster state as well. `RestoreBackup` is audited as `backup.restore` and `Restore
+  backup` is covered by React tests, `BackupArchiveTests` cluster/local-artefacts tests and a
+  live two-node restore verification.
+
+- **MQTT pause, resume and configuration reload.** `ServerControl` adds `pause`, `resume` and
+  `reload-configuration` actions with **Pause MQTT**, **Resume MQTT** and **Reload configuration**
+  buttons on the Service page. Pause closes client sessions without publishing wills, refuses new
+  MQTT 3.x connections with `ErrorServerNotAvailable` and MQTT 5 connections with
+  `ServerUnavailable` (CONNACK and DISCONNECT), stops metric-history writes, flushes pending
+  session and retained writes, keeps cluster links and the control interface alive, and refuses
+  configuration-changing control operations until resumed; bridges reconnects are blocked while
+  paused. Cluster maintenance requests and local-artefact collection use new cluster control
+  topics with request/reply correlation and a pause watchdog that resumes a member on barrier
+  timeout. Reload configuration re-reads the configuration file/database and recreates the MQTT
+  server.
+
 ### Changed
 
 - **One storage contract for Redis and SQL.** Redis operations, connection lanes, key builders and

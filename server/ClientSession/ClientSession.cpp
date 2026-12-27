@@ -1842,6 +1842,14 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
         return;
     }
 
+    // While MQTT is paused an ordinary client session processes nothing except CONNECT: the
+    // CONNECT path is what answers with the protocol's server-unavailable reason code and closes
+    // the socket. Dropping it here would leave the client waiting for a CONNACK until timeout.
+    if (server().isMqttPaused() && !isClusterSession() && !msg->is(Message::Type::Connect))
+    {
+        return;
+    }
+
     // If the session didn't receive Connect yet, ignore any other messages
     if (!connectMessageReceived() && msg->type() != Message::Type::Connect)
     {
@@ -2704,6 +2712,36 @@ void ClientSession::clearLastWill()
     discardLastWill();
     const unique_lock lock(m_mutex);
     cancelPendingWillUnlocked();
+}
+
+void ClientSession::disconnectForPause(const ReasonCode reasonCode)
+{
+    if (!isConnected())
+    {
+        return;
+    }
+    discardLastWill();
+    clearLastWill();
+    if (getProtocolVersion() == ProtocolVersion::MqttV5)
+    {
+        try
+        {
+            const auto buffer = socketWriteBuffer();
+            buffer->appendDisconnectToBuffer(reasonCode);
+            std::unique_ptr<Buffer> exchange = std::make_unique<Buffer>();
+            buffer->send(exchange);
+        }
+        catch (...)
+        {
+            // The socket is unusable: the close below still takes the session down.
+        }
+    }
+    const auto connection = getConnection();
+    if (connection)
+    {
+        connection->setHangup(false);
+    }
+    server().closeSession(shared(), false);
 }
 
 void ClientSession::disconnect(ReasonCode reasonCode, const std::string& reasonString)

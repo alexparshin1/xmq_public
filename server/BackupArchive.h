@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace xmq {
 
@@ -40,16 +42,80 @@ struct BackupArchiveResult
     std::string content;
 };
 
+/// One cluster member's local artefacts bundle carried in a cluster backup.
+struct ClusterBackupNode
+{
+    std::string nodeId;
+    std::string nodeName;
+    /// Compressed per-node local artefacts bundle, as createLocalNodeArtefacts() returns.
+    std::string bundle;
+};
+
+/// Whole-cluster context added to a backup taken while every member is paused.
+struct ClusterBackupSnapshot
+{
+    std::string                   clusterId;
+    std::string                   term;
+    std::vector<ClusterBackupNode> nodes;
+};
+
 /**
  * @brief Creates a full backup archive.
  *
  * @param settings      The node configuration to back up.
  * @param liveStorage   The running server's storage backend, or null to open the configured one
  *                      offline from the persistence URI.
+ * @param cluster       Whole-cluster snapshot context when this is a cluster backup: every node's
+ *                      local artefacts bundle, the cluster id and the coordination term. Null for
+ *                      a standalone node backup.
  * @return the archive bytes and a suggested file name.
  */
 [[nodiscard]] XMQ_EXPORT BackupArchiveResult createBackupArchive(const Settings& settings,
-                                                                 StorageBackend* liveStorage);
+                                                                 StorageBackend* liveStorage,
+                                                                 const ClusterBackupSnapshot* cluster = nullptr);
+
+/**
+ * @brief Builds one node's local artefacts bundle: configuration with secrets, node identity,
+ *        extension configuration and referenced TLS/key files - everything held on its machine
+ *        rather than in the shared database or shared storage.
+ */
+[[nodiscard]] XMQ_EXPORT std::string createLocalNodeArtefacts(const Settings& settings);
+
+/**
+ * @brief Restores a local artefacts bundle over the running node's own files.
+ *
+ * The bundle must belong to this node (same node identity). The configuration file, material
+ * files, extension configuration and node identity are overwritten; the configuration database
+ * and persistent broker data are not touched. The caller reloads Settings afterwards.
+ */
+XMQ_EXPORT void restoreLocalNodeArtefacts(const Settings& settings, std::string_view bundle);
+
+/// Identity and topology of a backup archive as its manifest describes it.
+struct ClusterBackupInfo
+{
+    bool                                       isCluster {false};
+    std::string                                clusterId;
+    std::string                                term;
+    std::string                                initiatorNodeId;
+    std::string                                initiatorNodeName;
+    std::vector<std::pair<std::string, std::string>> nodes; ///< node id, node name
+};
+
+/// Reads the backup manifest to tell a cluster backup from a standalone one.
+[[nodiscard]] XMQ_EXPORT ClusterBackupInfo inspectBackupArchive(std::string_view archiveData);
+
+/// Extracts one node's local artefacts bundle from a cluster backup archive.
+[[nodiscard]] XMQ_EXPORT std::string clusterNodeBundle(std::string_view archiveData,
+                                                       std::string_view nodeId);
+
+/**
+ * @brief Restores the shared part of a cluster backup while every node is paused: the shared
+ *        configuration database, shared persistent records and cluster retained data according
+ *        to dataMode ("preserve", "restore" or "clear"). Local per-node files are restored
+ *        separately from each node's bundle.
+ */
+XMQ_EXPORT void restoreClusterSharedState(const Settings& settings, std::string_view archiveData,
+                                          const std::string& dataMode);
 
 /**
  * @brief Creates a sanitized deployment template archive.
@@ -118,5 +184,18 @@ struct RestoreOptions
  * running or already holds state is refused rather than merged.
  */
 XMQ_EXPORT void restoreBackupArchive(std::string_view archiveData, const RestoreOptions& options);
+
+/**
+ * @brief Restores a backup into the current node, hard-overwriting its configuration.
+ *
+ * The archive must be a backup of this node (matching node identity). The configuration database
+ * and local configuration/extension/TLS files are overwritten from the archive. Persistent broker
+ * data is handled by @p dataMode: "preserve" leaves it untouched, "clear" removes the node's
+ * stored records, and "restore" replaces them with the records in the archive. The caller must
+ * have stopped MQTT service before calling; the Settings object still holds the pre-restore values
+ * and must be reloaded afterwards.
+ */
+XMQ_EXPORT void restoreBackupToCurrentNode(const Settings& settings, std::string_view archiveData,
+                                           const std::string& dataMode);
 
 } // namespace xmq

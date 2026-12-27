@@ -12,8 +12,10 @@
 #include "server/Settings/UserStore.h"
 #include "common/DirectoryNames.h"
 #include "common/ZipArchive.h"
+#include "storage/RedisStorage.h"
 #include "storage/SQLStorage.h"
 #include "storage/StorageBackend.h"
+#include "test/TestServers.h"
 
 #include <gtest/gtest.h>
 
@@ -448,4 +450,234 @@ TEST(XMQ_BackupArchiveTests, BackupCarriesFullRestoreDataAndTemplateCarriesNoSec
     EXPECT_THROW(restoreBackupArchive(backup.content, options), Exception);
 }
 
+TEST(XMQ_BackupArchiveTests, RestoreToCurrentNodeOverwritesConfigAndHandlesDataModes)
+{
+    BackupTestDirectory directory("live_restore");
+    const auto          storageFile = directory.file("storage.db");
+    const auto          storageUri = "sqlite3://localhost/" + storageFile.string();
+    prepareSource(directory, storageUri);
+    const ConfigurationScope scope(directory.file("xmq_server.conf"));
+
+    Settings settings;
+    settings.loadConfiguration(directory.file("xmq_server.conf"));
+    populateAccountsAndStorage(settings, storageFile);
+    const auto backup = createBackupArchive(settings, nullptr);
+
+    const auto addBob = [&]()
+    {
+        auto pool = settings.accountsPool();
+        ASSERT_TRUE(pool);
+        UserStore store(pool);
+        UserStore::User bob;
+        bob.m_username = "bob";
+        bob.m_password = PasswordHash::hash("bob-secret");
+        bob.m_enabled = true;
+        store.addUser(bob);
+        UserStore::AclRule extra;
+        extra.m_groupName = "Default";
+        extra.m_action = "subscribe";
+        extra.m_deny = false;
+        extra.m_filter = "extra/#";
+        store.addAclRule(extra);
+    };
+    const auto extraKey = storage::key(RecordKind::Session, {"extra-client"});
+    const auto putExtra = [&]()
+    {
+        SQLStorage storage(storageUri, nullptr, 1, false);
+        storage.connect();
+        storage.put(extraKey, Buffer("extra-session"));
+        storage.disconnect();
+    };
+    const auto sessionValue = [&](const string& clientId)
+    {
+        SQLStorage storage(storageUri, nullptr, 1, false);
+        storage.connect();
+        optional<RecordData> result;
+        storage.get(storage::key(RecordKind::Session, {clientId}),
+                    [&result](const optional<RecordData>& value) { result = value; });
+        storage.disconnect();
+        return result ? string(result->c_str(), result->bytes()) : string {};
+    };
+
+    // Restore data mode: config is overwritten and storage is replaced with backup records.
+    addBob();
+    putExtra();
+    ASSERT_TRUE(UserStore(settings.accountsPool()).findUser("bob").has_value());
+    restoreBackupToCurrentNode(settings, backup.content, "restore");
+    {
+        UserStore store(settings.accountsPool());
+        EXPECT_FALSE(store.findUser("bob").has_value());
+        EXPECT_EQ(1U, store.aclRules().size());
+    }
+    EXPECT_EQ("session-bytes", sessionValue("client-1"));
+    EXPECT_TRUE(sessionValue("extra-client").empty());
+
+    // Preserve data mode: configuration is overwritten, storage is left as it is.
+    addBob();
+    putExtra();
+    restoreBackupToCurrentNode(settings, backup.content, "preserve");
+    EXPECT_FALSE(UserStore(settings.accountsPool()).findUser("bob").has_value());
+    EXPECT_EQ("session-bytes", sessionValue("client-1"));
+    EXPECT_EQ("extra-session", sessionValue("extra-client"));
+
+    // Clear data mode: configuration is overwritten, stored records are removed.
+    restoreBackupToCurrentNode(settings, backup.content, "clear");
+    EXPECT_TRUE(sessionValue("client-1").empty());
+    EXPECT_TRUE(sessionValue("extra-client").empty());
+}
+
+TEST(XMQ_BackupArchiveTests, LocalNodeArtefactsRoundTripOverwritesNodeFiles)
+{
+    BackupTestDirectory directory("local_artefacts");
+    const auto          storageFile = directory.file("storage.db");
+    const auto          storageUri = "sqlite3://localhost/" + storageFile.string();
+    prepareSource(directory, storageUri);
+    const ConfigurationScope scope(directory.file("xmq_server.conf"));
+
+    Settings settings;
+    settings.loadConfiguration(directory.file("xmq_server.conf"));
+    const auto configurationFile = directory.file("xmq_server.conf");
+    const auto bundle = createLocalNodeArtefacts(settings);
+    ASSERT_FALSE(bundle.empty());
+
+    Buffer("CHANGED-CONFIGURATION").saveToFile(configurationFile);
+    Buffer("CHANGED-CERTIFICATE").saveToFile(directory.file("node.crt"));
+    Buffer("CHANGED-KEY").saveToFile(directory.file("node.key"));
+    Buffer(R"({"extensions":[]})").saveToFile(directory.file("xmq_extensions.conf"));
+
+    restoreLocalNodeArtefacts(settings, bundle);
+    EXPECT_TRUE(containsText(readFile(configurationFile), "bridge-secret"));
+    EXPECT_TRUE(containsText(readFile(configurationFile), "backup-node"));
+    EXPECT_EQ("CERTIFICATE-DATA", readFile(directory.file("node.crt")));
+    EXPECT_EQ("PRIVATE-KEY-DATA", readFile(directory.file("node.key")));
+    EXPECT_TRUE(containsText(readFile(directory.file("xmq_extensions.conf")), "extension-secret"));
+    EXPECT_EQ(asString(settings.nodeIdentity()), readNodeIdentityFile(directory.file("xmq_node.id")));
+
+    // A bundle of another node is refused rather than written over this node.
+    BackupTestDirectory otherDirectory("local_artefacts_other");
+    prepareSource(otherDirectory, "sqlite3://localhost/" + otherDirectory.file("storage.db").string());
+    Settings otherSettings;
+    otherSettings.loadConfiguration(otherDirectory.file("xmq_server.conf"));
+    Buffer(createLocalNodeArtefacts(otherSettings)).saveToFile(otherDirectory.file("other.zip"));
+    EXPECT_THROW(restoreLocalNodeArtefacts(settings, readFile(otherDirectory.file("other.zip"))), Exception);
+}
+
+TEST(XMQ_BackupArchiveTests, ClusterBackupCarriesEveryNodeAndPersistentClusterState)
+{
+    struct RedisReset
+    {
+        ~RedisReset()
+        {
+            try
+            {
+                TestServers::resetStorage();
+            }
+            catch (...)
+            {
+            }
+        }
+    } reset;
+    TestServers::resetStorage();
+
+    BackupTestDirectory directory("cluster_backup");
+    const auto          redisUri = asString(TestServers::redisUri());
+    const auto          cert = directory.file("node.crt");
+    const auto          key = directory.file("node.key");
+    Buffer("CERTIFICATE-DATA").saveToFile(cert);
+    Buffer("PRIVATE-KEY-DATA").saveToFile(key);
+    Buffer(configurationText(cert, key, redisUri)).saveToFile(directory.file("xmq_server.conf"));
+    Buffer(R"({"extensions":[{"name":"webhook","extension_instance":"","enabled":false}]})")
+        .saveToFile(directory.file("xmq_extensions.conf"));
+    const ConfigurationScope scope(directory.file("xmq_server.conf"));
+    Settings settings;
+    settings.loadConfiguration(directory.file("xmq_server.conf"));
+    const auto nodeId = asString(settings.nodeIdentity());
+    ASSERT_FALSE(nodeId.empty());
+    const auto localBundle = createLocalNodeArtefacts(settings);
+    ASSERT_FALSE(localBundle.empty());
+
+    auto storage = make_shared<RedisStorage>(URL(TestServers::redisUri()), nullptr, 2, false);
+    storage->connect();
+    storage->put(storage::key(RecordKind::Session, {"cluster-client"}), Buffer("session-value"));
+    storage->put(storage::key(RecordKind::NodeRecord, {"node-a"}), Buffer("{}"));
+    vector<RedisStorage::ClusterKeyEntry> seed;
+    {
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = "cluster:id";
+        entry.form = RedisStorage::ClusterKeyEntry::Form::String;
+        entry.value = "cluster-id";
+        seed.push_back(entry);
+    }
+    {
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = "cluster:retained:3";
+        entry.form = RedisStorage::ClusterKeyEntry::Form::Hash;
+        entry.fields["sensors/temp"] = "1:0:retained-value";
+        seed.push_back(entry);
+    }
+    {
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = "cluster:retained_rev:3";
+        entry.form = RedisStorage::ClusterKeyEntry::Form::String;
+        entry.value = "1";
+        seed.push_back(entry);
+    }
+    {
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = "cluster:members";
+        entry.form = RedisStorage::ClusterKeyEntry::Form::SortedSet;
+        entry.scored.emplace_back("guid-a", 1.0);
+        seed.push_back(entry);
+    }
+    {
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = "cluster:coordinator";
+        entry.form = RedisStorage::ClusterKeyEntry::Form::String;
+        entry.value = "1 guid-a";
+        seed.push_back(entry);
+    }
+    {
+        RedisStorage::ClusterKeyEntry entry;
+        entry.key = "cluster:alive:guid-a";
+        entry.form = RedisStorage::ClusterKeyEntry::Form::String;
+        entry.value = "run-id";
+        seed.push_back(entry);
+    }
+    storage->restoreClusterData(seed);
+    const auto seeded = storage->snapshotClusterData();
+    ASSERT_GE(seeded.size(), 5U);
+
+    ClusterBackupSnapshot snapshot;
+    snapshot.clusterId = "cluster-id";
+    snapshot.term = "7";
+    snapshot.nodes.push_back({nodeId, "node-a", localBundle});
+    snapshot.nodes.push_back({"guid-b", "node-b", localBundle});
+    const auto result = createBackupArchive(settings, storage.get(), &snapshot);
+    const auto entries = archiveEntries(result.content);
+
+    ASSERT_TRUE(entries.contains("manifest.json"));
+    ASSERT_TRUE(entries.contains("cluster-state.jsonl"));
+    const auto state = entries.at("cluster-state.jsonl");
+    EXPECT_TRUE(containsText(state, "cluster:id")) << state;
+    EXPECT_TRUE(containsText(state, "cluster:retained:3")) << state;
+    EXPECT_TRUE(containsText(state, "cluster:retained_rev:3")) << state;
+    EXPECT_TRUE(containsText(state, "cluster:members")) << state;
+    EXPECT_FALSE(containsText(state, "cluster:coordinator"));
+    EXPECT_FALSE(containsText(state, "cluster:alive:"));
+    EXPECT_TRUE(entries.contains("cluster/nodes/" + nodeId + ".zip"));
+    EXPECT_TRUE(entries.contains("cluster/nodes/guid-b.zip"));
+    EXPECT_FALSE(containsText(entries.at("storage-records.jsonl"), "NodeRecord"));
+    EXPECT_TRUE(containsText(entries.at("storage-records.jsonl"), "Session"));
+
+    const auto info = inspectBackupArchive(result.content);
+    EXPECT_TRUE(info.isCluster);
+    EXPECT_EQ("cluster-id", info.clusterId);
+    EXPECT_EQ("7", info.term);
+    EXPECT_EQ(nodeId, info.initiatorNodeId);
+    ASSERT_EQ(2U, info.nodes.size());
+    EXPECT_EQ(localBundle, clusterNodeBundle(result.content, nodeId));
+    EXPECT_EQ(localBundle, clusterNodeBundle(result.content, "guid-b"));
+
+    storage->disconnect();
+}
 } // namespace

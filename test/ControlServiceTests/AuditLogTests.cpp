@@ -789,3 +789,67 @@ TEST_F(XMQ_AuditLogTests, backupAndTemplateCanBeSavedIntoADirectoryWithChosenNam
     EXPECT_TRUE(response.m_template_name.asString().starts_with("xmq-template-"));
     EXPECT_NE("", response.m_directory.asString().c_str());
 }
+
+TEST_F(XMQ_AuditLogTests, pauseResumeReloadAndRestoreAreAvailableAndAudited)
+{
+    auto authentication = signIn();
+    {
+        CServerControl pause;
+        pause.m_action = "pause";
+        CServerControlResponse response;
+        m_controlService->ServerControl(pause, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_TRUE(m_controller->isMqttPaused());
+    }
+    {
+        // Configuration changes are refused while MQTT is paused.
+        CAuditControl control;
+        control.m_action = "set";
+        CAudit settings;
+        settings.m_enabled = true;
+        settings.m_path = "other.log";
+        control.m_settings = settings;
+        CAuditControlResponse response;
+        m_controlService->AuditControl(control, response, &authentication);
+        EXPECT_FALSE(response.m_result.m_success.asBool());
+        EXPECT_NE(string::npos, string(response.m_result.m_description.asString().c_str()).find("paused"));
+    }
+    {
+        CServerControl resume;
+        resume.m_action = "resume";
+        CServerControlResponse response;
+        m_controlService->ServerControl(resume, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_FALSE(m_controller->isMqttPaused());
+    }
+    {
+        CServerControl reload;
+        reload.m_action = "reload-configuration";
+        CServerControlResponse response;
+        m_controlService->ServerControl(reload, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_EQ(1, m_controller->reloads());
+    }
+    {
+        const string payload = string("PK\x03\x04", 4) + "restore";
+        Buffer source(payload.c_str(), payload.size());
+        String encoded;
+        Base64::encode(encoded, source);
+        CRestoreBackup restore;
+        restore.m_content = encoded;
+        restore.m_data_mode = "restore";
+        CRestoreBackupResponse response;
+        m_controlService->RestoreBackup(restore, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_EQ(1, m_controller->restores());
+        EXPECT_NE("", response.m_message.asString().c_str());
+    }
+    const auto lines = readLines(m_auditPath);
+    for (const auto* operation: {"server.pause", "server.resume", "server.reload-configuration", "backup.restore"})
+    {
+        EXPECT_TRUE(ranges::any_of(lines, [&](const string& line)
+        {
+            return hasField(line, "operation", operation) && hasField(line, "result", "success");
+        })) << operation;
+    }
+}

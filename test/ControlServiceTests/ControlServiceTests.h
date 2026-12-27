@@ -43,6 +43,17 @@ public:
 
     void startService() override {}
     void stopService() override {}
+    void pauseMqtt() override { m_mqttPaused = true; }
+    void resumeMqtt() override { m_mqttPaused = false; }
+    [[nodiscard]] bool isMqttPaused() const override { return m_mqttPaused; }
+    [[nodiscard]] int  reloads() const { return m_reloads; }
+    [[nodiscard]] int  restores() const { return m_restores; }
+    bool reloadConfiguration(std::string&) override { ++m_reloads; return true; }
+    void restoreBackup(std::string_view, const std::string&, std::string& message) override
+    {
+        ++m_restores;
+        message = "Backup restored.";
+    }
     bool isStopped(std::chrono::milliseconds) override { return m_server == nullptr; }
 
     bool startServing(std::string&, std::optional<bool> cleanState = std::nullopt) override
@@ -332,6 +343,9 @@ private:
     std::shared_ptr<Settings>        m_settings;
     std::shared_ptr<sptk::LogEngine> m_logEngine;
     bool                             m_serving {true};
+    bool                             m_mqttPaused {false};
+    int                              m_reloads {0};
+    int                              m_restores {0};
     /// What the last start and stop were asked to do with the stored state. Empty when the caller
     /// said nothing, which is every caller except the dashboard's start and stop windows.
     std::optional<bool>              m_cleanStateOnStart;

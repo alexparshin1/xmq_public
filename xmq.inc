@@ -98,6 +98,8 @@ SET (xmq_files
   service/CPskIdentity.cpp service/CPskIdentity.h
   service/CQueueLimits.cpp service/CQueueLimits.h
   service/CRedisStatistics.cpp service/CRedisStatistics.h
+  service/CRestoreBackup.cpp service/CRestoreBackup.h
+  service/CRestoreBackupResponse.cpp service/CRestoreBackupResponse.h
   service/CResult.cpp service/CResult.h
   service/CSSLKeys.cpp service/CSSLKeys.h
   service/CSSLKeysControl.cpp service/CSSLKeysControl.h
