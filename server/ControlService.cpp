@@ -187,7 +187,6 @@ void ControlService::requireReachableRedis(const CInitialSetup& setup)
         RedisStorage::probeReachable(redisHost.c_str(), static_cast<uint16_t>(redisPort),
                                      username, password, database);
     }
-    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& exception)
     {
         // The reason as it came, without a full stop of our own: SPTK's messages already end
@@ -246,7 +245,6 @@ void ControlService::requireReachableDatabase(const CInitialSetup& setup)
             }
         }
     }
-    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception&)
     {
         throw;
@@ -983,8 +981,10 @@ namespace
 ///
 /// The set is a statement about the API surface, not something derived from the code: it is what
 /// the OpenAPI document promises that a caller is refused with 403, and the tests assert the
-/// document against it. Every operation except Login and SetupState is one of these; a drift
-/// between this set and requirePermission()'s call sites fails a test.
+/// document against it. Every operation except Login and SetupState is one of these. The test
+/// compares the document against a hard-coded list, so a drift between this set and
+/// requirePermission()'s call sites is not automatically detected - it is caught only when the
+/// set is edited to match the code.
 const std::set<std::string>& permissionCheckedOperations()
 {
     static const std::set<std::string> operations {
@@ -1073,7 +1073,6 @@ String ControlService::openapi() const
         }
         const auto operationName = operation->findFirst("operationId", xdoc::SearchMode::ImmediateChild)->getString();
 
-        // Security: every operation but the two unauthenticated ones takes a bearer token.
         // Security: every operation but the two unauthenticated ones takes a bearer token. The
         // generated document already names bearerAuth for them, so only the two exceptions need
         // the security node removed.
@@ -3182,7 +3181,6 @@ void ControlService::reportClusterState(CClusterControlResponse& output) const
             {
                 position->second = redisStorage()->snapshotAt(URL(uri), chrono::milliseconds(1000));
             }
-            catch (const sptk::HTTPException&) { throw; }
             catch (const Exception&)
             {
                 // Unknown is distinct from an empty membership list.
@@ -3386,7 +3384,6 @@ void ControlService::removeClusterNode(const CClusterControl& input, CClusterCon
                 }
             }
         }
-        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception&)
         {
             if (row->m_clusterEnabled)
@@ -3461,7 +3458,6 @@ void ControlService::joinClusterNode(const CClusterControl& input, CClusterContr
                 {
                     position->second = redisStorage()->snapshotAt(URL(n.m_redisUri), chrono::milliseconds(1000));
                 }
-                catch (const sptk::HTTPException&) { throw; }
                 catch (const Exception&)
                 {
                     // Unreachable storage: not the cluster this node joins.
@@ -4107,7 +4103,6 @@ void ControlService::reloadPskKeys(Settings& settings)
         }
         runningServer->setSSLKeys(sslKeys);
     }
-    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)
     {
         runningServer->logMessage(LogSubject::ServerEvents, LogPriority::Error,
@@ -4290,7 +4285,6 @@ bool isLocalHost(const string& hostName)
             return true;
         }
     }
-    catch (const sptk::HTTPException&) { throw; }
     catch (const Exception&)
     {
         // An address that cannot be resolved is not one we can call local.
@@ -4848,7 +4842,6 @@ void ControlService::TraceControl(const CTraceControl& input, CTraceControlRespo
             auditEvent(user.m_username, "trace." + action, target, authentication);
             return;
         }
-        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             if (audited)
@@ -4897,7 +4890,6 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
         {
             bytes = m_controller->createDiagnosticArchive(fileName);
         }
-        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             auditEvent(user.m_username, "diagnostic.download", fileName, authentication, false,
@@ -4975,7 +4967,6 @@ void ControlService::GetBackupArchive(const CGetBackupArchive& input, CGetBackup
                 filePath = saved.filePath;
             }
         }
-        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             const auto target = filePath.empty() ? fileName : filePath;
@@ -5064,7 +5055,6 @@ void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTe
                 filePath = saved.filePath;
             }
         }
-        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             const auto target = filePath.empty() ? fileName : filePath;
@@ -5292,7 +5282,6 @@ void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupRe
         {
             m_controller->restoreBackup(string_view(archiveBytes), dataMode, message);
         }
-        catch (const sptk::HTTPException&) { throw; }
         catch (const Exception& e)
         {
             auditEvent(user.m_username, "backup.restore", nodeName, authentication, false,
