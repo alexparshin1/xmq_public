@@ -412,20 +412,6 @@ int main(int argc, const char* argv[])
     {
         try
         {
-            bool destinationSpecified = false;
-            for (int index = 1; index < argcCopy; ++index)
-            {
-                const string argument = argvCopy[index];
-                if (argument == "-c" || argument == "--configuration-file" ||
-                    argument.starts_with("--configuration-file=") || argument.starts_with("-c="))
-                {
-                    destinationSpecified = true;
-                }
-            }
-            if (!destinationSpecified)
-            {
-                throw Exception("--restore requires an explicit -c target configuration file path");
-            }
             const filesystem::path target =
                 DirectoryNames::resolveConfigurationFile(serverCommandLine.getOptionValue("configuration-file").c_str());
             const string archivePath = serverCommandLine.getOptionValue("restore").c_str();
@@ -439,8 +425,14 @@ int main(int argc, const char* argv[])
             options.targetConfigurationFile = target.string();
             options.databaseUri = serverCommandLine.getOptionValue("restore-database-uri").c_str();
             options.storageUri = serverCommandLine.getOptionValue("restore-storage-uri").c_str();
+            options.overwriteExisting = true;
+            options.dataMode = serverCommandLine.getOptionValue("restore-data-mode").c_str();
+            if (options.dataMode.empty())
+            {
+                options.dataMode = "preserve";
+            }
             restoreBackupArchive(std::string_view(archive.c_str(), archive.bytes()), options);
-            COUT("Backup restored into " << target.string() << ".");
+            COUT("Backup restored into " << target.string() << " (data mode: " << options.dataMode << ").");
             return 0;
         }
         catch (const Exception& exception)

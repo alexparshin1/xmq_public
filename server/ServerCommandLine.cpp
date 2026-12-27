@@ -66,14 +66,22 @@ ServerCommandLine::ServerCommandLine()
                     "template contains no secrets, private keys or persistent broker state, and "
                     "uses a fresh node identity; the broker is not started by this command.");
     defineParameter("restore", "", "file", "", alwaysVisible, "",
-                    "Restore a backup archive into an empty target selected by -c and exit. Refuses "
-                    "a non-empty configuration database or storage; never starts the broker.");
+                    "Restore a backup archive into the node selected by -c, or the default "
+                    "configuration when -c is omitted, and exit. Overwrites the configuration and "
+                    "configuration database without reading the current configuration; never starts "
+                    "the broker. Stored broker data is handled by --restore-data-mode.");
+    defineParameter("restore-data-mode", "", "mode", "", alwaysVisible, "preserve",
+                    "What --restore does with stored broker data: preserve leaves the target "
+                    "storage untouched, restore clears it and imports the backup records, clear "
+                    "removes stored records. Default preserve.");
     defineParameter("restore-database-uri", "", "uri", "", alwaysVisible, "",
                     "Target configuration database for --restore. Required when the backup used "
-                    "PostgreSQL or MySQL; empty restores a SQLite backup to xmq_users.db beside -c.");
+                    "PostgreSQL or MySQL; empty restores a SQLite backup to xmq_users.db beside "
+                    "the configuration.");
     defineParameter("restore-storage-uri", "", "uri", "", alwaysVisible, "",
                     "Target persistence storage URI for --restore. Empty keeps a non-SQLite URI "
-                    "from the backup and places a SQLite storage in xmq_storage.db beside -c.");
+                    "from the backup and places a SQLite storage in xmq_storage.db beside the "
+                    "configuration.");
     defineParameter("log-file", "l", "log file", "", alwaysVisible,
                     "xmq_server.log", "Log file path.");
     defineParameter("pid-file", "", "file", "", alwaysVisible, "",

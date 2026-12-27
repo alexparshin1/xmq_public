@@ -367,8 +367,10 @@ string dumpConfigurationDatabase(const shared_ptr<DatabaseConnectionPool>& datab
     {
         if (database->driverName().toLowerCase().starts_with("postgres"))
         {
-            Query isolation(connection.connection(), "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
-            isolation.exec();
+            // Simple-query protocol: PostgreSQL rejects SET TRANSACTION when it is sent as an
+            // extended-protocol statement, because Parse/Bind already counts as a query.
+            Strings isolation {"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"};
+            connection.executeBatchSQL(isolation);
         }
         for (const auto& table: configurationTables())
         {
@@ -1866,45 +1868,6 @@ void clearStorageRecords(StorageBackend& backend, const bool includeRuntimeRegis
     }
 }
 
-void restoreStorageRecords(const bool clusterEnabled, const string& storageUri,
-                           const vector<StorageRecord>& records, const string& nodeId)
-{
-    if (records.empty())
-    {
-        return;
-    }
-    if (storageUri.empty())
-    {
-        throw Exception("The backup has " + to_string(records.size()) +
-                        " persistent record(s) but persistence is disabled in the restored configuration");
-    }
-    try
-    {
-        auto backend = createStorageBackend(storageUri, nullptr, 2, false);
-        if (const auto redis = dynamic_pointer_cast<RedisStorage>(backend))
-        {
-            if (!clusterEnabled && !nodeId.empty() &&
-                redis->membershipAt(redis->url(), nodeId) == 0)
-            {
-                redis->setSessionNamespace(nodeId + ":");
-            }
-        }
-        backend->connect();
-        if (!targetStorageEmpty(*backend))
-        {
-            backend->disconnect();
-            throw Exception("The target storage is not empty; restore into empty storage");
-        }
-        writeStorageRecords(*backend, records);
-        backend->disconnect();
-    }
-    catch (const Exception& error)
-    {
-        throw Exception("Cannot restore persistent storage " + UriSecret::hidden(storageUri) +
-                        ": " + error.message().c_str());
-    }
-}
-
 void writeRestoredFile(const fs::path& destination, const string& content)
 {
     if (!destination.parent_path().empty())
@@ -2080,6 +2043,11 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     {
         throw Exception("Restore needs a target configuration file path");
     }
+    const auto targetMode = lowerAscii(options.dataMode.empty() ? "restore" : options.dataMode);
+    if (targetMode != "preserve" && targetMode != "restore" && targetMode != "clear")
+    {
+        throw Exception("Unknown restore data mode '" + options.dataMode + "'; use preserve, restore or clear");
+    }
     const auto entriesVector = extractZipArchive(archiveData);
     map<string, string> entries;
     for (const auto& entry: entriesVector)
@@ -2120,7 +2088,23 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     }
     fs::create_directories(targetDirectory);
 
-    // Build the material path map and write every TLS/key file under the target directory.
+    const auto sourceConfiguration = nodeString(manifestRoot, "configuration_file");
+    fs::path   sourceDirectory;
+    if (!sourceConfiguration.empty())
+    {
+        sourceDirectory = fs::absolute(sourceConfiguration).lexically_normal().parent_path();
+    }
+    // Restoring over the same node directory keeps the node's original material paths and SQLite
+    // database paths instead of moving them under files/ or renaming the database file.
+    const bool inPlace = !sourceDirectory.empty() && sourceDirectory == targetDirectory;
+    const auto pathUnderTarget = [&](const fs::path& path)
+    {
+        const auto relative = path.lexically_normal().lexically_relative(targetDirectory);
+        return !relative.empty() && *relative.begin() != "..";
+    };
+
+    // Build the material path map and write every TLS/key file. Into a new directory they go
+    // under files/ with every reference rewritten; in place they replace the same node files.
     map<string, string> pathMap;
     if (const auto filesNode = manifestRoot->findFirst("files"))
     {
@@ -2148,22 +2132,28 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
                     throw Exception("Backup archive has an unsafe file path " + archivePath);
                 }
             }
-            const auto destination = targetDirectory / relative;
+            const auto sourcePath = fs::path(source).is_relative()
+                                        ? (targetDirectory / source).lexically_normal()
+                                        : fs::absolute(source).lexically_normal();
+            fs::path destination;
+            if (inPlace && pathUnderTarget(sourcePath))
+            {
+                destination = sourcePath;
+            }
+            else
+            {
+                destination = targetDirectory / relative;
+            }
             writeRestoredFile(destination, entries.at(archivePath));
             pathMap[source] = destination.lexically_normal().string();
         }
     }
 
     auto replacementMap = pathMap;
-    const auto sourceConfiguration = nodeString(manifestRoot, "configuration_file");
-    if (!sourceConfiguration.empty())
+    if (!sourceDirectory.empty() && sourceDirectory != targetDirectory)
     {
-        const auto sourceDirectory = fs::absolute(sourceConfiguration).lexically_normal().parent_path();
-        if (!sourceDirectory.empty() && sourceDirectory != targetDirectory)
-        {
-            replacementMap[sourceDirectory.string() + fs::path::preferred_separator] =
-                targetDirectory.string() + fs::path::preferred_separator;
-        }
+        replacementMap[sourceDirectory.string() + fs::path::preferred_separator] =
+            targetDirectory.string() + fs::path::preferred_separator;
     }
     const auto orderedPaths = orderedReplacements(replacementMap);
 
@@ -2224,11 +2214,18 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
                             UriSecret::hidden(sourceDatabaseUri) +
                             "; pass --restore-database-uri naming an empty target database");
         }
-        targetDatabaseUri = toString(DirectoryNames::sqliteUri(targetDirectory / "xmq_users.db"));
-        configRoot->remove("database_uri");
-        if (const auto auth = child(configRoot, "authentication"))
+        if (inPlace && !sourceDatabaseUri.empty() && isSqliteUri(sourceDatabaseUri))
         {
-            auth->remove("database_uri");
+            targetDatabaseUri = sourceDatabaseUri;
+        }
+        else
+        {
+            targetDatabaseUri = toString(DirectoryNames::sqliteUri(targetDirectory / "xmq_users.db"));
+            configRoot->remove("database_uri");
+            if (const auto auth = child(configRoot, "authentication"))
+            {
+                auth->remove("database_uri");
+            }
         }
     }
     else
@@ -2273,6 +2270,10 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
         {
             targetStorageUri = options.storageUri;
         }
+        else if (inPlace && !sourceStorageUri.empty() && isSqliteUri(sourceStorageUri))
+        {
+            targetStorageUri = sourceStorageUri;
+        }
         else if (sourceStorageUri.empty() || isSqliteUri(sourceStorageUri))
         {
             targetStorageUri = toString(DirectoryNames::sqliteUri(targetDirectory / "xmq_storage.db"));
@@ -2302,14 +2303,14 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     const auto dumpText = replacePathReferences(readOptionalArchiveFile(entries, "configuration-database.jsonl"),
                                                 dumpReplacements);
     const auto databasePool = make_shared<DatabaseConnectionPool>(String(targetDatabaseUri.c_str()), 4);
-    if (isNonEmptyDatabase(databasePool))
+    if (!options.overwriteExisting && isNonEmptyDatabase(databasePool))
     {
         throw Exception("The target configuration database is not empty; restore into an empty database");
     }
 
     const auto configText = exportJson(configuration, true);
     writeRestoredFile(targetPath, configText);
-    restoreConfigurationDatabase(databasePool, dumpText);
+    restoreConfigurationDatabase(databasePool, dumpText, true);
 
     const auto records = parseStorageRecords(readOptionalArchiveFile(entries, "storage-records.jsonl"));
     if (!records.empty() && !storageEnabled)
@@ -2320,33 +2321,77 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     {
         throw Exception("The restored configuration has persistence enabled without a storage URI");
     }
+    const auto clusterStateText = readOptionalArchiveFile(entries, "cluster-state.jsonl");
+    if (!clusterStateText.empty() && (!storageEnabled || targetStorageUri.empty()))
+    {
+        throw Exception("The backup carries cluster state but the restored configuration has persistence disabled");
+    }
     const auto clusterSection = child(configRoot, "cluster");
     const auto clusterEnabled = clusterSection && child(clusterSection, "enabled") &&
                                 child(clusterSection, "enabled")->getBoolean();
-    if (!records.empty())
+
+    // Stored broker data is handled separately from configuration: Preserve leaves the existing
+    // storage untouched, Restore clears it and imports the backup's records, Clear removes the
+    // stored records without restoring any from the archive.
+    if (storageEnabled && !targetStorageUri.empty() && (targetMode != "preserve" || !options.overwriteExisting))
     {
-        restoreStorageRecords(clusterEnabled, targetStorageUri, records, nodeId);
-    }
-    const auto clusterStateText = readOptionalArchiveFile(entries, "cluster-state.jsonl");
-    if (!clusterStateText.empty())
-    {
-        if (!storageEnabled || targetStorageUri.empty())
-        {
-            throw Exception("The backup carries cluster state but the restored configuration has persistence disabled");
-        }
-        const auto clusterKeys = parseClusterKeys(clusterStateText);
-        auto       backend = createStorageBackend(targetStorageUri, nullptr, 2, false);
-        backend->connect();
         try
         {
-            restoreClusterDataToBackend(*backend, clusterKeys, true);
-        }
-        catch (...)
-        {
+            auto backend = createStorageBackend(targetStorageUri, nullptr, 2, false);
+            if (const auto redis = dynamic_pointer_cast<RedisStorage>(backend))
+            {
+                if (!clusterEnabled && !nodeId.empty() &&
+                    redis->membershipAt(redis->url(), nodeId) == 0)
+                {
+                    redis->setSessionNamespace(nodeId + ":");
+                }
+            }
+            backend->connect();
+            try
+            {
+                if (targetMode == "preserve")
+                {
+                    // Strict restore: even when data is to be preserved, a non-empty target is
+                    // refused unless the caller explicitly allows overwriting.
+                    if (!targetStorageEmpty(*backend))
+                    {
+                        throw Exception("The target storage is not empty; restore into empty storage");
+                    }
+                }
+                else
+                {
+                    if (!options.overwriteExisting && !targetStorageEmpty(*backend))
+                    {
+                        throw Exception("The target storage is not empty; restore into empty storage");
+                    }
+                    clearStorageRecords(*backend, !clusterEnabled);
+                    if (targetMode == "restore")
+                    {
+                        writeStorageRecords(*backend, records);
+                        if (!clusterStateText.empty())
+                        {
+                            const auto clusterKeys = parseClusterKeys(clusterStateText);
+                            restoreClusterDataToBackend(*backend, clusterKeys, true);
+                        }
+                    }
+                    else if (auto* redis = dynamic_cast<RedisStorage*>(backend.get()))
+                    {
+                        redis->clearClusterRetainedData();
+                    }
+                }
+            }
+            catch (...)
+            {
+                backend->disconnect();
+                throw;
+            }
             backend->disconnect();
-            throw;
         }
-        backend->disconnect();
+        catch (const Exception& error)
+        {
+            throw Exception("Cannot " + targetMode + " persistent storage " +
+                            UriSecret::hidden(targetStorageUri) + ": " + error.message().c_str());
+        }
     }
 }
 

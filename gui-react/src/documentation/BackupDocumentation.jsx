@@ -26,15 +26,16 @@ export default function BackupDocumentation() {
         <pre><code>xmq_server -c /etc/xmq/xmq_server.conf --backup /secure/backup/xmq-backup.zip</code></pre>
         <p>
             The command does not start the broker. When the broker is already running, the
-            interface's <b>Operation → Backup and template → Make backup</b> button opens a dialog
+            interface's <b>Operation → Backup and Restore → Backup tab → Make backup</b> button opens a dialog
             asking for the destination directory on the XMQ host and the backup file name. The
             dialog starts with the default directory <code>var/lib/xmq/backups</code> (under the
             installation prefix) and a generated name using the local time to the minute, such as
-            <code>xmq-backup-node-2026-12-27-11-15.zip</code>; the server creates a missing directory
-            and writes the archive there. The control API operation <code>GetBackupArchive</code>
-            takes the same optional <code>directory</code> and <code>name</code>;
-            <code>GetBackupDefaults</code> answers the defaults offered by the dialog, and a request
-            without a directory returns the ZIP as Base64 in <code>content</code>.
+            <code>xmq-backup-node-2026-12-27-11-15.zip</code> (the generated name is refreshed
+            each time the dialog opens); the server creates a missing directory and writes the
+            archive there. The control API operation <code>GetBackupArchive</code> takes the same
+            optional <code>directory</code> and <code>name</code>; <code>GetBackupDefaults</code>
+            answers the defaults offered by the dialog, and a request without a directory returns
+            the ZIP as Base64 in <code>content</code>.
         </p>
         <p>
             A live backup pauses MQTT service for the snapshot: existing client sessions are closed
@@ -124,8 +125,10 @@ export default function BackupDocumentation() {
 
         <h2 id="backup-restore">Restoring a backup</h2>
         <p>
-            In the interface, choose a backup archive file under <b>Restore backup</b>, select what
-            to do with stored broker data (<b>Data: Preserve / Restore / Clear</b>) and confirm.
+            In the interface, choose a backup archive under <b>Restore backup</b>: the dialog
+            defaults to the backup directory where backups are written and lists the
+            <code>.zip</code> archives found there. Select what to do with stored broker data
+            (<b>Data: Preserve / Restore / Clear</b>) and confirm.
             The current node's configuration is always overwritten from the archive (hard restore,
             no merge): configuration database tables, local configuration, TLS material and
             extension configuration files are replaced. <b>Preserve</b> leaves current sessions,
@@ -160,31 +163,37 @@ export default function BackupDocumentation() {
             recreates the MQTT server.
         </p>
         <p>
-            For an empty target directory from the command line, stop the target broker and restore:
+            When the configuration is broken, the broker does not start or the interface cannot be
+            reached, stop the broker and restore offline from the command line:
         </p>
-        <pre><code>xmq_server -c /srv/xmq/xmq_server.conf --restore /secure/backup/xmq-backup.zip</code></pre>
+        <pre><code>xmq_server --restore /secure/backup/xmq-backup.zip</code></pre>
         <p>
-            For a backup of a SQLite node, the restore writes the configuration, the node identity,
-            TLS material under <code>files/</code>, extension configuration, the restored
-            configuration database as <code>xmq_users.db</code> and persistent records into
-            <code>xmq_storage.db</code> beside <code>-c</code>. All original certificate/key paths
-            are rewritten to the restored files. This is the way to bring a node back on the same or
-            another host directory, and to migrate a single node between hosts.
+            Without <code>-c</code> the command targets the default configuration file; with
+            <code>-c /srv/xmq/xmq_server.conf</code> it targets that node. It does not read the
+            existing configuration: it hard-overwrites the configuration file, the configuration
+            database tables, the node identity, extension configuration and TLS material from the
+            backup (no merge). <code>--restore-data-mode</code> selects what happens to stored
+            broker data: <b>preserve</b> (the default) leaves existing sessions, queues and retained
+            messages untouched, <b>restore</b> clears the target storage and imports records and
+            cluster data from the archive, and <b>clear</b> removes stored records without importing
+            them. When restoring a SQLite node in place, the node's original material and SQLite
+            database paths are kept; restoring into another directory rewrites paths and places
+            material under <code>files/</code>, the configuration database in
+            <code>xmq_users.db</code> and storage in <code>xmq_storage.db</code> beside <code>-c</code>.
         </p>
         <p>
             For a node whose configuration database was PostgreSQL or MySQL, pass
-            <code>--restore-database-uri</code> naming an empty target database; a non-SQLite
-            storage URI is kept from the backup unless <code>--restore-storage-uri</code> overrides
-            it. The restore imports the logical table dump and inserts the persistent records using
-            the target backend's own storage implementation, so a backup of a Redis storage and one
-            of a SQL storage carry the same record format.
+            <code>--restore-database-uri</code> naming the target database; a non-SQLite storage URI
+            is kept from the backup unless <code>--restore-storage-uri</code> overrides it. The
+            restore imports the logical table dump and inserts persistent records using the target
+            backend's own storage implementation, so a backup of a Redis storage and one of a SQL
+            storage carry the same record format.
         </p>
         <p>
-            Command-line restore refuses to write into a non-empty configuration database or a
-            non-empty storage. It accepts a cluster backup too, restoring its configuration dump,
+            The offline path accepts a cluster backup too: it restores the configuration dump,
             persistent records and cluster Redis data (retained shards, revisions and persistent
             cluster metadata; volatile leases, coordinator and runtime registry keys are omitted or
-            rebuilt) into an empty target. Use this offline path for a backup of another cluster or
+            rebuilt) according to the selected data mode. Use it for a backup of another cluster or
             to bring a cluster back on new hosts; a live same-cluster restore is performed from the
             interface as described above. A shared cluster configuration database contains all
             nodes' rows as it was backed up. After a restore, start the broker and verify a

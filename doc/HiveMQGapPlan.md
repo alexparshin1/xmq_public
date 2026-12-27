@@ -417,12 +417,17 @@ records and retained data, Clear removes stored data. Standalone live restore st
 recreates the local Server; cluster live restore requires the same cluster ID and topology,
 pauses all members, restores shared configuration/storage/retained state, restores each node's
 local bundle, reloads and restarts every broker while the cluster rejoins, then resumes all
-nodes. Another cluster or new host stays on the offline command: `xmq_server -c
-TARGET/xmq_server.conf --restore FILE` restores into an empty target, rewriting material and
-SQLite paths into the target directory, importing the configuration dump into SQLite or an
-explicit `--restore-database-uri` target and inserting persistent records and cluster Redis
-state into SQLite, Redis or a SQL backend named by `--restore-storage-uri`; a non-empty
-configuration database or storage is refused. `ServerControl` adds `pause`, `resume` and
+nodes. Another cluster or new host stays on the offline command: `xmq_server --restore FILE`
+works without `-c` (default configuration path; `-c` selects another node), does not read the
+broken configuration, hard-overwrites configuration, database, identity, TLS and extension files,
+and handles stored data by `--restore-data-mode preserve|restore|clear` (default preserve);
+in-place SQLite restore keeps original paths, while a new target directory rewrites material and
+SQLite paths beside `-c`. A PostgreSQL/MySQL configuration database needs
+`--restore-database-uri`; target storage is `--restore-storage-uri` or the backup's URI. It
+imports cluster Redis state too and no longer refuses a non-empty target. The interface exposes
+the Backup and Restore page with Backup and Restore tabs, action descriptions, refreshed
+generated names, and a restore confirmation dialog showing file path, data mode and the
+replacement notice. `ServerControl` adds `pause`, `resume` and
 `reload-configuration` actions with Service-page buttons; pause closes clients without wills,
 refuses new 3.x/5 connections with `ErrorServerNotAvailable`/`ServerUnavailable`, blocks
 configuration changes and resumes automatically if a cluster barrier times out. `BackupArchiveTests`

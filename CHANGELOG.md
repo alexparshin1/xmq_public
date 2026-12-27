@@ -76,17 +76,25 @@ Requires SPTK 5.6.26.
   `GetTemplateArchive` (**Make template**, same dialog) write a sanitized standalone deployment ZIP with a fresh
   node identity, local SQLite `xmq_users.db` carrying users/groups/ACL with empty password
   verifiers and no cluster credential or PSKs, no private keys, passwords or URI credentials,
-  persistence/cluster/OTLP/Prometheus disabled and no broker records. `xmq_server -c
-  TARGET/xmq_server.conf --restore FILE` restores a backup into an empty target, rewriting material
-  paths and SQLite storage paths under the target directory, importing the configuration database
-  dump into SQLite (or a target PostgreSQL/MySQL database named by `--restore-database-uri`) and
-  inserting the persistent records into SQLite or a target Redis/SQL backend named by
-  `--restore-storage-uri`; it refuses a non-empty configuration database or storage. The control
-  API records `backup.create` and `template.create` audit events (with the saved path when written
-  to a directory). Covered by
-  `BackupArchiveTests` (formats, secrets absent from templates, restore round-trip and refusal of a
-  non-empty target), `AuditLogTests` and React `BackupScreen` tests; a live CLI round-trip restored
-  a persistent session with a queued QoS 1 message and a retained message.
+  persistence/cluster/OTLP/Prometheus disabled and no broker records. `xmq_server --restore FILE`
+  is the offline recovery command: `-c` is optional (the default configuration file is the target
+  when omitted), it does not read the existing configuration, and it hard-overwrites the
+  configuration, configuration database tables, node identity, TLS material and extension
+  configuration. `--restore-data-mode preserve|restore|clear` (default **preserve**) leaves
+  existing broker records untouched, clears and imports records and cluster Redis state from the
+  archive, or removes stored records; restoring in place keeps the node's original SQLite and
+  material paths, while a new target directory rewrites them beside `-c`. A PostgreSQL/MySQL
+  configuration database is named by `--restore-database-uri`; a target SQL or Redis storage is
+  named by `--restore-storage-uri` or kept from the backup. The control API records
+  `backup.create` and `template.create` audit events (with the saved path when written to a
+  directory), and the Backup and Restore page offers Backup and Restore tabs with per-action
+  descriptions, refreshes generated archive names when its dialog opens, and confirms a restore
+  with directory, backup file, data mode and the replacement notice before calling
+  `RestoreBackup`; the dialog lists `.zip` archives in the backup directory and `RestoreBackup`
+  accepts host `directory`/`name` as well as Base64 `content`. Covered by
+  `BackupArchiveTests` (formats, secrets absent from templates, strict and emergency restore
+  round-trips and data modes), `AuditLogTests` and React `BackupScreen` tests; a live CLI
+  round-trip restored a persistent session with a queued QoS 1 message and a retained message.
 
 - **Consistent live backup, hard-overwrite restore and cluster recovery.** Making a backup through
   the control interface pauses MQTT service while the archive is built (closing client sessions

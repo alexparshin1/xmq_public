@@ -526,6 +526,91 @@ TEST(XMQ_BackupArchiveTests, RestoreToCurrentNodeOverwritesConfigAndHandlesDataM
     EXPECT_TRUE(sessionValue("extra-client").empty());
 }
 
+TEST(XMQ_BackupArchiveTests, OfflineEmergencyRestoreOverwritesBrokenConfigurationAndHandlesDataModes)
+{
+    BackupTestDirectory directory("offline_emergency");
+    const auto          storageFile = directory.file("storage.db");
+    const auto          storageUri = "sqlite3://localhost/" + storageFile.string();
+    prepareSource(directory, storageUri);
+    const ConfigurationScope scope(directory.file("xmq_server.conf"));
+
+    Settings settings;
+    settings.loadConfiguration(directory.file("xmq_server.conf"));
+    populateAccountsAndStorage(settings, storageFile);
+    const auto backup = createBackupArchive(settings, nullptr);
+    const auto configurationFile = directory.file("xmq_server.conf");
+
+    const auto addBob = [&]()
+    {
+        auto pool = settings.accountsPool();
+        ASSERT_TRUE(pool);
+        UserStore store(pool);
+        UserStore::User bob;
+        bob.m_username = "bob";
+        bob.m_password = PasswordHash::hash("bob-secret");
+        bob.m_enabled = true;
+        store.addUser(bob);
+    };
+    const auto putSession = [&](const string& clientId, const string& value)
+    {
+        SQLStorage storage(storageUri, nullptr, 1, false);
+        storage.connect();
+        storage.put(storage::key(RecordKind::Session, {clientId}), Buffer(value));
+        storage.disconnect();
+    };
+    const auto sessionValue = [&](const string& clientId)
+    {
+        SQLStorage storage(storageUri, nullptr, 1, false);
+        storage.connect();
+        optional<RecordData> result;
+        storage.get(storage::key(RecordKind::Session, {clientId}),
+                    [&result](const optional<RecordData>& value) { result = value; });
+        storage.disconnect();
+        return result ? string(result->c_str(), result->bytes()) : string {};
+    };
+    const auto options = [&]
+    {
+        RestoreOptions value;
+        value.targetConfigurationFile = configurationFile.string();
+        value.overwriteExisting = true;
+        return value;
+    };
+
+    // Preserve: a broken configuration file is replaced and the configuration database is
+    // overwritten, while existing broker data stays untouched.
+    addBob();
+    putSession("client-1", "changed-bytes");
+    putSession("extra-client", "extra-bytes");
+    Buffer("{ broken configuration").saveToFile(configurationFile);
+    auto preserve = options();
+    preserve.dataMode = "preserve";
+    ASSERT_NO_THROW(restoreBackupArchive(backup.content, preserve));
+    EXPECT_TRUE(containsText(readFile(configurationFile), "backup-node"));
+    EXPECT_FALSE(UserStore(settings.accountsPool()).findUser("bob").has_value());
+    EXPECT_EQ("changed-bytes", sessionValue("client-1"));
+    EXPECT_EQ("extra-bytes", sessionValue("extra-client"));
+
+    // Restore: configuration is replaced, stored records are cleared and backup records restored.
+    addBob();
+    putSession("extra-client", "extra-again");
+    auto restore = options();
+    restore.dataMode = "restore";
+    ASSERT_NO_THROW(restoreBackupArchive(backup.content, restore));
+    EXPECT_FALSE(UserStore(settings.accountsPool()).findUser("bob").has_value());
+    EXPECT_EQ("session-bytes", sessionValue("client-1"));
+    EXPECT_TRUE(sessionValue("extra-client").empty());
+
+    // Clear: configuration is replaced and stored records are removed without importing backup.
+    addBob();
+    putSession("extra-client", "extra-clear");
+    auto clear = options();
+    clear.dataMode = "clear";
+    ASSERT_NO_THROW(restoreBackupArchive(backup.content, clear));
+    EXPECT_FALSE(UserStore(settings.accountsPool()).findUser("bob").has_value());
+    EXPECT_TRUE(sessionValue("client-1").empty());
+    EXPECT_TRUE(sessionValue("extra-client").empty());
+}
+
 TEST(XMQ_BackupArchiveTests, LocalNodeArtefactsRoundTripOverwritesNodeFiles)
 {
     BackupTestDirectory directory("local_artefacts");

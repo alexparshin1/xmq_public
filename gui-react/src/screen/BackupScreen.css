@@ -1,0 +1,71 @@
+/* Tabs at the top of the Backup and Restore page. */
+.backupTabs {
+    display: flex;
+    gap: 4px;
+    margin: 0 0 12px 10px;
+    border-bottom: 1px solid #c8d4e8;
+}
+
+.backupTab {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    padding: 7px 20px;
+    font-size: 1em;
+    color: #3b5b8c;
+    cursor: pointer;
+}
+
+.backupTab:hover {
+    background-color: #eef3fc;
+}
+
+.backupTabActive {
+    background-color: white;
+    border-color: #c8d4e8;
+    color: #1f3a66;
+    font-weight: bold;
+    position: relative;
+    top: 1px;
+}
+
+/* Each action is a button with its explanation immediately to the right. */
+.backupActions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 10px 10px 10px 0;
+    max-width: 900px;
+}
+
+/* A fixed first column sized for the widest button ("Make template") keeps every action button
+   the same width and every description aligned to the same left edge. */
+.backupActionRow {
+    display: grid;
+    grid-template-columns: 150px 1fr;
+    align-items: start;
+    gap: 16px;
+}
+
+.backupActionButton {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 8px 6px;
+    box-sizing: border-box;
+}
+
+.backupActionDescription {
+    color: dimgray;
+    line-height: 1.4;
+    text-align: left;
+    padding-top: 4px;
+}
+
+.backupRestoreMessage {
+    text-align: left;
+    max-width: 640px;
+    margin: 8px 10px;
+    white-space: pre-wrap;
+}

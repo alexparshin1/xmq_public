@@ -1,26 +1,10 @@
 import React from "react";
 import "./InputScreen.css";
+import "./BackupScreen.css";
 import ControlAPI from "../ControlAPI";
 import BasicScreen from "./BasicScreen";
 import PageTitle from "../components/PageTitle";
-import {confirmationWindow, errorWindow} from "../components/MessageWindow";
-
-/**
- * @brief Reads a File as Base64 text (without the data URL prefix).
- */
-function fileToBase64(file)
-{
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-            const text = String(reader.result || "");
-            const comma = text.indexOf(",");
-            resolve(comma >= 0 ? text.slice(comma + 1) : text);
-        };
-        reader.onerror = () => reject(reader.error || new Error("Cannot read the selected file."));
-        reader.readAsDataURL(file);
-    });
-}
+import {errorWindow, informationWindow} from "../components/MessageWindow";
 
 /**
  * Backup and deployment template screen.
@@ -35,14 +19,17 @@ function fileToBase64(file)
  */
 export default class BackupScreen extends BasicScreen {
     state = {
+        tab: "backup",
         directory: "",
         backupName: "",
         templateName: "",
         dialogKind: "",
         loadingDefaults: true,
         busy: false,
-        restoreFile: null,
-        restoreFileName: "",
+        lastBackupName: "",
+        restoreDirectory: "",
+        restoreName: "",
+        restoreFiles: [],
         dataMode: "preserve",
         restoring: false,
         restoreMessage: "",
@@ -50,11 +37,21 @@ export default class BackupScreen extends BasicScreen {
     };
 
     componentDidMount() {
-        this.loadDefaults();
+        this.loadDefaults(false);
     }
 
-    loadDefaults() {
-        return ControlAPI.asyncMakeAPICall("GetBackupDefaults", {})
+    /**
+     * Reads the server defaults offered by the backup/template dialog.
+     *
+     * When preserveEdits is true (the dialog is opened again later), values the operator has
+     * already edited are kept; only fields still holding the previous defaults are refreshed, so
+     * a generated file name advances with the clock without discarding an entered path or name.
+     */
+    loadDefaults(preserveEdits) {
+        const previous = preserveEdits
+            ? {directory: this.state.directory, backupName: this.state.backupName, templateName: this.state.templateName}
+            : null;
+        const request = ControlAPI.asyncMakeAPICall("GetBackupDefaults", {})
             .then(result => {
                 if (result === null) {
                     this.setState({loadingDefaults: false});
@@ -66,17 +63,27 @@ export default class BackupScreen extends BasicScreen {
                     errorWindow("Can't read the backup defaults: " + error);
                     return;
                 }
-                this.setState({
-                    directory: result.directory || "",
-                    backupName: result.backup_name || "",
-                    templateName: result.template_name || "",
-                    loadingDefaults: false
+                return new Promise(resolve => {
+                    this.setState(prev => preserveEdits ? {
+                        directory: prev.directory === previous.directory ? (result.directory || "") : prev.directory,
+                        backupName: prev.backupName === previous.backupName ? (result.backup_name || "") : prev.backupName,
+                        templateName: prev.templateName === previous.templateName ? (result.template_name || "") : prev.templateName,
+                        loadingDefaults: false
+                    } : {
+                        directory: result.directory || "",
+                        backupName: result.backup_name || "",
+                        templateName: result.template_name || "",
+                        loadingDefaults: false
+                    }, resolve);
                 });
             });
+        this.defaultsRequest = request.catch(() => {});
+        return this.defaultsRequest;
     }
 
     openDialog(kind) {
         this.setState({dialogKind: kind});
+        this.loadDefaults(true);
     }
 
     closeDialog() {
@@ -89,7 +96,10 @@ export default class BackupScreen extends BasicScreen {
         this.setState({[name]: value});
     }
 
-    save() {
+    async save() {
+        if (this.defaultsRequest) {
+            await this.defaultsRequest;
+        }
         const {dialogKind, directory, backupName, templateName} = this.state;
         const backup = dialogKind === "backup";
         const name = (backup ? backupName : templateName).trim();
@@ -119,41 +129,83 @@ export default class BackupScreen extends BasicScreen {
                     errorWindow(errorTitle + error);
                     return false;
                 }
-                this.setState({
+                this.setState(prev => ({
                     busy: false,
-                    dialogKind: ""
-                });
+                    dialogKind: "",
+                    lastBackupName: backup ? name : prev.lastBackupName
+                }));
+                informationWindow(backup ? "Backup operation completed." : "Template operation completed.", "Information");
                 return true;
             });
     }
 
+    loadRestoreFiles(directory) {
+        const request = ControlAPI.asyncMakeAPICall("GetBackupDefaults", {directory})
+            .then(result => {
+                if (result === null) {
+                    return;
+                }
+                const error = ControlAPI.apiError(result);
+                if (error) {
+                    return;
+                }
+                const files = Array.isArray(result.backup_files) ? result.backup_files : [];
+                this.setState(prev => ({
+                    restoreFiles: files,
+                    restoreName: prev.restoreName || files[0] || ""
+                }));
+            });
+        return request;
+    }
+
+    openRestoreDialog() {
+        const directory = this.state.directory;
+        this.setState({
+            dialogKind: "restore",
+            restoreDirectory: directory,
+            restoreName: this.state.lastBackupName || "",
+            restoreFiles: [],
+            restoreMessage: "",
+            restoreFailed: false
+        });
+        this.loadRestoreFiles(directory);
+    }
+
     async restore() {
-        const {restoreFile, dataMode} = this.state;
-        if (!restoreFile) {
-            errorWindow("Choose a backup archive file (xmq-backup-*.zip).", "Restore backup");
+        const {restoreDirectory, restoreName, dataMode} = this.state;
+        const directory = restoreDirectory.trim();
+        const name = restoreName.trim();
+        if (!directory) {
+            errorWindow("Enter a directory for the backup archive.", "Restore backup");
             return false;
         }
-        if (!await confirmationWindow(
-            "Restore this backup into the current node?\n\n" +
-            "The node configuration will be overwritten from the archive. " +
-            "Stored broker data will be handled by the selected data mode: " + dataMode + ".")) {
+        if (!name) {
+            errorWindow("Enter a backup archive file name.", "Restore backup");
             return false;
         }
         this.setState({restoring: true, restoreMessage: "", restoreFailed: false});
         try {
-            const content = await fileToBase64(restoreFile);
-            const result = await ControlAPI.asyncMakeAPICall("RestoreBackup", {content, data_mode: dataMode});
+            const result = await ControlAPI.asyncMakeAPICall("RestoreBackup", {
+                directory,
+                name,
+                data_mode: dataMode
+            });
             if (result === null) {
                 this.setState({restoring: false});
                 return false;
             }
             const error = ControlAPI.apiError(result);
             if (error) {
-                this.setState({restoring: false, restoreFailed: true, restoreMessage: "Can't restore the backup: " + error});
+                this.setState({
+                    restoring: false,
+                    restoreFailed: true,
+                    restoreMessage: "Can't restore the backup: " + error
+                });
                 return false;
             }
             this.setState({
                 restoring: false,
+                dialogKind: "",
                 restoreFailed: false,
                 restoreMessage: result.message || "Backup restored."
             });
@@ -168,7 +220,86 @@ export default class BackupScreen extends BasicScreen {
         }
     }
 
+    renderRestoreDialog() {
+        const {restoreDirectory, restoreName, restoreFiles, dataMode, restoring, restoreMessage, restoreFailed} = this.state;
+        const trimmedDirectory = restoreDirectory.trim();
+        const relativeDirectory = trimmedDirectory.replace(/[\\/]+$/, "");
+        const fullPath = relativeDirectory && restoreName.trim()
+            ? relativeDirectory + "/" + restoreName.trim()
+            : trimmedDirectory;
+        return <div className="modalBackground">
+            <div className="modalContainer" role="dialog" aria-label="Restore backup"
+                 style={{width: "620px", height: "auto", minHeight: "0"}}>
+                <div className="title">Restore backup</div>
+                <div className="modalContainerRow" style={{padding: "8px 12px 4px 12px"}}>
+                    <div className="inputScreenRow">
+                        <label htmlFor="restore_directory" className="inputScreenLabel">Directory:</label>
+                        <input id="restore_directory" name="directory" type="text"
+                               style={{width: "360px"}}
+                               value={restoreDirectory}
+                               disabled={restoring}
+                               onChange={event => this.setState({restoreDirectory: event.target.value})}
+                               onBlur={() => this.loadRestoreFiles(this.state.restoreDirectory)}/>
+                    </div>
+                    <div className="inputScreenRow">
+                        <label htmlFor="restore_name" className="inputScreenLabel">Backup file:</label>
+                        <input id="restore_name" name="name" type="text"
+                               style={{width: "360px"}}
+                               list="restore_backup_files"
+                               value={restoreName}
+                               disabled={restoring}
+                               placeholder="xmq-backup-*.zip"
+                               onChange={event => this.setState({restoreName: event.target.value})}/>
+                        <datalist id="restore_backup_files">
+                            {restoreFiles.map(file =>
+                                <option key={file} value={file}/>)}
+                        </datalist>
+                    </div>
+                    <div className="inputScreenRow">
+                        <label className="inputScreenLabel">File path:</label>
+                        <span id="restore_file_path" className="inputScreenHint" style={{paddingLeft: "0"}}>
+                            {fullPath || "No file selected"}
+                        </span>
+                    </div>
+                    <div className="inputScreenRow">
+                        <label htmlFor="restore_data_mode" className="inputScreenLabel">Data mode:</label>
+                        <select id="restore_data_mode" name="data_mode" className="inputScreenSelect"
+                                value={dataMode} disabled={restoring}
+                                onChange={event => this.setState({dataMode: event.target.value})}>
+                            <option value="preserve">Preserve</option>
+                            <option value="restore">Restore</option>
+                            <option value="clear">Clear</option>
+                        </select>
+                    </div>
+                    <p className="inputScreenHint" style={{display: "block", paddingLeft: "10px", marginTop: "10px"}}>
+                        The current system configuration would be replaced by the backup configuration.
+                    </p>
+                    {restoreMessage
+                        ? <div className="backupRestoreMessage"
+                               style={{color: restoreFailed ? "#c62828" : "#2e7d32"}}>
+                            {restoreMessage}
+                        </div>
+                        : null}
+                </div>
+                <hr className="modalDivider"/>
+                <div className="modalFooter">
+                    <button type="button" className="modalOkButton" disabled={restoring}
+                            onClick={() => this.restore()}>
+                        {restoring ? "Restoring..." : "Ok"}
+                    </button>
+                    <button type="button" className="modalCancelButton" disabled={restoring}
+                            onClick={() => this.closeDialog()}>
+                        Cancel
+                    </button>
+                </div>
+            </div>
+        </div>;
+    }
+
     renderDialog() {
+        if (this.state.dialogKind === "restore") {
+            return this.renderRestoreDialog();
+        }
         const backup = this.state.dialogKind === "backup";
         const title = backup ? "Make backup" : "Make template";
         const nameField = backup ? "backupName" : "templateName";
@@ -214,94 +345,86 @@ export default class BackupScreen extends BasicScreen {
         </div>;
     }
 
-    render() {
-        const {loadingDefaults, busy, restoring, restoreFileName, dataMode, restoreMessage, restoreFailed} = this.state;
-
-        return <div>
-            <PageTitle>Backup and template</PageTitle>
-
-            <div className="inputScreenIntro">
-                <p>
-                    <b>Make backup</b> asks for a destination directory and file name, suggesting
-                    the default directory and a generated name, and writes one full restore
-                    archive on the XMQ host: configuration with secrets, TLS material, a logical
-                    dump of the configuration database (accounts, ACL, node records, listeners and
-                    integrations) and the broker's persistent sessions, subscriptions, queued
-                    messages and retained messages. It contains passwords and private keys, so
-                    protect the file like a private key and never send it as a diagnostic archive.
-                </p>
-                <p>
-                    <b>Make template</b> uses the same dialog and writes a sanitized standalone
-                    deployment starting point: configuration without secrets or private keys, a
-                    local configuration database with users, groups and ACL rules but no password
-                    verifiers or cluster credential, and no persistent broker records. Set the
-                    account passwords and fill in the credentials and hosts of the new deployment
-                    after unpacking it.
-                </p>
-            </div>
-
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <button type="button" className="inputScreenSaveButton inputScreenActionButton"
+    renderBackupTab() {
+        const {loadingDefaults, busy} = this.state;
+        return <div className="backupActions">
+            <div className="backupActionRow">
+                <button type="button" className="inputScreenSaveButton inputScreenActionButton backupActionButton"
                         disabled={loadingDefaults || busy}
                         onClick={() => this.openDialog("backup")}>
                     Make backup
                 </button>
+                <div className="backupActionDescription">
+                    Writes a full restorable backup archive on the XMQ host: configuration with
+                    secrets, TLS material, a logical dump of the configuration database (accounts,
+                    ACL, node records, listeners and integrations) and the broker's persistent
+                    sessions, subscriptions, queued messages and retained messages. The archive
+                    contains passwords and private keys, so protect it like a private key and never
+                    send it as a diagnostic archive.
+                </div>
             </div>
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <button type="button" className="inputScreenSaveButton inputScreenActionButton"
+            <div className="backupActionRow">
+                <button type="button" className="inputScreenSaveButton inputScreenActionButton backupActionButton"
                         disabled={loadingDefaults || busy}
                         onClick={() => this.openDialog("template")}>
                     Make template
                 </button>
+                <div className="backupActionDescription">
+                    Writes a sanitized standalone deployment template: configuration without secrets
+                    or private keys, a local configuration database with users, groups and ACL rules
+                    but no password verifiers or cluster credential, and no persistent broker
+                    records. Set the account passwords and fill in the credentials and hosts of the
+                    new deployment after unpacking it.
+                </div>
             </div>
+        </div>;
+    }
 
-            <hr className="modalDivider"/>
-            <div className="inputScreenIntro">
-                <p>
-                    <b>Restore backup</b> overwrites this node's configuration from a backup archive
-                    (<code>xmq-backup-*.zip</code>). Choose what to do with the stored broker data:
-                    <b>Preserve</b> leaves the current sessions, queues and retained messages untouched,
-                    <b>Restore</b> replaces them with the records from the backup, and <b>Clear</b>
-                    removes them.
-                </p>
+    renderRestoreTab() {
+        const {restoring, restoreMessage, restoreFailed} = this.state;
+        return <div>
+            <div className="backupActions">
+                <div className="backupActionRow">
+                    <button type="button" className="inputScreenSaveButton inputScreenActionButton backupActionButton"
+                            disabled={restoring}
+                            onClick={() => this.openRestoreDialog()}>
+                        {restoring ? "Restoring..." : "Restore"}
+                    </button>
+                    <div className="backupActionDescription">
+                        Restores the node's configuration from a backup archive
+                        (<code>xmq-backup-*.zip</code>) and handles stored broker data as chosen:
+                        <b>Preserve</b> leaves the current sessions, queues and retained messages
+                        untouched, <b>Restore</b> replaces them with the records from the backup,
+                        and <b>Clear</b> removes them. The configuration is always replaced by the
+                        backup configuration.
+                    </div>
+                </div>
             </div>
-            <div className="inputScreenRow">
-                <label htmlFor="restore_file" className="inputScreenLabel">Backup file:</label>
-                <input id="restore_file" name="restore_file" type="file" accept=".zip,application/zip"
-                       disabled={restoring}
-                       onChange={event => this.setState({
-                           restoreFile: event.target.files && event.target.files.length ? event.target.files[0] : null,
-                           restoreFileName: event.target.files && event.target.files.length ? event.target.files[0].name : ""
-                       })}/>
-                {restoreFileName ? <span className="inputScreenHint">{restoreFileName}</span> : null}
-            </div>
-            <div className="inputScreenRow">
-                <label htmlFor="restore_data_mode" className="inputScreenLabel">Data:</label>
-                <select id="restore_data_mode" name="data_mode" className="inputScreenSelect"
-                        value={dataMode} disabled={restoring}
-                        onChange={event => this.setState({dataMode: event.target.value})}>
-                    <option value="preserve">Preserve</option>
-                    <option value="restore">Restore</option>
-                    <option value="clear">Clear</option>
-                </select>
-            </div>
-            <div className="inputScreenRow">
-                <label className="inputScreenLabel"/>
-                <button type="button" className="inputScreenSaveButton inputScreenActionButton"
-                        disabled={restoring}
-                        onClick={() => this.restore()}>
-                    {restoring ? "Restoring..." : "Restore backup"}
-                </button>
-            </div>
-            {restoreMessage
-                ? <div style={{textAlign: "left", maxWidth: "640px", margin: "8px 10px", whiteSpace: "pre-wrap",
-                                color: restoreFailed ? "#c62828" : "#2e7d32"}}>
+            {restoreMessage && !this.state.dialogKind
+                ? <div className="backupRestoreMessage"
+                       style={{color: restoreFailed ? "#c62828" : "#2e7d32"}}>
                     {restoreMessage}
                 </div>
                 : null}
+        </div>;
+    }
 
+    render() {
+        const {tab} = this.state;
+
+        return <div>
+            <PageTitle>Backup and Restore</PageTitle>
+
+            <div className="backupTabs" role="tablist">
+                <button type="button" role="tab" aria-selected={tab === "backup"}
+                        className={"backupTab" + (tab === "backup" ? " backupTabActive" : "")}
+                        onClick={() => this.setState({tab: "backup"})}>Backup</button>
+                <button type="button" role="tab" aria-selected={tab === "restore"}
+                        className={"backupTab" + (tab === "restore" ? " backupTabActive" : "")}
+                        onClick={() => this.setState({tab: "restore"})}>Restore</button>
+            </div>
+
+            {tab === "restore" ? this.renderRestoreTab() : this.renderBackupTab()}
             {this.state.dialogKind ? this.renderDialog() : null}
         </div>;
     }

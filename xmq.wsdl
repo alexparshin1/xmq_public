@@ -2545,10 +2545,14 @@
                 </xsd:complexType>
             </xsd:element>
 
-            <!-- Default directory and generated archive names offered by the backup dialog. -->
+            <!-- Default directory and generated archive names offered by the backup dialog.
+                 directory optionally names the host directory whose backup ZIP files are listed
+                 in backup_files, for the Restore dialog. -->
             <xsd:element name="GetBackupDefaults">
                 <xsd:complexType>
-                    <xsd:sequence/>
+                    <xsd:sequence>
+                        <xsd:element name="directory" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
             <xsd:element name="GetBackupDefaultsResponse">
@@ -2558,17 +2562,22 @@
                         <xsd:element name="directory" type="xsd:string"/>
                         <xsd:element name="backup_name" type="xsd:string"/>
                         <xsd:element name="template_name" type="xsd:string"/>
+                        <xsd:element name="backup_files" type="xsd:string" maxOccurs="unbounded"
+                                     minOccurs="0"/>
                     </xsd:sequence>
                 </xsd:complexType>
             </xsd:element>
 
             <!-- Restore a full backup archive into this node. Configuration is always overwritten
                  from the archive; data_mode chooses preserve, restore or clear for stored broker
-                 data. content is Base64 of the backup ZIP. -->
+                 data. content is Base64 of the backup ZIP; alternatively directory and name name
+                 an archive file on the XMQ host. -->
             <xsd:element name="RestoreBackup">
                 <xsd:complexType>
                     <xsd:sequence>
-                        <xsd:element name="content" type="xsd:string"/>
+                        <xsd:element name="content" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="directory" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="name" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                         <xsd:element name="data_mode" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                     </xsd:sequence>
                 </xsd:complexType>

@@ -42,6 +42,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <fstream>
 #include <climits>
 #include <ctime>
 #include <regex>
@@ -4637,7 +4638,7 @@ void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTe
     }
 }
 
-void ControlService::GetBackupDefaults(const CGetBackupDefaults&, CGetBackupDefaultsResponse& output,
+void ControlService::GetBackupDefaults(const CGetBackupDefaults& input, CGetBackupDefaultsResponse& output,
                                        HttpAuthentication* authentication)
 {
     try
@@ -4649,9 +4650,50 @@ void ControlService::GetBackupDefaults(const CGetBackupDefaults&, CGetBackupDefa
         {
             throw Exception("The node settings are not available.");
         }
-        output.m_directory = String(defaultBackupDirectory(*settings).c_str());
+        const auto defaultDirectory = defaultBackupDirectory(*settings);
+        output.m_directory = String(defaultDirectory.c_str());
         output.m_backup_name = String(defaultBackupFileName(*settings).c_str());
         output.m_template_name = String(defaultTemplateFileName(*settings).c_str());
+
+        const auto trim = [](const std::string& text)
+        {
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return std::string {};
+            }
+            const auto last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        };
+        auto listDirectory = defaultDirectory;
+        if (!input.m_directory.isNull())
+        {
+            const auto requested = trim(std::string(input.m_directory.asString().c_str()));
+            if (!requested.empty())
+            {
+                listDirectory = requested;
+            }
+        }
+        error_code         listError;
+        const auto         path = filesystem::absolute(listDirectory).lexically_normal();
+        vector<std::string> files;
+        if (filesystem::is_directory(path, listError))
+        {
+            for (const auto& entry: filesystem::directory_iterator(path, listError))
+            {
+                if (!listError && entry.is_regular_file(listError) && entry.path().extension() == ".zip")
+                {
+                    files.push_back(entry.path().filename().string());
+                }
+            }
+        }
+        sort(files.rbegin(), files.rend());
+        for (const auto& name: files)
+        {
+            WSString value;
+            value = String(name.c_str());
+            output.m_backup_files.push_back(value);
+        }
         output.m_result.m_success = true;
     }
     catch (const Exception& e)
@@ -4704,21 +4746,72 @@ void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupRe
         {
             throw Exception("Unknown data mode '" + dataMode + "'; use preserve, restore or clear.");
         }
-        if (input.m_content.isNull() || input.m_content.asString().empty())
+        std::string archiveBytes;
+        std::string archiveSource;
+        if (!input.m_content.isNull() && !input.m_content.asString().empty())
         {
-            throw Exception("No backup archive content was supplied.");
+            Buffer decoded;
+            Base64::decode(decoded, input.m_content.asString());
+            if (decoded.empty())
+            {
+                throw Exception("The backup archive content is empty or not valid Base64.");
+            }
+            archiveBytes.assign(decoded.c_str(), decoded.bytes());
         }
-        Buffer decoded;
-        Base64::decode(decoded, input.m_content.asString());
-        if (decoded.empty())
+        else
         {
-            throw Exception("The backup archive content is empty or not valid Base64.");
+            std::string directoryText = defaultBackupDirectory(*settings);
+            if (!input.m_directory.isNull())
+            {
+                const auto requested = trim(std::string(input.m_directory.asString().c_str()));
+                if (!requested.empty())
+                {
+                    directoryText = requested;
+                }
+            }
+            const auto name = input.m_name.isNull()
+                                  ? std::string {}
+                                  : trim(std::string(input.m_name.asString().c_str()));
+            if (name.empty() || name == "." || name == ".." ||
+                name.find('/') != std::string::npos || name.find('\\') != std::string::npos)
+            {
+                throw Exception("Backup archive name must be a single file name without a directory: '" + name + "'");
+            }
+            const auto archivePath = filesystem::absolute(directoryText).lexically_normal() / name;
+            error_code error;
+            if (!filesystem::exists(archivePath, error))
+            {
+                throw Exception("Backup archive file " + archivePath.string() + ": file not found");
+            }
+            if (!filesystem::is_regular_file(archivePath, error))
+            {
+                throw Exception("Backup archive file " + archivePath.string() + ": not a regular file");
+            }
+            std::ifstream input(archivePath, ios::binary);
+            if (!input)
+            {
+                throw Exception("Backup archive file " + archivePath.string() + ": file is not readable");
+            }
+            input.seekg(0, ios::end);
+            const auto size = input.tellg();
+            input.seekg(0, ios::beg);
+            if (size > 0)
+            {
+                archiveBytes.resize(static_cast<size_t>(size));
+                input.read(archiveBytes.data(), size);
+                archiveBytes.resize(static_cast<size_t>(input.gcount()));
+            }
+            if (archiveBytes.empty())
+            {
+                throw Exception("Backup archive file " + archivePath.string() + ": file is empty");
+            }
+            archiveSource = archivePath.string();
         }
 
         std::string message;
         try
         {
-            m_controller->restoreBackup(string_view(decoded.c_str(), decoded.bytes()), dataMode, message);
+            m_controller->restoreBackup(string_view(archiveBytes), dataMode, message);
         }
         catch (const Exception& e)
         {
@@ -4735,7 +4828,7 @@ void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupRe
         output.m_message = String(message.c_str());
         output.m_result.m_success = true;
         auditEvent(user.m_username, "backup.restore", nodeName, authentication, true,
-                   "data mode: " + dataMode);
+                   "data mode: " + dataMode + (archiveSource.empty() ? "" : " from " + archiveSource));
     }
     catch (const Exception& e)
     {

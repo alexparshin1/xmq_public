@@ -173,6 +173,14 @@ struct RestoreOptions
     /// Target persistence URI. Empty keeps a non-SQLite URI from the backup and puts a SQLite
     /// storage into xmq_storage.db beside targetConfigurationFile.
     std::string storageUri;
+    /// Allow overwriting a non-empty target configuration database and storage. The historical
+    /// default is false: a restore into a non-empty target is refused rather than overwritten.
+    /// Emergency offline recovery and the command-line --restore set this to true.
+    bool        overwriteExisting {false};
+    /// What to do with stored broker records and retained data: "preserve" leaves the target
+    /// storage untouched, "restore" clears it and imports records from the backup, and "clear"
+    /// removes stored records without importing the backup's records. Empty means "restore".
+    std::string dataMode;
 };
 
 /**

@@ -844,6 +844,19 @@ TEST_F(XMQ_AuditLogTests, pauseResumeReloadAndRestoreAreAvailableAndAudited)
         EXPECT_EQ(1, m_controller->restores());
         EXPECT_NE("", response.m_message.asString().c_str());
     }
+    {
+        const auto directory = testDirectory("restore_source");
+        const auto file = directory / "chosen-backup.zip";
+        Buffer("PK\x03\x04" "file-backup", 15).saveToFile(file);
+        CRestoreBackup restore;
+        restore.m_directory = directory.string().c_str();
+        restore.m_name = "chosen-backup.zip";
+        restore.m_data_mode = "preserve";
+        CRestoreBackupResponse response;
+        m_controlService->RestoreBackup(restore, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_EQ(2, m_controller->restores());
+    }
     const auto lines = readLines(m_auditPath);
     for (const auto* operation: {"server.pause", "server.resume", "server.reload-configuration", "backup.restore"})
     {
