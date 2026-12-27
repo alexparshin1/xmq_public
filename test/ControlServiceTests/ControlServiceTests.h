@@ -43,6 +43,17 @@ public:
 
     void startService() override {}
     void stopService() override {}
+    void pauseMqtt() override { m_mqttPaused = true; }
+    void resumeMqtt() override { m_mqttPaused = false; }
+    [[nodiscard]] bool isMqttPaused() const override { return m_mqttPaused; }
+    [[nodiscard]] int  reloads() const { return m_reloads; }
+    [[nodiscard]] int  restores() const { return m_restores; }
+    bool reloadConfiguration(std::string&) override { ++m_reloads; return true; }
+    void restoreBackup(std::string_view, const std::string&, std::string& message) override
+    {
+        ++m_restores;
+        message = "Backup restored.";
+    }
     bool isStopped(std::chrono::milliseconds) override { return m_server == nullptr; }
 
     bool startServing(std::string&, std::optional<bool> cleanState = std::nullopt) override
@@ -191,6 +202,32 @@ public:
         m_diagnosticFileName = std::move(fileName);
     }
 
+    [[nodiscard]] std::string createBackupArchive(std::string& fileName) override
+    {
+        fileName = m_backupFileName;
+        return m_backupArchive;
+    }
+
+    [[nodiscard]] std::string createTemplateArchive(std::string& fileName) override
+    {
+        fileName = m_templateFileName;
+        return m_templateArchive;
+    }
+
+    /// Makes the double answer GetBackupArchive with this ZIP payload and file name.
+    void setBackupArchive(std::string content, std::string fileName)
+    {
+        m_backupArchive = std::move(content);
+        m_backupFileName = std::move(fileName);
+    }
+
+    /// Makes the double answer GetTemplateArchive with this ZIP payload and file name.
+    void setTemplateArchive(std::string content, std::string fileName)
+    {
+        m_templateArchive = std::move(content);
+        m_templateFileName = std::move(fileName);
+    }
+
     /// Makes the double answer GetAlerts with these rule states.
     void setAlertStates(std::vector<AlertStateView> states) { m_alertStates = std::move(states); }
 
@@ -306,6 +343,9 @@ private:
     std::shared_ptr<Settings>        m_settings;
     std::shared_ptr<sptk::LogEngine> m_logEngine;
     bool                             m_serving {true};
+    bool                             m_mqttPaused {false};
+    int                              m_reloads {0};
+    int                              m_restores {0};
     /// What the last start and stop were asked to do with the stored state. Empty when the caller
     /// said nothing, which is every caller except the dashboard's start and stop windows.
     std::optional<bool>              m_cleanStateOnStart;
@@ -319,6 +359,10 @@ private:
     std::shared_ptr<TraceManager>    m_trace;
     std::string                      m_diagnosticArchive;
     std::string                      m_diagnosticFileName {"diagnostics-test.zip"};
+    std::string                      m_backupArchive;
+    std::string                      m_backupFileName {"backup-test.zip"};
+    std::string                      m_templateArchive;
+    std::string                      m_templateFileName {"template-test.zip"};
     SControlServiceListener          m_controlServiceListener;
     std::shared_ptr<sptk::SSLKeys>   m_webServiceKeys;
     std::string                      m_webServiceWhitelist;

@@ -1182,6 +1182,13 @@ void Settings::saveFullConfigurationUnlocked(Buffer& config) const
     document.exportTo(xdoc::DataFormat::JSON, config, true);
 }
 
+std::string Settings::fullConfigurationJson() const
+{
+    Buffer full;
+    saveFullConfigurationUnlocked(full);
+    return {full.c_str(), full.bytes()};
+}
+
 std::string Settings::redactedConfigurationJson() const
 {
     Buffer full;

@@ -70,6 +70,14 @@ public:
                       sptk::HttpAuthentication* auth) override;
     void GetDiagnosticArchive(const CGetDiagnosticArchive& input, CGetDiagnosticArchiveResponse& output,
                               sptk::HttpAuthentication* auth) override;
+    void GetBackupArchive(const CGetBackupArchive& input, CGetBackupArchiveResponse& output,
+                          sptk::HttpAuthentication* auth) override;
+    void GetTemplateArchive(const CGetTemplateArchive& input, CGetTemplateArchiveResponse& output,
+                            sptk::HttpAuthentication* auth) override;
+    void GetBackupDefaults(const CGetBackupDefaults& input, CGetBackupDefaultsResponse& output,
+                           sptk::HttpAuthentication* auth) override;
+    void RestoreBackup(const CRestoreBackup& input, CRestoreBackupResponse& output,
+                       sptk::HttpAuthentication* auth) override;
     void GetStatistics(const CGetStatistics& input, CGetStatisticsResponse& output, sptk::HttpAuthentication* auth) override;
     void CountState(const CCountState& input, CCountStateResponse& output, sptk::HttpAuthentication* auth) override;
     sptk::String findBridgePassword(int bridgeId) const;
@@ -182,7 +190,7 @@ private:
 
     /// Opens and rotates the audit file before a change when audit is enabled; throws when the
     /// destination cannot be used. No-op when audit is disabled.
-    void auditPrepare();
+    void auditPrepare(bool allowWhilePaused = false);
 
     /// Appends one audit record when audit is enabled. Throws when the record cannot be written.
     void auditEvent(const sptk::String& user, const std::string& operation,

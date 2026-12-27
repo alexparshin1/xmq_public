@@ -35,6 +35,8 @@ constexpr string_view ClientCommand = "$CLUSTER/request/client_control";
 constexpr string_view ClientCommandReply = "$CLUSTER/request/client_control_reply";
 constexpr string_view AccountsChanged = "$CLUSTER/request/accounts_changed";
 constexpr string_view PskKeysChanged = "$CLUSTER/request/psk_keys_changed";
+constexpr string_view MaintenanceRequest = "$CLUSTER/request/maintenance";
+constexpr string_view MaintenanceResponse = "$CLUSTER/request/maintenance_response";
 } // namespace
 
 Topics::Topics(const STopicManager& topicManager)
@@ -54,6 +56,8 @@ Topics::Topics(const STopicManager& topicManager)
           {ClientCommandReply, Command::ClientCommandReply},
           {AccountsChanged, Command::AccountsChanged},
           {PskKeysChanged, Command::PskKeysChanged},
+          {MaintenanceRequest, Command::MaintenanceRequest},
+          {MaintenanceResponse, Command::MaintenanceResponse},
       }
     , m_commandTopic {
           {Command::AttachNodeRequest, topicManager->getTopic(AttachNodeRequest)},
@@ -71,6 +75,8 @@ Topics::Topics(const STopicManager& topicManager)
           {Command::ClientCommandReply, topicManager->getTopic(ClientCommandReply)},
           {Command::AccountsChanged, topicManager->getTopic(AccountsChanged)},
           {Command::PskKeysChanged, topicManager->getTopic(PskKeysChanged)},
+          {Command::MaintenanceRequest, topicManager->getTopic(MaintenanceRequest)},
+          {Command::MaintenanceResponse, topicManager->getTopic(MaintenanceResponse)},
       }
 {
 }

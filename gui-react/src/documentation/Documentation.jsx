@@ -20,6 +20,7 @@ import MosquittoImportDocumentation from "./MosquittoImportDocumentation";
 import PrometheusDocumentation from "./PrometheusDocumentation";
 import OtlpDocumentation from "./OtlpDocumentation";
 import AuditDocumentation from "./AuditDocumentation";
+import BackupDocumentation from "./BackupDocumentation";
 import SysTopicsDocumentation from "./SysTopicsDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
@@ -58,6 +59,7 @@ const screens = {
     prometheus: PrometheusDocumentation,
     otlp: OtlpDocumentation,
     audit: AuditDocumentation,
+    backup: BackupDocumentation,
     "sys-topics": SysTopicsDocumentation,
     cluster: ClusterDocumentation,
     sizing: SizingDocumentation,

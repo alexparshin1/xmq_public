@@ -21,6 +21,9 @@
 
 #include <sptk5/cutils>
 
+#include <thread>
+#include <vector>
+
 namespace xmq {
 /**
  * Server that is controlled by OSService.
@@ -54,6 +57,22 @@ public:
      * Stop server execution.
      */
     virtual void stopService() = 0;
+
+    /// Stop serving MQTT clients while keeping the process and the configuration interface alive.
+    virtual void pauseMqtt() = 0;
+    /// Resume MQTT service after pauseMqtt().
+    virtual void resumeMqtt() = 0;
+    [[nodiscard]] virtual bool isMqttPaused() const = 0;
+
+    /// Re-read the configuration file/database and recreate the MQTT server with it.
+    /// @param reason Receives why the reload failed.
+    /// @return True when the configuration was loaded and the server recreated (or stayed stopped).
+    virtual bool reloadConfiguration(std::string& reason) = 0;
+
+    /// Restore a backup archive into this node: hard-overwrite configuration, and handle stored
+    /// data according to dataMode ("preserve", "restore" or "clear"). Stops and restarts serving.
+    virtual void restoreBackup(std::string_view archiveBytes, const std::string& dataMode,
+                               std::string& message) = 0;
 
     /**
      * @brief Wait until server is stopped or timeout occurs.
@@ -287,6 +306,21 @@ public:
     [[nodiscard]] virtual std::string createDiagnosticArchive(std::string& fileName) = 0;
 
     /**
+     * @brief Build a full backup archive as one ZIP and name the file.
+     *
+     * Configuration with secrets, TLS material, configuration database logical dump and
+     * persistent broker records. Contains secrets and private keys.
+     */
+    [[nodiscard]] virtual std::string createBackupArchive(std::string& fileName) = 0;
+
+    /**
+     * @brief Build a sanitized deployment template archive as one ZIP and name the file.
+     *
+     * Standalone configuration without secrets, private keys or persistent broker state.
+     */
+    [[nodiscard]] virtual std::string createTemplateArchive(std::string& fileName) = 0;
+
+    /**
      * @brief The running broker's counters, or nothing while MQTT is stopped.
      *
      * What `xmq_signal statistics` - SIGUSR1 - writes to the log, and what the Prometheus
@@ -369,6 +403,12 @@ public:
     bool                             startServing(std::string& reason, std::optional<bool> cleanStart = std::nullopt) override;
     void                             stopServing(std::optional<bool> cleanState = std::nullopt) override;
     [[nodiscard]] bool               isServing() const override;
+    void                             pauseMqtt() override;
+    void                             resumeMqtt() override;
+    [[nodiscard]] bool               isMqttPaused() const override;
+    bool                             reloadConfiguration(std::string& reason) override;
+    void                             restoreBackup(std::string_view archiveBytes, const std::string& dataMode,
+                                                    std::string& message) override;
     bool                             moveControlService(uint16_t port, std::string& reason) override;
     bool                             applyPrometheusSettings(std::string& reason) override;
     [[nodiscard]] bool               prometheusListening() const override;
@@ -381,6 +421,8 @@ public:
     [[nodiscard]] std::vector<AlertStateView> alertStates() const override;
     [[nodiscard]] std::shared_ptr<TraceManager> traceManager() const override;
     [[nodiscard]] std::string        createDiagnosticArchive(std::string& fileName) override;
+    [[nodiscard]] std::string        createBackupArchive(std::string& fileName) override;
+    [[nodiscard]] std::string        createTemplateArchive(std::string& fileName) override;
     bool                             updateControlServiceKeys(const std::filesystem::path& certificateFile,
                                                               const std::filesystem::path& privateKeyFile,
                                                               std::string&                 reason) override;
@@ -402,7 +444,23 @@ public:
     static std::filesystem::path logFilePath(const Settings& settings);
 
 private:
+    /// Install the cluster link maintenance callback on a newly created server.
+    void installMaintenanceHandler(Server& server);
+
+    /// Execute a maintenance request received from another cluster node.
+    cluster::MaintenanceReply handleClusterMaintenance(const std::string& action,
+                                                       const std::string& payload);
+
+    /// Whole-cluster restore: pause barrier, hard overwrite shared state, restore every node's
+    /// local artefacts, restart and resume.
+    void restoreClusterBackup(std::string_view archiveBytes, const std::string& dataMode,
+                              std::string& message);
+
     mutable std::mutex               m_mutex;     ///< Guards the server instance against concurrent start/stop.
+    std::mutex                       m_maintenanceMutex; ///< Serialises backup and restore operations.
+    std::mutex                       m_maintenanceThreadsMutex;
+    std::vector<std::thread>         m_maintenanceThreads; ///< Detached reload workers, joined on teardown.
+    std::atomic_bool                 m_mqttPaused {false}; ///< MQTT pause requested.
     std::shared_ptr<Settings>        m_settings;  ///< Server settings.
     std::shared_ptr<OtlpExporter>    m_otlpExporter; ///< The OpenTelemetry export, built before the log engine.
     std::shared_ptr<MetricsHistory>  m_history;   ///< The metric history, built before the log engine.

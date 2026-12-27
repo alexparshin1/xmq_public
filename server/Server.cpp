@@ -2534,6 +2534,55 @@ void Server::detachSession(const string& clientId)
     }
 }
 
+void Server::pauseMqtt()
+{
+    m_mqttPaused.store(true, std::memory_order_release);
+    vector<SClientSession> clients;
+    getClientSessionManager()->forEach([&clients](const SClientSession& session)
+    {
+        if (!session->isClusterSession() && session->getConnection())
+        {
+            clients.push_back(session);
+        }
+    });
+    for (const auto& session: clients)
+    {
+        session->disconnectForPause(ReasonCode::ServerUnavailable);
+    }
+    // Quiesce: wait for client sockets/workers to settle and flush pending session writes before
+    // the caller takes a snapshot or rewrites storage.
+    for (int attempt = 0; attempt < 200; ++attempt)
+    {
+        bool connected = false;
+        getClientSessionManager()->forEach([&connected](const SClientSession& session)
+        {
+            if (!session->isClusterSession() && session->isConnected())
+            {
+                connected = true;
+            }
+        });
+        if (!connected)
+        {
+            break;
+        }
+        this_thread::sleep_for(chrono::milliseconds(25));
+    }
+    MessageDelivery::flushPendingWrites();
+    if (m_redisStorage && !m_redisStorage->waitForWrites(chrono::seconds(30)))
+    {
+        throw Exception("Redis did not finish pending writes before the maintenance pause.");
+    }
+    if (const auto cluster = m_cluster.load())
+    {
+        cluster->flushRetained(chrono::seconds(30));
+    }
+}
+
+void Server::resumeMqtt()
+{
+    m_mqttPaused.store(false, std::memory_order_release);
+}
+
 void Server::closeSession(const string& clientId, const bool takeOver)
 {
     if (const auto clientSession = getClientSessionManager()->find(clientId))
@@ -3407,6 +3456,15 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
             // Reject before authentication or takeover: a plain socket cannot own a cluster link.
             reasonCode = ReasonCode::ErrorNotAuthorized;
         }
+    }
+
+    if (reasonCode == ReasonCode::Success && isMqttPaused() && connectMessage->getUsername() != "cluster")
+    {
+        logMessage(LogSubject::Connect, LogPriority::Warning,
+                   format("Client '{}': refused, MQTT is paused.", clientId));
+        reasonCode = protocolVersion == ProtocolVersion::MqttV5
+                         ? ReasonCode::ServerUnavailable
+                         : ReasonCode::ErrorServerNotAvailable;
     }
 
     if (reasonCode == ReasonCode::Success && connectMessage->getUsername() != "cluster" && !m_cluster.load()->isOnline())

@@ -172,6 +172,10 @@ public:
      */
     void disconnect(ReasonCode reasonCode, const std::string& reasonString = "");
 
+    /// Administrative pause: close this client session without publishing its will, sending an
+    /// MQTT 5 DISCONNECT with the given reason first when the client speaks MQTT 5.
+    void disconnectForPause(ReasonCode reasonCode);
+
     /**
      * @brief Close session.
      * Closes network connection.

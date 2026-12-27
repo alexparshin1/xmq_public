@@ -67,6 +67,18 @@ struct ClusterStringEqual
 };
 
 using ClusterFilterSet = std::unordered_set<std::string, ClusterStringHash, ClusterStringEqual>;
+/// Result of one cluster maintenance request. The handler in ServerController performs pause,
+/// resume and local restore; local_artefacts is built by the cluster from the node settings.
+struct MaintenanceReply
+{
+    bool        success {false};
+    std::string error;
+    std::string data;     ///< Action payload returned by the peer (local artefacts zip, etc).
+    std::string nodeId;
+    std::string nodeName;
+    int64_t     term {0};
+};
+
 /**
  * @brief Server nodes connected to this server.
  */
@@ -453,6 +465,25 @@ public:
         return m_forwardedMessagesReceived.load(std::memory_order_relaxed);
     }
 
+    /// Install the node-local handler for maintenance requests (pause, resume, local restore).
+    void setMaintenanceHandler(std::function<MaintenanceReply(const std::string& action,
+                                                               const std::string& payload)> handler);
+
+    /**
+     * @brief Send one maintenance request to another node and wait for its reply.
+     *
+     * Used by the backup/restore barrier for pause, resume and collection of local artefacts.
+     * A node that is not linked fails immediately; a node that does not answer within timeout
+     * fails with a message naming it.
+     */
+    [[nodiscard]] MaintenanceReply sendMaintenanceRequest(const std::string& nodeName,
+                                                          const std::string& action,
+                                                          const std::string& payload,
+                                                          std::chrono::milliseconds timeout);
+
+    /// Wait until retained-message commits queued before now have reached the shared storage.
+    void flushRetained(std::chrono::milliseconds timeout);
+
 private:
     mutable std::shared_mutex            m_mutex;                  ///< Mutex that protects access to internal data
     mutable std::shared_mutex            m_subscriptionMutex;      ///< Protects effective subscription snapshots.
@@ -569,6 +600,24 @@ private:
     mutable std::mutex                                         m_clientControlMutex;
     std::map<std::string, std::shared_ptr<PendingClientControl>> m_clientControlPending; ///< Guarded by m_clientControlMutex.
     std::atomic_uint64_t                                       m_clientControlSerial {0}; ///< Request id serial.
+
+    /// One outstanding cluster maintenance request.
+    struct PendingMaintenance
+    {
+        sptk::Semaphore ready;
+        MaintenanceReply reply;
+    };
+    mutable std::mutex                                            m_maintenanceMutex;
+    std::function<MaintenanceReply(const std::string&, const std::string&)> m_maintenanceHandler; ///< Guarded by m_maintenanceMutex.
+    std::map<std::string, std::shared_ptr<PendingMaintenance>>    m_maintenancePending; ///< Guarded by m_maintenanceMutex.
+    std::atomic_uint64_t                                          m_maintenanceSerial {0};
+
+    std::mutex                    m_barrierMutex;
+    std::condition_variable       m_barrierWake;
+    bool                          m_barrierStopping {false};
+    bool                          m_barrierPaused {false};
+    std::chrono::steady_clock::time_point m_barrierDeadline;
+    std::thread                   m_barrierWatch;
     std::mutex                           m_releaseMutex;           ///< Guards the release queue.
     std::condition_variable              m_releaseAdded;           ///< Wakes the release worker.
     std::deque<ReleaseRequest>           m_releaseRequests;        ///< Guarded by m_releaseMutex.
@@ -737,6 +786,18 @@ private:
 
     /// Incoming client control request from another node; executed on the owner and answered.
     void onClientControlRequest(const SPublishMessage& message, const std::string& sender);
+
+    /// Incoming maintenance request from another node.
+    void onMaintenanceRequest(const SPublishMessage& message, const std::string& sender);
+
+    /// Reply to an outstanding sendMaintenanceRequest().
+    void onMaintenanceResponse(const SPublishMessage& message);
+
+    /// Watchdog that resumes a node whose barrier pause was not released in time.
+    void watchMaintenancePause();
+
+    void setBarrierPauseDeadline(std::chrono::milliseconds timeout);
+    void clearBarrierPause();
 
     /// Reply to an outstanding sendClientControl() request.
     void onClientControlReply(const SPublishMessage& message);

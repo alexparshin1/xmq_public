@@ -299,12 +299,14 @@ IF (WIN32)
     STRING(REPLACE "\\" "/" ProgramData $ENV{ProgramData})
     SET(XMQ_CONF_DIRECTORY "${ProgramData}/xmq")
     SET(XMQ_LOGS_DIRECTORY "${ProgramData}/xmq/logs")
+    SET(XMQ_DATA_DIRECTORY "${ProgramData}/xmq")
 ELSEIF (XMQ_PREFIX_IN_HOME)
     # Nothing in an installation under somebody's home may need a privilege to write, and both /etc
     # and /var/log do. The way round it on this host had been to leave those directories writable by
     # everyone, which is the same problem wearing a different hat.
     SET(XMQ_CONF_DIRECTORY "${CMAKE_INSTALL_PREFIX}/etc/xmq")
     SET(XMQ_LOGS_DIRECTORY "${CMAKE_INSTALL_PREFIX}/var/log/xmq")
+    SET(XMQ_DATA_DIRECTORY "${CMAKE_INSTALL_PREFIX}/var/lib/xmq")
 ELSEIF (BSD)
     # A packaged broker on FreeBSD. hier(7) puts the configuration of everything installed from
     # ports under the prefix, not in /etc - /etc there belongs to the base system, and a package
@@ -312,10 +314,12 @@ ELSEIF (BSD)
     # everywhere else, which is where hier(7) puts it too.
     SET(XMQ_CONF_DIRECTORY "${CMAKE_INSTALL_PREFIX}/etc/xmq")
     SET(XMQ_LOGS_DIRECTORY "/var/log/xmq")
+    SET(XMQ_DATA_DIRECTORY "/var/lib/xmq")
 ELSE ()
     # A packaged broker: where the filesystem hierarchy standard says, whatever the prefix.
     SET(XMQ_CONF_DIRECTORY "/etc/xmq")
     SET(XMQ_LOGS_DIRECTORY "/var/log/xmq")
+    SET(XMQ_DATA_DIRECTORY "/var/lib/xmq")
 ENDIF ()
 SET(XMQ_CERTS_DIRECTORY "${XMQ_CONF_DIRECTORY}/certs")
 

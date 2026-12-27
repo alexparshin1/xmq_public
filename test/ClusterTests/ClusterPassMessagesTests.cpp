@@ -146,3 +146,54 @@ TEST_F(XMQ_ClusterTests, passMessages_multipleNodes)
         }
     }
 }
+
+/**
+ * A cluster maintenance pause stops client service on the peer, keeps cluster links up, collects
+ * its local artefacts, and resumes explicitly or when the barrier timeout expires.
+ */
+TEST_F(XMQ_ClusterTests, maintenancePauseClosesClientsAndAutoResumes)
+{
+    TestCluster cluster(2);
+    const string clientId = "cluster-pause-client-" + to_string(::getpid());
+
+    auto client = cluster.connect(1, clientId, true);
+    ASSERT_TRUE(client->isConnected());
+
+    const auto pause = cluster[0]->getCluster()->sendMaintenanceRequest(
+        TestCluster::nodeName(1), "pause", {}, chrono::seconds(5));
+    ASSERT_TRUE(pause.success) << pause.error;
+    EXPECT_TRUE(cluster[1]->isMqttPaused());
+
+    ASSERT_TRUE(TestCluster::waitFor([&] { return !client->isConnected(); }))
+        << "the paused node did not close the client connection";
+
+    // A new MQTT 5 client is refused with ServerUnavailable.
+    client::MqttClient refused(logEngine());
+    const auto rc = refused.connect(TestCluster::host(1), ConnectCredentials("pause-refused-" + to_string(::getpid()), "user", "secret"),
+                                    {.m_cleanSession = true}, ProtocolVersion::MqttV5);
+    EXPECT_EQ(ReasonCode::ServerUnavailable, rc);
+    EXPECT_FALSE(refused.isConnected());
+
+    // Local artefacts are still collected while paused, without dropping the cluster link.
+    const auto artefacts = cluster[0]->getCluster()->sendMaintenanceRequest(
+        TestCluster::nodeName(1), "local_artefacts", {}, chrono::seconds(5));
+    ASSERT_TRUE(artefacts.success) << artefacts.error;
+    EXPECT_FALSE(artefacts.data.empty());
+    EXPECT_EQ(string("node_01"), artefacts.nodeName);
+
+    const auto resume = cluster[0]->getCluster()->sendMaintenanceRequest(
+        TestCluster::nodeName(1), "resume", {}, chrono::seconds(5));
+    ASSERT_TRUE(resume.success) << resume.error;
+    ASSERT_TRUE(TestCluster::waitFor([&] { return !cluster[1]->isMqttPaused(); }));
+
+    auto resumed = cluster.connect(1, clientId + "-again", true);
+    EXPECT_TRUE(resumed->isConnected());
+
+    // Without a resume, the pause timeout releases the node by itself.
+    const auto shortPause = cluster[0]->getCluster()->sendMaintenanceRequest(
+        TestCluster::nodeName(1), "pause", {}, chrono::milliseconds(200));
+    ASSERT_TRUE(shortPause.success) << shortPause.error;
+    EXPECT_TRUE(cluster[1]->isMqttPaused());
+    ASSERT_TRUE(TestCluster::waitFor([&] { return !cluster[1]->isMqttPaused(); }, chrono::seconds(5)))
+        << "the paused node did not auto-resume after the barrier timeout";
+}

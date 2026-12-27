@@ -385,6 +385,58 @@ into a running broker resolves each conflict as documented; a backup attempted d
 topology change is cancelled; Redis and at least one SQL backend export/import the same
 logical data; `--check-config` and a unit test cover the format/version marker.
 
+**Delivered (2026-12-27, on the 1.2.4 tree):** `server/BackupArchive.{h,cpp}` and
+`common/ZipArchive.{h,cpp}` add the two requested artefacts, live consistent backup and stable
+hard-overwrite restore. `xmq_server --backup FILE`, `GetBackupArchive` and **Operation → Backup
+and template → Make backup** build one compressed ZIP (`manifest.json` format `xmq-backup`,
+version 1) carrying the full configuration with secrets, `xmq_node.id`, referenced
+TLS/CA/CRL/PSK and extension files, a logical `configuration-database.jsonl` dump read in one
+snapshot transaction from all configuration tables (accounts, ACL, cluster credential,
+node/listener/PSK/extension/history rows) and backend-neutral `storage-records.jsonl` records
+exported through `StorageBackend::forEach` (sessions, queued messages, QoS 2 IDs, ownership,
+node links, retained and node records); the web dialog asks for the destination directory and
+file name (default `var/lib/xmq/backups` under the installation prefix and a generated name,
+served by `GetBackupDefaults`), creates a missing directory and the server writes the archive
+there. Live backup pauses MQTT service while snapshotting: client sessions close without wills,
+new client connections are refused with the protocol's server-unavailable code, configuration
+and metric-history writes stop, pending session and retained-message writes flush, and cluster
+links and the control interface stay up. A cluster backup pauses every member through a
+request/reply maintenance barrier, aborts and resumes on topological/term change or an offline
+member, carries the whole cluster's persistent Redis state (`cluster-state.jsonl`: retained
+shards and revision counters, identity, membership, names and node metadata; volatile leases,
+liveness, coordinator, term and runtime node records excluded) and each node's local-artefacts
+bundle under `cluster/nodes/<node-id>.zip` (configuration, identity, TLS material and extension
+configuration). `xmq_server --template FILE`, `GetTemplateArchive` and **Make template** use the
+same dialog and build a sanitized standalone deployment ZIP with a fresh node GUID, local SQLite
+`xmq_users.db` containing users/groups/ACL with empty password verifiers and no cluster
+credential, PSK rows or history, no secrets/private keys/URI credentials and persistence,
+cluster, OTLP and Prometheus disabled. The Control API `RestoreBackup` operation and **Restore
+backup** UI (file upload plus **Data: Preserve / Restore / Clear**) hard-overwrite configuration
+and local files (no merge): Preserve leaves stored data, Restore clears and imports backup
+records and retained data, Clear removes stored data. Standalone live restore stops and
+recreates the local Server; cluster live restore requires the same cluster ID and topology,
+pauses all members, restores shared configuration/storage/retained state, restores each node's
+local bundle, reloads and restarts every broker while the cluster rejoins, then resumes all
+nodes. Another cluster or new host stays on the offline command: `xmq_server -c
+TARGET/xmq_server.conf --restore FILE` restores into an empty target, rewriting material and
+SQLite paths into the target directory, importing the configuration dump into SQLite or an
+explicit `--restore-database-uri` target and inserting persistent records and cluster Redis
+state into SQLite, Redis or a SQL backend named by `--restore-storage-uri`; a non-empty
+configuration database or storage is refused. `ServerControl` adds `pause`, `resume` and
+`reload-configuration` actions with Service-page buttons; pause closes clients without wills,
+refuses new 3.x/5 connections with `ErrorServerNotAvailable`/`ServerUnavailable`, blocks
+configuration changes and resumes automatically if a cluster barrier times out. `BackupArchiveTests`
+covers the ZIP format, backup contents, template sanitization, live standalone data modes,
+local-artefacts round trip and cluster archive contents; `XMQ_AuditLogTests` covers
+`backup.create`, `template.create`, `backup.restore`, `server.pause`, `server.resume` and
+`server.reload-configuration`; React `BackupScreen` tests cover live restore; `XMQ_ClusterTests`
+covers pause/resume, local-artefact exchange, MQTT refusal and auto-resume; a live two-node
+cluster verified backup, restore (Preserve/Restore/Clear), session recovery and node rejoin.
+Still open from the original HiveMQ comparison: live merge/conflict resolution (deliberately not
+implemented — configuration and data are hard-overwritten), an OpenAPI description and an
+external Redis/SQL-native snapshot format (broker-level logical export/import is implemented
+for the supported backends). The diagnostic archive remains redacted-only.
+
 ---
 
 #### 6. Administrative RBAC and identity-provider login

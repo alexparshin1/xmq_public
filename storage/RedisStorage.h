@@ -24,6 +24,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -143,6 +144,17 @@ public:
     }
 
     /**
+     * @brief An explicit session-key namespace for offline tools with no Server object.
+     *
+     * A running server keeps answering from its Storage; this is only for backup and restore
+     * commands that open the backend directly while the broker is stopped.
+     */
+    void setSessionNamespace(std::string sessionNamespace)
+    {
+        m_sessionNamespace = std::move(sessionNamespace);
+    }
+
+    /**
      * @brief A lane from the shared pool, round-robin. The caller must keep it for the life of
      *        anything whose writes must stay in order; the pool never closes it under the holder.
      */
@@ -233,6 +245,46 @@ public:
 
     /// DEL the keys on the lane.
     size_t deleteKeys(const SRedisLane& lane, const std::vector<std::string>& keys) const;
+
+    // ---------------------------------------------------------------------
+    // Cluster data snapshot (backup / restore)
+    // ---------------------------------------------------------------------
+
+    /// One persistent cluster key, as a backup carries it. Volatile coordination keys - leases,
+    /// coordinator and term, adoption/recovery queues - are never included.
+    struct ClusterKeyEntry
+    {
+        enum class Form
+        {
+            String,
+            Hash,
+            Set,
+            SortedSet
+        };
+
+        std::string                     key;
+        Form                            form {Form::String};
+        std::string                     value;  ///< String form.
+        std::map<std::string, std::string> fields; ///< Hash fields or set members (value empty).
+        /// Sorted set members with their scores, in score order.
+        std::vector<std::pair<std::string, double>> scored;
+    };
+
+    /**
+     * @brief Every persistent cluster:* key (and storage:id), without volatile coordination state.
+     * @throws sptk::Exception when Redis cannot be read.
+     */
+    [[nodiscard]] std::vector<ClusterKeyEntry> snapshotClusterData() const;
+
+    /// Delete the retained-message shards and their revision counters.
+    void clearClusterRetainedData() const;
+
+    /// Delete every persistent cluster key captured by snapshotClusterData(), optionally only data
+    /// keys (retained shards and revisions).
+    void clearClusterData(bool includeMetadata = true) const;
+
+    /// Write captured cluster keys, replacing their previous contents. Volatile keys are skipped.
+    void restoreClusterData(const std::vector<ClusterKeyEntry>& entries) const;
 
     // ---------------------------------------------------------------------
     // Cluster registry
@@ -522,6 +574,7 @@ private:
     mutable std::mutex m_mutex;
     sptk::URL          m_redisUrl; ///< Redis server URL, including the optional credentials.
     Server*            m_server {nullptr};
+    std::string        m_sessionNamespace; ///< Used when m_server is null (offline tools).
     bool               m_cleanStart {false}; ///< If true then clean the database upon the connecting.
     std::atomic_bool   m_connected {false};  ///< connect() completed while this facade has been open.
 

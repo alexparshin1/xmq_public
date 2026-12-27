@@ -145,6 +145,23 @@ void RetainedSync::resynchronize()
     m_wake.notify_one();
 }
 
+bool RetainedSync::waitForPending(const chrono::milliseconds timeout)
+{
+    unique_lock lock(m_mutex);
+    m_wake.notify_one();
+    const auto deadline = chrono::steady_clock::now() + timeout;
+    while (!m_stopping && (m_busy || !m_commits.empty() || !m_received.empty() || m_resynchronize))
+    {
+        if (chrono::steady_clock::now() >= deadline)
+        {
+            return false;
+        }
+        m_wake.wait_until(lock, deadline);
+        m_wake.notify_one();
+    }
+    return !m_stopping && !m_busy && m_commits.empty() && m_received.empty() && !m_resynchronize;
+}
+
 void RetainedSync::run()
 {
     while (true)
@@ -188,6 +205,10 @@ void RetainedSync::run()
             received.swap(m_received);
             resynchronize = m_resynchronize;
             m_resynchronize = false;
+            if (!commits.empty() || !received.empty() || resynchronize)
+            {
+                m_busy = true;
+            }
         }
 
         try
@@ -212,6 +233,11 @@ void RetainedSync::run()
                 checkShards();
                 m_lastCheck = chrono::steady_clock::now();
             }
+            {
+                const scoped_lock lock(m_mutex);
+                m_busy = false;
+            }
+            m_wake.notify_all();
         }
         catch (const Exception& e)
         {
@@ -227,7 +253,9 @@ void RetainedSync::run()
                 const scoped_lock lock(m_mutex);
                 m_received.insert(m_received.begin(), received.begin(), received.end());
                 m_resynchronize = true;
+                m_busy = false;
             }
+            m_wake.notify_all();
             unique_lock lock(m_mutex);
             m_wake.wait_for(lock, CheckInterval, [this] { return m_stopping; });
         }

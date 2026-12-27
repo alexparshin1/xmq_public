@@ -60,6 +60,68 @@ Requires SPTK 5.6.26.
   unlike the Prometheus verifier, because the collector needs it with every push; the interface
   masks it and never sends it back. The Prometheus listener is unchanged: pull stays pull.
 
+- **Backup, deployment template and restore.** `xmq_server --backup FILE` and the
+  `GetBackupArchive` control operation (**Operation → Backup and template → Make backup**) write
+  one compressed ZIP with `manifest.json` format `xmq-backup` version 1: the full effective
+  configuration with secrets, `xmq_node.id`, TLS/CA/CRL/PSK files and extension configuration
+  files the configuration names, a logical `configuration-database.jsonl` dump of all
+  configuration tables (accounts with their verifiers, groups, ACL, cluster credential, node rows,
+  listeners, PSKs, extension instances and metric history), and backend-neutral
+  `storage-records.jsonl` records for persistent sessions, queued messages, QoS 2 IDs, ownership,
+  node links, retained and node records. The command-line file is created owner-only; the archive
+  contains secrets and is not a diagnostic archive. The web interface asks for the destination
+  directory on the host and the archive file name, pre-filled from `GetBackupDefaults` with
+  `var/lib/xmq/backups` under the installation prefix and a generated local-time name, creates a missing directory; `GetBackupArchive` accepts the same optional `directory` and `name`
+  (without a directory it still returns the ZIP as Base64). `xmq_server --template FILE` and
+  `GetTemplateArchive` (**Make template**, same dialog) write a sanitized standalone deployment ZIP with a fresh
+  node identity, local SQLite `xmq_users.db` carrying users/groups/ACL with empty password
+  verifiers and no cluster credential or PSKs, no private keys, passwords or URI credentials,
+  persistence/cluster/OTLP/Prometheus disabled and no broker records. `xmq_server -c
+  TARGET/xmq_server.conf --restore FILE` restores a backup into an empty target, rewriting material
+  paths and SQLite storage paths under the target directory, importing the configuration database
+  dump into SQLite (or a target PostgreSQL/MySQL database named by `--restore-database-uri`) and
+  inserting the persistent records into SQLite or a target Redis/SQL backend named by
+  `--restore-storage-uri`; it refuses a non-empty configuration database or storage. The control
+  API records `backup.create` and `template.create` audit events (with the saved path when written
+  to a directory). Covered by
+  `BackupArchiveTests` (formats, secrets absent from templates, restore round-trip and refusal of a
+  non-empty target), `AuditLogTests` and React `BackupScreen` tests; a live CLI round-trip restored
+  a persistent session with a queued QoS 1 message and a retained message.
+
+- **Consistent live backup, hard-overwrite restore and cluster recovery.** Making a backup through
+  the control interface pauses MQTT service while the archive is built (closing client sessions
+  without wills, refusing new client connections with `ServerUnavailable` / `ErrorServerNotAvailable`
+  and flushing pending writes and metric history), then resumes it; configuration is read in a
+  snapshot transaction and retained-message commits are flushed first. A cluster backup pauses
+  every member through a distributed maintenance barrier, aborts and resumes all members if a
+  member is offline or the topology or coordinator term changes, records the whole cluster's
+  configuration database, persistent records and Redis state (`cluster-state.jsonl` with
+  `cluster:retained:<shard>` shards, revision counters, cluster identity, membership and node
+  records; volatile leases, liveness, coordinator, term and runtime node records are excluded) and
+  collects each member's local artefacts bundle under `cluster/nodes/<node-id>.zip`. The new
+  `RestoreBackup` control operation and **Restore backup** section of the Backup and template page
+  accept a ZIP and a data mode: configuration, database and local files are always overwritten
+  (no merge), while **Preserve** leaves stored data, **Restore** clears and imports backup records
+  and retained data, and **Clear** removes stored data. A cluster restore requires all members
+  running with matching cluster ID and topology: it pauses all nodes, restores shared state and
+  each node's local artefacts, reloads and restarts the brokers while the cluster rejoins, then
+  resumes service; another cluster or new host uses the offline `--restore` command, which now
+  imports cluster state as well. `RestoreBackup` is audited as `backup.restore` and `Restore
+  backup` is covered by React tests, `BackupArchiveTests` cluster/local-artefacts tests and a
+  live two-node restore verification.
+
+- **MQTT pause, resume and configuration reload.** `ServerControl` adds `pause`, `resume` and
+  `reload-configuration` actions with **Pause MQTT**, **Resume MQTT** and **Reload configuration**
+  buttons on the Service page. Pause closes client sessions without publishing wills, refuses new
+  MQTT 3.x connections with `ErrorServerNotAvailable` and MQTT 5 connections with
+  `ServerUnavailable` (CONNACK and DISCONNECT), stops metric-history writes, flushes pending
+  session and retained writes, keeps cluster links and the control interface alive, and refuses
+  configuration-changing control operations until resumed; bridges reconnects are blocked while
+  paused. Cluster maintenance requests and local-artefact collection use new cluster control
+  topics with request/reply correlation and a pause watchdog that resumes a member on barrier
+  timeout. Reload configuration re-reads the configuration file/database and recreates the MQTT
+  server.
+
 ### Changed
 
 - **One storage contract for Redis and SQL.** Redis operations, connection lanes, key builders and

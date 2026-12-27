@@ -341,7 +341,7 @@ string RedisStorage::sessionKeyNamespace() const
             return storage->sessionNamespace();
         }
     }
-    return {};
+    return m_sessionNamespace;
 }
 
 SRedisLane RedisStorage::dedicatedLane(const chrono::milliseconds readTimeout,
@@ -1114,6 +1114,230 @@ std::vector<std::string> RedisStorage::scanKeys(const SRedisLane& lane, const st
 size_t RedisStorage::deleteKeys(const SRedisLane& lane, const vector<string>& keys) const
 {
     return lane->m_connection->deleteKeys(keys);
+}
+
+// ---------------------------------------------------------------------------
+// Cluster data snapshot (backup / restore)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+bool isVolatileClusterKey(const string_view key)
+{
+    return key == "cluster:coordinator" || key == "cluster:term" ||
+           key.starts_with("cluster:alive:") || key.starts_with("cluster:adopt:") ||
+           key == "cluster:recovery";
+}
+
+string variantBytes(const Variant& value)
+{
+    const auto buffer = value.asBuffer();
+    return string(buffer.c_str(), buffer.bytes());
+}
+
+} // namespace
+
+vector<RedisStorage::ClusterKeyEntry> RedisStorage::snapshotClusterData() const
+{
+    const auto lane = dedicatedLane();
+    auto&      redis = *lane->m_connection;
+
+    vector<string> keys;
+    for (const auto& key: scanKeys(lane, "cluster:*", size_t(-1)))
+    {
+        if (!isVolatileClusterKey(key))
+        {
+            keys.push_back(key);
+        }
+    }
+    if (const auto storageId = getValue(lane, redis::storageId()); !storageId.isNull())
+    {
+        keys.push_back(redis::storageId());
+    }
+    sort(keys.begin(), keys.end());
+    keys.erase(unique(keys.begin(), keys.end()), keys.end());
+
+    vector<ClusterKeyEntry> entries;
+    for (const auto& key: keys)
+    {
+        ClusterKeyEntry entry;
+        entry.key = key;
+        if (key == redis::clusterMembers())
+        {
+            entry.form = ClusterKeyEntry::Form::SortedSet;
+            RedisCommand command("ZRANGE", key);
+            command.emplace_back("0");
+            command.emplace_back("-1");
+            command.emplace_back("WITHSCORES");
+            vector<Variant> values;
+            redis.executeCommand(command, values);
+            for (size_t index = 0; index + 1 < values.size(); index += 2)
+            {
+                const string member(values[index].asString().c_str());
+                const double score = atof(values[index + 1].asString().c_str());
+                entry.scored.emplace_back(member, score);
+            }
+        }
+        else if (key == redis::clusterRevoked())
+        {
+            entry.form = ClusterKeyEntry::Form::Set;
+            for (const auto& member: redis.getSetMembers(key))
+            {
+                entry.fields[member] = {};
+            }
+        }
+        else if (key == redis::clusterNames() || key.starts_with("cluster:node:") ||
+                 key.starts_with("cluster:retained:") ||
+                 key.starts_with("cluster:adopt:") || key.starts_with("cluster:recover"))
+        {
+            entry.form = ClusterKeyEntry::Form::Hash;
+            for (const auto& [field, value]: getHashValues(lane, key))
+            {
+                entry.fields[field] = variantBytes(value);
+            }
+        }
+        else
+        {
+            const auto value = getValue(lane, key);
+            if (value.isNull())
+            {
+                continue;
+            }
+            entry.form = ClusterKeyEntry::Form::String;
+            entry.value = variantBytes(value);
+        }
+        entries.push_back(std::move(entry));
+    }
+    return entries;
+}
+
+void RedisStorage::clearClusterRetainedData() const
+{
+    const auto lane = dedicatedLane();
+    vector<string> keys;
+    for (const auto* pattern: {"cluster:retained:*", "cluster:retained_rev:*"})
+    {
+        for (const auto& key: scanKeys(lane, pattern, size_t(-1)))
+        {
+            keys.push_back(key);
+        }
+    }
+    sort(keys.begin(), keys.end());
+    keys.erase(unique(keys.begin(), keys.end()), keys.end());
+    if (!keys.empty())
+    {
+        (void) deleteKeys(lane, keys);
+    }
+}
+
+void RedisStorage::clearClusterData(const bool includeMetadata) const
+{
+    if (!includeMetadata)
+    {
+        clearClusterRetainedData();
+        return;
+    }
+    const auto lane = dedicatedLane();
+    vector<string> keys;
+    for (const auto& key: scanKeys(lane, "cluster:*", size_t(-1)))
+    {
+        if (!isVolatileClusterKey(key))
+        {
+            keys.push_back(key);
+        }
+    }
+    sort(keys.begin(), keys.end());
+    keys.erase(unique(keys.begin(), keys.end()), keys.end());
+    if (!keys.empty())
+    {
+        (void) deleteKeys(lane, keys);
+    }
+}
+
+void RedisStorage::restoreClusterData(const vector<ClusterKeyEntry>& entries) const
+{
+    if (entries.empty())
+    {
+        return;
+    }
+    const auto lane = dedicatedLane();
+    auto&      redis = *lane->m_connection;
+    vector<string> keysToDelete;
+    for (const auto& entry: entries)
+    {
+        if (entry.key.empty() || isVolatileClusterKey(entry.key) || entry.key.starts_with("cluster:adopt:"))
+        {
+            continue;
+        }
+        keysToDelete.push_back(entry.key);
+    }
+    // Delete every restored key first: an old hash or set member that the archive does not carry
+    // must not survive a hard overwrite.
+    if (!keysToDelete.empty())
+    {
+        (void) redis.deleteKeys(keysToDelete);
+    }
+    for (const auto& entry: entries)
+    {
+        if (entry.key.empty() || isVolatileClusterKey(entry.key) || entry.key.starts_with("cluster:adopt:"))
+        {
+            continue;
+        }
+        switch (entry.form)
+        {
+            case ClusterKeyEntry::Form::String:
+            {
+                const Buffer buffer(entry.value.data(), entry.value.size());
+                redis.setValue(entry.key, Variant(buffer));
+                break;
+            }
+            case ClusterKeyEntry::Form::Hash:
+            {
+                RedisConnect::KeysAndValues values;
+                for (const auto& [field, value]: entry.fields)
+                {
+                    const Buffer buffer(value.data(), value.size());
+                    values[field] = Variant(buffer);
+                }
+                if (!values.empty())
+                {
+                    redis.setHashValues(entry.key, values);
+                }
+                break;
+            }
+            case ClusterKeyEntry::Form::Set:
+            {
+                vector<string> members;
+                for (const auto& [member, ignored]: entry.fields)
+                {
+                    members.push_back(member);
+                }
+                if (!members.empty())
+                {
+                    redis.addSetMembers(entry.key, members);
+                }
+                break;
+            }
+            case ClusterKeyEntry::Form::SortedSet:
+            {
+                if (entry.scored.empty())
+                {
+                    break;
+                }
+                RedisCommand command("ZADD", entry.key);
+                for (const auto& [member, score]: entry.scored)
+                {
+                    char number[64];
+                    snprintf(number, sizeof(number), "%.17g", score);
+                    command.emplace_back(string(number));
+                    command.emplace_back(member);
+                }
+                vector<Variant> results;
+                redis.executeCommand(command, results);
+                break;
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

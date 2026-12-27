@@ -680,3 +680,176 @@ TEST_F(XMQ_AuditLogTests, diagnosticArchiveIsBase64EncodedAndAudited)
                hasField(line, "result", "success");
     }));
 }
+
+TEST_F(XMQ_AuditLogTests, backupAndTemplateArchivesAreBase64EncodedAndAudited)
+{
+    auto authentication = signIn();
+    const string backupPayload = string("PK\x03\x04", 4) + "backup";
+    const string templatePayload = string("PK\x03\x04", 4) + "template";
+    m_controller->setBackupArchive(backupPayload, "xmq-backup-node-a.zip");
+    m_controller->setTemplateArchive(templatePayload, "xmq-template-node-a.zip");
+
+    CGetBackupArchive backupQuery;
+    CGetBackupArchiveResponse backupResponse;
+    m_controlService->GetBackupArchive(backupQuery, backupResponse, &authentication);
+    ASSERT_TRUE(backupResponse.m_result.m_success.asBool()) << backupResponse.m_result.m_description.asString();
+    EXPECT_STREQ("xmq-backup-node-a.zip", backupResponse.m_file_name.asString().c_str());
+    EXPECT_EQ(10, backupResponse.m_size_bytes.asInteger());
+    Buffer decodedBackup;
+    Base64::decode(decodedBackup, backupResponse.m_content.asString());
+    EXPECT_EQ(backupPayload, string(decodedBackup.c_str(), decodedBackup.bytes()));
+
+    CGetTemplateArchive templateQuery;
+    CGetTemplateArchiveResponse templateResponse;
+    m_controlService->GetTemplateArchive(templateQuery, templateResponse, &authentication);
+    ASSERT_TRUE(templateResponse.m_result.m_success.asBool()) << templateResponse.m_result.m_description.asString();
+    EXPECT_STREQ("xmq-template-node-a.zip", templateResponse.m_file_name.asString().c_str());
+    EXPECT_EQ(12, templateResponse.m_size_bytes.asInteger());
+    Buffer decodedTemplate;
+    Base64::decode(decodedTemplate, templateResponse.m_content.asString());
+    EXPECT_EQ(templatePayload, string(decodedTemplate.c_str(), decodedTemplate.bytes()));
+
+    const auto lines = readLines(m_auditPath);
+    EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
+    {
+        return hasField(line, "operation", "backup.create") &&
+               hasField(line, "target", "xmq-backup-node-a.zip") &&
+               hasField(line, "result", "success");
+    }));
+    EXPECT_TRUE(ranges::any_of(lines, [](const string& line)
+    {
+        return hasField(line, "operation", "template.create") &&
+               hasField(line, "target", "xmq-template-node-a.zip") &&
+               hasField(line, "result", "success");
+    }));
+}
+
+TEST_F(XMQ_AuditLogTests, backupAndTemplateCanBeSavedIntoADirectoryWithChosenName)
+{
+    auto authentication = signIn();
+    const auto directory = testDirectory("backup_save");
+    struct Cleanup
+    {
+        filesystem::path path;
+        ~Cleanup() { error_code ignored; filesystem::remove_all(path, ignored); }
+    } cleanup {directory};
+
+    const string backupPayload = string("PK\x03\x04", 4) + "backup-file";
+    const string templatePayload = string("PK\x03\x04", 4) + "template-file";
+    m_controller->setBackupArchive(backupPayload, "generated-backup.zip");
+    m_controller->setTemplateArchive(templatePayload, "generated-template.zip");
+
+    {
+        CGetBackupArchive query;
+        query.m_directory = String(directory.string().c_str());
+        CGetBackupArchiveResponse response;
+        m_controlService->GetBackupArchive(query, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_STREQ("generated-backup.zip", response.m_file_name.asString().c_str());
+        EXPECT_EQ(0, response.m_content.asString().length());
+        const auto filePath = filesystem::path(response.m_file_path.asString().c_str());
+        EXPECT_EQ((directory / "generated-backup.zip").lexically_normal(), filePath.lexically_normal());
+        EXPECT_EQ(backupPayload, readText(filePath));
+        EXPECT_EQ(15, response.m_size_bytes.asInteger());
+    }
+    {
+        CGetTemplateArchive query;
+        query.m_directory = String(directory.string().c_str());
+        query.m_name = String("chosen-template.zip");
+        CGetTemplateArchiveResponse response;
+        m_controlService->GetTemplateArchive(query, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_STREQ("chosen-template.zip", response.m_file_name.asString().c_str());
+        const auto filePath = filesystem::path(response.m_file_path.asString().c_str());
+        EXPECT_EQ((directory / "chosen-template.zip").lexically_normal(), filePath.lexically_normal());
+        EXPECT_EQ(templatePayload, readText(filePath));
+    }
+
+    const auto lines = readLines(m_auditPath);
+    const auto backupPath = (directory / "generated-backup.zip").lexically_normal().string();
+    EXPECT_TRUE(ranges::any_of(lines, [&](const string& line)
+    {
+        return hasField(line, "operation", "backup.create") &&
+               hasField(line, "target", backupPath) &&
+               hasField(line, "result", "success");
+    }));
+    const auto templatePath = (directory / "chosen-template.zip").lexically_normal().string();
+    EXPECT_TRUE(ranges::any_of(lines, [&](const string& line)
+    {
+        return hasField(line, "operation", "template.create") &&
+               hasField(line, "target", templatePath) &&
+               hasField(line, "result", "success");
+    }));
+
+    CGetBackupDefaults query;
+    CGetBackupDefaultsResponse response;
+    m_controlService->GetBackupDefaults(query, response, &authentication);
+    ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+    EXPECT_TRUE(response.m_backup_name.asString().starts_with("xmq-backup-"));
+    EXPECT_TRUE(response.m_template_name.asString().starts_with("xmq-template-"));
+    EXPECT_NE("", response.m_directory.asString().c_str());
+}
+
+TEST_F(XMQ_AuditLogTests, pauseResumeReloadAndRestoreAreAvailableAndAudited)
+{
+    auto authentication = signIn();
+    {
+        CServerControl pause;
+        pause.m_action = "pause";
+        CServerControlResponse response;
+        m_controlService->ServerControl(pause, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_TRUE(m_controller->isMqttPaused());
+    }
+    {
+        // Configuration changes are refused while MQTT is paused.
+        CAuditControl control;
+        control.m_action = "set";
+        CAudit settings;
+        settings.m_enabled = true;
+        settings.m_path = "other.log";
+        control.m_settings = settings;
+        CAuditControlResponse response;
+        m_controlService->AuditControl(control, response, &authentication);
+        EXPECT_FALSE(response.m_result.m_success.asBool());
+        EXPECT_NE(string::npos, string(response.m_result.m_description.asString().c_str()).find("paused"));
+    }
+    {
+        CServerControl resume;
+        resume.m_action = "resume";
+        CServerControlResponse response;
+        m_controlService->ServerControl(resume, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_FALSE(m_controller->isMqttPaused());
+    }
+    {
+        CServerControl reload;
+        reload.m_action = "reload-configuration";
+        CServerControlResponse response;
+        m_controlService->ServerControl(reload, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_EQ(1, m_controller->reloads());
+    }
+    {
+        const string payload = string("PK\x03\x04", 4) + "restore";
+        Buffer source(payload.c_str(), payload.size());
+        String encoded;
+        Base64::encode(encoded, source);
+        CRestoreBackup restore;
+        restore.m_content = encoded;
+        restore.m_data_mode = "restore";
+        CRestoreBackupResponse response;
+        m_controlService->RestoreBackup(restore, response, &authentication);
+        ASSERT_TRUE(response.m_result.m_success.asBool()) << response.m_result.m_description.asString();
+        EXPECT_EQ(1, m_controller->restores());
+        EXPECT_NE("", response.m_message.asString().c_str());
+    }
+    const auto lines = readLines(m_auditPath);
+    for (const auto* operation: {"server.pause", "server.resume", "server.reload-configuration", "backup.restore"})
+    {
+        EXPECT_TRUE(ranges::any_of(lines, [&](const string& line)
+        {
+            return hasField(line, "operation", operation) && hasField(line, "result", "success");
+        })) << operation;
+    }
+}

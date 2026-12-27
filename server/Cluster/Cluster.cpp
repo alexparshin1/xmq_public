@@ -22,6 +22,10 @@
 #include "base/MessageProperties.h"
 #include "common/mqtt/PublishMessage.h"
 #include "service/CServerNode.h"
+#include "server/BackupArchive.h"
+
+#include <sptk5/Base64.h>
+#include <sptk5/xdoc/Document.h>
 
 #include <ranges>
 
@@ -170,6 +174,94 @@ bool decodeClientControlReply(const string& text, string& requestId, ClientContr
     }
 }
 
+string base64Text(const string& bytes)
+{
+    Buffer buffer(bytes.data(), bytes.size());
+    String encoded;
+    Base64::encode(encoded, buffer);
+    return {encoded.c_str(), encoded.size()};
+}
+
+string base64Decode(const string& text)
+{
+    Buffer decoded;
+    Base64::decode(decoded, String(text.c_str()));
+    return {decoded.c_str(), decoded.bytes()};
+}
+
+Buffer encodeMaintenanceRequest(const string& requestId, const string& action, const string& payload,
+                                const chrono::milliseconds timeout)
+{
+    xdoc::Document document;
+    const auto     root = document.root();
+    root->set("request_id", requestId);
+    root->set("action", action);
+    root->set("payload", base64Text(payload));
+    root->set("timeout_ms", static_cast<int64_t>(timeout.count()));
+    Buffer encoded;
+    document.exportTo(xdoc::DataFormat::JSON, encoded, false);
+    return encoded;
+}
+
+bool decodeMaintenanceRequest(const string& text, string& requestId, string& action, string& payload,
+                              chrono::milliseconds& timeout, string& error)
+{
+    try
+    {
+        xdoc::Document document;
+        document.load(String(text));
+        const auto root = document.root();
+        requestId = root->getString("request_id").c_str();
+        action = root->getString("action").c_str();
+        payload = base64Decode(root->getString("payload").c_str());
+        timeout = chrono::milliseconds(root->findFirst("timeout_ms") ? root->getInteger("timeout_ms") : 0);
+        return true;
+    }
+    catch (const std::exception& exception)
+    {
+        error = exception.what();
+        return false;
+    }
+}
+
+Buffer encodeMaintenanceResponse(const string& requestId, const MaintenanceReply& reply)
+{
+    xdoc::Document document;
+    const auto     root = document.root();
+    root->set("request_id", requestId);
+    root->set("success", reply.success);
+    root->set("error", reply.error);
+    root->set("data", base64Text(reply.data));
+    root->set("node_id", reply.nodeId);
+    root->set("node_name", reply.nodeName);
+    root->set("term", reply.term);
+    Buffer encoded;
+    document.exportTo(xdoc::DataFormat::JSON, encoded, false);
+    return encoded;
+}
+
+bool decodeMaintenanceResponse(const string& text, string& requestId, MaintenanceReply& reply)
+{
+    try
+    {
+        xdoc::Document document;
+        document.load(String(text));
+        const auto root = document.root();
+        requestId = root->getString("request_id").c_str();
+        reply.success = root->findFirst("success") && root->getBoolean("success");
+        reply.error = root->getString("error").c_str();
+        reply.data = base64Decode(root->getString("data").c_str());
+        reply.nodeId = root->getString("node_id").c_str();
+        reply.nodeName = root->getString("node_name").c_str();
+        reply.term = root->findFirst("term") ? root->getInteger("term") : 0;
+        return true;
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
 } // namespace
 
 Cluster::Cluster(Server* server)
@@ -201,10 +293,21 @@ Cluster::Cluster(Server* server)
     m_subscriptionSender = thread([this] { sendSubscriptions(); });
     m_releaseWorker = thread([this] { releaseSessions(); });
     m_batchSender = thread([this] { sendBatches(); });
+    m_barrierWatch = thread([this] { watchMaintenancePause(); });
 }
 
 Cluster::~Cluster()
 {
+    {
+        const scoped_lock lock(m_barrierMutex);
+        m_barrierStopping = true;
+        m_barrierPaused = false;
+    }
+    m_barrierWake.notify_all();
+    if (m_barrierWatch.joinable() && m_barrierWatch.get_id() != this_thread::get_id())
+    {
+        m_barrierWatch.join();
+    }
     stopBatchSender();
     stopSubscriptionSender();
     stopReleaseWorker();
@@ -567,6 +670,318 @@ void Cluster::onClientControlReply(const SPublishMessage& message)
     }
     pending->result = std::move(result);
     pending->ready.post();
+}
+
+void Cluster::setMaintenanceHandler(std::function<MaintenanceReply(const std::string& action,
+                                                                     const std::string& payload)> handler)
+{
+    const scoped_lock lock(m_maintenanceMutex);
+    m_maintenanceHandler = std::move(handler);
+}
+
+void Cluster::setBarrierPauseDeadline(const chrono::milliseconds timeout)
+{
+    {
+        const scoped_lock lock(m_barrierMutex);
+        m_barrierDeadline = chrono::steady_clock::now() + (timeout.count() > 0 ? timeout : 30s);
+        m_barrierPaused = true;
+    }
+    m_barrierWake.notify_all();
+}
+
+void Cluster::clearBarrierPause()
+{
+    {
+        const scoped_lock lock(m_barrierMutex);
+        m_barrierPaused = false;
+    }
+    m_barrierWake.notify_all();
+}
+
+void Cluster::watchMaintenancePause()
+{
+    unique_lock lock(m_barrierMutex);
+    while (!m_barrierStopping)
+    {
+        if (!m_barrierPaused)
+        {
+            m_barrierWake.wait(lock, [this] { return m_barrierStopping || m_barrierPaused; });
+            continue;
+        }
+        if (chrono::steady_clock::now() < m_barrierDeadline)
+        {
+            m_barrierWake.wait_until(lock, m_barrierDeadline);
+            continue;
+        }
+        m_barrierPaused = false;
+        lock.unlock();
+        logMessage(LogPriority::Warning,
+                   [this]
+                   {
+                       return format("Maintenance pause on node '{}' timed out; resuming MQTT service.",
+                                     m_server->getNodeName());
+                   });
+        try
+        {
+            std::function<MaintenanceReply(const std::string&, const std::string&)> handler;
+            {
+                const scoped_lock handlerLock(m_maintenanceMutex);
+                handler = m_maintenanceHandler;
+            }
+            if (handler)
+            {
+                (void) handler("resume", {});
+            }
+            else
+            {
+                m_server->resumeMqtt();
+            }
+        }
+        catch (const Exception& e)
+        {
+            logMessage(LogPriority::Error,
+                       [&e] { return format("Can't resume MQTT after a maintenance pause timeout: {}.", e.what()); });
+        }
+        catch (const std::exception& e)
+        {
+            logMessage(LogPriority::Error,
+                       [&e] { return format("Can't resume MQTT after a maintenance pause timeout: {}.", e.what()); });
+        }
+        lock.lock();
+    }
+}
+
+MaintenanceReply Cluster::sendMaintenanceRequest(const string& nodeName, const string& action,
+                                                  const string& payload, const chrono::milliseconds timeout)
+{
+    MaintenanceReply result;
+    const auto         node = findClusterNode(nodeName);
+    if (!node || !node->isConnected())
+    {
+        result.error = "Node '" + nodeName + "' is not connected; cannot perform maintenance action '" + action + "'.";
+        return result;
+    }
+
+    const auto requestId = m_nodeId + "-m" + to_string(++m_maintenanceSerial);
+    auto       pending = make_shared<PendingMaintenance>();
+    {
+        const scoped_lock lock(m_maintenanceMutex);
+        m_maintenancePending[requestId] = pending;
+    }
+
+    try
+    {
+        const auto payloadBuffer = encodeMaintenanceRequest(requestId, action, payload, timeout);
+        auto       message = make_shared<mqtt::PublishMessage>(
+            m_clusterTopics.getTopic(Command::MaintenanceRequest),
+            string_view(payloadBuffer.c_str(), payloadBuffer.bytes()));
+        message->setQos(Qos::Qos1);
+        if (node->publish(message) == 0)
+        {
+            const scoped_lock lock(m_maintenanceMutex);
+            m_maintenancePending.erase(requestId);
+            result.error = "Node '" + nodeName + "' could not be reached for maintenance action '" + action + "'.";
+            return result;
+        }
+
+        const bool answered = pending->ready.wait_for(timeout);
+        {
+            const scoped_lock lock(m_maintenanceMutex);
+            m_maintenancePending.erase(requestId);
+        }
+        if (!answered)
+        {
+            result.error = "Node '" + nodeName + "' did not answer maintenance action '" + action + "' within " +
+                           to_string(timeout.count()) + " ms.";
+            return result;
+        }
+        return pending->reply;
+    }
+    catch (const Exception& e)
+    {
+        const scoped_lock lock(m_maintenanceMutex);
+        m_maintenancePending.erase(requestId);
+        result.error = "Node '" + nodeName + "' maintenance action '" + action + "' failed: " + e.message();
+        return result;
+    }
+    catch (const std::exception& e)
+    {
+        const scoped_lock lock(m_maintenanceMutex);
+        m_maintenancePending.erase(requestId);
+        result.error = "Node '" + nodeName + "' maintenance action '" + action + "' failed: " + e.what();
+        return result;
+    }
+}
+
+void Cluster::onMaintenanceRequest(const SPublishMessage& message, const string& sender)
+{
+    if (sender.empty() || sender == "incoming")
+    {
+        return;
+    }
+
+    string              requestId;
+    string              action;
+    string              payload;
+    chrono::milliseconds timeoutMs;
+    string              parseError;
+    if (!decodeMaintenanceRequest(string(message->payload()), requestId, action, payload, timeoutMs, parseError))
+    {
+        MaintenanceReply failure;
+        failure.error = "Invalid maintenance request: " + parseError;
+        if (!requestId.empty())
+        {
+            if (const auto node = findClusterNode(sender); node && node->isConnected())
+            {
+                const auto responsePayload = encodeMaintenanceResponse(requestId, failure);
+                auto       response = make_shared<mqtt::PublishMessage>(
+                    m_clusterTopics.getTopic(Command::MaintenanceResponse),
+                    string_view(responsePayload.c_str(), responsePayload.bytes()));
+                response->setQos(Qos::Qos1);
+                node->publish(response);
+            }
+        }
+        return;
+    }
+
+    MaintenanceReply reply;
+    try
+    {
+        if (action == "pause")
+        {
+            std::function<MaintenanceReply(const std::string&, const std::string&)> handler;
+            {
+                const scoped_lock lock(m_maintenanceMutex);
+                handler = m_maintenanceHandler;
+            }
+            if (handler)
+            {
+                reply = handler("pause", payload);
+            }
+            else
+            {
+                m_server->pauseMqtt();
+                reply.success = true;
+            }
+            if (reply.success)
+            {
+                setBarrierPauseDeadline(timeoutMs);
+            }
+        }
+        else if (action == "resume")
+        {
+            clearBarrierPause();
+            std::function<MaintenanceReply(const std::string&, const std::string&)> handler;
+            {
+                const scoped_lock lock(m_maintenanceMutex);
+                handler = m_maintenanceHandler;
+            }
+            if (handler)
+            {
+                reply = handler("resume", payload);
+            }
+            else
+            {
+                m_server->resumeMqtt();
+                reply.success = true;
+            }
+        }
+        else if (action == "local_artefacts")
+        {
+            reply.data = createLocalNodeArtefacts(*m_settings);
+            reply.success = true;
+        }
+        else if (action == "restore_local")
+        {
+            std::function<MaintenanceReply(const std::string&, const std::string&)> handler;
+            {
+                const scoped_lock lock(m_maintenanceMutex);
+                handler = m_maintenanceHandler;
+            }
+            if (!handler)
+            {
+                reply.error = "No maintenance handler is installed on node '" + m_server->getNodeName() + "'.";
+            }
+            else
+            {
+                reply = handler(action, payload);
+            }
+        }
+        else
+        {
+            reply.error = "Unknown maintenance action '" + action + "'.";
+        }
+    }
+    catch (const Exception& e)
+    {
+        reply.success = false;
+        reply.error = e.message().c_str();
+    }
+    catch (const std::exception& e)
+    {
+        reply.success = false;
+        reply.error = e.what();
+    }
+
+    reply.nodeId = m_nodeId;
+    reply.nodeName = m_server->getNodeName();
+    if (auto* coordinator = m_coordinatorView.load())
+    {
+        reply.term = coordinator->term();
+    }
+
+    if (const auto node = findClusterNode(sender); node && node->isConnected())
+    {
+        try
+        {
+            const auto responsePayload = encodeMaintenanceResponse(requestId, reply);
+            auto       response = make_shared<mqtt::PublishMessage>(
+                m_clusterTopics.getTopic(Command::MaintenanceResponse),
+                string_view(responsePayload.c_str(), responsePayload.bytes()));
+            response->setQos(Qos::Qos1);
+            node->publish(response);
+        }
+        catch (const std::exception&)
+        {
+            // The requester has its own timeout; a broken link must not take the link thread down.
+        }
+    }
+}
+
+void Cluster::onMaintenanceResponse(const SPublishMessage& message)
+{
+    string           requestId;
+    MaintenanceReply reply;
+    if (!decodeMaintenanceResponse(string(message->payload()), requestId, reply))
+    {
+        return;
+    }
+
+    shared_ptr<PendingMaintenance> pending;
+    {
+        const scoped_lock lock(m_maintenanceMutex);
+        const auto        iterator = m_maintenancePending.find(requestId);
+        if (iterator == m_maintenancePending.end())
+        {
+            return;
+        }
+        pending = iterator->second;
+        m_maintenancePending.erase(iterator);
+    }
+    pending->reply = std::move(reply);
+    pending->ready.post();
+}
+
+void Cluster::flushRetained(const chrono::milliseconds timeout)
+{
+    if (auto* retainedSync = m_retainedSyncView.load())
+    {
+        if (!retainedSync->waitForPending(timeout))
+        {
+            throw Exception("Retained-message commits did not finish within " + to_string(timeout.count()) +
+                            " ms; the snapshot would be inconsistent.");
+        }
+    }
 }
 
 void Cluster::releaseSessionOwnership(const string& clientId)
@@ -2521,6 +2936,12 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
             break;
         case ClientCommandReply:
             onClientControlReply(message);
+            break;
+        case MaintenanceRequest:
+            onMaintenanceRequest(message, sender);
+            break;
+        case MaintenanceResponse:
+            onMaintenanceResponse(message);
             break;
         case ReleaseSession:
         {

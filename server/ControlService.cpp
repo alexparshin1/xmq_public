@@ -13,6 +13,7 @@
 */
 
 #include "ControlService.h"
+#include "BackupArchive.h"
 #include "ClientSession/ServerConnectionExt.h"
 #include "ListenerKey.h"
 #include "StateQuery.h"
@@ -20,6 +21,7 @@
 #include "SelfSignedCertificate.h"
 #include "ServerController.h"
 #include "Settings/ClusterStore.h"
+#include "Settings/Settings.h"
 #include "Settings/PasswordHash.h"
 #include "Settings/UserStore.h"
 #include "Settings/PermissionsImport.h"
@@ -564,6 +566,10 @@ void ControlService::AuditControl(const CAuditControl& input, CAuditControlRespo
             throw Exception("Audit settings are required.");
         }
 
+        if (m_controller && m_controller->isMqttPaused())
+        {
+            throw Exception("MQTT is paused; resume MQTT before changing the configuration.");
+        }
         const auto previous = settings->auditSettings();
         const bool previousEnabled = previous.m_enabled.isNull() || previous.m_enabled.asBool();
         settings->setAuditSettings(input.m_settings);
@@ -648,8 +654,12 @@ void ControlService::AuditControl(const CAuditControl& input, CAuditControlRespo
     }
 }
 
-void ControlService::auditPrepare()
+void ControlService::auditPrepare(const bool allowWhilePaused)
 {
+    if (!allowWhilePaused && m_controller && m_controller->isMqttPaused())
+    {
+        throw Exception("MQTT is paused; resume MQTT before changing the configuration.");
+    }
     const auto settings = getSettings();
     if (!settings || !settings->auditEnabled())
     {
@@ -1395,7 +1405,7 @@ void ControlService::ExportUsers(const CExportUsers& input, CExportUsersResponse
     {
         CUser user;
         authenticate(authentication, user);
-        auditPrepare();
+        auditPrepare(true);
 
         // The only operation that answers with verifiers. UserControl list masks them for the
         // screen; an export needs the stored value to write a file another XMQ node can import.
@@ -4418,7 +4428,7 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
     {
         CUser user;
         authenticate(authentication, user);
-        auditPrepare();
+        auditPrepare(true);
 
         std::string fileName;
         std::string bytes;
@@ -4446,6 +4456,286 @@ void ControlService::GetDiagnosticArchive(const CGetDiagnosticArchive&, CGetDiag
         output.m_size_bytes = static_cast<int>(bytes.size());
         output.m_result.m_success = true;
         auditEvent(user.m_username, "diagnostic.download", fileName, authentication);
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetBackupArchive(const CGetBackupArchive& input, CGetBackupArchiveResponse& output,
+                                      HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        auditPrepare(true);
+
+        const auto fieldText = [](const sptk::WSString& field)
+        {
+            return field.isNull() ? std::string {} : std::string(field.asString().c_str());
+        };
+        const auto trim = [](const std::string& text)
+        {
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return std::string {};
+            }
+            const auto last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        };
+        const auto directory = trim(fieldText(input.m_directory));
+        const auto requestedName = trim(fieldText(input.m_name));
+
+        std::string fileName;
+        std::string bytes;
+        std::string filePath;
+        try
+        {
+            bytes = m_controller->createBackupArchive(fileName);
+            if (!directory.empty())
+            {
+                const auto saved = saveArchiveFile(bytes, directory,
+                                                   requestedName.empty() ? fileName : requestedName, true);
+                fileName = saved.fileName;
+                filePath = saved.filePath;
+            }
+        }
+        catch (const Exception& e)
+        {
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "backup.create", target, authentication, false,
+                       e.message().c_str());
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "backup.create", target, authentication, false, e.what());
+            throw;
+        }
+
+        output.m_file_name = String(fileName.c_str());
+        output.m_size_bytes = static_cast<int>(bytes.size());
+        if (filePath.empty())
+        {
+            Buffer source(bytes.c_str(), bytes.size());
+            String encoded;
+            Base64::encode(encoded, source);
+            output.m_content = encoded;
+        }
+        else
+        {
+            output.m_content = String("");
+            output.m_file_path = String(filePath.c_str());
+        }
+        output.m_result.m_success = true;
+        auditEvent(user.m_username, "backup.create", filePath.empty() ? fileName : filePath,
+                   authentication);
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetTemplateArchive(const CGetTemplateArchive& input, CGetTemplateArchiveResponse& output,
+                                        HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        auditPrepare(true);
+
+        const auto fieldText = [](const sptk::WSString& field)
+        {
+            return field.isNull() ? std::string {} : std::string(field.asString().c_str());
+        };
+        const auto trim = [](const std::string& text)
+        {
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return std::string {};
+            }
+            const auto last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        };
+        const auto directory = trim(fieldText(input.m_directory));
+        const auto requestedName = trim(fieldText(input.m_name));
+
+        std::string fileName;
+        std::string bytes;
+        std::string filePath;
+        try
+        {
+            bytes = m_controller->createTemplateArchive(fileName);
+            if (!directory.empty())
+            {
+                const auto saved = saveArchiveFile(bytes, directory,
+                                                   requestedName.empty() ? fileName : requestedName, false);
+                fileName = saved.fileName;
+                filePath = saved.filePath;
+            }
+        }
+        catch (const Exception& e)
+        {
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "template.create", target, authentication, false,
+                       e.message().c_str());
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            const auto target = filePath.empty() ? fileName : filePath;
+            auditEvent(user.m_username, "template.create", target, authentication, false, e.what());
+            throw;
+        }
+
+        output.m_file_name = String(fileName.c_str());
+        output.m_size_bytes = static_cast<int>(bytes.size());
+        if (filePath.empty())
+        {
+            Buffer source(bytes.c_str(), bytes.size());
+            String encoded;
+            Base64::encode(encoded, source);
+            output.m_content = encoded;
+        }
+        else
+        {
+            output.m_content = String("");
+            output.m_file_path = String(filePath.c_str());
+        }
+        output.m_result.m_success = true;
+        auditEvent(user.m_username, "template.create", filePath.empty() ? fileName : filePath,
+                   authentication);
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::GetBackupDefaults(const CGetBackupDefaults&, CGetBackupDefaultsResponse& output,
+                                       HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        const auto settings = m_controller->getSettings();
+        if (!settings)
+        {
+            throw Exception("The node settings are not available.");
+        }
+        output.m_directory = String(defaultBackupDirectory(*settings).c_str());
+        output.m_backup_name = String(defaultBackupFileName(*settings).c_str());
+        output.m_template_name = String(defaultTemplateFileName(*settings).c_str());
+        output.m_result.m_success = true;
+    }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::RestoreBackup(const CRestoreBackup& input, CRestoreBackupResponse& output,
+                                   HttpAuthentication* authentication)
+{
+    try
+    {
+        CUser user;
+        authenticate(authentication, user);
+        auditPrepare(true);
+
+        const auto settings = getSettings();
+        const std::string nodeName = settings
+                                         ? std::string(settings->m_cluster.m_this_node.m_node_name.asString().c_str())
+                                         : std::string("this node");
+        const auto trim = [](const std::string& text)
+        {
+            const auto first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos)
+            {
+                return std::string {};
+            }
+            const auto last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        };
+        std::string dataMode = input.m_data_mode.isNull()
+                                   ? std::string("preserve")
+                                   : trim(std::string(input.m_data_mode.asString().c_str()));
+        for (auto& character: dataMode)
+        {
+            character = static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+        }
+        if (dataMode.empty())
+        {
+            dataMode = "preserve";
+        }
+        if (dataMode != "preserve" && dataMode != "restore" && dataMode != "clear")
+        {
+            throw Exception("Unknown data mode '" + dataMode + "'; use preserve, restore or clear.");
+        }
+        if (input.m_content.isNull() || input.m_content.asString().empty())
+        {
+            throw Exception("No backup archive content was supplied.");
+        }
+        Buffer decoded;
+        Base64::decode(decoded, input.m_content.asString());
+        if (decoded.empty())
+        {
+            throw Exception("The backup archive content is empty or not valid Base64.");
+        }
+
+        std::string message;
+        try
+        {
+            m_controller->restoreBackup(string_view(decoded.c_str(), decoded.bytes()), dataMode, message);
+        }
+        catch (const Exception& e)
+        {
+            auditEvent(user.m_username, "backup.restore", nodeName, authentication, false,
+                       e.message().c_str());
+            throw;
+        }
+        catch (const std::exception& e)
+        {
+            auditEvent(user.m_username, "backup.restore", nodeName, authentication, false, e.what());
+            throw;
+        }
+
+        output.m_message = String(message.c_str());
+        output.m_result.m_success = true;
+        auditEvent(user.m_username, "backup.restore", nodeName, authentication, true,
+                   "data mode: " + dataMode);
     }
     catch (const Exception& e)
     {
@@ -4673,10 +4963,11 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
         authenticate(authentication, user);
 
         const auto action = input.m_action.asString();
-        const bool mutating = action == "start" || action == "stop" || action == "reload-extensions";
+        const bool mutating = action == "start" || action == "stop" || action == "reload-extensions" ||
+                              action == "pause" || action == "resume" || action == "reload-configuration";
         if (mutating)
         {
-            auditPrepare();
+            auditPrepare(true);
         }
         bool        auditSuccess = true;
         std::string auditDetail;
@@ -4713,6 +5004,30 @@ void ControlService::ServerControl(const CServerControl& input, CServerControlRe
                 cleanState = input.m_clean_state.asBool();
             }
             m_controller->stopServing(cleanState);
+        }
+        else if (action == "pause")
+        {
+            m_controller->pauseMqtt();
+            output.m_message = String("MQTT paused.");
+        }
+        else if (action == "resume")
+        {
+            m_controller->resumeMqtt();
+            output.m_message = String("MQTT resumed.");
+        }
+        else if (action == "reload-configuration")
+        {
+            string reason;
+            if (!m_controller->reloadConfiguration(reason))
+            {
+                output.m_message = String(reason.c_str());
+                auditSuccess = false;
+                auditDetail = reason;
+            }
+            else
+            {
+                output.m_message = String("Configuration reloaded.");
+            }
         }
         else if (action == "reload-extensions")
         {

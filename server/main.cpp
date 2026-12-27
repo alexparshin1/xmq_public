@@ -16,6 +16,7 @@
 #include "OSService.h"
 #include "ServerController.h"
 #include "NodeCommand.h"
+#include "BackupArchive.h"
 #include "base/DescriptorLimit.h"
 #include "base/ThreadCount.h"
 #include "base/CpuAffinity.h"
@@ -385,15 +386,73 @@ int main(int argc, const char* argv[])
 
     const bool joinCluster = serverCommandLine.hasOption("join-cluster");
     const bool leaveCluster = serverCommandLine.hasOption("leave-cluster");
+    const bool backupCommand = serverCommandLine.hasOption("backup");
+    const bool templateCommand = serverCommandLine.hasOption("template");
+    const bool restoreCommand = serverCommandLine.hasOption("restore");
     const bool clusterCommand = joinCluster || leaveCluster;
-    if ((joinCluster && leaveCluster) ||
+    const int  immediateCommands = static_cast<int>(joinCluster) + static_cast<int>(leaveCluster) +
+                                   static_cast<int>(backupCommand) + static_cast<int>(templateCommand) +
+                                   static_cast<int>(restoreCommand);
+    if (immediateCommands > 1 ||
         (clusterCommand && (serverCommandLine.hasOption("clone-node") ||
                             serverCommandLine.hasOption("reset") ||
                             serverCommandLine.hasOption("reset-configuration") ||
-                            serverCommandLine.hasOption("set-password"))))
+                            serverCommandLine.hasOption("set-password"))) ||
+        ((backupCommand || templateCommand || restoreCommand) &&
+         (serverCommandLine.hasOption("clone-node") ||
+          serverCommandLine.hasOption("reset") ||
+          serverCommandLine.hasOption("reset-configuration") ||
+          serverCommandLine.hasOption("set-password"))))
     {
-        CERR("Choose one operation: clone, join, leave, reset or set-password.");
+        CERR("Choose one operation: clone, join, leave, backup, template, restore, reset or set-password.");
         return 1;
+    }
+
+    if (restoreCommand)
+    {
+        try
+        {
+            bool destinationSpecified = false;
+            for (int index = 1; index < argcCopy; ++index)
+            {
+                const string argument = argvCopy[index];
+                if (argument == "-c" || argument == "--configuration-file" ||
+                    argument.starts_with("--configuration-file=") || argument.starts_with("-c="))
+                {
+                    destinationSpecified = true;
+                }
+            }
+            if (!destinationSpecified)
+            {
+                throw Exception("--restore requires an explicit -c target configuration file path");
+            }
+            const filesystem::path target =
+                DirectoryNames::resolveConfigurationFile(serverCommandLine.getOptionValue("configuration-file").c_str());
+            const string archivePath = serverCommandLine.getOptionValue("restore").c_str();
+            if (archivePath.empty())
+            {
+                throw Exception("--restore requires a backup archive file path");
+            }
+            Buffer archive;
+            archive.loadFromFile(archivePath.c_str());
+            RestoreOptions options;
+            options.targetConfigurationFile = target.string();
+            options.databaseUri = serverCommandLine.getOptionValue("restore-database-uri").c_str();
+            options.storageUri = serverCommandLine.getOptionValue("restore-storage-uri").c_str();
+            restoreBackupArchive(std::string_view(archive.c_str(), archive.bytes()), options);
+            COUT("Backup restored into " << target.string() << ".");
+            return 0;
+        }
+        catch (const Exception& exception)
+        {
+            CERR("Can't restore backup: " << exception.message());
+            return 1;
+        }
+        catch (const std::exception& exception)
+        {
+            CERR("Can't restore backup: " << exception.what());
+            return 1;
+        }
     }
 
     if (serverCommandLine.hasOption("clone-node"))
@@ -558,6 +617,47 @@ int main(int argc, const char* argv[])
         catch (const Exception& fallback)
         {
             CERR("Can't load the last good configuration " << lastGood.string() << ": " << fallback.message());
+            return 1;
+        }
+    }
+
+    if (backupCommand || templateCommand)
+    {
+        const auto option = backupCommand ? "backup" : "template";
+        const string outputPath = serverCommandLine.getOptionValue(option).c_str();
+        if (outputPath.empty())
+        {
+            CERR("--" << option << " requires an output file path.");
+            return 1;
+        }
+        try
+        {
+            const auto result = backupCommand ? createBackupArchive(*settings, nullptr)
+                                              : createTemplateArchive(*settings);
+            Buffer(result.content.c_str(), result.content.size()).saveToFile(outputPath.c_str());
+#ifndef _WIN32
+            if (backupCommand)
+            {
+                error_code ignored;
+                filesystem::permissions(outputPath,
+                                        filesystem::perms::owner_read | filesystem::perms::owner_write,
+                                        filesystem::perm_options::replace, ignored);
+            }
+#endif
+            COUT((backupCommand ? "Backup written to " : "Template written to ")
+                 << outputPath << " (" << result.content.size() << " bytes).");
+            return 0;
+        }
+        catch (const Exception& exception)
+        {
+            CERR("Can't create " << (backupCommand ? "backup" : "template") << " " << outputPath
+                 << ": " << exception.message());
+            return 1;
+        }
+        catch (const std::exception& exception)
+        {
+            CERR("Can't create " << (backupCommand ? "backup" : "template") << " " << outputPath
+                 << ": " << exception.what());
             return 1;
         }
     }

@@ -56,6 +56,24 @@ ServerCommandLine::ServerCommandLine()
                     "Users file path. Defaults to 'xmq_users.conf' beside the configuration file, "
                     "so two servers with configurations in separate directories keep separate "
                     "accounts without being told to.");
+    defineParameter("backup", "", "file", "", alwaysVisible, "",
+                    "Write a full restorable backup archive to this file and exit. The archive "
+                    "holds configuration, secrets, TLS material, the configuration database and "
+                    "persistent broker state; protect it like a private key. The broker is not "
+                    "started by this command.");
+    defineParameter("template", "", "file", "", alwaysVisible, "",
+                    "Write a sanitized deployment template archive to this file and exit. The "
+                    "template contains no secrets, private keys or persistent broker state, and "
+                    "uses a fresh node identity; the broker is not started by this command.");
+    defineParameter("restore", "", "file", "", alwaysVisible, "",
+                    "Restore a backup archive into an empty target selected by -c and exit. Refuses "
+                    "a non-empty configuration database or storage; never starts the broker.");
+    defineParameter("restore-database-uri", "", "uri", "", alwaysVisible, "",
+                    "Target configuration database for --restore. Required when the backup used "
+                    "PostgreSQL or MySQL; empty restores a SQLite backup to xmq_users.db beside -c.");
+    defineParameter("restore-storage-uri", "", "uri", "", alwaysVisible, "",
+                    "Target persistence storage URI for --restore. Empty keeps a non-SQLite URI "
+                    "from the backup and places a SQLite storage in xmq_storage.db beside -c.");
     defineParameter("log-file", "l", "log file", "", alwaysVisible,
                     "xmq_server.log", "Log file path.");
     defineParameter("pid-file", "", "file", "", alwaysVisible, "",
