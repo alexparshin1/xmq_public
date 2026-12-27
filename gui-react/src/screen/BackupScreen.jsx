@@ -23,10 +23,7 @@ export default class BackupScreen extends BasicScreen {
         templateName: "",
         dialogKind: "",
         loadingDefaults: true,
-        busy: false,
-        lastFile: "",
-        lastPath: "",
-        lastSize: 0
+        busy: false
     };
 
     componentDidMount() {
@@ -101,10 +98,7 @@ export default class BackupScreen extends BasicScreen {
                 }
                 this.setState({
                     busy: false,
-                    dialogKind: "",
-                    lastFile: result.file_name || name,
-                    lastPath: result.file_path || "",
-                    lastSize: result.size_bytes || 0
+                    dialogKind: ""
                 });
                 return true;
             });
@@ -157,7 +151,7 @@ export default class BackupScreen extends BasicScreen {
     }
 
     render() {
-        const {loadingDefaults, busy, lastFile, lastPath, lastSize} = this.state;
+        const {loadingDefaults, busy} = this.state;
 
         return <div>
             <PageTitle>Backup and template</PageTitle>
@@ -180,9 +174,6 @@ export default class BackupScreen extends BasicScreen {
                     account passwords and fill in the credentials and hosts of the new deployment
                     after unpacking it.
                 </p>
-                {lastFile
-                    ? <p>Last archive saved: {lastPath || lastFile} ({lastSize} bytes).</p>
-                    : null}
             </div>
 
             <div className="inputScreenRow">

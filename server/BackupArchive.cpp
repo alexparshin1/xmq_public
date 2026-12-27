@@ -32,6 +32,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -172,17 +173,18 @@ string safeComponent(const string& value)
     return result;
 }
 
-string safeStamp(const string& value)
+string localArchiveStamp()
 {
-    string result = value;
-    for (auto& character: result)
-    {
-        if (character == ':' || character == '.')
-        {
-            character = '-';
-        }
-    }
-    return result;
+    const auto now = std::time(nullptr);
+    tm         local {};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char buffer[40];
+    strftime(buffer, sizeof(buffer), "%Y-%m-%d-%H-%M", &local);
+    return buffer;
 }
 
 string base64Encode(const string& bytes)
@@ -1014,19 +1016,19 @@ StorageBackend* openOfflineStorage(const Settings& settings, shared_ptr<StorageB
 
 std::string defaultBackupDirectory(const Settings&)
 {
-    return (DirectoryNames::confDirectory() / "backups").lexically_normal().string();
+    return (DirectoryNames::dataDirectory() / "backups").lexically_normal().string();
 }
 
 std::string defaultBackupFileName(const Settings& settings)
 {
     const auto nodeName = toString(settings.m_cluster.m_this_node.m_node_name.asString());
-    return "xmq-backup-" + safeComponent(nodeName) + "-" + safeStamp(nowIso()) + ".zip";
+    return "xmq-backup-" + safeComponent(nodeName) + "-" + localArchiveStamp() + ".zip";
 }
 
 std::string defaultTemplateFileName(const Settings& settings)
 {
     const auto nodeName = toString(settings.m_cluster.m_this_node.m_node_name.asString());
-    return "xmq-template-" + safeComponent(nodeName) + "-" + safeStamp(nowIso()) + ".zip";
+    return "xmq-template-" + safeComponent(nodeName) + "-" + localArchiveStamp() + ".zip";
 }
 
 BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend* liveStorage)
@@ -1037,7 +1039,7 @@ BackupArchiveResult createBackupArchive(const Settings& settings, StorageBackend
     const auto configurationPath = settings.configurationPath();
 
     BackupArchiveResult result;
-    result.fileName = "xmq-backup-" + safeComponent(nodeName) + "-" + safeStamp(createdAt) + ".zip";
+    result.fileName = "xmq-backup-" + safeComponent(nodeName) + "-" + localArchiveStamp() + ".zip";
 
     vector<ZipEntry> entries;
 
@@ -1163,7 +1165,7 @@ BackupArchiveResult createTemplateArchive(const Settings& settings)
     const auto configurationPath = settings.configurationPath();
 
     BackupArchiveResult result;
-    result.fileName = "xmq-template-" + safeComponent(nodeName) + "-" + safeStamp(createdAt) + ".zip";
+    result.fileName = "xmq-template-" + safeComponent(nodeName) + "-" + localArchiveStamp() + ".zip";
 
     vector<ZipEntry> entries;
     entries.push_back({"xmq_server.conf", templateConfigurationJson(settings)});

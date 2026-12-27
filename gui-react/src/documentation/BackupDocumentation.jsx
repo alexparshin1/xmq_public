@@ -28,14 +28,15 @@ export default function BackupDocumentation() {
             The command does not start the broker. When the broker is already running, the
             interface's <b>Operation → Backup and template → Make backup</b> button opens a dialog
             asking for the destination directory on the XMQ host and the backup file name. The
-            dialog starts with the default directory (<code>backups</code> beside the configuration
-            directory) and a generated name such as <code>xmq-backup-node-20261227.zip</code>; the
-            server creates a missing directory and writes the archive there, then shows the saved
-            path. The control API operation <code>GetBackupArchive</code> takes the same optional
-            <code>directory</code> and <code>name</code>; <code>GetBackupDefaults</code> answers the
-            defaults offered by the dialog, and a request without a directory returns the ZIP as
-            Base64 in <code>content</code>. For a strictly consistent copy of active state, run the
-            command-line backup while the broker is stopped.
+            dialog starts with the default directory <code>var/lib/xmq/backups</code> (under the
+            installation prefix) and a generated name using the local time to the minute, such as
+            <code>xmq-backup-node-2026-12-27-11-15.zip</code>; the server creates a missing directory
+            and writes the archive there. The control API operation <code>GetBackupArchive</code>
+            takes the same optional <code>directory</code> and <code>name</code>;
+            <code>GetBackupDefaults</code> answers the defaults offered by the dialog, and a request
+            without a directory returns the ZIP as Base64 in <code>content</code>. For a strictly
+            consistent copy of active state, run the command-line backup while the broker is
+            stopped.
         </p>
         <p>The archive is one compressed ZIP with a versioned <code>manifest.json</code> and:</p>
         <ul>

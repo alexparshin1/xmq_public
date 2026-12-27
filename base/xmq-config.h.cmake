@@ -23,5 +23,6 @@ constexpr auto* REACT_DIRECTORY = "@REACT_DIRECTORY@";
 constexpr auto* XMQ_CONF_DIRECTORY = "@XMQ_CONF_DIRECTORY@";
 constexpr auto* XMQ_CERTS_DIRECTORY = "@XMQ_CERTS_DIRECTORY@";
 constexpr auto* XMQ_LOGS_DIRECTORY = "@XMQ_LOGS_DIRECTORY@";
+constexpr auto* XMQ_DATA_DIRECTORY = "@XMQ_DATA_DIRECTORY@";
 
 constexpr auto* XMQ_VERSION_NUMBER = "@VERSION@";

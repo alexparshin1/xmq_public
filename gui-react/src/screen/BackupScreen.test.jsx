@@ -63,7 +63,6 @@ test("asks for directory and backup name and saves the archive on the host", asy
     await waitFor(() => expect(api).toHaveBeenCalledWith("GetBackupArchive",
         {directory: "/var/backups", name: "nightly.zip"}));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.getByText("Last archive saved: /var/backups/nightly.zip (8 bytes).")).toBeInTheDocument();
     expect(errorWindow).not.toHaveBeenCalled();
 });
 
@@ -93,8 +92,6 @@ test("offers the generated template name and default directory", async () => {
     await waitFor(() => expect(api).toHaveBeenCalledWith("GetTemplateArchive",
         {directory: "/srv/backups/xmq", name: "xmq-template-node-a-20261227.zip"}));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.getByText(
-        "Last archive saved: /srv/backups/xmq/xmq-template-node-a-20261227.zip (12 bytes).")).toBeInTheDocument();
 });
 
 test("validates the directory before calling the server", async () => {

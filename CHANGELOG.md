@@ -71,8 +71,7 @@ Requires SPTK 5.6.26.
   node links, retained and node records. The command-line file is created owner-only; the archive
   contains secrets and is not a diagnostic archive. The web interface asks for the destination
   directory on the host and the archive file name, pre-filled from `GetBackupDefaults` with
-  `backups` beside the configuration directory and a generated name, creates a missing directory
-  and shows the saved path; `GetBackupArchive` accepts the same optional `directory` and `name`
+  `var/lib/xmq/backups` under the installation prefix and a generated local-time name, creates a missing directory; `GetBackupArchive` accepts the same optional `directory` and `name`
   (without a directory it still returns the ZIP as Base64). `xmq_server --template FILE` and
   `GetTemplateArchive` (**Make template**, same dialog) write a sanitized standalone deployment ZIP with a fresh
   node identity, local SQLite `xmq_users.db` carrying users/groups/ACL with empty password

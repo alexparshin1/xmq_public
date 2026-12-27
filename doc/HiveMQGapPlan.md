@@ -394,7 +394,7 @@ a logical `configuration-database.jsonl` dump of all configuration tables (accou
 cluster credential, node/listener/PSK/extension/history rows) and backend-neutral
 `storage-records.jsonl` records exported through `StorageBackend::forEach` (sessions, queued
 messages, QoS 2 IDs, ownership, node links, retained and node records); the web dialog asks for
-the destination directory and file name (default `backups` beside the configuration directory
+the destination directory and file name (default `var/lib/xmq/backups` under the installation prefix
 and a generated name, served by `GetBackupDefaults`), creates a missing directory and the server
 writes the archive there. `xmq_server --template FILE`, `GetTemplateArchive` and **Make
 template** use the same dialog and build a sanitized standalone deployment ZIP

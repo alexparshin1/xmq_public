@@ -240,6 +240,19 @@ TEST(XMQ_BackupArchiveTests, BackupCarriesFullRestoreDataAndTemplateCarriesNoSec
     settings.loadConfiguration(directory.file("xmq_server.conf"));
     populateAccountsAndStorage(settings, storageFile);
 
+    EXPECT_EQ((DirectoryNames::dataDirectory() / "backups").lexically_normal().string(),
+              defaultBackupDirectory(settings));
+    const auto generatedBackupName = defaultBackupFileName(settings);
+    const auto generatedTemplateName = defaultTemplateFileName(settings);
+    EXPECT_EQ(string::npos, generatedBackupName.find('T'));
+    EXPECT_EQ(string::npos, generatedBackupName.find('Z'));
+    EXPECT_EQ(string::npos, generatedTemplateName.find('T'));
+    EXPECT_EQ(string::npos, generatedTemplateName.find('Z'));
+    EXPECT_TRUE(generatedBackupName.starts_with("xmq-backup-backup-node-"));
+    EXPECT_TRUE(generatedBackupName.ends_with(".zip"));
+    EXPECT_TRUE(generatedTemplateName.starts_with("xmq-template-backup-node-"));
+    EXPECT_TRUE(generatedTemplateName.ends_with(".zip"));
+
     const auto backup = createBackupArchive(settings, nullptr);
     EXPECT_NE(string::npos, backup.fileName.find("xmq-backup-backup-node-"));
     EXPECT_NE(string::npos, backup.fileName.find(".zip"));

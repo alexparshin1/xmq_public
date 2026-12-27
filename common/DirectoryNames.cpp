@@ -40,11 +40,7 @@ std::filesystem::path DirectoryNames::binDirectory()
 
 std::filesystem::path DirectoryNames::dataDirectory()
 {
-#ifdef _WIN32
-    return "C:/ProgramData/xmq";
-#else
-    return "/var/lib/xmq";
-#endif
+    return XMQ_DATA_DIRECTORY;
 }
 
 #ifdef _WIN32
