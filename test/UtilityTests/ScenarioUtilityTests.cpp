@@ -799,6 +799,19 @@ TEST(ScenarioUtilityTests, PersistenceDatabaseUriIsParsed)
 
 TEST(ScenarioUtilityTests, LoadsTwelveNode500KConnections)
 {
+    // The shipped file references variables; give it the standard values so the test does not
+    // depend on the developer's environment or ~/.config/xmq/xmq_scn.settings. Environment wins
+    // over the settings file, so these hold even when one is present.
+    EnvironmentVariableGuard prefixGuard("CLIENT_ID_PREFIX");
+    EnvironmentVariableGuard protocolGuard("PROTOCOL_VERSION");
+    EnvironmentVariableGuard durationGuard("MAX_DURATION_SEC");
+    EnvironmentVariableGuard payloadGuard("PAYLOAD_SIZE");
+    EnvironmentVariableGuard rateGuard("CONNECTION_RATE");
+    setTestEnvironmentVariable("CLIENT_ID_PREFIX", "client-");
+    setTestEnvironmentVariable("PROTOCOL_VERSION", "5");
+    setTestEnvironmentVariable("MAX_DURATION_SEC", "600");
+    setTestEnvironmentVariable("PAYLOAD_SIZE", "16");
+    setTestEnvironmentVariable("CONNECTION_RATE", "5000");
     ScenarioEngine engine;
     const auto root = filesystem::path(XMQ_TEST_SCENARIO_DIRECTORY).parent_path().parent_path();
     ASSERT_NO_THROW(engine.load(root / "LoadTest/Cluster-12-500K-Connections.scn"));
