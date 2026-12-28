@@ -2152,8 +2152,8 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     auto replacementMap = pathMap;
     if (!sourceDirectory.empty() && sourceDirectory != targetDirectory)
     {
-        replacementMap[sourceDirectory.string() + fs::path::preferred_separator] =
-            targetDirectory.string() + fs::path::preferred_separator;
+        const auto sep = static_cast<char>(fs::path::preferred_separator);
+        replacementMap[sourceDirectory.string() + sep] = targetDirectory.string() + sep;
     }
     const auto orderedPaths = orderedReplacements(replacementMap);
 
