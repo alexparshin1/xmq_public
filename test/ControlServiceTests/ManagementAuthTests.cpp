@@ -86,7 +86,7 @@ std::set<std::string> permissionSet(const CLoginResponse& response)
     return result;
 }
 
-CLoginResponse localLogin(ControlService& service, const std::string& username, const std::string& password)
+CLoginResponse localLogin(xmq::ControlService& service, const std::string& username, const std::string& password)
 {
     CLogin request;
     request.m_username = username.c_str();
