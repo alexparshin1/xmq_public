@@ -19,6 +19,10 @@ using namespace sptk;
 using namespace xmq;
 
 namespace {
+// Below the ephemeral port range: a port chosen from that range can be taken by an outgoing
+// connection first, and the controller then fails to bind its web listener.
+constexpr uint16_t ControllerWebPort = 9286;
+
 void setPostgresOptions(const char* value)
 {
 #ifdef _WIN32
@@ -97,7 +101,7 @@ String webRequest(const String& method, const String& body, const String& token 
             }
             const auto requestTimeout = min(remaining, test::scaledTestTimeout(chrono::seconds(5)));
             auto socket = make_shared<TCPSocket>();
-            socket->open(Host("127.0.0.1", 18886), Socket::OpenMode::CONNECT, true, requestTimeout);
+            socket->open(Host("127.0.0.1", ControllerWebPort), Socket::OpenMode::CONNECT, true, requestTimeout);
             HttpConnect http(socket);
             http.requestHeaders()["Content-Type"] = "application/json";
             Buffer content(body), response;
@@ -226,7 +230,7 @@ TEST_F(XMQ_ClusterTests, sharedDatabaseJoinNeedsOneConfirmationAndCanLeaveAgain)
     // what the node command reads.
     {
         CWebService web;
-        web.m_listener_port = 18886;
+        web.m_listener_port = ControllerWebPort;
         web.m_encrypted = false;
         targetSettings->serviceControl("set", web);
     }

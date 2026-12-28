@@ -39,7 +39,7 @@ void XMQ_BridgeTests::SetUp()
     {
         // The trailing arguments are the defaults, spelled out to reach the last one: this suite is
         // what the configured bridges exist for, and every other suite now starts without them.
-        createServer(m_otherServerHost.port(), TestSslPortNumber + 6, 18886,
+        createServer(m_otherServerHost.port(), TestSslPortNumber + 6, 9285,
                      true, "other", "user", "secret", sptk::LogPriority::Info, true, true);
     }
 }

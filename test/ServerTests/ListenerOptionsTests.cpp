@@ -33,19 +33,21 @@ namespace xmq {
 
 namespace {
 
-constexpr uint16_t OptionsPortA = 19501;
-constexpr uint16_t OptionsPortB = 19502;
-constexpr uint16_t OptionsPortSingle = 19503;
-constexpr uint16_t OptionsPortAliasDefault = 19504;
-constexpr uint16_t OptionsPortAliasZero = 19505;
-constexpr uint16_t OptionsPortAliasCapped = 19506;
-constexpr uint16_t OptionsPortAliasClientMax = 19507;
-constexpr uint16_t OptionsPortIpv4 = 19508;
-constexpr uint16_t OptionsPortIpv6 = 19509;
-constexpr uint16_t OptionsPortIpv6PubSub = 19510;
-constexpr uint16_t OptionsPortIpv6Policy = 19511;
-constexpr uint16_t OptionsPortIpv6Live = 19512;
-constexpr uint16_t OptionsPortIpv6Loopback = 19513;
+// Below the ephemeral port range: a listener port chosen from that range is grabbed by an
+// outgoing connection first, and the server then fails to bind it with "port is already in use".
+constexpr uint16_t OptionsPortA = 9201;
+constexpr uint16_t OptionsPortB = 9202;
+constexpr uint16_t OptionsPortSingle = 9203;
+constexpr uint16_t OptionsPortAliasDefault = 9204;
+constexpr uint16_t OptionsPortAliasZero = 9205;
+constexpr uint16_t OptionsPortAliasCapped = 9206;
+constexpr uint16_t OptionsPortAliasClientMax = 9207;
+constexpr uint16_t OptionsPortIpv4 = 9208;
+constexpr uint16_t OptionsPortIpv6 = 9209;
+constexpr uint16_t OptionsPortIpv6PubSub = 9210;
+constexpr uint16_t OptionsPortIpv6Policy = 9211;
+constexpr uint16_t OptionsPortIpv6Live = 9212;
+constexpr uint16_t OptionsPortIpv6Loopback = 9213;
 
 void appendString(vector<uint8_t>& payload, const string& text)
 {
