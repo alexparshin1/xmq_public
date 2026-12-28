@@ -383,7 +383,10 @@ private:
                     }
                 }
                 vector<pair<int, short>> ready;
-                for (size_t i = 0; i < clients.size(); ++i)
+                // descriptors was built before the poll, so a client accepted above (and
+                // added to clients) has no entry in it yet. Walk the descriptors, not clients.
+                const auto watched = descriptors.size() - 1;
+                for (size_t i = 0; i < watched; ++i)
                 {
                     if (descriptors[i + 1].revents)
                     {
