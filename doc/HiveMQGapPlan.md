@@ -645,12 +645,16 @@ documented import path.
 shared configuration database (`server/Settings/SchemaPolicyStore.{h,cpp}`, table
 `xmq_schema_policy`), cluster-wide and consistent on all nodes; the publish path reloads it at
 start and after a management action without a restart. Policies carry a name, topic filter,
-JSON Schema and an action (`reject` → `Payload format invalid` reason, or `redirect` →
-re-published to the configured topic through the internal delivery path); per-policy
-evaluated/rejected/redirected counters appear on the Ingress Policies screen and through
-`SchemaPolicyControl` (list/get/create/update/delete/set_enabled, `edit_config` permission,
-audited). The file-based `xmq_publish_schemas.json` is not consulted once the store is present
-and healthy. Protobuf is still absent; 8b1 is started, 8b2/8b3 and 8c remain.
+JSON Schema and an action (`reject` → `Payload format invalid` reason, `redirect` →
+re-published to the configured topic through the internal delivery path with optional
+newline-separated `key=value` user properties added to the redirected message, `drop` →
+acknowledged but delivered nowhere, or `disconnect` → the publisher's connection is closed,
+MQTT 5 DISCONNECT `Payload format invalid`, and its last will published); per-policy
+evaluated/rejected/redirected/dropped/disconnected counters appear on the Ingress Policies
+screen and through `SchemaPolicyControl` (list/get/create/update/delete/set_enabled,
+`edit_config` permission, audited). The file-based `xmq_publish_schemas.json` is not
+consulted once the store is present and healthy. Protobuf is not part of 8a; it is item
+15 in the gap plan.
 
 ---
 

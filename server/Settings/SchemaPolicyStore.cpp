@@ -25,7 +25,7 @@ namespace xmq {
 namespace {
 
 constexpr const char* tableName = "xmq_schema_policy";
-constexpr const char* columns = "id, name, enabled, topic_filter, schema_json, action, redirect_topic";
+constexpr const char* columns = "id, name, enabled, topic_filter, schema_json, action, redirect_topic, user_properties";
 
 bool tableExists(DatabaseConnectionPool& database)
 {
@@ -58,6 +58,19 @@ void SchemaPolicyStore::createSchema() const
 {
     if (tableExists(*m_database))
     {
+        // Added with the drop/disconnect actions and user properties: an installation from
+        // before this needs the column, a fresh table already has it and the ALTER throws.
+        try
+        {
+            const AutoDatabaseConnection connection(*m_database);
+            Query alter(connection.connection(),
+                        "ALTER TABLE " + String(tableName) + " ADD COLUMN user_properties TEXT");
+            alter.exec();
+        }
+        catch (const Exception&)
+        {
+            // Column already exists.
+        }
         return;
     }
     const auto driver = m_database->driverName().toLowerCase();
@@ -86,6 +99,7 @@ void SchemaPolicyStore::createSchema() const
         "  schema_json TEXT NOT NULL,"
         "  action varchar(20) NOT NULL DEFAULT 'reject',"
         "  redirect_topic TEXT NOT NULL,"
+        "  user_properties TEXT NOT NULL,"
         "  CONSTRAINT uq_xmq_schema_policy_name UNIQUE (name))" + suffix);
     statement.exec();
 }
@@ -100,6 +114,7 @@ SchemaPolicyStore::Row SchemaPolicyStore::readRow(sptk::Query& query)
     row.m_schemaJson = query["schema_json"].asString();
     row.m_action = actionFromName(query["action"].asString());
     row.m_redirectTopic = query["redirect_topic"].asString();
+    row.m_userProperties = query["user_properties"].isNull() ? std::string() : std::string(query["user_properties"].asString());
     return row;
 }
 
@@ -178,13 +193,14 @@ int SchemaPolicyStore::insert(const Row& row) const
     }
     const AutoDatabaseConnection connection(*m_database);
     Query                        statement(connection.connection(),
-        "INSERT INTO " + String(tableName) + " (name, enabled, topic_filter, schema_json, action, redirect_topic) VALUES (:name, :enabled, :topic_filter, :schema_json, :action, :redirect_topic)");
+        "INSERT INTO " + String(tableName) + " (name, enabled, topic_filter, schema_json, action, redirect_topic, user_properties) VALUES (:name, :enabled, :topic_filter, :schema_json, :action, :redirect_topic, :user_properties)");
     statement.param("name") = row.m_name;
     statement.param("enabled") = row.m_enabled ? 1 : 0;
     statement.param("topic_filter") = row.m_topicFilter;
     statement.param("schema_json") = row.m_schemaJson;
     statement.param("action") = actionName(row.m_action);
     statement.param("redirect_topic") = row.m_redirectTopic;
+    statement.param("user_properties") = row.m_userProperties;
     statement.exec();
     // The pool does not expose lastInsertId() for every driver; the name is the canonical key,
     // and it is unique, so the id is asked for by that identity.
@@ -219,13 +235,14 @@ void SchemaPolicyStore::update(const Row& row) const
     }
     const AutoDatabaseConnection connection(*m_database);
     Query                        statement(connection.connection(),
-        "UPDATE " + String(tableName) + " SET name = :name, enabled = :enabled, topic_filter = :topic_filter, schema_json = :schema_json, action = :action, redirect_topic = :redirect_topic WHERE id = :id");
+        "UPDATE " + String(tableName) + " SET name = :name, enabled = :enabled, topic_filter = :topic_filter, schema_json = :schema_json, action = :action, redirect_topic = :redirect_topic, user_properties = :user_properties WHERE id = :id");
     statement.param("name") = row.m_name;
     statement.param("enabled") = row.m_enabled ? 1 : 0;
     statement.param("topic_filter") = row.m_topicFilter;
     statement.param("schema_json") = row.m_schemaJson;
     statement.param("action") = actionName(row.m_action);
     statement.param("redirect_topic") = row.m_redirectTopic;
+    statement.param("user_properties") = row.m_userProperties;
     statement.param("id") = row.m_id;
     statement.exec();
 }
@@ -253,7 +270,18 @@ void SchemaPolicyStore::remove(int id) const
 
 std::string SchemaPolicyStore::actionName(Action action)
 {
-    return action == Action::Redirect ? "redirect" : "reject";
+    switch (action)
+    {
+    case Action::Redirect:
+        return "redirect";
+    case Action::Drop:
+        return "drop";
+    case Action::Disconnect:
+        return "disconnect";
+    case Action::Reject:
+        return "reject";
+    }
+    return "reject";
 }
 
 SchemaPolicyStore::Action SchemaPolicyStore::actionFromName(const std::string& name)
@@ -262,7 +290,19 @@ SchemaPolicyStore::Action SchemaPolicyStore::actionFromName(const std::string& n
     {
         return Action::Redirect;
     }
-    return Action::Reject;
+    if (name == "drop")
+    {
+        return Action::Drop;
+    }
+    if (name == "disconnect")
+    {
+        return Action::Disconnect;
+    }
+    if (name == "reject" || name.empty())
+    {
+        return Action::Reject;
+    }
+    throw sptk::Exception("Unknown schema policy action '" + name + "'");
 }
 
 } // namespace xmq

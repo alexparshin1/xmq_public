@@ -21,6 +21,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace xmq {
@@ -66,6 +67,26 @@ bool matches(const std::vector<std::string>& filter, std::span<const std::string
     return filter.size() == topic.size();
 }
 #endif
+
+std::vector<std::pair<std::string, std::string>> parseUserProperties(std::string_view text)
+{
+    std::vector<std::pair<std::string, std::string>> pairs;
+    while (!text.empty())
+    {
+        const auto newline = text.find('\n');
+        auto line = text.substr(0, newline);
+        text.remove_prefix(newline == std::string_view::npos ? text.size() : newline + 1);
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+        if (line.empty())
+            continue;
+        const auto equals = line.find('=');
+        if (equals == std::string_view::npos || equals == 0)
+            throw std::runtime_error("user properties are lines of key=value, got '" + std::string(line) + "'");
+        pairs.emplace_back(std::string(line.substr(0, equals)), std::string(line.substr(equals + 1)));
+    }
+    return pairs;
+}
 
 std::string_view bytes(const sptk::Buffer& buffer)
 {
@@ -135,11 +156,22 @@ std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::fromInputs(c
                 // The publish path delivers the redirect through the internal delivery path
                 // (not the client PUBLISH path), so it never re-enters validation.
                 rule->redirectTopic = input.redirectTopic;
+                rule->userProperties = parseUserProperties(input.userProperties);
+            }
+            else if (input.action == "drop")
+            {
+                rule->action = Action::Drop;
+            }
+            else if (input.action == "disconnect")
+            {
+                rule->action = Action::Disconnect;
             }
             else
             {
-                throw std::runtime_error("expected action 'reject' or 'redirect'");
+                throw std::runtime_error("expected action 'reject', 'redirect', 'drop' or 'disconnect'");
             }
+            if (!input.userProperties.empty() && rule->action != Action::Redirect)
+                throw std::runtime_error("user properties are only supported with the redirect action");
             rules->policies.push_back(std::move(rule));
         }
         catch (const std::exception& error)
@@ -238,6 +270,22 @@ PublishSchemaPolicies::Decision PublishSchemaPolicies::validate(std::span<const 
                 decision.redirect = true;
                 return decision;
             }
+            if (rule->action == Action::Drop)
+            {
+                rule->dropped.fetch_add(1, std::memory_order_relaxed);
+                decision.accepted = false;
+                decision.rule = rule.get();
+                decision.drop = true;
+                return decision;
+            }
+            if (rule->action == Action::Disconnect)
+            {
+                rule->disconnected.fetch_add(1, std::memory_order_relaxed);
+                decision.accepted = false;
+                decision.rule = rule.get();
+                decision.disconnect = true;
+                return decision;
+            }
             rule->rejected.fetch_add(1, std::memory_order_relaxed);
             decision.accepted = false;
             decision.rule = rule.get();
@@ -265,6 +313,8 @@ std::vector<PublishSchemaPolicies::RuleStat> PublishSchemaPolicies::stats() cons
         stat.evaluated = rule->evaluated.load(std::memory_order_relaxed);
         stat.rejected = rule->rejected.load(std::memory_order_relaxed);
         stat.redirected = rule->redirected.load(std::memory_order_relaxed);
+        stat.dropped = rule->dropped.load(std::memory_order_relaxed);
+        stat.disconnected = rule->disconnected.load(std::memory_order_relaxed);
         list.push_back(std::move(stat));
     }
 #endif

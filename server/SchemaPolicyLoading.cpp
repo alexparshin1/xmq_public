@@ -108,7 +108,8 @@ SchemaPoliciesInit loadSchemaPolicies(const Settings& settings, const bool impor
                     row.m_topicFilter,
                     row.m_schemaJson,
                     SchemaPolicyStore::actionName(row.m_action),
-                    row.m_redirectTopic});
+                    row.m_redirectTopic,
+                    row.m_userProperties});
             }
             // Compile failure is a hard error (fail closed): a broken policy must not be
             // masked by the file fallback.

@@ -16,6 +16,7 @@
 #include "server/ReliableMessageStore.h"
 #include "Server.h"
 #include "base/LatencyTrace.h"
+#include "base/MessageProperties.h"
 #include "base/ProtocolException.h"
 #include "base/ReasonCode.h"
 #include "common/ConnectMessage.h"
@@ -2168,6 +2169,57 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                         break;
                                     }
                                 }
+                                if (decision.drop && decision.rule)
+                                {
+                                    // Accept and discard: the publisher sees a successful
+                                    // acknowledgement, nothing is delivered or retained.
+                                    const std::string topicName(topic);
+                                    const auto policyName = decision.rule->name;
+                                    server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                        [topicName, policyName]
+                                                        {
+                                                            return "publish to '" + topicName + "' dropped (policy '" + policyName + "').";
+                                                        });
+                                    ackPublishMessage(msg, ReasonCode::Success);
+                                    break;
+                                }
+                                if (decision.disconnect && decision.rule)
+                                {
+                                    // Close the publisher's connection, publishing its last will,
+                                    // as the rate-limit disconnect action does. MQTT 5 carries the
+                                    // payload-format-invalid reason in DISCONNECT; MQTT 3 has no
+                                    // server DISCONNECT and just loses the connection.
+                                    const std::string topicName(topic);
+                                    const auto policyName = decision.rule->name;
+                                    server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                        [topicName, policyName]
+                                                        {
+                                                            return "publish to '" + topicName + "' refused: policy '" + policyName + "' disconnects the publisher.";
+                                                        });
+                                    const auto disconnectConnection =
+                                        m_readConnection ? m_readConnection : getConnection();
+                                    try
+                                    {
+                                        if (getProtocolVersion() == ProtocolVersion::MqttV5)
+                                        {
+                                            const auto writeBuffer = socketWriteBuffer();
+                                            writeBuffer->appendDisconnectToBuffer(ReasonCode::PayloadFormatInvalid);
+                                            auto exchange = std::make_unique<Buffer>();
+                                            writeBuffer->send(exchange);
+                                        }
+                                    }
+                                    catch (const Exception&)
+                                    {
+                                        // The socket is unusable: the close below still takes the
+                                        // session down.
+                                    }
+                                    if (disconnectConnection)
+                                    {
+                                        disconnectConnection->setHangup(true);
+                                    }
+                                    server().closeSession(shared(), false, disconnectConnection);
+                                    throw SessionClosedInHandler{};
+                                }
                                 if (decision.redirect && decision.rule && !decision.rule->redirectTopic.empty())
                                 {
                                     // Route the payload to the configured redirect topic instead of
@@ -2185,6 +2237,17 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                                         });
                                     auto redirectMessage = make_shared<mqtt::PublishMessage>(
                                         server().getTopic(redirectTopic), payload);
+                                    if (!decision.rule->userProperties.empty())
+                                    {
+                                        auto properties = publishMessage->getProperties()
+                                            ? publishMessage->getProperties()->clone()
+                                            : std::static_pointer_cast<IMessageProperties>(make_shared<MessageProperties>());
+                                        for (const auto& property: decision.rule->userProperties)
+                                        {
+                                            properties->setUserProperty(property.first, property.second);
+                                        }
+                                        redirectMessage->setProperties(properties);
+                                    }
                                     // Internal delivery, the same path retained replay and the last
                                     // will take: the payload goes to the configured topic, and the
                                     // client is told the publish was accepted. No validation is

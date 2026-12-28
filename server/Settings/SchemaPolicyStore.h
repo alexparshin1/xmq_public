@@ -36,7 +36,9 @@ public:
     enum class Action
     {
         Reject = 0,
-        Redirect = 1
+        Redirect = 1,
+        Drop = 2,
+        Disconnect = 3
     };
 
     struct Row
@@ -48,6 +50,7 @@ public:
         std::string               m_schemaJson;
         Action                    m_action {Action::Reject};
         std::string               m_redirectTopic;
+        std::string               m_userProperties; ///< Newline-separated key=value pairs added on redirect.
     };
 
     SchemaPolicyStore(std::shared_ptr<sptk::DatabaseConnectionPool> database);

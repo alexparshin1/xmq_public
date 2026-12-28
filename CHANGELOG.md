@@ -17,16 +17,21 @@ Requires SPTK 5.6.26.
 - **Managed ingress JSON Schema policies.** The ingress JSON Schema validation from
   `xmq_publish_schemas.json` is now a cluster-wide, shared-store policy set: a `xmq_schema_policy`
   table in the accounts database (SQLite beside the configuration by default) holds topic filters,
-  schemas, an action (`reject` or `redirect`) and, for redirect, the target topic. The file is
+  schemas, an action (`reject`, `redirect`, `drop` or `disconnect`) and, for redirect, the target
+  topic and optional user properties. The file is
   still honored when there is no database: it remains the source of truth, and an empty managed
   store imports one copy of its entries on first boot, logged once, without ever re-importing a
   steady-state reload. A redirect policy republishes a rejected publication to its configured
-  topic through an internal delivery path (it never re-enters validation) and increments a
-  per-policy redirected counter; rejected publications keep the existing
-  `Payload format invalid` reason. Per-policy evaluated/rejected/redirected counters reset on
-  reload. A `SchemaPolicyControl` control operation (list/get/create/update/delete/set_enabled,
-  `edit_config` permission, audit-logged) and an **Ingress Policies** screen in the web
-  interface manage the set; the file is not consulted once the store is present and healthy.
+  topic through an internal delivery path (it never re-enters validation), can add MQTT 5 user
+  properties to the redirected message, and increments a
+  per-policy redirected counter; a drop policy acknowledges the publish and delivers nothing; a
+  disconnect policy closes the publisher's connection (MQTT 5 `Payload format invalid`
+  DISCONNECT) and publishes its last will; rejected publications keep the existing
+  `Payload format invalid` reason. Per-policy evaluated/rejected/redirected/dropped/disconnected
+  counters reset on reload. A `SchemaPolicyControl` control operation
+  (list/get/create/update/delete/set_enabled, `edit_config` permission, audit-logged) and an
+  **Ingress Policies** screen in the web interface manage the set; the file is not consulted once
+  the store is present and healthy.
 
 - **Administrative RBAC and identity-provider management login.** Administrative rights are named
   permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,

@@ -8,9 +8,10 @@ import PageTitle from "../components/PageTitle";
  * Ingress JSON Schema policies.
  *
  * A policy is a topic filter and a JSON Schema: a payload that arrives on a topic matching the
- * filter has to validate against the schema, or it is rejected (the default) or redirected to a
- * configured topic. The policies are managed cluster-wide through the Control API; the legacy
- * xmq_publish_schemas.json file is imported once, on first start, when the store is empty.
+ * filter has to validate against the schema, or the configured action runs: reject (the default),
+ * redirect to a configured topic, drop silently, or disconnect the publisher. The policies are
+ * managed cluster-wide through the Control API; the legacy xmq_publish_schemas.json file is
+ * imported once, on first start, when the store is empty.
  */
 export default class PoliciesScreen extends React.Component {
 
@@ -42,7 +43,7 @@ export default class PoliciesScreen extends React.Component {
             {
                 headerName: "If not valid", field: "policy_action", width: 140,
                 cellClass: "ViewCellLeftAligned",
-                context: {inputType: 'select', options: ["reject", "redirect"], default: "reject"}
+                context: {inputType: 'select', options: ["reject", "redirect", "drop", "disconnect"], default: "reject"}
             },
             {
                 headerName: "Redirect topic", field: "redirect_topic", width: 200,
@@ -51,6 +52,13 @@ export default class PoliciesScreen extends React.Component {
                 // the action is reject, so the value is not sent and cannot be corrected by
                 // mistake.
                 context: {required: false, visibleWhen: {field: "policy_action", value: "redirect"}}
+            },
+            {
+                headerName: "User properties", field: "user_properties", width: 220,
+                cellClass: "ViewCellLeftAligned",
+                valueFormatter: params => (params.value || "").replace(/\n/g, " "),
+                context: {inputType: 'textarea', required: false,
+                          visibleWhen: {field: "policy_action", value: "redirect"}}
             },
             {
                 headerName: "Enabled", field: "enabled", width: 90,
@@ -63,7 +71,9 @@ export default class PoliciesScreen extends React.Component {
                 cellClass: "ViewCellLeftAligned",
                 valueFormatter: params => "evaluated " + (params.value?.evaluated || 0) +
                     " · rejected " + (params.value?.rejected || 0) +
-                    " · redirected " + (params.value?.redirected || 0),
+                    " · redirected " + (params.value?.redirected || 0) +
+                    " · dropped " + (params.value?.dropped || 0) +
+                    " · disconnected " + (params.value?.disconnected || 0),
                 context: {hide: true, inputType: "hidden"}
             }
         ],
@@ -93,11 +103,14 @@ export default class PoliciesScreen extends React.Component {
                     schema_json: policy.schema_json,
                     policy_action: policy.action || "reject",
                     redirect_topic: policy.redirect_topic || "",
+                    user_properties: policy.user_properties || "",
                     // Per-policy counters live on the rule, not in the row; carry them through.
                     counters: {
                         evaluated: policy.evaluated || 0,
                         rejected: policy.rejected || 0,
-                        redirected: policy.redirected || 0
+                        redirected: policy.redirected || 0,
+                        dropped: policy.dropped || 0,
+                        disconnected: policy.disconnected || 0
                     }
                 }))});
             });
@@ -109,14 +122,17 @@ export default class PoliciesScreen extends React.Component {
             <div className="inputScreenIntro">
                 <p>
                     A policy states a topic filter and a JSON Schema. A payload arriving on a topic
-                    matching the filter is validated against the schema: if it does not validate the
-                    payload is rejected (the default) or redirected to the configured topic. Rejected
-                    publishes are answered with the Payload Format Invalid reason code.
+                    matching the filter is validated against the schema: if it does not validate it
+                    is rejected (the default, Payload Format Invalid reason code), redirected to the
+                    configured topic (optionally with extra user properties), dropped without
+                    delivery (the publish is acknowledged), or the publisher is disconnected.
                 </p>
                 <p>
                     Policies are managed cluster-wide in the configuration database. The legacy
                     <code> xmq_publish_schemas.json</code> file is imported once, at the first
                     start, when the store is empty; there is no database, it stays the source.
+                    Dropped publishes are acknowledged to the publisher but delivered nowhere;
+                    disconnecting closes the publisher's connection and publishes its last will.
                     Counters are per-node and reset whenever the policies are (re)loaded.
                 </p>
             </div>
@@ -145,6 +161,7 @@ export default class PoliciesScreen extends React.Component {
         // over from an earlier redirect action is not sent.
         if (values.policy_action === "redirect") {
             request.redirect_topic = values.redirect_topic || "";
+            request.user_properties = values.user_properties || "";
         }
         if (values.id) {
             request.id = values.id;
