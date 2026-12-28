@@ -16,6 +16,7 @@
 
 #include "server/ServerController.h"
 #include "server/Settings/UserStore.h"
+#include "server/Settings/AdminPermissions.h"
 #include "server/Settings/PasswordHash.h"
 #include "test/TestServers.h"
 #include "test/TestMqttClient.h"
@@ -268,7 +269,7 @@ TEST_F(XMQ_ControlServiceTests, login)
     const auto admin = login("admin", "admin");
     ASSERT_TRUE(admin.m_result.m_success.asBool()) << admin.m_result.m_description.asString();
     EXPECT_FALSE(admin.m_token.asString().empty());
-    EXPECT_EQ(8U, admin.m_permissions.size());
+    EXPECT_EQ(admin_permissions::all().size(), admin.m_permissions.size());
 
     // A regular account signs in too; what it may do is decided by its groups, not by sign-in.
     // This one is only in Default, which grants no administrative permission.

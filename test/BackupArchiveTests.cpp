@@ -80,6 +80,27 @@ string asString(const String& value)
     return {value.c_str(), value.size()};
 }
 
+/// JSON string escaping for values embedded into a config written by this file. A test path on
+/// Windows carries backslashes; inserted raw into a JSON string they make the file unparseable
+/// ("Unknown escape character").
+string jsonQuoteValue(const string& value)
+{
+    string quoted;
+    for (const auto character: value)
+    {
+        switch (character)
+        {
+            case '\"': quoted += "\\\""; break;
+            case '\\': quoted += "\\\\"; break;
+            case '\n': quoted += "\\n"; break;
+            case '\r': quoted += "\\r"; break;
+            case '\t': quoted += "\\t"; break;
+            default: quoted += character; break;
+        }
+    }
+    return quoted;
+}
+
 map<string, string> archiveEntries(const string& archive)
 {
     map<string, string> entries;
@@ -138,9 +159,9 @@ string configurationText(const filesystem::path& certFile, const filesystem::pat
                      "clean_session": true, "topics": ["#"], "mode": "out"}],
         "cluster": {"this_node": {"node_name": "backup-node", "host_port": "backup.example:8883"}}
     })";
-    text = text.replace("__CERT__", String(certFile.string()));
-    text = text.replace("__KEY__", String(keyFile.string()));
-    text = text.replace("__STORAGE__", String(storageUri));
+    text = text.replace("__CERT__", String(jsonQuoteValue(certFile.string())));
+    text = text.replace("__KEY__", String(jsonQuoteValue(keyFile.string())));
+    text = text.replace("__STORAGE__", String(jsonQuoteValue(storageUri)));
     return asString(text);
 }
 

@@ -60,9 +60,27 @@ vector<string> readLines(const filesystem::path& path)
     return lines;
 }
 
+string jsonEscapeValue(const string& value)
+{
+    string escaped;
+    for (const auto character: value)
+    {
+        switch (character)
+        {
+            case '\"': escaped += "\\\""; break;
+            case '\\': escaped += "\\\\"; break;
+            case '\n': escaped += "\\n"; break;
+            case '\r': escaped += "\\r"; break;
+            case '\t': escaped += "\\t"; break;
+            default: escaped += character; break;
+        }
+    }
+    return escaped;
+}
+
 bool hasField(const string& line, const string& name, const string& value)
 {
-    return line.find("\"" + name + "\":\"" + value + "\"") != string::npos;
+    return line.find("\"" + name + "\":\"" + jsonEscapeValue(value) + "\"") != string::npos;
 }
 
 string joinLines(const vector<string>& lines)
