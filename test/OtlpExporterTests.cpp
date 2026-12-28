@@ -828,6 +828,30 @@ TEST(OtlpExporterTests, OtlpLogBridgeForwardsPrefixedMessagesAndSkipsOwnReports)
     EXPECT_EQ(string::npos, bodyStr.find("[OTLP]"));
 }
 
+TEST(OtlpExporterTests, OtlpLogBridgePrintsTheConsoleCopyWhenTheConsoleOptionsAreOnIt)
+{
+    // A plain engine prints to stdout from its own queue processing, which the bridge does not
+    // run: it calls saveMessage() on the inner engine directly. makeLogEngine therefore puts
+    // the STDOUT and prefix options on the bridge (the outer engine), and this proves the
+    // console copy comes out that way. Without it the broker went silent on stdout and journald
+    // lost "Server started." while the file log kept filling.
+    auto exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
+    auto recorder = make_shared<RecordingLogEngine>();
+    auto bridge = make_shared<OtlpLogBridge>(recorder, exporter, "node");
+    bridge->options({LogEngine::Option::STDOUT, LogEngine::Option::DATE,
+                     LogEngine::Option::TIME, LogEngine::Option::MILLISECONDS});
+
+    testing::internal::CaptureStdout();
+    Logger logger(*bridge);
+    logger.info("console copy");
+    bridge.reset(); // destructor drains the queue, as the server's shutdown does
+    const auto output = testing::internal::GetCapturedStdout();
+
+    EXPECT_NE(output.find("console copy"), string::npos)
+        << "the console copy never reached stdout; journald would see no broker messages";
+    EXPECT_EQ(1U, recorder->messages.size());
+}
+
 TEST(OtlpExporterTests, OtlpLogBridgeGatesByPriorityAndKeepsWritingTheFileLog)
 {
     auto      exporter = make_shared<OtlpExporter>([] { return optional<BrokerMetrics> {}; }, "node");
