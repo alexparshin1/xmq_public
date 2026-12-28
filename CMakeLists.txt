@@ -388,50 +388,18 @@ IF (SPTK_FOUND)
     # without it links, starts and serves every feature but policy validation, then refuses the
     # first policy with "SPTK was built without JSON Schema support" - far too late for a
     # build-time problem. Probe it here and refuse to configure.
-    # Built as a nested try_compile project rather than a raw cl invocation: the probe must
-    # apply the same arch, /std and library paths the real tree does, and a raw compiler
-    # call cannot know them (MSVC's arch is fixed by the toolchain environment, and its
-    # "/arch" flag is about instruction sets, not the target machine).
-    set(JSONSCHEMA_PROBE_DIR "${CMAKE_CURRENT_BINARY_DIR}/cmake/jsonschema-probe")
-    set(JSONSCHEMA_PROBE_NESTED "${JSONSCHEMA_PROBE_DIR}/proj")
-    file(MAKE_DIRECTORY "${JSONSCHEMA_PROBE_NESTED}")
-    file(WRITE "${JSONSCHEMA_PROBE_NESTED}/jsonschema-probe.cpp"
-        "#include <sptk5/xdoc/JsonSchema.h>\nint main() { return sptk::xdoc::JsonSchema::available() ? 0 : 1; }\n")
-    file(WRITE "${JSONSCHEMA_PROBE_NESTED}/CMakeLists.txt"
-        "cmake_minimum_required(VERSION 3.20)\n"
-        "project(jsonschema-probe LANGUAGES CXX)\n"
-        "set(CMAKE_CXX_STANDARD 20)\n"
-        "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n"
-        "add_executable(jsonschema-probe jsonschema-probe.cpp)\n"
-        "target_include_directories(jsonschema-probe PRIVATE \"${SPTK_INCLUDE_DIR}\")\n"
-        "target_link_libraries(jsonschema-probe PRIVATE \"${SPTK_LIBRARY_CORE}\")\n")
-    try_compile(JSONSCHEMA_PROBE_BUILD_RESULT
-        PROJECT jsonschema-probe
-        SOURCE_DIR "${JSONSCHEMA_PROBE_NESTED}"
-        BINARY_DIR "${JSONSCHEMA_PROBE_DIR}/build"
-        OUTPUT_VARIABLE JSONSCHEMA_PROBE_BUILD_OUTPUT)
-    if (NOT JSONSCHEMA_PROBE_BUILD_RESULT)
-        message(FATAL_ERROR "SPTK JSON Schema support:  probe failed to compile: ${JSONSCHEMA_PROBE_BUILD_OUTPUT}")
-    endif ()
-    # The nested project puts the executable directly in its build dir with a single-config
-    # generator, or under <config>/ (Release/) with a multi-config one - both covered.
-    file(GLOB JSONSCHEMA_PROBE_CANDIDATES
-        "${JSONSCHEMA_PROBE_DIR}/build/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}"
-        "${JSONSCHEMA_PROBE_DIR}/build/*/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}")
-    foreach (candidate IN LISTS JSONSCHEMA_PROBE_CANDIDATES)
-        if (EXISTS "${candidate}" AND NOT IS_DIRECTORY "${candidate}")
-            set(JSONSCHEMA_PROBE_BIN "${candidate}")
-            break ()
-        endif ()
-    endforeach ()
-    if (NOT JSONSCHEMA_PROBE_BIN)
-        message(FATAL_ERROR "SPTK JSON Schema support:  probe binary not found under ${JSONSCHEMA_PROBE_DIR}/build")
-    endif ()
-    execute_process(
-        COMMAND "${JSONSCHEMA_PROBE_BIN}"
-        OUTPUT_QUIET
-        RESULT_VARIABLE JSONSCHEMA_PROBE_RESULT)
-    if (NOT JSONSCHEMA_PROBE_RESULT EQUAL 0)
+    # A source-run check against the compiler the project already uses: the include and link
+    # paths are required state, everything else is the project's own setup. The check is
+    # cached, so an unchanged SPTK does not rebuild anything each configure.
+    include(CheckCXXSourceRuns)
+    include(CMakePushCheckState)
+    cmake_push_check_state()
+    set(CMAKE_REQUIRED_INCLUDES "${SPTK_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_LIBRARIES "${SPTK_LIBRARY_CORE}")
+    check_cxx_source_runs("#include <sptk5/xdoc/JsonSchema.h>\nint main() { return sptk::xdoc::JsonSchema::available() ? 0 : 1; }"
+        JSONSCHEMA_PROBE_RESULT)
+    cmake_pop_check_state()
+    if (NOT JSONSCHEMA_PROBE_RESULT)
         message(FATAL_ERROR "SPTK JSON Schema support:  SPTK at ${SPTK_INCLUDE_DIR} was built without JSON Schema (SPTK_ENABLE_JSON_SCHEMA=OFF); ingress JSON Schema policies cannot work with this SPTK")
     endif ()
     message("SPTK JSON Schema:  enabled")
