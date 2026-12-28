@@ -1,3 +1,16 @@
+/*
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                       XMQ Message QUEUE                                      ║
+╟──────────────────────────────────────────────────────────────────────────────╢
+║  copyright            © 1999-2026 by Alexey Parshin                          ║
+║  email                alexeyp@gmail.com                                      ║
+╟──────────────────────────────────────────────────────────────────────────────╢
+║  This Source Code Form is subject to the terms of the Mozilla Public         ║
+║  License, v. 2.0. If a copy of the MPL was not distributed with this         ║
+║  file, You can obtain one at https://mozilla.org/MPL/2.0/.                   ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+*/
+
 #include "PublishSchemaPolicies.h"
 
 #include <sptk5/Buffer.h>
@@ -11,6 +24,7 @@
 #include <vector>
 
 namespace xmq {
+
 namespace {
 
 #ifdef XMQ_SPTK_JSON_SCHEMA
@@ -63,12 +77,7 @@ std::string_view bytes(const sptk::Buffer& buffer)
 struct PublishSchemaPolicies::Rules
 {
 #ifdef XMQ_SPTK_JSON_SCHEMA
-    struct Rule
-    {
-        std::vector<std::string> filter;
-        sptk::xdoc::JsonSchema schema;
-    };
-    std::vector<Rule> policies;
+    std::vector<std::unique_ptr<Rule>> policies;
 #endif
 };
 
@@ -79,14 +88,80 @@ PublishSchemaPolicies::PublishSchemaPolicies(std::unique_ptr<const Rules> rules)
 
 PublishSchemaPolicies::~PublishSchemaPolicies() = default;
 
-std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::load(const std::filesystem::path& brokerConfig)
+bool PublishSchemaPolicies::empty() const
+{
+#ifdef XMQ_SPTK_JSON_SCHEMA
+    return m_rules->policies.empty();
+#else
+    (void)m_rules;
+    return true;
+#endif
+}
+
+std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::fromInputs(const std::vector<RuleInput>& inputs)
+{
+    if (inputs.empty())
+        return nullptr;
+
+#ifdef XMQ_SPTK_JSON_SCHEMA
+    auto rules = std::make_unique<Rules>();
+    for (const auto& input: inputs)
+    {
+        if (input.name.empty())
+            throw std::runtime_error("a schema policy needs a name");
+        try
+        {
+            auto filter = compileFilter(input.topicFilter);
+
+            std::string schemaName = input.name;
+            auto rule = std::make_unique<Rule>();
+            rule->name = input.name;
+            rule->filterText = input.topicFilter;
+            rule->filter = std::move(filter);
+            rule->schema = std::make_shared<sptk::xdoc::JsonSchema>(
+                sptk::xdoc::JsonSchema::compile(input.schemaJson));
+            if (input.action.empty() || input.action == "reject")
+            {
+                rule->action = Action::Reject;
+            }
+            else if (input.action == "redirect")
+            {
+                rule->action = Action::Redirect;
+                if (input.redirectTopic.empty())
+                    throw std::runtime_error("a redirect policy needs a redirect topic");
+                if (input.redirectTopic.find_first_of("+#") != std::string::npos ||
+                    input.redirectTopic.find('\0') != std::string::npos)
+                    throw std::runtime_error("a redirect topic must be an MQTT topic name, not a filter");
+                // The publish path delivers the redirect through the internal delivery path
+                // (not the client PUBLISH path), so it never re-enters validation.
+                rule->redirectTopic = input.redirectTopic;
+            }
+            else
+            {
+                throw std::runtime_error("expected action 'reject' or 'redirect'");
+            }
+            rules->policies.push_back(std::move(rule));
+        }
+        catch (const std::exception& error)
+        {
+            throw std::runtime_error("policy '" + input.name + "': " + error.what());
+        }
+    }
+    return std::unique_ptr<const PublishSchemaPolicies>(new PublishSchemaPolicies(std::move(rules)));
+#else
+    (void)inputs;
+    throw std::runtime_error("SPTK JSON Schema support is unavailable");
+#endif
+}
+
+std::vector<PublishSchemaPolicies::RuleInput> PublishSchemaPolicies::readFileSchemaInputs(const std::filesystem::path& brokerConfig)
 {
     if (brokerConfig.empty())
-        return nullptr;
+        return {};
 
     const auto config = brokerConfig.parent_path() / "xmq_publish_schemas.json";
     if (!std::filesystem::exists(config))
-        return nullptr;
+        return {};
 
     try
     {
@@ -101,10 +176,9 @@ std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::load(const s
         document.load(settings);
         const auto& entries = document.root()->nodes();
         if (entries.empty())
-            return nullptr;
+            return {};
 
-#ifdef XMQ_SPTK_JSON_SCHEMA
-        auto rules = std::make_unique<Rules>();
+        std::vector<RuleInput> inputs;
         for (const auto& entry: entries)
         {
             const auto filter = std::string(entry->getName());
@@ -112,21 +186,22 @@ std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::load(const s
             {
                 if (entry->type() != sptk::xdoc::Node::Type::Text || entry->getString().empty())
                     throw std::runtime_error("expected a schema file path");
-                auto levels = compileFilter(filter);
                 const auto schemaFile = config.parent_path() / entry->getString().c_str();
                 sptk::Buffer schema;
                 schema.loadFromFile(schemaFile);
-                rules->policies.push_back({std::move(levels), sptk::xdoc::JsonSchema::compile(bytes(schema))});
+                inputs.push_back({
+                    filter,              ///< name: the filter speaks for the file policy
+                    filter,
+                    std::string(bytes(schema)),
+                    "reject",
+                    ""});
             }
             catch (const std::exception& error)
             {
                 throw std::runtime_error("filter '" + filter + "': " + error.what());
             }
         }
-        return std::unique_ptr<const PublishSchemaPolicies>(new PublishSchemaPolicies(std::move(rules)));
-#else
-        throw std::runtime_error("SPTK JSON Schema support is unavailable");
-#endif
+        return inputs;
     }
     catch (const std::exception& error)
     {
@@ -134,19 +209,66 @@ std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::load(const s
     }
 }
 
+std::unique_ptr<const PublishSchemaPolicies> PublishSchemaPolicies::load(const std::filesystem::path& brokerConfig)
+{
+    return fromInputs(readFileSchemaInputs(brokerConfig));
+}
+
 bool PublishSchemaPolicies::accepts(std::span<const std::string_view> topic, std::string_view payload) const
 {
+    return validate(topic, payload).accepted;
+}
+
+PublishSchemaPolicies::Decision PublishSchemaPolicies::validate(std::span<const std::string_view> topic, std::string_view payload) const
+{
+    Decision decision;
 #ifdef XMQ_SPTK_JSON_SCHEMA
-    for (const auto& policy: m_rules->policies)
+    for (const auto& rule: m_rules->policies)
     {
-        if (matches(policy.filter, topic) && !policy.schema.validate(payload))
-            return false;
+        if (!matches(rule->filter, topic))
+            continue;
+        rule->evaluated.fetch_add(1, std::memory_order_relaxed);
+        if (!rule->schema || !rule->schema->validate(payload))
+        {
+            if (rule->action == Action::Redirect)
+            {
+                rule->redirected.fetch_add(1, std::memory_order_relaxed);
+                decision.accepted = false;
+                decision.rule = rule.get();
+                decision.redirect = true;
+                return decision;
+            }
+            rule->rejected.fetch_add(1, std::memory_order_relaxed);
+            decision.accepted = false;
+            decision.rule = rule.get();
+            return decision;
+        }
     }
 #else
     (void)topic;
     (void)payload;
 #endif
-    return true;
+    return decision;
+}
+
+std::vector<PublishSchemaPolicies::RuleStat> PublishSchemaPolicies::stats() const
+{
+    std::vector<RuleStat> list;
+#ifdef XMQ_SPTK_JSON_SCHEMA
+    for (const auto& rule: m_rules->policies)
+    {
+        RuleStat stat;
+        stat.name = rule->name;
+        stat.filter = rule->filterText;
+        stat.action = rule->action;
+        stat.redirectTopic = rule->redirectTopic;
+        stat.evaluated = rule->evaluated.load(std::memory_order_relaxed);
+        stat.rejected = rule->rejected.load(std::memory_order_relaxed);
+        stat.redirected = rule->redirected.load(std::memory_order_relaxed);
+        list.push_back(std::move(stat));
+    }
+#endif
+    return list;
 }
 
 } // namespace xmq

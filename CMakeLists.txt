@@ -382,6 +382,39 @@ IF (SPTK_FOUND)
     LINK_LIBRARIES(${SPTK_LIBRARIES})
     SET(SPTK_FLAG "1")
     SET(SPTK_DEFINE "#define HAVE_SPTK")
+
+    # Ingress JSON Schema policies depend on SPTK's optional jsoncons backend
+    # (SPTK_ENABLE_JSON_SCHEMA=ON at SPTK's configure time). A build against an SPTK compiled
+    # without it links, starts and serves every feature but policy validation, then refuses the
+    # first policy with "SPTK was built without JSON Schema support" - far too late for a
+    # build-time problem. Probe it here and refuse to configure.
+    set(JSONSCHEMA_PROBE_DIR "${CMAKE_CURRENT_BINARY_DIR}/cmake/jsonschema-probe")
+    file(MAKE_DIRECTORY "${JSONSCHEMA_PROBE_DIR}")
+    set(JSONSCHEMA_PROBE_SRC "${JSONSCHEMA_PROBE_DIR}/jsonschema-probe.cpp")
+    file(WRITE "${JSONSCHEMA_PROBE_SRC}"
+        "#include <sptk5/xdoc/JsonSchema.h>\nint main() { return sptk::xdoc::JsonSchema::available() ? 0 : 1; }\n")
+    set(JSONSCHEMA_PROBE_BIN "${JSONSCHEMA_PROBE_DIR}/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}")
+    execute_process(
+        COMMAND "${CMAKE_CXX_COMPILER}"
+            "-std=c++17"
+            "-I${SPTK_INCLUDE_DIR}"
+            "${JSONSCHEMA_PROBE_SRC}"
+            "${SPTK_LIBRARY_CORE}"
+            "-o" "${JSONSCHEMA_PROBE_BIN}"
+        OUTPUT_VARIABLE JSONSCHEMA_PROBE_COMPILE_OUTPUT
+        ERROR_VARIABLE JSONSCHEMA_PROBE_COMPILE_ERROR
+        RESULT_VARIABLE JSONSCHEMA_PROBE_COMPILE_RESULT)
+    if (NOT JSONSCHEMA_PROBE_COMPILE_RESULT EQUAL 0)
+        message(FATAL_ERROR "SPTK JSON Schema support:  probe failed to compile: ${JSONSCHEMA_PROBE_COMPILE_OUTPUT} ${JSONSCHEMA_PROBE_COMPILE_ERROR}")
+    endif ()
+    execute_process(
+        COMMAND "${JSONSCHEMA_PROBE_BIN}"
+        OUTPUT_QUIET
+        RESULT_VARIABLE JSONSCHEMA_PROBE_RESULT)
+    if (NOT JSONSCHEMA_PROBE_RESULT EQUAL 0)
+        message(FATAL_ERROR "SPTK JSON Schema support:  SPTK at ${SPTK_INCLUDE_DIR} was built without JSON Schema (SPTK_ENABLE_JSON_SCHEMA=OFF); ingress JSON Schema policies cannot work with this SPTK")
+    endif ()
+    message("SPTK JSON Schema:  enabled")
 ELSE ()
     MESSAGE(FATAL_ERROR "SPTK library:       not found")
 ENDIF ()

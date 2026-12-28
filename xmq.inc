@@ -107,6 +107,9 @@ SET (xmq_files
   service/CSSLKeys.cpp service/CSSLKeys.h
   service/CSSLKeysControl.cpp service/CSSLKeysControl.h
   service/CSSLKeysControlResponse.cpp service/CSSLKeysControlResponse.h
+  service/CSchemaPolicy.cpp service/CSchemaPolicy.h
+  service/CSchemaPolicyControl.cpp service/CSchemaPolicyControl.h
+  service/CSchemaPolicyControlResponse.cpp service/CSchemaPolicyControlResponse.h
   service/CServerConfiguration.cpp service/CServerConfiguration.h
   service/CServerControl.cpp service/CServerControl.h
   service/CServerControlResponse.cpp service/CServerControlResponse.h

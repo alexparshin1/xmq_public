@@ -142,10 +142,15 @@ public:
            sptk::LogPriority startupMessagesLogPriority = sptk::LogPriority::Info,
            std::optional<bool> cleanStart = std::nullopt, TraceManager* trace = nullptr);
 
-    [[nodiscard]] const PublishSchemaPolicies* publishSchemaPolicies() const
+    [[nodiscard]] std::shared_ptr<const PublishSchemaPolicies> publishSchemaPolicies() const
     {
-        return m_publishSchemaPolicies.get();
+        return m_publishSchemaPolicies.load();
     }
+
+    /// Reloads the managed ingress schema policies. Called at start (with importFileOnce=true,
+    /// so the legacy file is adopted once when the store is empty) and after every management action.
+    /// @param importFileOnce  When true, adopt the legacy file's entries into an empty store.
+    void reloadSchemaPolicies(bool importFileOnce = false);
 
     Server(const Server&) = delete;
     Server(Server&&) = delete;
@@ -748,7 +753,7 @@ private:
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 
-    const std::unique_ptr<const PublishSchemaPolicies> m_publishSchemaPolicies;
+    AtomicSharedPtr<const PublishSchemaPolicies> m_publishSchemaPolicies;         ///< Read on every publish, replaced on reload.
     SStorageBackend                   m_storageBackend;                                          ///< Persistent storage backend (Redis or SQL).
     SStorage                          m_storage;                                                 ///< Optionally persistent storage.
     std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis view of m_storageBackend, when that is the backend.

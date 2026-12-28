@@ -12,10 +12,38 @@ avoid duplicate deliveries.
 
 ## Validate incoming MQTT publications
 
-Create `xmq_publish_schemas.json` beside the broker configuration and restart MQTT
-to enforce JSON Schema on incoming publications. Each key is an MQTT topic
-filter and each value is a Draft 2020-12 schema file. Relative paths are resolved
-from the policy file directory.
+When the broker runs with an accounts database (the default SQLite file beside
+the configuration, or a PostgreSQL/MySQL URI), ingress JSON Schema validation is
+managed clusters-wide in the shared `xmq_schema_policy` table: one row per
+policy, with the topic filter, the schema, an action (`reject` or `redirect`)
+and, for `redirect`, the target topic. The broker compiles every enabled policy
+at startup and refuses to start MQTT if a compiled policy cannot be loaded or
+if the SPTK build lacks validation support. Disabled policies are kept in the
+table but never enforced. The Ingress Policies screen in the web interface and
+the `SchemaPolicyControl` control operation (`list`, `get`, `create`, `update`,
+`delete`, `set_enabled`) manage the set; mutations apply on the next reload, and
+a create/update/delete/set_enabled call triggers a reload of that node. Policies
+are evaluated in creation order; the legacy file is imported in the file's order.
+
+The rows that are written here are cluster-wide, but each broker node loads its
+own in-memory policy set at load/reload time and there is no cross-node
+notification on mutation. A policy created on one node reaches the other nodes
+on their next reload.
+
+A `redirect` action republishes a publication to its configured topic through an
+internal delivery path (the same internal path retained replay and last-will
+use), so the redirect never re-enters validation. The original publish is
+acknowledged to the client as accepted: the payload is delivered, just somewhere
+else. Per-policy
+`evaluated`, `rejected` and `redirected` counters are kept in memory per node
+and reset on reload.
+
+With no database the behaviour is unchanged: create `xmq_publish_schemas.json`
+beside the broker configuration and restart MQTT to enforce JSON Schema on
+incoming publications. Each key is an MQTT topic filter and each value is a
+Draft 2020-12 schema file. Relative paths are resolved from the policy file
+directory. An absent file or an empty object disables ingress validation.
+Configure the same policy files on every broker accepting client traffic.
 
 ```json
 {
@@ -23,10 +51,10 @@ from the policy file directory.
 }
 ```
 
-An absent file or an empty object disables ingress validation. The broker
-compiles each schema at startup and refuses to start MQTT if a configured schema
-cannot be loaded or if the SPTK build lacks validation support. Configure the
-same policy files on every broker accepting client traffic.
+On a first boot with a database present and an empty managed store, the file
+is imported into the table once and the import is announced in the log. A
+deletion is never undone by a reload: once the store is populated, the file is
+never consulted again, so a removed policy stays removed.
 
 Matching authorized client publishes must satisfy every matching schema before
 routing, retained storage, or export. A rejected MQTT 5 QoS 1 or 2 publish

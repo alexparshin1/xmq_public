@@ -90,6 +90,9 @@ public:
     void ExtensionControl(const CExtensionControl& input, CExtensionControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;
 
+    void SchemaPolicyControl(const CSchemaPolicyControl& input, CSchemaPolicyControlResponse& output,
+                             sptk::HttpAuthentication* authentication) override;
+
     void UserGroupControl(const CUserGroupControl& input, CUserGroupControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;
 

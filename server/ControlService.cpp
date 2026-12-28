@@ -30,7 +30,9 @@
 #include "Settings/PasswordImport.h"
 #include "Settings/PasswordHash.h"
 #include "Settings/AclRules.h"
+#include "Settings/SchemaPolicyStore.h"
 #include "Settings/UriSecret.h"
+#include "PublishSchemaPolicies.h"
 #include "Cluster/Coordinator.h"
 #include "Cluster/NodeIdentity.h"
 #include "OSService.h"
@@ -43,6 +45,8 @@
 
 #include <array>
 #include <algorithm>
+#include <map>
+#include <optional>
 #include <chrono>
 #include <cctype>
 #include <fstream>
@@ -994,8 +998,9 @@ const std::set<std::string>& permissionCheckedOperations()
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
-        "PrometheusControl", "RestoreBackup", "ServerControl", "ServiceControl",
-        "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl", "UserGroupControl"
+        "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
+        "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl",
+        "UserGroupControl"
     };
     return operations;
 }
@@ -1460,6 +1465,312 @@ void ControlService::ExtensionControl(const CExtensionControl& input, CExtension
             auditEvent(caller.m_username, "extension." + std::string(action.c_str()), auditTarget, authentication);
         }
         output.m_result.m_success = true;
+    }
+    catch (const sptk::HTTPException&) { throw; }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSchemaPolicyControlResponse& output,
+                                         sptk::HttpAuthentication* authentication)
+{
+    try
+    {
+        std::set<std::string> permissions;
+        CUser caller;
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "SchemaPolicyControl", admin_permissions::edit_config, authentication);
+
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "create" || action == "update" ||
+                              action == "delete" || action == "set_enabled";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+
+        const auto settings = getSettings();
+        if (!settings)
+        {
+            throw Exception("Settings are not loaded");
+        }
+        const auto pool = settings->accountsPool();
+        if (!pool)
+        {
+            throw Exception("Managed schema policies need a configuration database");
+        }
+
+        SchemaPolicyStore store(pool);
+        store.createSchema();
+
+        const auto name = input.m_name.asString();
+        const auto id = input.m_id.asInt64();
+        std::string auditTarget = name.empty() ? (id > 0 ? "id " + std::to_string(id) : "") : std::string(name.c_str());
+
+        // Compiles the whole prospective policy set the way the broker will load it, so a bad
+        // policy is refused before anything is written: a saved row that fails to compile would
+        // make every later reload fail.
+        const auto validateProspective = [](const std::vector<SchemaPolicyStore::Row>& prospective)
+        {
+            // Disabled rows are compiled too: a policy saved broken would only surface when
+            // somebody enables it, and that is not a reload an operator asks for believing it
+            // may fail.
+            std::vector<PublishSchemaPolicies::RuleInput> inputs;
+            for (const auto& row: prospective)
+            {
+                inputs.push_back({row.m_name, row.m_topicFilter, row.m_schemaJson,
+                                  SchemaPolicyStore::actionName(row.m_action), row.m_redirectTopic});
+            }
+            try
+            {
+                (void)PublishSchemaPolicies::fromInputs(inputs);
+            }
+            catch (const std::exception& error)
+            {
+                throw Exception(std::string("The policy is not usable: ") + error.what());
+            }
+        };
+
+        std::vector<SchemaPolicyStore::Row> responseRows;
+
+        if (action == "list")
+        {
+            // below
+        }
+        else if (action == "get")
+        {
+            std::optional<SchemaPolicyStore::Row> found;
+            if (id > 0)
+            {
+                found = store.find(id);
+            }
+            else if (!name.empty())
+            {
+                for (const auto& row: store.list())
+                {
+                    if (row.m_name == std::string(name.c_str()))
+                    {
+                        found = row;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                throw Exception("A get needs the policy id or name");
+            }
+            if (!found.has_value())
+            {
+                throw Exception(id > 0 ? "No schema policy with id " + std::to_string(id)
+                                       : "No schema policy named '" + std::string(name.c_str()) + "'");
+            }
+            responseRows.push_back(*found);
+        }
+        else if (action == "create")
+        {
+            const auto topicFilter = input.m_topic_filter.asString();
+            const auto schemaJson = input.m_schema_json.asString();
+            const auto policyAction = input.m_policy_action.asString();
+            const auto redirectTopic = input.m_redirect_topic.asString();
+            if (name.empty())
+            {
+                throw Exception("A schema policy needs a name");
+            }
+            if (topicFilter.empty())
+            {
+                throw Exception("A schema policy needs a topic filter");
+            }
+            if (schemaJson.empty())
+            {
+                throw Exception("A schema policy needs a JSON Schema");
+            }
+            if (!policyAction.empty() && policyAction != "reject" && policyAction != "redirect")
+            {
+                throw Exception("Unknown policy action '" + std::string(policyAction.c_str()) + "': expected reject or redirect");
+            }
+            const auto actionEnum = SchemaPolicyStore::actionFromName(policyAction.empty() ? "reject" : std::string(policyAction.c_str()));
+            if (actionEnum == SchemaPolicyStore::Action::Redirect && redirectTopic.empty())
+            {
+                throw Exception("A redirect policy needs a redirect topic");
+            }
+
+            SchemaPolicyStore::Row row;
+            row.m_name = std::string(name.c_str());
+            row.m_enabled = !input.m_enabled.isNull() ? input.m_enabled.asBool() : true;
+            row.m_topicFilter = std::string(topicFilter.c_str());
+            row.m_schemaJson = std::string(schemaJson.c_str());
+            row.m_action = actionEnum;
+            row.m_redirectTopic = actionEnum == SchemaPolicyStore::Action::Redirect ? std::string(redirectTopic.c_str()) : "";
+
+            auto prospective = store.list();
+            prospective.push_back(row);
+            validateProspective(prospective);
+
+            store.insert(row);
+            auditTarget = row.m_name;
+        }
+        else if (action == "update")
+        {
+            if (id <= 0)
+            {
+                throw Exception("An update needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No schema policy with id " + std::to_string(id));
+            }
+            auto topicFilter = input.m_topic_filter.asString();
+            auto schemaJson = input.m_schema_json.asString();
+            auto policyAction = input.m_policy_action.asString();
+            auto redirectTopic = input.m_redirect_topic.asString();
+            auto newName = name.empty() ? std::string(existing->m_name.c_str()) : std::string(name.c_str());
+            if (topicFilter.empty())
+            {
+                topicFilter = existing->m_topicFilter;
+            }
+            if (schemaJson.empty())
+            {
+                schemaJson = existing->m_schemaJson;
+            }
+            if (policyAction.empty())
+            {
+                policyAction = SchemaPolicyStore::actionName(existing->m_action);
+            }
+            if (redirectTopic.empty())
+            {
+                redirectTopic = existing->m_redirectTopic;
+            }
+            if (policyAction != "reject" && policyAction != "redirect")
+            {
+                throw Exception("Unknown policy action '" + std::string(policyAction.c_str()) + "': expected reject or redirect");
+            }
+            const auto actionEnum = SchemaPolicyStore::actionFromName(std::string(policyAction.c_str()));
+            if (actionEnum == SchemaPolicyStore::Action::Redirect && redirectTopic.empty())
+            {
+                throw Exception("A redirect policy needs a redirect topic");
+            }
+
+            SchemaPolicyStore::Row row = *existing;
+            row.m_name = newName;
+            if (!input.m_enabled.isNull())
+            {
+                row.m_enabled = input.m_enabled.asBool();
+            }
+            row.m_topicFilter = std::string(topicFilter.c_str());
+            row.m_schemaJson = std::string(schemaJson.c_str());
+            row.m_action = actionEnum;
+            row.m_redirectTopic = actionEnum == SchemaPolicyStore::Action::Redirect ? std::string(redirectTopic.c_str()) : "";
+
+            auto prospective = store.list();
+            for (auto& candidate: prospective)
+            {
+                if (candidate.m_id == row.m_id)
+                {
+                    candidate = row;
+                    break;
+                }
+            }
+            validateProspective(prospective);
+
+            store.update(row);
+            auditTarget = row.m_name;
+        }
+        else if (action == "delete")
+        {
+            if (id <= 0)
+            {
+                throw Exception("A delete needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No schema policy with id " + std::to_string(id));
+            }
+            store.remove(id);
+            auditTarget = existing->m_name;
+        }
+        else if (action == "set_enabled")
+        {
+            if (id <= 0)
+            {
+                throw Exception("A set_enabled needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No schema policy with id " + std::to_string(id));
+            }
+            store.setEnabled(id, input.m_enabled.asBool());
+            auditTarget = existing->m_name;
+        }
+        else if (action != "list")
+        {
+            throw Exception("Unknown action: " + action);
+        }
+
+        // Reload the publish path after any mutating action, then answer with the state as it stands.
+        if (mutating)
+        {
+            if (auto* liveServer = server())
+            {
+                liveServer->reloadSchemaPolicies();
+            }
+        }
+
+        // Rebuild the list from the store, showing the state just left, counters from the live path.
+        if (action != "get")
+        {
+            responseRows = store.list();
+        }
+        std::map<std::string, PublishSchemaPolicies::RuleStat> liveStats;
+        if (auto* liveServer = server())
+        {
+            if (const auto policies = liveServer->publishSchemaPolicies())
+            {
+                for (const auto& stat: policies->stats())
+                {
+                    liveStats[stat.name] = stat;
+                }
+            }
+        }
+        for (const auto& row: responseRows)
+        {
+            CSchemaPolicy one;
+            one.m_id = row.m_id;
+            one.m_name = row.m_name;
+            one.m_enabled = row.m_enabled;
+            one.m_topic_filter = row.m_topicFilter;
+            one.m_schema_json = row.m_schemaJson;
+            one.m_action = SchemaPolicyStore::actionName(row.m_action);
+            if (!row.m_redirectTopic.empty())
+            {
+                one.m_redirect_topic = row.m_redirectTopic;
+            }
+            if (const auto found = liveStats.find(row.m_name); found != liveStats.end())
+            {
+                one.m_evaluated = static_cast<int>(found->second.evaluated);
+                one.m_rejected = static_cast<int>(found->second.rejected);
+                one.m_redirected = static_cast<int>(found->second.redirected);
+            }
+            output.m_list.push_back(one);
+        }
+
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "schema_policy." + std::string(action.c_str()), auditTarget, authentication);
+        }
+        output.m_result.m_success = true;
+        output.m_message = mutating ? String("Changes are accepted")
+                                    : action == "get" ? String("Schema policy listed") : String("Schema policies listed");
     }
     catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)

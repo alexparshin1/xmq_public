@@ -59,9 +59,9 @@ export default class DialogWindow extends React.Component {
             }
             if (context.inputType === "checkbox"
                 && this.state.values[field.field] === undefined) {
-                // A checkbox is off unless the row says otherwise: an absent value is off, which
-                // is also what the server does when the key is left out.
-                this.state.values[field.field] = false;
+                // A checkbox is off unless the row or the column says otherwise: an absent value
+                // is off, which is also what the server does when the key is left out.
+                this.state.values[field.field] = context.default !== undefined ? context.default : false;
             }
         }
     }
@@ -96,6 +96,9 @@ export default class DialogWindow extends React.Component {
         // Shown beside the footer when a caller-supplied validation refuses the Ok: the dialog
         // stays open so the value can be corrected.
         error: "",
+        // True while an async Ok is in flight: the buttons go inert so a double Enter cannot
+        // fire the save twice.
+        submitting: false,
         // What has been typed into the Add Group / Add User boxes but not added yet.
         drafts: {},
         // Which add box is open for a subjects field, and which entry is selected for Remove.
@@ -334,6 +337,15 @@ export default class DialogWindow extends React.Component {
                                   required/>
         }
 
+        if (context.inputType === "textarea") {
+            return <textarea name={field.field}
+                              value={this.state.values[field.field] ?? ""}
+                              autoComplete="off"
+                              onChange={(e) => this.previewValueChange(field, e.target.value)}
+                              style={{width: 460, minHeight: 120, resize: "vertical", fontFamily: "monospace"}}
+                              required={context.required !== false}/>
+        }
+
         let inputType = context.inputType;
         switch (context.inputType) {
             case "integer":
@@ -392,9 +404,11 @@ export default class DialogWindow extends React.Component {
                 <hr className="modalDivider"/>
                 <div className="modalFooter">
                     <button className='modalOkButton'
-                            onClick={() => this.onSubmit("Ok", this.state.values)}>Ok
+                            disabled={this.state.submitting}
+                            onClick={() => this.onSubmit("Ok", this.state.values)}>{this.state.submitting ? "Saving…" : "Ok"}
                     </button>
                     <button className='modalCancelButton'
+                            disabled={this.state.submitting}
                             onClick={() => this.onSubmit("Cancel", this.state.values)}>Cancel
                     </button>
                 </div>
@@ -402,7 +416,7 @@ export default class DialogWindow extends React.Component {
         </div>
     }
 
-    onSubmit(result, values) {
+    async onSubmit(result, values) {
         // A caller that knows what a valid value looks like gets to say so before the dialog
         // closes: a refusal here leaves the typed value in place to be corrected, which a message
         // shown after closing cannot do.
@@ -412,6 +426,28 @@ export default class DialogWindow extends React.Component {
                 this.setState({error});
                 return;
             }
+        }
+        // An async submission is a save that can fail: the dialog stays open and shows the
+        // reason, so the value can be corrected. The dialog closes only when the save answers.
+        if (result === "Ok" && typeof this.props.submitAsync === "function") {
+            if (this.state.submitting) {
+                return;
+            }
+            this.setState({submitting: true, error: ""});
+            let error = null;
+            try {
+                error = await this.props.submitAsync(values);
+            } catch (e) {
+                error = e && e.message ? e.message : String(e);
+            }
+            this.setState({submitting: false});
+            if (error) {
+                this.setState({error: String(error)});
+                return;
+            }
+            this.props.onSubmit(result, values);
+            this.props.closeModal();
+            return;
         }
         this.props.onSubmit(result, values);
         this.props.closeModal();
