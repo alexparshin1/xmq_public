@@ -2,6 +2,7 @@ import React from "react";
 import {createPortal} from "react-dom";
 import {parameterHelp} from "../help/ParameterHelp";
 import MessageSign from "./MessageSign";
+import {Link} from "react-router-dom";
 import "../components/DialogWindow.css";
 import "./HelpButton.css";
 
@@ -72,8 +73,20 @@ export default class HelpButton extends React.Component
                             sentences(paragraph).map((sentence, at) =>
                                 <p key={index + "." + at}>{sentence}</p>))}
                         {this.props.details}
+                        {help.example &&
+                            <div className="helpExampleBlock">
+                                <div className="helpExampleLabel">Example:</div>
+                                <pre className="helpExample"><code>{help.example}</code></pre>
+                            </div>}
                         {this.renderHelpFact("Range", help.range)}
                         {this.renderHelpFact("Suggested", help.suggested)}
+                        {help.link &&
+                            <div className="helpFact helpLink">
+                                <Link to={help.link.path}
+                                      onClick={() => this.setState({showHelp: false})}>
+                                    {help.link.label}
+                                </Link>
+                            </div>}
                     </div>
                 </div>
                 <hr className="modalDivider"/>

@@ -3,6 +3,7 @@ import {errorWindow, informationWindow} from "../components/MessageWindow";
 import DataTable from "../components/DataTable";
 import ControlAPI from "../ControlAPI";
 import PageTitle from "../components/PageTitle";
+import {Link} from "react-router-dom";
 
 /**
  * Ingress JSON Schema policies.
@@ -130,6 +131,8 @@ export default class PoliciesScreen extends React.Component {
                     is rejected (the default, Payload Format Invalid reason code), redirected to the
                     configured topic (optionally with extra user properties), dropped without
                     delivery (the publish is acknowledged), or the publisher is disconnected.
+                    How to write a schema, with examples, is described in the
+                    {" "}<Link to="/xmq_doc_ingress_policies">Ingress Policies manual</Link>.
                 </p>
                 <p>
                     Policies are managed cluster-wide in the configuration database. The legacy

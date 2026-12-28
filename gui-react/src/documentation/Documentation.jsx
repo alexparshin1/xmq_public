@@ -16,6 +16,7 @@ import LdapDocumentation from "./LdapDocumentation";
 import JwtDocumentation from "./JwtDocumentation";
 import HttpAuthDocumentation from "./HttpAuthDocumentation";
 import WebhookDocumentation from "./WebhookDocumentation";
+import IngressPoliciesDocumentation from "./IngressPoliciesDocumentation";
 import MosquittoImportDocumentation from "./MosquittoImportDocumentation";
 import PrometheusDocumentation from "./PrometheusDocumentation";
 import OtlpDocumentation from "./OtlpDocumentation";
@@ -55,6 +56,7 @@ const screens = {
     jwt: JwtDocumentation,
     "http-auth": HttpAuthDocumentation,
     webhook: WebhookDocumentation,
+    "ingress-policies": IngressPoliciesDocumentation,
     "mosquitto-import": MosquittoImportDocumentation,
     prometheus: PrometheusDocumentation,
     otlp: OtlpDocumentation,
