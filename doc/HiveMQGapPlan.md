@@ -343,6 +343,20 @@ shows no measurable regression in the relevant message scenario; the downloaded 
 opens as one zip, names node/config/version and contains no passwords, private keys or
 tokens; both actions are listed in the audit log.
 
+**Delivered (2026-12-28, on the 1.2.4 tree):** `server/TraceManager.{h,cpp}` records matching
+packets (client id, MQTT topic filter, packet-type subset) as one-line-per-packet plain text
+in a data-directory trace file with per-recording max duration (5–86400 s) and max size
+(1 KiB–100 MiB) bounds; the broker hot path does one relaxed atomic load per packet and no
+work while no recording is active. `xmq.wsdl` and `ControlService` add `TraceControl`
+(start/stop/list/delete/download) with the `manage_extensions` permission and audit
+events `trace.create`/`trace.stop`/`trace.delete`/`trace.download`; `TracesScreen.jsx` and
+`TraceManagerTests`/`DiagnosticArchiveTests` cover it. `server/DiagnosticArchive.{h,cpp}`
+packs a redacted ZIP (configuration and account-database dumps with secrets removed, node
+identity/version, logs, current stats, recent history, metrics-history.jsonl) through
+`GetDiagnosticArchive` with the `backup` permission and an audit `diagnostic.download`
+event; `DiagnosticArchiveScreen.jsx` covers the UI. Remaining from this item: the archive is node-local (no cluster-wide bundle)
+and the redacted archive is data only, not a restore format.
+
 ---
 
 #### 5. Backup, restore and cluster recovery
@@ -484,6 +498,23 @@ offer it; an administrator can edit roles and assignments; an OIDC token carryin
 configured admin claim signs in without a local password; a directory group maps to an admin
 group; refusals and role changes are in the audit log.
 
+**Delivered (2026-12-28, on the 1.2.4 tree):** `server/Settings/AdminPermissions.h` defines
+the nine named permissions (read_state, edit_config, edit_security, manage_users,
+manage_cluster, manage_sessions, manage_server, backup, manage_extensions); every control
+operation in `ControlService` checks its permission through `requirePermission()`, refusals
+name the missing permission and are audit-logged, `Login` returns the permission set, and the
+web interface hides pages and controls the account may not use. Groups carry named
+permissions (edited on the Groups page, audited, applied to live sessions at once);
+`Administrators` keeps all of them. The `management_auth` configuration section
+(`server/ManagementAuth.cpp`, `service/CManagementAuth.h`) authenticates the management
+interface with `local` accounts (default), `jwt`/OIDC (HS256/RS256/ES256, PEM or JWKS,
+issuer/expiry/audience checks, configurable username and groups claims) or `ldap`/Active
+Directory (LDAPS or StartTLS, user search, mapped group membership); claims and directory
+groups map to existing XMQ groups and the bearer token is issued through the existing session
+mechanism. `ManagementAuthTests` and `ControlServiceTests` cover it. Not delivered: the OAuth
+realms and fine-grained Control Center/REST permissions beyond the nine names; management
+identity federation is JWT/LDAP only, no OAuth authorization server.
+
 ---
 
 #### 7. Management REST API with an OpenAPI specification
@@ -591,6 +622,18 @@ configured topic), counts the rejection, and is consistent on all cluster nodes;
 duplicate-publish policy, a client that republishes the same QoS 1 packet within the window
 is disconnected or dropped as configured and the counter increments; existing
 `xmq_publish_schemas.json` configuration keeps working or has a documented import path.
+
+**Delivered (2026-12-28, on the 1.2.4 tree), item 8a:** the managed ingress policy set lives in the
+shared configuration database (`server/Settings/SchemaPolicyStore.{h,cpp}`, table
+`xmq_schema_policy`), cluster-wide and consistent on all nodes; the publish path reloads it at
+start and after a management action without a restart. Policies carry a name, topic filter,
+JSON Schema and an action (`reject` → `Payload format invalid` reason, or `redirect` →
+re-published to the configured topic through the internal delivery path); per-policy
+evaluated/rejected/redirected counters appear on the Ingress Policies screen and through
+`SchemaPolicyControl` (list/get/create/update/delete/set_enabled, `edit_config` permission,
+audited). The file-based `xmq_publish_schemas.json` is not consulted once the store is present
+and healthy. Protobuf is still absent; 8b (behaviour policies) and 8c (sandboxed
+transformations) are not started.
 
 ---
 
