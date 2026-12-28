@@ -36,6 +36,7 @@ const map<SystemStatistics::SysTopicKind, string> systemTopicNames = {
     {BrokerMessagesReceived, "$SYS/broker/messages/received"},
     {BrokerMessagesSent, "$SYS/broker/messages/sent"},
     {BrokerMessagesPublishDropped, "$SYS/broker/messages/publish/dropped"},
+    {BrokerMessagesDuplicate, "$SYS/broker/messages/publish/duplicates"},
     {BrokerMessagesPublishReceived, "$SYS/broker/messages/publish/received"},
     {BrokerMessagesPublishSent, "$SYS/broker/messages/publish/sent"},
     {BrokerMessagesRetainedCount, "$SYS/broker/messages/retained/count"},
@@ -129,6 +130,11 @@ void SystemStatistics::registerSentData(const size_t dataSize, const size_t anyM
 void SystemStatistics::registerPublishDropped(const size_t count)
 {
     m_publishDropped.fetch_add(count, memory_order_relaxed);
+}
+
+void SystemStatistics::registerDuplicatePublish(const size_t count)
+{
+    m_publishDuplicate.fetch_add(count, memory_order_relaxed);
 }
 
 void SystemStatistics::registerConnectedClient(const bool existingSessionIsConnected, const bool existingSessionIsClean)
@@ -254,6 +260,8 @@ std::string SystemStatistics::sysTopicKindToString(const SysTopicKind topicKind)
             return "BrokerMessagesSent";
         case BrokerMessagesPublishDropped:
             return "BrokerMessagesPublishDropped";
+        case BrokerMessagesDuplicate:
+            return "BrokerMessagesDuplicate";
         case BrokerMessagesPublishReceived:
             return "BrokerMessagesPublishReceived";
         case BrokerMessagesPublishSent:
@@ -387,6 +395,8 @@ void SystemStatistics::clear()
     m_sent.bytes.store(0, memory_order_relaxed);
     m_sent.messages.store(0, memory_order_relaxed);
     m_sent.published.store(0, memory_order_relaxed);
+    m_publishDropped.store(0, memory_order_relaxed);
+    m_publishDuplicate.store(0, memory_order_relaxed);
 
     std::scoped_lock lock(m_mutex);
     for (auto& metric: m_metrics)
@@ -406,6 +416,7 @@ atomic<uint64_t>* SystemStatistics::trafficCounter(const SysTopicKind topicKind)
         case BrokerMessagesSent: return &m_sent.messages;
         case BrokerMessagesPublishSent: return &m_sent.published;
         case BrokerMessagesPublishDropped: return &m_publishDropped;
+        case BrokerMessagesDuplicate: return &m_publishDuplicate;
         default: return nullptr;
     }
 }
@@ -432,4 +443,5 @@ void SystemStatistics::syncTrafficMetrics()
     sync(BrokerMessagesSent, m_sent.messages);
     sync(BrokerMessagesPublishSent, m_sent.published);
     sync(BrokerMessagesPublishDropped, m_publishDropped);
+    sync(BrokerMessagesDuplicate, m_publishDuplicate);
 }

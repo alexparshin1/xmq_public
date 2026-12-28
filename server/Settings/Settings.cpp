@@ -512,6 +512,10 @@ String protocolPolicyJson(const CServerLimits& limits)
     root->set("retain_expiry_interval", limits.m_retain_expiry_interval.asInteger());
     root->set("use_username_as_clientid", limits.m_use_username_as_clientid.asBool());
     root->set("retain_available", limits.m_retain_available.asBool());
+    if (!limits.m_duplicate_action.isNull() && !limits.m_duplicate_action.asString().empty())
+    {
+        root->set("duplicate_action", limits.m_duplicate_action.asString());
+    }
     Buffer output;
     document.exportTo(xdoc::DataFormat::JSON, output, false);
     return String(output.c_str(), output.bytes());
@@ -538,6 +542,10 @@ void applyProtocolPolicyJson(const String& text, CServerLimits& limits)
     readInteger("retain_expiry_interval", limits.m_retain_expiry_interval);
     readBool("use_username_as_clientid", limits.m_use_username_as_clientid);
     readBool("retain_available", limits.m_retain_available);
+    if (const auto node = root->findFirst("duplicate_action"))
+    {
+        limits.m_duplicate_action = node->getString();
+    }
 }
 
 /// Reads that JSON back: the web service section, and nothing else - see webServiceJson().
@@ -1662,6 +1670,13 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     // The policy values arrive from the configuration file and from the control API, so neither a
     // QoS outside the protocol's range nor a negative retain life may be stored as if it were a
     // valid limit.
+    if (!configuration.m_server_limits.m_duplicate_action.isNull() &&
+        !configuration.m_server_limits.m_duplicate_action.asString().empty() &&
+        configuration.m_server_limits.m_duplicate_action.asString() != "log" &&
+        configuration.m_server_limits.m_duplicate_action.asString() != "silent")
+    {
+        throw invalid_argument("The configuration key 'server_limits.duplicate_action' must be 'log' or 'silent'.");
+    }
     if (!configuration.m_server_limits.m_max_qos.isNull())
     {
         const auto maxQos = configuration.m_server_limits.m_max_qos.asInteger();
@@ -2929,6 +2944,13 @@ void Settings::initialize()
         }
     }
 
+    // The refused duplicate is logged at Info level unless the configuration says otherwise:
+    // a silent refusal is a behaviour change nobody asked for, and a log line is not an error.
+    if (m_server_limits.m_duplicate_action.isNull() || m_server_limits.m_duplicate_action.asString().empty())
+    {
+        m_server_limits.m_duplicate_action = "log";
+    }
+
     // Duplicate control and duplicate client ids stay on unless the configuration turns them off,
     // including when it says nothing at all: a file written before the options existed would
     // otherwise come back up with both policies enforced, which is a behaviour change nobody asked
@@ -3643,6 +3665,10 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             if (serverLimits.m_retain_available.isNull())
             {
                 serverLimits.m_retain_available = m_server_limits.m_retain_available;
+            }
+            if (serverLimits.m_duplicate_action.isNull() || serverLimits.m_duplicate_action.asString().empty())
+            {
+                serverLimits.m_duplicate_action = m_server_limits.m_duplicate_action;
             }
         }
 

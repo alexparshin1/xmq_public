@@ -604,24 +604,40 @@ bad device data.
   counters and a redirect/drop action. `server/PublishSchemaPolicies.cpp`,
   `server/ControlService.cpp`, `xmq.wsdl`, `DataIntegrationsScreen`/new Policies screen,
   cluster distribution.
-- 8b. **Behaviour policies**: count duplicate publishes (`allow_duplicate_messages` already
-  identifies the event) and per-client publish rates; actions disconnect/drop/log/metric;
-  settings persisted and visible in UI. Where: `ClientSession` publish path, `MessageQueue`,
-  `SystemStatistics`.
+- 8b. **Behaviour policies**, deliberately in three parts:
+  - **8b1 — duplicate detection, counters and actions.** Detect and count duplicate
+    publishes (`ClientSession::isRetransmittedPublish` already identifies the event via the
+    DUP flag and the QoS 2 unreleased-id set); actions: drop (ack without delivery, as the
+    duplicate refusal already does), log and per-policy counter increment. Settings: a
+    configuration section, not the shared store. Where: `ClientSession` publish path,
+    `server/PublishSchemaPolicies.cpp`-style stats carrier, `SystemStatistics`.
+  - **8b2 — per-client publish rate / quota.** A token-bucket limit per client (and later per
+    topic), actions disconnect/drop/log/metric. Needs decisions about cluster scope (a node
+    limit vs a cluster-wide one) and bridge/cluster-session exemption, plus its own spike on
+    the shape of the limit. Separate from 8b1 so the duplicate path stays a small hot-path
+    change.
+  - **8b3 — managed, persistent, cluster-consistent behaviour policies.** The 8a pattern
+    applied: shared store (`xmq_behaviour_policy`), `BehaviourPolicyControl`, Ingress/Policies
+    screen, audit, cluster-wide consistency. Deliberately after 8b1/8b2: it is the mechanism
+    that carries their settings, not the content.
 - 8c. **Transformations**: requires an embedded sandboxed script runtime (e.g. QuickJS or
   Lua) with CPU/memory/time limits — a new native dependency and a security review. Do a
   spike first; do not size until the runtime choice and its sandbox are evaluated. Export-side
   SQL transformations already cover outbound shaping.
 - 8d. **Sparkplug module** is item 9; generic module packaging is out of initial scope.
 
-**Sizing:** 8a: 3–4 unknowns; 8b: 3–4 unknowns; 8c: unbounded until spike. Large as a whole.
+**Sizing:** 8a: 3–4 unknowns; 8b1: 1–2 unknowns; 8b2: 2–3 unknowns; 8b3: 3–4 unknowns (mostly a
+reproduction of the 8a mechanism); 8c: unbounded until spike. Large as a whole.
 
 **Done when:** (8a) a policy created through the UI/API without a broker restart rejects an
 invalid publish on its topic with the documented MQTT 5 reason code (or redirects it to the
-configured topic), counts the rejection, and is consistent on all cluster nodes; (8b) with a
-duplicate-publish policy, a client that republishes the same QoS 1 packet within the window
-is disconnected or dropped as configured and the counter increments; existing
-`xmq_publish_schemas.json` configuration keeps working or has a documented import path.
+configured topic), counts the rejection, and is consistent on all cluster nodes; (8b1) a
+duplicate publish (DUP flag for QoS 1, unreleased id for QoS 2) is dropped or logged as
+configured and the broker-level duplicate counter increments; (8b2) a client that exceeds
+its publish-rate limit is dropped or disconnected as configured and the rate-limit counter
+increments; (8b3) policies created through the UI/API without a restart are consistent on
+all cluster nodes; existing `xmq_publish_schemas.json` configuration keeps working or has a
+documented import path.
 
 **Delivered (2026-12-28, on the 1.2.4 tree), item 8a:** the managed ingress policy set lives in the
 shared configuration database (`server/Settings/SchemaPolicyStore.{h,cpp}`, table
@@ -632,8 +648,7 @@ re-published to the configured topic through the internal delivery path); per-po
 evaluated/rejected/redirected counters appear on the Ingress Policies screen and through
 `SchemaPolicyControl` (list/get/create/update/delete/set_enabled, `edit_config` permission,
 audited). The file-based `xmq_publish_schemas.json` is not consulted once the store is present
-and healthy. Protobuf is still absent; 8b (behaviour policies) and 8c (sandboxed
-transformations) are not started.
+and healthy. Protobuf is still absent; 8b1 is started, 8b2/8b3 and 8c remain.
 
 ---
 

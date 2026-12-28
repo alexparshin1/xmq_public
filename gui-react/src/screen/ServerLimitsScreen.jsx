@@ -3,6 +3,7 @@ import "./InputScreen.css"
 import ControlAPI from "../ControlAPI";
 import BasicScreen from "./BasicScreen";
 import PageTitle from "../components/PageTitle";
+import HelpButton from "../components/HelpButton";
 import {errorWindow, warningWindow} from "../components/MessageWindow";
 
 /**
@@ -28,6 +29,7 @@ export default class ServerLimitsScreen extends BasicScreen {
         bind_interface: "",
         set_tcp_nodelay: true,
         allow_duplicate_messages: true,
+        duplicate_action: "log",
         allow_duplicate_clientids: true,
         global_max_clients: 0,
         global_max_connections: 0,
@@ -64,6 +66,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                     bind_interface: result.server_limits.bind_interface ?? "",
                     set_tcp_nodelay: result.server_limits.set_tcp_nodelay ?? true,
                     allow_duplicate_messages: result.server_limits.allow_duplicate_messages ?? true,
+                    duplicate_action: result.server_limits.duplicate_action ?? "log",
                     allow_duplicate_clientids: result.server_limits.allow_duplicate_clientids ?? true,
                     global_max_clients: result.server_limits.global_max_clients ?? 0,
                     global_max_connections: result.server_limits.global_max_connections ?? 0,
@@ -143,6 +146,18 @@ export default class ServerLimitsScreen extends BasicScreen {
                                      "server_limits.allow_duplicate_messages")}
                 {this.renderCheckBox("Allow duplicate client ids", "allow_duplicate_clientids",
                                      "server_limits.allow_duplicate_clientids")}
+                <div className="inputScreenRow">
+                    <label htmlFor="duplicate_action" className="inputScreenLabel">
+                        Refused duplicates:
+                    </label>
+                    <select id="duplicate_action" name="duplicate_action"
+                            value={this.state.duplicate_action}
+                            onChange={(e) => this.setState({duplicate_action: e.target.value})}>
+                        <option value="log">log one line per refusal</option>
+                        <option value="silent">stay silent</option>
+                    </select>
+                    <HelpButton helpKey="server_limits.duplicate_action"/>
+                </div>
             </fieldset>
 
             <fieldset>
@@ -208,6 +223,7 @@ export default class ServerLimitsScreen extends BasicScreen {
                     bind_interface: this.state.bind_interface,
                     set_tcp_nodelay: this.state.set_tcp_nodelay,
                     allow_duplicate_messages: this.state.allow_duplicate_messages,
+                    duplicate_action: this.state.duplicate_action,
                     allow_duplicate_clientids: this.state.allow_duplicate_clientids,
                     global_max_clients: parseInt(this.state.global_max_clients),
                     global_max_connections: parseInt(this.state.global_max_connections),

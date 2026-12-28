@@ -104,7 +104,19 @@ shared_ptr<LogEngine> ServerController::makeLogEngine(const std::shared_ptr<Sett
         {
             // The export sits outside the file: it sees the message with the logger prefixes
             // still on it, which is what it parses into attributes.
-            engine = make_shared<OtlpLogBridge>(engine, otlpExporter, nodeName);
+            const auto bridge = make_shared<OtlpLogBridge>(engine, otlpExporter, nodeName);
+            // A plain engine prints the console copy in its own queue processing, which the
+            // bridge replaces: the bridge calls saveMessage() on the inner engine and the inner
+            // engine's queue (and its STDOUT option) never runs. Carry the console options on the
+            // outer engine, or the broker goes quiet on stdout and journald sees nothing, while
+            // the file log still fills. The JSON engine prints its own stdout copy in
+            // saveMessage(), which the bridge calls, so it must not be printed a second time.
+            if (!json)
+            {
+                logEngine->option(STDOUT, false);
+                bridge->options({STDOUT, DATE, TIME, MILLISECONDS});
+            }
+            engine = bridge;
         }
         return engine;
     }
@@ -807,6 +819,7 @@ std::string ServerController::createDiagnosticArchive(std::string& fileName)
             node->set("publish_received", static_cast<int64_t>(broker->publishReceived));
             node->set("publish_sent", static_cast<int64_t>(broker->publishSent));
             node->set("publish_dropped", static_cast<int64_t>(broker->publishDropped));
+            node->set("publish_duplicate", static_cast<int64_t>(broker->publishDuplicate));
             node->set("messages_retained", static_cast<int64_t>(broker->messagesRetained));
             node->set("messages_stored", static_cast<int64_t>(broker->messagesStored));
             node->set("bytes_received", static_cast<int64_t>(broker->bytesReceived));
@@ -1408,6 +1421,7 @@ std::optional<BrokerMetrics> ServerController::brokerMetrics() const
     metrics.publishReceived = statistics->getValue(BrokerMessagesPublishReceived);
     metrics.publishSent = statistics->getValue(BrokerMessagesPublishSent);
     metrics.publishDropped = statistics->getValue(BrokerMessagesPublishDropped);
+    metrics.publishDuplicate = statistics->getValue(BrokerMessagesDuplicate);
     metrics.messagesRetained = statistics->getValue(BrokerMessagesRetainedCount);
     metrics.messagesStored = statistics->getValue(BrokerMessagesStored);
     metrics.bytesReceived = statistics->getValue(BrokerLoadBytesReceived);

@@ -46,6 +46,11 @@ public:
         BrokerMessagesReceived,
         BrokerMessagesSent,
         BrokerMessagesPublishDropped,
+        // Every duplicate publish the server detected - QoS 1 retransmissions by DUP flag and
+        // QoS 2 replays by unreleased id - whether or not the duplicate policy refused it. Same
+        // shape as BrokerMessagesPublishDropped: read straight from an atomic, so the control
+        // API and $SYS report the count as it stands rather than the last scan's value.
+        BrokerMessagesDuplicate,
         BrokerMessagesPublishReceived,
         BrokerMessagesPublishSent,
         BrokerMessagesRetainedCount,
@@ -195,6 +200,16 @@ public:
      */
     void registerPublishDropped(size_t count = 1);
 
+    /**
+     * @brief Count a publish the server recognized as a duplicate of an earlier one from the
+     * same client: a DUP-flagged QoS 1 retransmission, or a QoS 2 packet whose id is still in
+     * the unreleased set. This is detection, not a drop: a duplicate with the duplicate policy
+     * on is delivered and logged, not dropped, so it is not counted by registerPublishDropped.
+     *
+     * @param count Duplicates detected, 1 by default.
+     */
+    void registerDuplicatePublish(size_t count = 1);
+
     void registerConnectedClient(bool existingSessionIsConnected, bool existingSessionIsClean);
     void registerDisconnectedClient(bool isCleanSession);
 
@@ -246,6 +261,8 @@ private:
     /// getValue(), so an operator asking the control API gets the count as it stands rather than
     /// the value of the last one-second scan.
     std::atomic<uint64_t>        m_publishDropped{0};
+    /// Duplicates detected. See registerDuplicatePublish().
+    std::atomic<uint64_t>        m_publishDuplicate{0};
     /// Live connections, moved in lockstep with BrokerClientsConnected; see connectedClients().
     std::atomic<uint64_t>        m_connectedClients{0};
     std::function<QueueDepths()> m_queueDepthProvider; ///< Supplied by the broker; see setQueueDepthProvider().

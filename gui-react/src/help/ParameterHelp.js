@@ -1414,6 +1414,19 @@ const ParameterHelp = {
         suggested: "on"
     },
 
+    "server_limits.duplicate_action": {
+        title: "Refused duplicate log action",
+        text: [
+            "What the broker does with a refused duplicate publish when allow_duplicate_messages " +
+            "is off: one info line per refusal, or silence. The refusal itself - acknowledge the " +
+            "packet, drop the delivery - happens either way, and the broker's duplicate counter " +
+            "increments either way.",
+            "Silence is for a client stuck on retry that would bury the log; the refusal and the " +
+            "counter are the record, not the line."
+        ],
+        suggested: "log"
+    },
+
     "server_limits.allow_duplicate_clientids": {
         title: "Allow duplicate client ids",
         text: [
