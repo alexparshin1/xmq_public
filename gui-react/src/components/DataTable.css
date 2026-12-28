@@ -40,3 +40,24 @@
     border: none;
     cursor: pointer;
 }
+
+/* A styled horizontal scrollbar stays visible where the OS overlay scrollbars hide the grid's
+   own one while the columns are wider than the table. */
+.dataTableGrid .ag-body-horizontal-scroll-viewport {
+    scrollbar-color: #9aa0a6 #e8eaed;
+    scrollbar-width: thin;
+}
+
+.dataTableGrid .ag-body-horizontal-scroll-viewport::-webkit-scrollbar {
+    height: 12px;
+}
+
+.dataTableGrid .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-track {
+    background: #e8eaed;
+    border-radius: 6px;
+}
+
+.dataTableGrid .ag-body-horizontal-scroll-viewport::-webkit-scrollbar-thumb {
+    background: #9aa0a6;
+    border-radius: 6px;
+}

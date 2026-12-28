@@ -1964,6 +1964,20 @@ const ParameterHelp = {
         warning: (value) => value > 1000
                             ? "A crash could lose up to this many messages."
                             : null
+    },
+
+    "ingress_policy.user_properties": {
+        title: "User properties on redirect",
+        text: [
+            "Extra MQTT 5 user properties added to the message a redirect policy republishes " +
+            "to its redirect topic. Subscribers on MQTT 3 receive the payload without them.",
+            "Write one property per line as key=value, for example source=edge and " +
+            "reason=invalid. The value may be empty or contain '=', the name before the first " +
+            "'=' must not be empty. Blank lines are ignored.",
+            "The properties are only used when the policy action is redirect; the broker " +
+            "refuses them for reject, drop and disconnect."
+        ],
+        suggested: "one key=value per line; leave empty for no extra properties"
     }
 };
 

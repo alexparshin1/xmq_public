@@ -70,6 +70,18 @@
     font-weight: bold;
     margin-bottom: 10px;
     margin-block-start: 0px;
+    vertical-align: top;
+}
+
+/* A dialog field is a label beside its widget: the label starts at the top of the widget, not
+   at its baseline - a textarea's baseline is its bottom edge, which put the label level with
+   the last line of a multi-line value instead of its first. */
+.modalContainerRow > div > input,
+.modalContainerRow > div > select,
+.modalContainerRow > div > textarea,
+.modalContainerRow > div > .dialogSubjects,
+.modalContainerRow > div > span {
+    vertical-align: top;
 }
 
 .modalContainer .footer {
@@ -167,7 +179,8 @@
    means "content only" then comes out a few pixels wider than the field under it, which on a
    column of stacked fields is exactly the kind of raggedness one notices without seeing why. */
 .modalContainerRow input,
-.modalContainerRow select {
+.modalContainerRow select,
+.modalContainerRow textarea {
     box-sizing: border-box;
 }
 

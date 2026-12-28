@@ -23,16 +23,16 @@ export default class PoliciesScreen extends React.Component {
                 context: {hide: true, inputType: 'hidden'}
             },
             {
-                headerName: "Name", field: "name", width: 200, cellClass: "ViewCellLeftAligned",
+                headerName: "Name", field: "name", minWidth: 100, flex: 1, cellClass: "ViewCellLeftAligned",
                 context: {required: true}
             },
             {
-                headerName: "Topic filter", field: "topic_filter", width: 220,
+                headerName: "Topic filter", field: "topic_filter", minWidth: 120, flex: 1,
                 cellClass: "ViewCellLeftAligned",
                 context: {required: true}
             },
             {
-                headerName: "JSON Schema", field: "schema_json", width: 480,
+                headerName: "JSON Schema", field: "schema_json", minWidth: 140, flex: 2,
                 cellClass: "ViewCellLeftAligned",
                 valueFormatter: params => {
                     const schema = params.value || "";
@@ -41,12 +41,12 @@ export default class PoliciesScreen extends React.Component {
                 context: {inputType: 'textarea', required: true}
             },
             {
-                headerName: "If not valid", field: "policy_action", width: 140,
+                headerName: "If not valid", field: "policy_action", width: 110,
                 cellClass: "ViewCellLeftAligned",
                 context: {inputType: 'select', options: ["reject", "redirect", "drop", "disconnect"], default: "reject"}
             },
             {
-                headerName: "Redirect topic", field: "redirect_topic", width: 200,
+                headerName: "Redirect topic", field: "redirect_topic", minWidth: 110, flex: 1,
                 cellClass: "ViewCellLeftAligned",
                 // A redirect topic is only meaningful for a redirect policy: it is hidden where
                 // the action is reject, so the value is not sent and cannot be corrected by
@@ -54,20 +54,22 @@ export default class PoliciesScreen extends React.Component {
                 context: {required: false, visibleWhen: {field: "policy_action", value: "redirect"}}
             },
             {
-                headerName: "User properties", field: "user_properties", width: 220,
+                headerName: "User properties", field: "user_properties", minWidth: 100, flex: 1,
                 cellClass: "ViewCellLeftAligned",
                 valueFormatter: params => (params.value || "").replace(/\n/g, " "),
                 context: {inputType: 'textarea', required: false,
+                          placeholder: "key=value, one per line, e.g.\nsource=edge\nreason=invalid",
+                          helpKey: "ingress_policy.user_properties",
                           visibleWhen: {field: "policy_action", value: "redirect"}}
             },
             {
-                headerName: "Enabled", field: "enabled", width: 90,
+                headerName: "Enabled", field: "enabled", width: 80,
                 valueFormatter: params => params.value ? "yes" : "no",
                 context: {inputType: 'checkbox', default: true}
             },
             {
                 // Counters are read-only and belong to the grid, not the editor.
-                headerName: "Counters", field: "counters", width: 260,
+                headerName: "Counters", field: "counters", minWidth: 180, flex: 2,
                 cellClass: "ViewCellLeftAligned",
                 valueFormatter: params => "evaluated " + (params.value?.evaluated || 0) +
                     " · rejected " + (params.value?.rejected || 0) +
