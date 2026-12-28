@@ -2021,7 +2021,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                 }
                 if (rc == ReasonCode::Success)
                 {
-                    if (const auto* policies = server().publishSchemaPolicies(); policies &&
+                    if (const auto policies = server().publishSchemaPolicies(); policies &&
                         !publishMessage->destination()->isCluster())
                     {
                         const auto& destination = *publishMessage->destination();
@@ -2030,18 +2030,50 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                         const bool retainedClear = publishMessage->isRetain() && payload.empty();
                         const bool clusterControl = (topic == "cluster/hello" || topic == "cluster/join" ||
                             topic == "cluster/node-action") && getUsername() == "cluster";
-                        if (!retainedClear && !clusterControl && !policies->accepts(destination.path(), payload))
+                        if (!retainedClear && !clusterControl)
                         {
-                            auto reason = ReasonCode::PayloadFormatInvalid;
-                            // A QoS 2 delivery accepted before a restart can still be awaiting PUBREL.
-                            if (publishMessage->getQos() == Qos::Qos2)
+                            const auto decision = policies->validate(destination.path(), payload);
+                            if (!decision.accepted)
                             {
-                                const shared_lock lock(m_mutex);
-                                if (m_unreleasedQos2Ids.contains(publishMessage->getId()))
-                                    reason = ReasonCode::Success;
+                                // A QoS 2 message accepted before a restart can still be awaiting PUBREL;
+                                // its ack must not be re-sent as a refusal.
+                                if (publishMessage->getQos() == Qos::Qos2)
+                                {
+                                    const shared_lock lock(m_mutex);
+                                    if (m_unreleasedQos2Ids.contains(publishMessage->getId()))
+                                    {
+                                        ackPublishMessage(msg, ReasonCode::Success);
+                                        break;
+                                    }
+                                }
+                                if (decision.redirect && decision.rule && !decision.rule->redirectTopic.empty())
+                                {
+                                    // Route the payload to the configured redirect topic instead of
+                                    // refusing the publish. The redirect goes through the ordinary
+                                    // delivery path, which never re-enters schema validation, so a
+                                    // redirect loop is impossible. The client is told the publish was
+                                    // accepted: the payload is delivered, only somewhere else.
+                                    const std::string topicName(topic);
+                                    const auto redirectTopic = decision.rule->redirectTopic;
+                                    const auto policyName = decision.rule->name;
+                                    server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                        [topicName, redirectTopic, policyName]
+                                                        {
+                                                            return "publish to '" + topicName + "' redirected to '" + redirectTopic + "' (policy '" + policyName + "').";
+                                                        });
+                                    auto redirectMessage = make_shared<mqtt::PublishMessage>(
+                                        server().getTopic(redirectTopic), payload);
+                                    // Internal delivery, the same path retained replay and the last
+                                    // will take: the payload goes to the configured topic, and the
+                                    // client is told the publish was accepted. No validation is
+                                    // re-entered here, so a redirect cannot loop.
+                                    server().getSubscriptionManager()->publishMessage(redirectMessage);
+                                    ackPublishMessage(msg, ReasonCode::Success);
+                                    break;
+                                }
+                                ackPublishMessage(msg, ReasonCode::PayloadFormatInvalid);
+                                break;
                             }
-                            ackPublishMessage(msg, reason);
-                            break;
                         }
                     }
                     if (auto* store = server().reliableMessageStore(); store && !publishMessage->destination()->isSystem())

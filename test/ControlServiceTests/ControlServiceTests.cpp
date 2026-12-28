@@ -25,6 +25,9 @@
 #include "test/ClusterTests/TestCluster.h"
 #include "common/RedisCredentials.h"
 #include <sptk5/xdoc/Document.h>
+#ifdef XMQ_SPTK_JSON_SCHEMA
+#include <sptk5/xdoc/JsonSchema.h>
+#endif
 #include <set>
 
 #include <cstdlib>
@@ -3279,9 +3282,9 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "Login", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
-        "PersistenceControl", "PrometheusControl", "RestoreBackup", "SSLKeysControl",
-        "ServerControl", "ServiceControl", "SettingsControl", "SetupState", "TraceControl",
-        "UserControl", "UserGroupControl"
+        "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl",
+        "SSLKeysControl", "ServerControl", "ServiceControl", "SettingsControl", "SetupState",
+        "TraceControl", "UserControl", "UserGroupControl"
     };
     const std::set<std::string> permissionChecked {
         "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
@@ -3290,11 +3293,12 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
-        "PrometheusControl", "RestoreBackup", "ServerControl", "ServiceControl",
-        "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl", "UserGroupControl"
+        "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
+        "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl",
+        "UserGroupControl"
     };
-    EXPECT_EQ(37U, implementedOperations.size()) << "the test's list is out of date with the service";
-    EXPECT_EQ(35U, permissionChecked.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(38U, implementedOperations.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(36U, permissionChecked.size()) << "the test's list is out of date with the service";
 
     xdoc::Document document;
     document.root()->load(xdoc::DataFormat::JSON, m_controlService->openapi());
@@ -3390,6 +3394,128 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
     ASSERT_TRUE(securitySchemes);
     EXPECT_FALSE(securitySchemes->findFirst("basicAuth", xdoc::SearchMode::ImmediateChild));
     EXPECT_TRUE(securitySchemes->findFirst("bearerAuth", xdoc::SearchMode::ImmediateChild));
+}
+
+
+TEST_F(XMQ_ControlServiceTests, schemaPolicyControlListsAndRefusesAnUnknownAction)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+
+    CSchemaPolicyControl listRequest;
+    listRequest.m_action = "list";
+    CSchemaPolicyControlResponse listResponse;
+    m_controlService->SchemaPolicyControl(listRequest, listResponse, &authentication);
+    ASSERT_TRUE(listResponse.m_result.m_success.asBool()) << listResponse.m_result.m_description.asString();
+
+    CSchemaPolicyControl bad;
+    bad.m_action = "create";
+    bad.m_name = "test-unknown-action-" + std::to_string(::getpid());
+    bad.m_topic_filter = "sensors/+";
+    bad.m_schema_json = R"({"type":"number"})";
+    bad.m_policy_action = "explode";
+    CSchemaPolicyControlResponse badResponse;
+    m_controlService->SchemaPolicyControl(bad, badResponse, &authentication);
+    EXPECT_FALSE(badResponse.m_result.m_success.asBool());
+    const std::string message(badResponse.m_result.m_description.asString().c_str());
+    EXPECT_NE(std::string::npos, message.find("Unknown policy action")) << message;
+
+    // A get for a row that is not there names the id it looked for.
+    CSchemaPolicyControl missing;
+    missing.m_action = "get";
+    missing.m_id = 987654321;
+    CSchemaPolicyControlResponse missingResponse;
+    m_controlService->SchemaPolicyControl(missing, missingResponse, &authentication);
+    EXPECT_FALSE(missingResponse.m_result.m_success.asBool());
+    const std::string missingMessage(missingResponse.m_result.m_description.asString().c_str());
+    EXPECT_NE(std::string::npos, missingMessage.find("987654321")) << missingMessage;
+}
+
+TEST_F(XMQ_ControlServiceTests, schemaPolicyControlCreatesEditsDisablesAndDeletes)
+{
+#ifdef XMQ_SPTK_JSON_SCHEMA
+    if (!sptk::xdoc::JsonSchema::available())
+    {
+        GTEST_SKIP() << "SPTK schema validation is disabled";
+    }
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const std::string name = "test-policy-" + std::to_string(::getpid());
+
+    CSchemaPolicyControl create;
+    create.m_action = "create";
+    create.m_name = name;
+    create.m_topic_filter = "sensors/+";
+    create.m_schema_json = R"({"type":"number"})";
+    create.m_policy_action = "reject";
+    CSchemaPolicyControlResponse created;
+    m_controlService->SchemaPolicyControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+    ASSERT_EQ(1U, created.m_list.size());
+    const auto id = created.m_list[0].m_id.asInt64();
+    EXPECT_GT(id, 0);
+    EXPECT_EQ(name, std::string(created.m_list[0].m_name.asString().c_str()));
+
+    // get by id and by name each answer with that one policy.
+    CSchemaPolicyControl getById;
+    getById.m_action = "get";
+    getById.m_id = id;
+    CSchemaPolicyControlResponse got;
+    m_controlService->SchemaPolicyControl(getById, got, &authentication);
+    ASSERT_TRUE(got.m_result.m_success.asBool()) << got.m_result.m_description.asString();
+    ASSERT_EQ(1U, got.m_list.size());
+    EXPECT_EQ(name, std::string(got.m_list[0].m_name.asString().c_str()));
+
+    CSchemaPolicyControl getByName;
+    getByName.m_action = "get";
+    getByName.m_name = name;
+    CSchemaPolicyControlResponse gotByName;
+    m_controlService->SchemaPolicyControl(getByName, gotByName, &authentication);
+    ASSERT_TRUE(gotByName.m_result.m_success.asBool()) << gotByName.m_result.m_description.asString();
+    ASSERT_EQ(1U, gotByName.m_list.size());
+    EXPECT_EQ(id, gotByName.m_list[0].m_id.asInt64());
+
+    // The same name again is refused.
+    CSchemaPolicyControl duplicate = create;
+    CSchemaPolicyControlResponse duplicateResponse;
+    m_controlService->SchemaPolicyControl(duplicate, duplicateResponse, &authentication);
+    EXPECT_FALSE(duplicateResponse.m_result.m_success.asBool());
+
+    // Update turns it into a redirect policy.
+    CSchemaPolicyControl update;
+    update.m_action = "update";
+    update.m_id = id;
+    update.m_topic_filter = "sensors/temperature/#";
+    update.m_schema_json = R"({"type":"number"})";
+    update.m_policy_action = "redirect";
+    update.m_redirect_topic = "redirect/reading";
+    CSchemaPolicyControlResponse updated;
+    m_controlService->SchemaPolicyControl(update, updated, &authentication);
+    ASSERT_TRUE(updated.m_result.m_success.asBool()) << updated.m_result.m_description.asString();
+    ASSERT_EQ(1U, updated.m_list.size());
+    EXPECT_EQ("redirect", std::string(updated.m_list[0].m_action.asString().c_str()));
+    EXPECT_EQ("redirect/reading", std::string(updated.m_list[0].m_redirect_topic.asString().c_str()));
+
+    // Disable keeps the row, marked disabled.
+    CSchemaPolicyControl disable;
+    disable.m_action = "set_enabled";
+    disable.m_id = id;
+    disable.m_enabled = false;
+    CSchemaPolicyControlResponse disabled;
+    m_controlService->SchemaPolicyControl(disable, disabled, &authentication);
+    ASSERT_TRUE(disabled.m_result.m_success.asBool()) << disabled.m_result.m_description.asString();
+    ASSERT_EQ(1U, disabled.m_list.size());
+    EXPECT_FALSE(disabled.m_list[0].m_enabled.asBool());
+
+    // Delete removes it.
+    CSchemaPolicyControl remove;
+    remove.m_action = "delete";
+    remove.m_id = id;
+    CSchemaPolicyControlResponse removed;
+    m_controlService->SchemaPolicyControl(remove, removed, &authentication);
+    ASSERT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+    EXPECT_EQ(0U, removed.m_list.size());
+#else
+    GTEST_SKIP() << "SPTK schema validation is disabled";
+#endif
 }
 
 } // namespace xmq

@@ -23,6 +23,8 @@
 #include "common/RedisCredentials.h"
 #include "Settings/UriSecret.h"
 #include "Settings/ConfigurationStore.h"
+#include "SchemaPolicyLoading.h"
+#include "PublishSchemaPolicies.h"
 
 #include <sptk5/net/CachedSSLContext.h>
 #include <sptk5/net/SSLSocket.h>
@@ -435,11 +437,26 @@ SStorage Server::initializeStorage(const Settings& settings, const std::optional
     return storage;
 }
 
+
+void Server::reloadSchemaPolicies(bool importFileOnce)
+{
+    const auto init = loadSchemaPolicies(*getSettings(), importFileOnce);
+    m_publishSchemaPolicies.store(init.policies);
+    if (!init.notice.empty())
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Info, init.notice);
+    }
+    if (!init.warning.empty())
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Warning, init.warning);
+    }
+}
+
 Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEngine>& logEngine, const LogPriority startupMessagesLogPriority,
                const std::optional<bool>        cleanStart, TraceManager* trace)
     : ServerData(settings, logEngine, socketEventsMode, trace)
       , m_sessionTimer(make_shared<Timer>())
-      , m_publishSchemaPolicies(PublishSchemaPolicies::load(settings->configurationPath()))
+      , m_publishSchemaPolicies(static_cast<std::shared_ptr<const PublishSchemaPolicies>>(nullptr))
       , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
       , m_storage(initializeStorage(*settings, cleanStart))
       , m_redisStorage(dynamic_pointer_cast<RedisStorage>(m_storageBackend))
@@ -471,6 +488,8 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
                                 ? 1
                                 : settings->m_server_limits.m_sys_interval.asInteger())))
 {
+    reloadSchemaPolicies(true);
+
     // Before anything serves: a node that could not read the cluster's configuration does not know
     // whether it belongs to a cluster, and serving on a guess risks writing over the sessions of a
     // node that owns them. Thrown here rather than while loading the configuration, because tools

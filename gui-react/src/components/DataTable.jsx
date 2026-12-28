@@ -74,8 +74,11 @@ export default class DataTable extends React.Component {
                               values={this.editorValues}
                               windowWidth={this.editorWidth} windowHeight={this.editorHeight}
                               validate={this.props.validate}
+                              submitAsync={this.props.submitAsync}
                               onSubmit={(result, values) => {
-                                  if (result === "Ok") this.updateSelectedRow(values);
+                                  // A submit that the dialog owns (an async save) already did the
+                                  // work before closing; a plain one reports the row here.
+                                  if (result === "Ok" && !this.props.submitAsync) this.updateSelectedRow(values);
                               }}
                               closeModal={() => this.setState({showEditor: false})}/>}
         </div>
