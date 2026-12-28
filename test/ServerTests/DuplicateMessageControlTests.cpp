@@ -505,4 +505,108 @@ TEST_F(DuplicateMessageControlTests, FirstSendIsNeverRefused)
     publisher->disconnect();
 }
 
+TEST_F(DuplicateMessageControlTests, DuplicateCounterCountsAcceptedRetransmission)
+{
+    // The default policy apporves retransmissions, but a duplicate is still a duplicate: it is
+    // counted however the subscriber sees it. Detection must not be a side effect of the refusal.
+    startDuplicateControlServer();
+
+    const auto [publisherClientId, subscriberClientId, topicName] = XMQ_ServerTests::makeTestNames();
+    Semaphore subscribed;
+    atomic_size_t received {0};
+
+    auto subscriber = connectSubscriber(subscriberClientId, topicName, Qos::Qos0);
+    subscriber->onMessage([&received](const SPublishMessage&)
+                          {
+                              ++received;
+                          });
+    subscriber->onAck([&subscribed](const SMessage& message)
+                      {
+                          if (message->is(Message::Type::SubscribeAck))
+                          {
+                              subscribed.post();
+                          }
+                      });
+    ASSERT_TRUE(subscribed.wait_for(1s));
+
+    auto publisher = make_shared<TestMqttClient>(ServerTests_Suite::logEngine(), publisherClientId, true, false, ProtocolVersion::MqttV5, SMessageProperties{}, DuplicateControlPort);
+    ASSERT_TRUE(publisher->isConnected());
+
+    const auto* statistics = server("duplicate-control")->systemStatistics();
+    const auto  initial = statistics->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate);
+
+    const sptk::Buffer payload("one copy");
+    publisher->publish(MqttClient::getTopic(topicName), payload, Qos::Qos1, {}, false, false);
+    this_thread::sleep_for(200ms);
+    publisher->publish(MqttClient::getTopic(topicName), payload, Qos::Qos1, {}, false, true); // DUP set.
+    this_thread::sleep_for(500ms);
+
+    auto duplicateCount = statistics->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate);
+    const auto  deadline = chrono::steady_clock::now() + 5s;
+    while (duplicateCount - initial < 1 && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(20ms);
+        duplicateCount = statistics->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate);
+    }
+
+    EXPECT_GE(duplicateCount - initial, 1u) << "the duplicate publish was not counted";
+    subscriber->disconnect();
+    publisher->disconnect();
+}
+
+TEST_F(DuplicateMessageControlTests, DuplicateCounterCountsRefusalWithSilentAction)
+{
+    // The silent action silences the log line, not the refusal and not the counter: a client
+    // stuck on retry is one line a retry, and silence is the operator's choice, not a disappearance.
+    startDuplicateControlServer([](Settings& settings)
+    {
+        settings.m_server_limits.m_allow_duplicate_messages = false;
+        settings.m_server_limits.m_duplicate_action = "silent";
+    });
+
+    const auto [publisherClientId, subscriberClientId, topicName] = XMQ_ServerTests::makeTestNames();
+    Semaphore subscribed;
+    atomic_size_t received {0};
+
+    auto subscriber = connectSubscriber(subscriberClientId, topicName, Qos::Qos0);
+    subscriber->onMessage([&received](const SPublishMessage&)
+                          {
+                              ++received;
+                          });
+    subscriber->onAck([&subscribed](const SMessage& message)
+                      {
+                          if (message->is(Message::Type::SubscribeAck))
+                          {
+                              subscribed.post();
+                          }
+                      });
+    ASSERT_TRUE(subscribed.wait_for(1s));
+
+    auto publisher = make_shared<TestMqttClient>(ServerTests_Suite::logEngine(), publisherClientId, true, false, ProtocolVersion::MqttV5, SMessageProperties{}, DuplicateControlPort);
+    ASSERT_TRUE(publisher->isConnected());
+
+    const auto* statistics = server("duplicate-control")->systemStatistics();
+    const auto  initial = statistics->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate);
+
+    const sptk::Buffer payload("one copy");
+    publisher->publish(MqttClient::getTopic(topicName), payload, Qos::Qos1, {}, false, false);
+    this_thread::sleep_for(200ms);
+    publisher->publish(MqttClient::getTopic(topicName), payload, Qos::Qos1, {}, false, true); // DUP set.
+    this_thread::sleep_for(500ms);
+
+    EXPECT_EQ(received.load(), 1u) << "the retransmission was not refused, as the policy asks";
+
+    auto duplicateCount = statistics->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate);
+    const auto  deadline = chrono::steady_clock::now() + 5s;
+    while (duplicateCount - initial < 1 && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(20ms);
+        duplicateCount = statistics->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate);
+    }
+
+    EXPECT_GE(duplicateCount - initial, 1u) << "the refused duplicate was not counted";
+    subscriber->disconnect();
+    publisher->disconnect();
+}
+
 } // namespace xmq

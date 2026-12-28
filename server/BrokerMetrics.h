@@ -31,6 +31,7 @@ struct BrokerMetrics
     uint64_t publishReceived {0};
     uint64_t publishSent {0};
     uint64_t publishDropped {0};
+    uint64_t publishDuplicate {0};
 
     uint64_t messagesRetained {0};
     uint64_t messagesStored {0};

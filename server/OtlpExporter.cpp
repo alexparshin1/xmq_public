@@ -287,6 +287,9 @@ Buffer buildOtlpMetricsRequest(const optional<BrokerMetrics>& broker, const Host
         counters("xmq_broker_publish_sent_total", "PUBLISH messages sent.", nullptr, broker->publishSent);
         counters("xmq_broker_publish_dropped_total", "PUBLISH messages dropped because no client could take them.",
                  nullptr, broker->publishDropped);
+        counters("xmq_broker_publish_duplicate_total",
+                 "PUBLISH messages detected as duplicates of an earlier one from the same client.",
+                 nullptr, broker->publishDuplicate);
         gauges("xmq_broker_retained_messages", "Retained messages held.", nullptr, broker->messagesRetained);
         gauges("xmq_broker_stored_messages", "Messages held for later delivery: retained plus queued.", nullptr,
                broker->messagesStored);

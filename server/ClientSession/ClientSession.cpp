@@ -1937,27 +1937,49 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                 // otherwise see its retransmission refused - a retained update or subscription
                 // snapshot silently never arriving. The policy is about client publishers; what runs
                 // between nodes of one broker is the broker's own bookkeeping.
-                if (rc == ReasonCode::Success && !isClusterSession() &&
-                    !server().getSettings()->m_server_limits.m_allow_duplicate_messages.asBool() &&
-                    isRetransmittedPublish(*publishMessage))
+                if (rc == ReasonCode::Success && !isClusterSession())
                 {
-                    // Refused out loud, like every other publish refusal: on MQTT 5 the reason
-                    // code rides the PUBACK/PUBREC, on MQTT 3 the client is told nothing and the
-                    // log is the only record that this publisher's retry went nowhere. Info, the
-                    // level the other publish refusals are logged at: a client stuck on retry is
-                    // one line a retry, and a policy the operator turned on is not an emergency.
-                    const string topic(publishMessage->destination()->fullName());
-                    const string publisher =
-                        getUsername().empty() ? string(getClientId()) : string(getUsername());
-                    server().logMessage(LogSubject::Publish, LogPriority::Info,
-                                        [publisher, topic]
-                                        {
-                                            return publisher + ": publish to '" + topic +
-                                                   "' refused: allow_duplicate_messages is off and this is a "
-                                                   "retransmission.";
-                                        });
-                    ackPublishMessage(msg, ReasonCode::Success);
-                    break;
+                    // Detection, not the refusal: every duplicate the broker recognizes is
+                    // counted, whether the duplicate policy refuses it or lets it through. The
+                    // counter is the operator's answer to "is a client stuck on retry" without
+                    // reading the log, and $SYS/broker/messages/publish/duplicates is the only
+                    // place to see it.
+                    const bool retransmission = isRetransmittedPublish(*publishMessage);
+                    if (retransmission)
+                    {
+                        if (auto* statistics = server().systemStatistics())
+                        {
+                            statistics->registerDuplicatePublish();
+                        }
+                    }
+                    if (retransmission &&
+                        !server().getSettings()->m_server_limits.m_allow_duplicate_messages.asBool())
+                    {
+                        // Refused out loud, like every other publish refusal: on MQTT 5 the reason
+                        // code rides the PUBACK/PUBREC, on MQTT 3 the client is told nothing and the
+                        // log is the only record that this publisher's retry went nowhere. Info, the
+                        // level the other publish refusals are logged at: a client stuck on retry is
+                        // one line a retry, and a policy the operator turned on is not an emergency.
+                        // duplicate_action = "silent" turns that line off for a client that retries
+                        // too often to read; the refusal and the counter are unchanged either way.
+                        const auto duplicateAction =
+                            server().getSettings()->m_server_limits.m_duplicate_action.asString();
+                        if (duplicateAction != "silent")
+                        {
+                            const string topic(publishMessage->destination()->fullName());
+                            const string publisher =
+                                getUsername().empty() ? string(getClientId()) : string(getUsername());
+                            server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                [publisher, topic]
+                                                {
+                                                    return publisher + ": publish to '" + topic +
+                                                           "' refused: allow_duplicate_messages is off and this is a "
+                                                           "retransmission.";
+                                                });
+                        }
+                        ackPublishMessage(msg, ReasonCode::Success);
+                        break;
+                    }
                 }
                 // The retain switch, and the one refusal here that is not an acknowledgement: with
                 // retain_available off a client may not publish retained messages, so a PUBLISH

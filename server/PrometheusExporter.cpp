@@ -392,6 +392,9 @@ string PrometheusExporter::render()
         appendMetric(body, "xmq_broker_publish_dropped_total",
                      "PUBLISH messages dropped because a session queue was full.", "counter",
                      broker->publishDropped);
+        appendMetric(body, "xmq_broker_publish_duplicate_total",
+                     "PUBLISH messages detected as duplicates of an earlier one from the same client.",
+                     "counter", broker->publishDuplicate);
         appendMetric(body, "xmq_broker_retained_messages", "Retained messages held.", "gauge",
                      broker->messagesRetained);
         appendMetric(body, "xmq_broker_stored_messages", "Messages held for later delivery: retained plus queued.",

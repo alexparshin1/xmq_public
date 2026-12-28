@@ -219,6 +219,19 @@
                          Cluster links are exempt: their own state traffic is QoS 1 between
                          nodes, and a refused retransmission there would lose it. -->
                     <xsd:element name="allow_duplicate_messages" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- What a refused duplicate publish does to the log. "log" (the default)
+                         logs one line per refused duplicate at Info level, as the refusal always
+                         did; "silent" refuses and keeps no line. Every detected duplicate,
+                         refused or accepted, increments the broker's duplicate-publish metric.
+                         Only applies when allow_duplicate_messages is off. -->
+                    <xsd:element name="duplicate_action" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:enumeration value="log"/>
+                                <xsd:enumeration value="silent"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                     <!-- Duplicate client id policy. True (the default) keeps today's behaviour:
                          a second connection for a client id silently takes over the existing
                          session. False refuses the duplicate CONNECT with "Identifier rejected"

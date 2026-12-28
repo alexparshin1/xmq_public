@@ -807,6 +807,7 @@ std::string ServerController::createDiagnosticArchive(std::string& fileName)
             node->set("publish_received", static_cast<int64_t>(broker->publishReceived));
             node->set("publish_sent", static_cast<int64_t>(broker->publishSent));
             node->set("publish_dropped", static_cast<int64_t>(broker->publishDropped));
+            node->set("publish_duplicate", static_cast<int64_t>(broker->publishDuplicate));
             node->set("messages_retained", static_cast<int64_t>(broker->messagesRetained));
             node->set("messages_stored", static_cast<int64_t>(broker->messagesStored));
             node->set("bytes_received", static_cast<int64_t>(broker->bytesReceived));
@@ -1408,6 +1409,7 @@ std::optional<BrokerMetrics> ServerController::brokerMetrics() const
     metrics.publishReceived = statistics->getValue(BrokerMessagesPublishReceived);
     metrics.publishSent = statistics->getValue(BrokerMessagesPublishSent);
     metrics.publishDropped = statistics->getValue(BrokerMessagesPublishDropped);
+    metrics.publishDuplicate = statistics->getValue(BrokerMessagesDuplicate);
     metrics.messagesRetained = statistics->getValue(BrokerMessagesRetainedCount);
     metrics.messagesStored = statistics->getValue(BrokerMessagesStored);
     metrics.bytesReceived = statistics->getValue(BrokerLoadBytesReceived);
