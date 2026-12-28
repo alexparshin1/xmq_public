@@ -1489,13 +1489,14 @@ void drawComparison(tui::Frame& frame, const vector<ComparisonRow>& rows, const 
 }
 
 void drawAlert(tui::Frame& frame, const int width, const int height, const string& message,
-               const bool yesSelected)
+               const bool yesSelected, const vector<string>& buttons = {"~Y~es", "Cancel"},
+               const string& yesLabel = "Yes")
 {
     if (width < 28 || height < 9)
     {
         frame.put(max(1, height / 2), 1, theme::dialog, clipTo(message, width));
         frame.put(max(1, height / 2 + 1), 1, theme::dialog,
-                  clipTo(yesSelected ? "[Yes]   Cancel" : " Yes   [Cancel]", width));
+                  clipTo(yesSelected ? "[" + yesLabel + "]   Cancel" : " " + yesLabel + "   [Cancel]", width));
         return;
     }
     const int boxWidth = min(58, width - 3);
@@ -1522,7 +1523,7 @@ void drawAlert(tui::Frame& frame, const int width, const int height, const strin
         lines.back() = clipTo(lines.back(), textWidth - 1) + "…";
     }
     const int boxHeight = static_cast<int>(lines.size()) + 6;
-    tui::Dialog dialog(frame, width, height, boxWidth, boxHeight, " Confirm ", {"~Y~es", "Cancel"});
+    tui::Dialog dialog(frame, width, height, boxWidth, boxHeight, " Confirm ", buttons);
     for (size_t i = 0; i < lines.size(); ++i)
     {
         dialog.line(static_cast<int>(i), lines[i]);
@@ -3569,7 +3570,7 @@ void drawResults(tui::Frame& frame, const vector<stand::ResultInfo>& results, co
     {
         tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
                        results.empty() ? "~↑/↓~ move   ~F9~ About   ~F10~ Back"
-                                       : "~↑/↓~ move   ~PgUp/PgDn~ scroll   ~F3~ View   ~F6~ Compare   ~F9~ About   ~F10~ Back");
+                                       : "~↑/↓~ move   ~PgUp/PgDn~ scroll   ~F3~ View   ~F6~ Compare   ~Del~ Delete   ~F9~ About   ~F10~ Back");
     }
 }
 
@@ -3673,6 +3674,8 @@ int showResults(const bool once)
             bool          choosing = false;
             size_t        choice = 0;
             bool          buttons = false;
+            bool          deletePrompt = false;
+            bool          okSelected = false;
             while (tui::Terminal::terminateFlag() == 0)
             {
                 drawResults(frame, results, chosen, terminal.width(), terminal.height(), message);
@@ -3680,6 +3683,12 @@ int showResults(const bool once)
                 {
                     drawResultChooser(frame, choices, choice, buttons, results[chosen], message,
                                       terminal.width(), terminal.height());
+                }
+                else if (deletePrompt && !results.empty())
+                {
+                    drawAlert(frame, terminal.width(), terminal.height(),
+                              "Are you sure you want to delete " + screenText(results[chosen].label()) + "?",
+                              okSelected, {"Ok", "Cancel"}, "Ok");
                 }
                 frame.flush();
                 const auto press = terminal.readKey(200);
@@ -3692,6 +3701,37 @@ int showResults(const bool once)
                     continue;
                 }
                 const auto key = press.key;
+                if (deletePrompt)
+                {
+                    if (key == tui::Key::Escape || key == tui::Key::F10)
+                    {
+                        deletePrompt = false;
+                        message.clear();
+                    }
+                    else if (key == tui::Key::Left || key == tui::Key::Right || key == tui::Key::Tab ||
+                             key == tui::Key::BackTab)
+                    {
+                        okSelected = !okSelected;
+                    }
+                    else if (key == tui::Key::Enter)
+                    {
+                        if (okSelected)
+                        {
+                            const auto& result = results[chosen];
+                            error_code removeError;
+                            std::filesystem::remove_all(result.path, removeError);
+                            // Leave the inner loop so the results are re-read on the next pass:
+                            // the deleted row has to disappear from the list, not linger until the screen exits.
+                            notice = removeError
+                                     ? "Cannot delete " + result.label() + ": " + removeError.message()
+                                     : "Deleted " + result.label();
+                            deletePrompt = false;
+                            break;
+                        }
+                        deletePrompt = false;
+                    }
+                    continue;
+                }
                 if (key == tui::Key::F9)
                 {
                     showAbout(frame, terminal);
@@ -3771,6 +3811,18 @@ int showResults(const bool once)
                     choosing = true;
                     choice = 0;
                     buttons = false;
+                    message.clear();
+                    continue;
+                }
+                if (key == tui::Key::Delete)
+                {
+                    if (results.empty())
+                    {
+                        message = "No filed results to delete";
+                        continue;
+                    }
+                    deletePrompt = true;
+                    okSelected = false;
                     message.clear();
                     continue;
                 }
