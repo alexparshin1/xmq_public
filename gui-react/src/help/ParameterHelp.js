@@ -1966,6 +1966,19 @@ const ParameterHelp = {
                             : null
     },
 
+    "ingress_policy.schema_json": {
+        title: "Policy JSON Schema",
+        text: [
+            "A JSON Schema Draft 2020-12 document that the payload of every publish matching " +
+            "the topic filter must validate against. The broker compiles it when the policy " +
+            "is saved and refuses a policy whose schema does not compile.",
+            "Use JSON Schema keywords such as type, required, properties, items, minimum, " +
+            "maximum and enum. A publish that does not validate triggers the policy action: " +
+            "reject (default), redirect, drop or disconnect."
+        ],
+        suggested: '{"type":"object","required":["temp"],"properties":{"temp":{"type":"number"}}}'
+    },
+
     "ingress_policy.user_properties": {
         title: "User properties on redirect",
         text: [

@@ -38,7 +38,9 @@ export default class PoliciesScreen extends React.Component {
                     const schema = params.value || "";
                     return schema.length > 60 ? schema.slice(0, 57) + "..." : schema;
                 },
-                context: {inputType: 'textarea', required: true}
+                context: {inputType: 'textarea', required: true,
+                          placeholder: '{"type":"object","required":["temp"],"properties":{"temp":{"type":"number"}}}',
+                          helpKey: "ingress_policy.schema_json"}
             },
             {
                 headerName: "If not valid", field: "policy_action", width: 110,
