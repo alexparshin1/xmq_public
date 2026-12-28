@@ -1433,6 +1433,33 @@ string jsonEscapeBody(const string& value)
     return quoted.substr(1, quoted.size() - 2);
 }
 
+string normalizedPathSeparators(string value)
+{
+#ifdef _WIN32
+    replace(value.begin(), value.end(), '\\', '/');
+#endif
+    return value;
+}
+
+void addPathReplacement(map<string, string>& replacements, const string& from, const string& to)
+{
+    if (from.empty() || to.empty() || from == to)
+    {
+        return;
+    }
+#ifdef _WIN32
+    const auto forwardFrom = normalizedPathSeparators(from);
+    const auto forwardTo = normalizedPathSeparators(to);
+    replacements[forwardFrom] = forwardTo;
+    if (from != forwardFrom)
+    {
+        replacements.emplace(from, to);
+    }
+#else
+    replacements[from] = to;
+#endif
+}
+
 vector<pair<string, string>> orderedReplacements(const map<string, string>& replacements)
 {
     vector<pair<string, string>> ordered(replacements.begin(), replacements.end());
@@ -1484,14 +1511,19 @@ void replaceNodePaths(const xdoc::SNode& node, const vector<pair<string, string>
     }
     if (type == xdoc::Node::Type::Text || type == xdoc::Node::Type::CData)
     {
-        const auto value = toString(node->getString());
+        const auto value = normalizedPathSeparators(toString(node->getString()));
         for (const auto& [from, to]: replacements)
         {
-            if (from.empty() || value.size() < from.size() || !value.starts_with(from))
+            if (from.empty())
             {
                 continue;
             }
-            node->set(String((to + value.substr(from.size())).c_str()));
+            const auto normalizedFrom = normalizedPathSeparators(from);
+            if (value.size() < normalizedFrom.size() || !value.starts_with(normalizedFrom))
+            {
+                continue;
+            }
+            node->set(String((normalizedPathSeparators(to) + value.substr(normalizedFrom.size())).c_str()));
             break;
         }
     }
@@ -2145,7 +2177,7 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
                 destination = targetDirectory / relative;
             }
             writeRestoredFile(destination, entries.at(archivePath));
-            pathMap[source] = destination.lexically_normal().string();
+            addPathReplacement(pathMap, source, destination.lexically_normal().string());
         }
     }
 
@@ -2153,7 +2185,7 @@ void restoreBackupArchive(const string_view archiveData, const RestoreOptions& o
     if (!sourceDirectory.empty() && sourceDirectory != targetDirectory)
     {
         const auto sep = static_cast<char>(fs::path::preferred_separator);
-        replacementMap[sourceDirectory.string() + sep] = targetDirectory.string() + sep;
+        addPathReplacement(replacementMap, sourceDirectory.string() + sep, targetDirectory.string() + sep);
     }
     const auto orderedPaths = orderedReplacements(replacementMap);
 

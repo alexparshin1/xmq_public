@@ -80,6 +80,25 @@ string asString(const String& value)
     return {value.c_str(), value.size()};
 }
 
+string slashPath(const filesystem::path& path)
+{
+    return path.generic_string();
+}
+
+string slashText(string text)
+{
+#ifdef _WIN32
+    for (auto& character: text)
+    {
+        if (character == '\\')
+        {
+            character = '/';
+        }
+    }
+#endif
+    return text;
+}
+
 /// JSON string escaping for values embedded into a config written by this file. A test path on
 /// Windows carries backslashes; inserted raw into a JSON string they make the file unparseable
 /// ("Unknown escape character").
@@ -408,7 +427,8 @@ TEST(XMQ_BackupArchiveTests, BackupCarriesFullRestoreDataAndTemplateCarriesNoSec
         EXPECT_FALSE(templateSettings.administratorPasswordSet());
         EXPECT_TRUE(templateSettings.m_otlp.m_enabled.isNull() || !templateSettings.m_otlp.m_enabled.asBool());
         EXPECT_EQ(2U, templateSettings.m_connections.m_listener.size());
-        EXPECT_TRUE(asString(templateSettings.m_logging.m_log_to.asString()).starts_with(unpacked.path().string()));
+        EXPECT_TRUE(slashText(asString(templateSettings.m_logging.m_log_to.asString()))
+                        .starts_with(slashPath(unpacked.path())));
     }
 
     {
@@ -438,7 +458,7 @@ TEST(XMQ_BackupArchiveTests, BackupCarriesFullRestoreDataAndTemplateCarriesNoSec
         EXPECT_EQ("collector-secret", asString(restoredSettings.m_otlp.m_password.asString()));
         ASSERT_EQ(2U, restoredSettings.m_connections.m_listener.size());
         const auto restoredCert = asString(restoredSettings.m_connections.m_ssl_keys.m_certfile.asString());
-        EXPECT_TRUE(restoredCert.starts_with(restored.path().string())) << restoredCert;
+        EXPECT_TRUE(slashText(restoredCert).starts_with(slashPath(restored.path()))) << restoredCert;
         EXPECT_TRUE(filesystem::is_regular_file(restoredCert));
 
         const auto pool = restoredSettings.accountsPool();
@@ -451,7 +471,7 @@ TEST(XMQ_BackupArchiveTests, BackupCarriesFullRestoreDataAndTemplateCarriesNoSec
         EXPECT_TRUE(store.findUser("cluster").has_value());
 
         const auto storageUri = asString(restoredSettings.m_persistence.m_redis_uri.asString());
-        EXPECT_TRUE(storageUri.find(restored.path().string()) != string::npos) << storageUri;
+        EXPECT_TRUE(slashText(storageUri).find(slashPath(restored.path())) != string::npos) << storageUri;
         SQLStorage storage(storageUri, nullptr, 1, false);
         storage.connect();
         optional<RecordData> session;
