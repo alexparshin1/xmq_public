@@ -232,6 +232,37 @@
                             </xsd:restriction>
                         </xsd:simpleType>
                     </xsd:element>
+                    <!-- Per-client publish rate limit, in messages per second. A token bucket
+                         refills at this rate with a capacity of `publish_rate_limit` itself, so a
+                         client may burst to the limit and is then held to it. Zero (the default)
+                         disables the limit. Node-local, per client session: cluster links and
+                         bridges are exempt, as they are for the other client publish policies.
+                         The limit is a node-local control, not a cluster-wide quota. -->
+                    <xsd:element name="publish_rate_limit" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:int">
+                                <xsd:minInclusive value="0"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
+                    <!-- What the publish rate limit does when it trips. "log" (the default)
+                         refuses the publish (PUBACK/PUBREC carrying the "quota exceeded" reason on
+                         MQTT 5; MQTT 3 has no reason code and gets the plain acknowledgement, so
+                         the log line and the counter are the only record), logs one line per
+                         refused publish and counts it; "silent" is the same refusal without the
+                         line; "disconnect" sends DISCONNECT with the "quota exceeded" reason on
+                         MQTT 5 and closes the connection and the session, publishing the last will
+                         as for any dropped link. Every refused publish, dropped or disconnected
+                         from, increments the broker's rate-limited-publish metric. -->
+                    <xsd:element name="publish_rate_action" maxOccurs="1" minOccurs="0">
+                        <xsd:simpleType>
+                            <xsd:restriction base="xsd:string">
+                                <xsd:enumeration value="log"/>
+                                <xsd:enumeration value="silent"/>
+                                <xsd:enumeration value="disconnect"/>
+                            </xsd:restriction>
+                        </xsd:simpleType>
+                    </xsd:element>
                     <!-- Duplicate client id policy. True (the default) keeps today's behaviour:
                          a second connection for a client id silently takes over the existing
                          session. False refuses the duplicate CONNECT with "Identifier rejected"

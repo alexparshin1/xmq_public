@@ -395,6 +395,9 @@ string PrometheusExporter::render()
         appendMetric(body, "xmq_broker_publish_duplicate_total",
                      "PUBLISH messages detected as duplicates of an earlier one from the same client.",
                      "counter", broker->publishDuplicate);
+        appendMetric(body, "xmq_broker_publish_rate_limited_total",
+                     "PUBLISH messages refused by the per-client rate limit.", "counter",
+                     broker->publishRateLimited);
         appendMetric(body, "xmq_broker_retained_messages", "Retained messages held.", "gauge",
                      broker->messagesRetained);
         appendMetric(body, "xmq_broker_stored_messages", "Messages held for later delivery: retained plus queued.",

@@ -35,7 +35,8 @@ vector<string> statisticsReport(const BrokerMetrics& metrics)
                     to_string(metrics.messagesSent) + " sent; publishes " +
                     to_string(metrics.publishReceived) + " received, " + to_string(metrics.publishSent) +
                     " sent, " + to_string(metrics.publishDropped) + " dropped, " +
-                    to_string(metrics.publishDuplicate) + " duplicate.");
+                    to_string(metrics.publishDuplicate) + " duplicate, " +
+                    to_string(metrics.publishRateLimited) + " rate-limited.");
 
     lines.push_back("Statistics: retained " + to_string(metrics.messagesRetained) + ", stored " +
                     to_string(metrics.messagesStored) + ", subscriptions " + to_string(metrics.subscriptions) + ".");

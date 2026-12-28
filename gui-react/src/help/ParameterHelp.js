@@ -1210,10 +1210,10 @@ const ParameterHelp = {
             "Sending is not where a Point-To-Point over TLS at a hundred thousand connections " +
             "spends its time, and more than four did not show up in the measurements."
         ],
-        range: "1 .. 64",
+        range: "1 .. 256, or auto",
         suggested: "auto",
         min: 1,
-        max: 64,
+        max: 256,
         allowAuto: true,
         warning: (value) => value > 8
                             ? "Check the host: this is a lot of threads for one machine to share."
@@ -1233,10 +1233,10 @@ const ParameterHelp = {
             "549us to 273us on the test instance, and eight was the best TLS receive count on the " +
             "eight-core bench; plain TCP ran best with four."
         ],
-        range: "1 .. 64",
+        range: "1 .. 256, or auto",
         suggested: "auto",
         min: 1,
-        max: 64,
+        max: 256,
         allowAuto: true,
         warning: (value) => value > 8
                             ? "Check the host: this is a lot of threads for one machine to share."
@@ -1423,6 +1423,33 @@ const ParameterHelp = {
             "increments either way.",
             "Silence is for a client stuck on retry that would bury the log; the refusal and the " +
             "counter are the record, not the line."
+        ],
+        suggested: "log"
+    },
+
+    "server_limits.publish_rate_limit": {
+        title: "Per-client publish rate limit",
+        text: [
+            "How many publishes one client session may send in a second. The limit is a token " +
+            "bucket: the bucket holds as many tokens as the rate, so a client may burst to the " +
+            "rate and is then held to it. Node-local, per client session; cluster links and bridge " +
+            "sessions are exempt, as they are for every other client publish policy.",
+            "Zero, which is the default, disables the limit. Every refused publish increments the " +
+            "broker's rate-limited counter and shows in $SYS/broker/messages/publish/rate_limited."
+        ],
+        suggested: "0"
+    },
+
+    "server_limits.publish_rate_action": {
+        title: "Rate-limit refusal action",
+        text: [
+            "What the broker does when the per-client rate limit trips. 'log' refuses the publish " +
+            "(the acknowledgement carries the 'quota exceeded' reason on MQTT 5; MQTT 3 has no " +
+            "reason code and gets the plain acknowledgement) and writes one info line per " +
+            "refusal; 'silent' does the same refusal without the line; 'disconnect' closes the " +
+            "connection and the session instead, with the 'quota exceeded' reason on MQTT 5 and " +
+            "the last will published as for any dropped link.",
+            "The refusal always increments the broker's rate-limited counter, whatever the action."
         ],
         suggested: "log"
     },

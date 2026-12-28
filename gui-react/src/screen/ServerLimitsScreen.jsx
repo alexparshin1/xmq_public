@@ -2,6 +2,7 @@ import React from 'react';
 import "./InputScreen.css"
 import ControlAPI from "../ControlAPI";
 import BasicScreen from "./BasicScreen";
+import {parameterHelp} from "../help/ParameterHelp";
 import PageTitle from "../components/PageTitle";
 import HelpButton from "../components/HelpButton";
 import {errorWindow, warningWindow} from "../components/MessageWindow";
@@ -12,14 +13,19 @@ import {errorWindow, warningWindow} from "../components/MessageWindow";
  * "server_limits" and "queue_limits" sections of the server configuration.
  */
 export default class ServerLimitsScreen extends BasicScreen {
-    static threadCount(value) {
-        return String(value).trim().toLowerCase() === "auto" ? "auto" : parseInt(value);
+    static threadModes(value) {
+        // "auto" and 0/"0" both mean automatic.
+        const t = String(value).trim().toLowerCase();
+        return t === "auto" || t === "0" || t === "" ? "auto" : "manual";
     }
 
     state = {
-        send_threads: "auto",
-        receive_threads: "auto",
-        delivery_threads: "auto",
+        send_threads: 0,
+        receive_threads: 0,
+        delivery_threads: 0,
+        send_mode: "auto",
+        receive_mode: "auto",
+        delivery_mode: "auto",
         max_topic_alias: 128,
         max_packet_size: 256 * 1024 * 1024,
         message_size_limit: 0,
@@ -30,6 +36,8 @@ export default class ServerLimitsScreen extends BasicScreen {
         set_tcp_nodelay: true,
         allow_duplicate_messages: true,
         duplicate_action: "log",
+        publish_rate_limit: 0,
+        publish_rate_action: "log",
         allow_duplicate_clientids: true,
         global_max_clients: 0,
         global_max_connections: 0,
@@ -54,9 +62,12 @@ export default class ServerLimitsScreen extends BasicScreen {
                     return;
                 }
                 this.setState({
-                    send_threads: result.server_limits.send_threads,
-                    receive_threads: result.server_limits.receive_threads,
-                    delivery_threads: result.server_limits.delivery_threads,
+                    send_threads: ServerLimitsScreen.threadModes(result.server_limits.send_threads) === "auto" ? 0 : parseInt(result.server_limits.send_threads),
+                    receive_threads: ServerLimitsScreen.threadModes(result.server_limits.receive_threads) === "auto" ? 0 : parseInt(result.server_limits.receive_threads),
+                    delivery_threads: ServerLimitsScreen.threadModes(result.server_limits.delivery_threads) === "auto" ? 0 : parseInt(result.server_limits.delivery_threads),
+                    send_mode: ServerLimitsScreen.threadModes(result.server_limits.send_threads),
+                    receive_mode: ServerLimitsScreen.threadModes(result.server_limits.receive_threads),
+                    delivery_mode: ServerLimitsScreen.threadModes(result.server_limits.delivery_threads),
                     max_topic_alias: result.server_limits.max_topic_alias,
                     max_packet_size: result.server_limits.max_packet_size,
                     message_size_limit: result.server_limits.message_size_limit ?? 0,
@@ -67,6 +78,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                     set_tcp_nodelay: result.server_limits.set_tcp_nodelay ?? true,
                     allow_duplicate_messages: result.server_limits.allow_duplicate_messages ?? true,
                     duplicate_action: result.server_limits.duplicate_action ?? "log",
+                    publish_rate_limit: result.server_limits.publish_rate_limit ?? 0,
+                    publish_rate_action: result.server_limits.publish_rate_action ?? "log",
                     allow_duplicate_clientids: result.server_limits.allow_duplicate_clientids ?? true,
                     global_max_clients: result.server_limits.global_max_clients ?? 0,
                     global_max_connections: result.server_limits.global_max_connections ?? 0,
@@ -104,11 +117,11 @@ export default class ServerLimitsScreen extends BasicScreen {
 
             <fieldset>
                 <legend>Threads</legend>
-                {this.renderInput("Message send threads", "send_threads",
+                {this.renderThreadInput("Message send threads", "send_threads",
                                   "server_limits.send_threads")}
-                {this.renderInput("Message receive threads", "receive_threads",
+                {this.renderThreadInput("Message receive threads", "receive_threads",
                                   "server_limits.receive_threads")}
-                {this.renderInput("Message delivery threads", "delivery_threads",
+                {this.renderThreadInput("Message delivery threads", "delivery_threads",
                                   "server_limits.delivery_threads")}
             </fieldset>
 
@@ -161,6 +174,25 @@ export default class ServerLimitsScreen extends BasicScreen {
             </fieldset>
 
             <fieldset>
+                <legend>Per-client Rate Limit</legend>
+                {this.renderInput("Publish rate limit, messages per second (0 disables)", "publish_rate_limit",
+                                  "server_limits.publish_rate_limit", "130px")}
+                <div className="inputScreenRow">
+                    <label htmlFor="publish_rate_action" className="inputScreenLabel">
+                        When the limit trips:
+                    </label>
+                    <select id="publish_rate_action" name="publish_rate_action"
+                            value={this.state.publish_rate_action}
+                            onChange={(e) => this.setState({publish_rate_action: e.target.value})}>
+                        <option value="log">refuse the publish and log one line</option>
+                        <option value="silent">refuse the publish silently</option>
+                        <option value="disconnect">disconnect the client</option>
+                    </select>
+                    <HelpButton helpKey="server_limits.publish_rate_action"/>
+                </div>
+            </fieldset>
+
+            <fieldset>
                 <legend>Protocol Policy</legend>
                 <p>
                     Defaults keep the broker's existing behaviour. QoS 0 and retained messages are
@@ -206,14 +238,47 @@ export default class ServerLimitsScreen extends BasicScreen {
         </div>
     }
 
+    renderThreadInput(label, fieldName, helpKey, width = "80px")
+    {
+        const help = parameterHelp(helpKey);
+        const mode = this.state[fieldName + "_mode"] || "auto";
+        const isManual = mode === "manual";
+        const value = this.state[fieldName];
+        const warning = isManual && help && help.warning ? help.warning(parseInt(value)) : null;
+
+        return <div className="inputScreenRow">
+            <label htmlFor={fieldName} className="inputScreenLabel">{label}:</label>
+            <select id={fieldName + "_mode"} name={fieldName + "_mode"}
+                    value={mode}
+                    onChange={(e) => {
+                        const newMode = e.target.value;
+                        const patch = {[fieldName + "_mode"]: newMode};
+                        if (newMode === "manual" && !(this.state[fieldName] > 0)) {
+                            patch[fieldName] = 4;
+                        }
+                        this.setState(patch);
+                    }}>
+                <option value="auto">auto</option>
+                <option value="manual">manual</option>
+            </select>
+            {isManual && <input id={fieldName} name={fieldName} type="number"
+                                style={{width: width}}
+                                min={1} max={256}
+                                value={value}
+                                onChange={(e) => this.setState({[fieldName]: parseInt(e.target.value) || 0})}/>}
+            <HelpButton helpKey={helpKey}/>
+            {warning && <span className="inputScreenWarning">{warning}</span>}
+        </div>;
+    }
+
     saveLimits() {
         ControlAPI.asyncMakeAPICall("LimitsControl",
             {
                 action: "set",
                 server_limits: {
-                    send_threads: parseInt(this.state.send_threads),
-                    receive_threads: parseInt(this.state.receive_threads),
-                    delivery_threads: ServerLimitsScreen.threadCount(this.state.delivery_threads),
+                    send_threads: this.state.send_mode === "auto" ? "auto" : parseInt(this.state.send_threads),
+                    receive_threads: this.state.receive_mode === "auto" ? "auto" : parseInt(this.state.receive_threads),
+                    delivery_threads: this.state.delivery_mode === "auto" ? "auto" : parseInt(this.state.delivery_threads),
                     max_topic_alias: parseInt(this.state.max_topic_alias),
                     max_packet_size: parseInt(this.state.max_packet_size),
                     message_size_limit: parseInt(this.state.message_size_limit),
@@ -224,6 +289,8 @@ export default class ServerLimitsScreen extends BasicScreen {
                     set_tcp_nodelay: this.state.set_tcp_nodelay,
                     allow_duplicate_messages: this.state.allow_duplicate_messages,
                     duplicate_action: this.state.duplicate_action,
+                    publish_rate_limit: parseInt(this.state.publish_rate_limit),
+                    publish_rate_action: this.state.publish_rate_action,
                     allow_duplicate_clientids: this.state.allow_duplicate_clientids,
                     global_max_clients: parseInt(this.state.global_max_clients),
                     global_max_connections: parseInt(this.state.global_max_connections),

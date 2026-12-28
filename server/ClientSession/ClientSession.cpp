@@ -424,6 +424,13 @@ void ClientSession::registerConnectedClient(SystemStatistics& statistics, const 
 
 namespace {
 
+/// Thrown from handleMessage() when the handler itself closed the session - the publish rate
+/// limit's disconnect action. The receive pass catches it and stops: what is left in the read
+/// buffer belongs to a connection the broker has just closed.
+struct SessionClosedInHandler final
+{
+};
+
 vector<pair<weak_ptr<Subscription>, SMessage>> unacknowledgedSharedIn(const MessageQueue& queue)
 {
     vector<pair<weak_ptr<Subscription>, SMessage>> messages;
@@ -1795,6 +1802,12 @@ SendReceiveResult ClientSession::receiveMessages()
 
         touchLastClientMessageTimestamp();
     }
+    catch (const SessionClosedInHandler&)
+    {
+        // The handler closed the session itself (the publish rate limit's disconnect action).
+        // Nothing in the rest of the buffer is to be read: the connection is gone.
+        result.noMoreMessages = true;
+    }
     catch (const ConnectionException&)
     {
         // The clientSession hanged up.
@@ -2039,6 +2052,93 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                             });
                         ackPublishMessage(msg, ReasonCode::ImplementationSpecificError);
                         break;
+                    }
+                }
+                // A per-client rate limit, on the same shape as the size limit: a token bucket
+                // refilled at the configured publishes per second, capacity the same number of
+                // tokens, so a burst of the limit is allowed and the client is then held to it.
+                // Node-local and per session, with cluster links and bridge sessions exempt like
+                // every other client publish policy. The refusal is always counted; whether it is
+                // logged, dropped silently or disconnects the session is the configured action.
+                if (rc == ReasonCode::Success && !isClusterSession() && bridgeOrigin().empty())
+                {
+                    const auto& settings = server().getSettings();
+                    const auto& rateLimitNode = settings->m_server_limits.m_publish_rate_limit;
+                    const auto  rateLimit = rateLimitNode.isNull() ? 0 : rateLimitNode.asInteger();
+                    if (rateLimit > 0)
+                    {
+                        if (m_rateBucket.limit() != rateLimit)
+                        {
+                            m_rateBucket.setLimit(rateLimit);
+                        }
+                        if (!m_rateBucket.tryTake(std::chrono::steady_clock::now()))
+                        {
+                            if (auto* statistics = server().systemStatistics())
+                            {
+                                statistics->registerRateLimitExceeded();
+                            }
+                            const auto action = settings->m_server_limits.m_publish_rate_action.asString();
+                            const string topic(publishMessage->destination()->fullName());
+                            const string publisher =
+                                getUsername().empty() ? string(getClientId()) : string(getUsername());
+                            const auto refusalReason = publisher + ": publish to '" + topic +
+                                                       "' refused: server_limits.publish_rate_limit (" +
+                                                       to_string(rateLimit) + " per second) exceeded";
+                            if (action == "disconnect")
+                            {
+                                // The connection whose bytes this pass is handling, named before
+                                // any close: a takeover may replace the session's connection
+                                // between here and the close, and this refusal is about the one
+                                // that sent the publish. Same rule as disconnect().
+                                const auto disconnectConnection =
+                                    m_readConnection ? m_readConnection : getConnection();
+                                try
+                                {
+                                    // Flushed synchronously, as disconnectForPause() does:
+                                    // closeSession() below drops whatever still waits in the
+                                    // write buffer, and an unsent DISCONNECT would never tell an
+                                    // MQTT 5 client why it was closed. MQTT 3 has no server
+                                    // DISCONNECT packet, so the close itself is the whole signal.
+                                    if (getProtocolVersion() == ProtocolVersion::MqttV5)
+                                    {
+                                        const auto writeBuffer = socketWriteBuffer();
+                                        writeBuffer->appendDisconnectToBuffer(ReasonCode::QuotaExceeded);
+                                        auto exchange = std::make_unique<Buffer>();
+                                        writeBuffer->send(exchange);
+                                    }
+                                }
+                                catch (const Exception&)
+                                {
+                                    // The socket is unusable: the close below still takes the
+                                    // session down.
+                                }
+                                server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                    [refusalReason]
+                                                    {
+                                                        return refusalReason + ".";
+                                                    });
+                                // Closing as a hangup, not a graceful goodbye: the client did not
+                                // say goodbye, and the protocol says the last will goes out for
+                                // a connection closed by the server (with its delay, if one was
+                                // asked for). clearLastWill() is deliberately not called.
+                                if (disconnectConnection)
+                                {
+                                    disconnectConnection->setHangup(true);
+                                }
+                                server().closeSession(shared(), false, disconnectConnection);
+                                throw SessionClosedInHandler{};
+                            }
+                            if (action != "silent")
+                            {
+                                server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                    [refusalReason]
+                                                    {
+                                                        return refusalReason + ".";
+                                                    });
+                            }
+                            ackPublishMessage(msg, ReasonCode::QuotaExceeded);
+                            break;
+                        }
                     }
                 }
                 if (rc == ReasonCode::Success)

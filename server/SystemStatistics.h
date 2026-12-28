@@ -51,6 +51,10 @@ public:
         // shape as BrokerMessagesPublishDropped: read straight from an atomic, so the control
         // API and $SYS report the count as it stands rather than the last scan's value.
         BrokerMessagesDuplicate,
+        // Every publish the per-client rate limit refused: the node-local analogue of the duplicate
+        // counter, counted on the way out regardless of whether the action was log, silent or
+        // disconnect. Node-local, since the bucket it refills from is per client session.
+        BrokerMessagesRateLimited,
         BrokerMessagesPublishReceived,
         BrokerMessagesPublishSent,
         BrokerMessagesRetainedCount,
@@ -210,6 +214,15 @@ public:
      */
     void registerDuplicatePublish(size_t count = 1);
 
+    /**
+     * @brief Count a publish the server refused because the session's per-client token bucket was
+     * empty. Same shape as registerDuplicatePublish: the count is traffic, read straight from an
+     * atomic, and it is not added to any queue-length metric.
+     *
+     * @param count Publishes refused, 1 by default.
+     */
+    void registerRateLimitExceeded(size_t count = 1);
+
     void registerConnectedClient(bool existingSessionIsConnected, bool existingSessionIsClean);
     void registerDisconnectedClient(bool isCleanSession);
 
@@ -263,6 +276,8 @@ private:
     std::atomic<uint64_t>        m_publishDropped{0};
     /// Duplicates detected. See registerDuplicatePublish().
     std::atomic<uint64_t>        m_publishDuplicate{0};
+    /// Publishes refused by the per-client rate limit. See registerRateLimitExceeded().
+    std::atomic<uint64_t>        m_publishRateLimited{0};
     /// Live connections, moved in lockstep with BrokerClientsConnected; see connectedClients().
     std::atomic<uint64_t>        m_connectedClients{0};
     std::function<QueueDepths()> m_queueDepthProvider; ///< Supplied by the broker; see setQueueDepthProvider().
