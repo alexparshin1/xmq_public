@@ -388,31 +388,44 @@ IF (SPTK_FOUND)
     # without it links, starts and serves every feature but policy validation, then refuses the
     # first policy with "SPTK was built without JSON Schema support" - far too late for a
     # build-time problem. Probe it here and refuse to configure.
+    # Built as a nested try_compile project rather than a raw cl invocation: the probe must
+    # apply the same arch, /std and library paths the real tree does, and a raw compiler
+    # call cannot know them (MSVC's arch is fixed by the toolchain environment, and its
+    # "/arch" flag is about instruction sets, not the target machine).
     set(JSONSCHEMA_PROBE_DIR "${CMAKE_CURRENT_BINARY_DIR}/cmake/jsonschema-probe")
-    file(MAKE_DIRECTORY "${JSONSCHEMA_PROBE_DIR}")
-    set(JSONSCHEMA_PROBE_SRC "${JSONSCHEMA_PROBE_DIR}/jsonschema-probe.cpp")
-    file(WRITE "${JSONSCHEMA_PROBE_SRC}"
+    set(JSONSCHEMA_PROBE_NESTED "${JSONSCHEMA_PROBE_DIR}/proj")
+    file(MAKE_DIRECTORY "${JSONSCHEMA_PROBE_NESTED}")
+    file(WRITE "${JSONSCHEMA_PROBE_NESTED}/jsonschema-probe.cpp"
         "#include <sptk5/xdoc/JsonSchema.h>\nint main() { return sptk::xdoc::JsonSchema::available() ? 0 : 1; }\n")
-    set(JSONSCHEMA_PROBE_BIN "${JSONSCHEMA_PROBE_DIR}/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}")
-    if (MSVC)
-        set(_JSONSCHEMA_ARCH "x64")
-        if (DEFINED CMAKE_GENERATOR_PLATFORM AND NOT CMAKE_GENERATOR_PLATFORM STREQUAL "")
-            set(_JSONSCHEMA_ARCH "${CMAKE_GENERATOR_PLATFORM}")
-        endif ()
-        set(JSONSCHEMA_PROBE_FLAGS "/std:c++20" "/arch:${_JSONSCHEMA_ARCH}" "/I${SPTK_INCLUDE_DIR}" "/Fe:${JSONSCHEMA_PROBE_BIN}")
-    else ()
-        set(JSONSCHEMA_PROBE_FLAGS "-std=c++20" "-I${SPTK_INCLUDE_DIR}" "-o" "${JSONSCHEMA_PROBE_BIN}")
+    file(WRITE "${JSONSCHEMA_PROBE_NESTED}/CMakeLists.txt"
+        "cmake_minimum_required(VERSION 3.20)\n"
+        "project(jsonschema-probe LANGUAGES CXX)\n"
+        "set(CMAKE_CXX_STANDARD 20)\n"
+        "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n"
+        "add_executable(jsonschema-probe jsonschema-probe.cpp)\n"
+        "target_include_directories(jsonschema-probe PRIVATE \"${SPTK_INCLUDE_DIR}\")\n"
+        "target_link_libraries(jsonschema-probe PRIVATE \"${SPTK_LIBRARY_CORE}\")\n")
+    try_compile(JSONSCHEMA_PROBE_BUILD_RESULT
+        PROJECT jsonschema-probe
+        SOURCE_DIR "${JSONSCHEMA_PROBE_NESTED}"
+        BINARY_DIR "${JSONSCHEMA_PROBE_DIR}/build"
+        OUTPUT_VARIABLE JSONSCHEMA_PROBE_BUILD_OUTPUT)
+    if (NOT JSONSCHEMA_PROBE_BUILD_RESULT)
+        message(FATAL_ERROR "SPTK JSON Schema support:  probe failed to compile: ${JSONSCHEMA_PROBE_BUILD_OUTPUT}")
     endif ()
-    execute_process(
-        COMMAND "${CMAKE_CXX_COMPILER}"
-            ${JSONSCHEMA_PROBE_FLAGS}
-            "${JSONSCHEMA_PROBE_SRC}"
-            "${SPTK_LIBRARY_CORE}"
-        OUTPUT_VARIABLE JSONSCHEMA_PROBE_COMPILE_OUTPUT
-        ERROR_VARIABLE JSONSCHEMA_PROBE_COMPILE_ERROR
-        RESULT_VARIABLE JSONSCHEMA_PROBE_COMPILE_RESULT)
-    if (NOT JSONSCHEMA_PROBE_COMPILE_RESULT EQUAL 0)
-        message(FATAL_ERROR "SPTK JSON Schema support:  probe failed to compile: ${JSONSCHEMA_PROBE_COMPILE_OUTPUT} ${JSONSCHEMA_PROBE_COMPILE_ERROR}")
+    # The nested project puts the executable directly in its build dir with a single-config
+    # generator, or under <config>/ (Release/) with a multi-config one - both covered.
+    file(GLOB JSONSCHEMA_PROBE_CANDIDATES
+        "${JSONSCHEMA_PROBE_DIR}/build/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}"
+        "${JSONSCHEMA_PROBE_DIR}/build/*/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}")
+    foreach (candidate IN LISTS JSONSCHEMA_PROBE_CANDIDATES)
+        if (EXISTS "${candidate}" AND NOT IS_DIRECTORY "${candidate}")
+            set(JSONSCHEMA_PROBE_BIN "${candidate}")
+            break ()
+        endif ()
+    endforeach ()
+    if (NOT JSONSCHEMA_PROBE_BIN)
+        message(FATAL_ERROR "SPTK JSON Schema support:  probe binary not found under ${JSONSCHEMA_PROBE_DIR}/build")
     endif ()
     execute_process(
         COMMAND "${JSONSCHEMA_PROBE_BIN}"
