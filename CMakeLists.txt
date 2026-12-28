@@ -437,10 +437,11 @@ IF (SPTK_FOUND)
         get_filename_component(JSONSCHEMA_PROBE_LIB_DIR "${SPTK_LIBRARY_CORE}" DIRECTORY)
         get_filename_component(JSONSCHEMA_PROBE_PREFIX "${JSONSCHEMA_PROBE_LIB_DIR}" DIRECTORY)
         get_filename_component(JSONSCHEMA_PROBE_BIN_DIR "${JSONSCHEMA_PROBE_BIN}" DIRECTORY)
-        if (EXISTS "${JSONSCHEMA_PROBE_PREFIX}/bin/sputil5.dll")
-            file(COPY "${JSONSCHEMA_PROBE_PREFIX}/bin/sputil5.dll"
-                 DESTINATION "${JSONSCHEMA_PROBE_BIN_DIR}")
+        if (NOT EXISTS "${JSONSCHEMA_PROBE_PREFIX}/bin/sputil5.dll")
+            message(FATAL_ERROR "SPTK JSON Schema support:  sputil5.dll not found under ${JSONSCHEMA_PROBE_PREFIX}/bin; SPTK at ${SPTK_INCLUDE_DIR} does not look like a built shared-library install")
         endif ()
+        file(COPY "${JSONSCHEMA_PROBE_PREFIX}/bin/sputil5.dll"
+             DESTINATION "${JSONSCHEMA_PROBE_BIN_DIR}")
     endif ()
     execute_process(
         COMMAND "${JSONSCHEMA_PROBE_BIN}"
