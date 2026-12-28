@@ -1,0 +1,37 @@
+Server:   XMQ
+Version:  1.2.4
+Host:     thinker11
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-28
+Started:  2026-12-28 20:20:50 AEDT
+Total execution time: 47:02
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Point-To-Point-50K-50K-50K-100K
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms           5984079      239us        99734      184us      328us      502us     1320us     492 Mb    414%
+60000ms       5993951      237us        99899      184us      332us      508us     1272us     492 Mb    503%
+120000ms      5991883      232us        99864      184us      320us      480us     1152us     492 Mb    504%
+180000ms      5979019      240us        99650      185us      330us      492us     1232us     492 Mb    504%
+240000ms      5982581      242us        99709      187us      338us      508us     1240us     492 Mb    506%
+300000ms      5981666      250us        99694      189us      356us      544us     1360us     492 Mb    507%
+360000ms      5988600      261us        99810      191us      392us      624us     1528us     492 Mb    508%
+420000ms      5974755      262us        99579      188us      384us      628us     1560us     492 Mb    506%
+480000ms      5981915      251us        99698      188us      362us      568us     1360us     492 Mb    504%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total        59848982                                                                         492 Mb    508%
+Average                    246us        99748      187us      348us      540us     1344us     492 Mb    508%
+
+Percentiles
+p50    187us
+p90    348us
+p95    540us
+p99    1344us
+p99.9  3040us
+max    18944us
+  interval p50 187us over 9 samples (as xmq_scn reports it), range 184-191us
+  server CPU   mean 495%, peak 508%
+  server RSS   492 Mb peak
