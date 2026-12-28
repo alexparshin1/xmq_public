@@ -394,13 +394,16 @@ IF (SPTK_FOUND)
     file(WRITE "${JSONSCHEMA_PROBE_SRC}"
         "#include <sptk5/xdoc/JsonSchema.h>\nint main() { return sptk::xdoc::JsonSchema::available() ? 0 : 1; }\n")
     set(JSONSCHEMA_PROBE_BIN "${JSONSCHEMA_PROBE_DIR}/jsonschema-probe${CMAKE_EXECUTABLE_SUFFIX}")
+    if (MSVC)
+        set(JSONSCHEMA_PROBE_FLAGS "/std:c++20" "/I${SPTK_INCLUDE_DIR}" "/Fe:${JSONSCHEMA_PROBE_BIN}")
+    else ()
+        set(JSONSCHEMA_PROBE_FLAGS "-std=c++20" "-I${SPTK_INCLUDE_DIR}" "-o" "${JSONSCHEMA_PROBE_BIN}")
+    endif ()
     execute_process(
         COMMAND "${CMAKE_CXX_COMPILER}"
-            "-std=c++17"
-            "-I${SPTK_INCLUDE_DIR}"
+            ${JSONSCHEMA_PROBE_FLAGS}
             "${JSONSCHEMA_PROBE_SRC}"
             "${SPTK_LIBRARY_CORE}"
-            "-o" "${JSONSCHEMA_PROBE_BIN}"
         OUTPUT_VARIABLE JSONSCHEMA_PROBE_COMPILE_OUTPUT
         ERROR_VARIABLE JSONSCHEMA_PROBE_COMPILE_ERROR
         RESULT_VARIABLE JSONSCHEMA_PROBE_COMPILE_RESULT)
