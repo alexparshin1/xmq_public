@@ -639,6 +639,8 @@ increments; (8b3) policies created through the UI/API without a restart are cons
 all cluster nodes; existing `xmq_publish_schemas.json` configuration keeps working or has a
 documented import path.
 
+**Delivered (2026-12-28, on the 1.2.4 tree), item 8b2:** a per-client publish rate limit, node-local, per client session: `server_limits.publish_rate_limit` (publishes per second, token bucket with capacity equal to the rate, default 0 = off) and `server_limits.publish_rate_action` (`log` = refuse + one line, `silent` = refuse, `disconnect` = send DISCONNECT with the quota-exceeded reason on MQTT 5, close the connection and the session, and publish the last will). Every refused publish increments `$SYS/broker/messages/publish/rate_limited`, the `publish_rate_limited` field on `BrokerMetrics`, the Prometheus and OTLP `xmq_broker_publish_rate_limited_total` counter and the statistics report line. Cluster links and bridge sessions are exempt, as they are for the other client publish policies; the limit is not cluster-wide - that is 8b3. The bucket is per-session and resets on CONNECT: a long-lived session keeps its own bucket, and nothing is shared across nodes.
+
 **Delivered (2026-12-28, on the 1.2.4 tree), item 8a:** the managed ingress policy set lives in the
 shared configuration database (`server/Settings/SchemaPolicyStore.{h,cpp}`, table
 `xmq_schema_policy`), cluster-wide and consistent on all nodes; the publish path reloads it at

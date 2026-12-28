@@ -17,6 +17,7 @@
 #include "common/AtomicSharedPtr.h"
 #include "../Subscription/Subscription.h"
 #include "ClientConnection.h"
+#include "TokenBucket.h"
 #include "ClientSessionThread.h"
 #include "SocketWriteBuffer.h"
 #include "base/Message.h"
@@ -711,6 +712,7 @@ private:
     const std::string*                      m_bridgeOrigin {nullptr};     ///< What bridge this session is connected to.
     bool                                    m_logPublishMessages;         ///< Is logging of Publish messages enabled?
     std::atomic<uint16_t>                   m_brokerTopicAliasMaximum {0}; ///< Outbound alias cap for the current connection.
+    TokenBucket                            m_rateBucket;               ///< Per-client publish rate limiter; see the publish path.
     static ClientSessionSerial              m_serial;                     ///< Session serial.
 
     void handleConnectionHangup();

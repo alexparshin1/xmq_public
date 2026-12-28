@@ -35,6 +35,7 @@
 #include <cctype>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <ranges>
 #include <set>
 #include <sptk5/JWT.h>
@@ -516,6 +517,14 @@ String protocolPolicyJson(const CServerLimits& limits)
     {
         root->set("duplicate_action", limits.m_duplicate_action.asString());
     }
+    if (!limits.m_publish_rate_limit.isNull())
+    {
+        root->set("publish_rate_limit", limits.m_publish_rate_limit.asInteger());
+    }
+    if (!limits.m_publish_rate_action.isNull() && !limits.m_publish_rate_action.asString().empty())
+    {
+        root->set("publish_rate_action", limits.m_publish_rate_action.asString());
+    }
     Buffer output;
     document.exportTo(xdoc::DataFormat::JSON, output, false);
     return String(output.c_str(), output.bytes());
@@ -545,6 +554,14 @@ void applyProtocolPolicyJson(const String& text, CServerLimits& limits)
     if (const auto node = root->findFirst("duplicate_action"))
     {
         limits.m_duplicate_action = node->getString();
+    }
+    if (const auto node = root->findFirst("publish_rate_limit"))
+    {
+        limits.m_publish_rate_limit = node->getInteger();
+    }
+    if (const auto node = root->findFirst("publish_rate_action"))
+    {
+        limits.m_publish_rate_action = node->getString();
     }
 }
 
@@ -1676,6 +1693,23 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
         configuration.m_server_limits.m_duplicate_action.asString() != "silent")
     {
         throw invalid_argument("The configuration key 'server_limits.duplicate_action' must be 'log' or 'silent'.");
+    }
+    if (!configuration.m_server_limits.m_publish_rate_limit.isNull())
+    {
+        const auto limit = configuration.m_server_limits.m_publish_rate_limit.asInteger();
+        if (limit < 0 || limit > numeric_limits<int>::max())
+        {
+            throw invalid_argument("The configuration key 'server_limits.publish_rate_limit' must be between 0 and " +
+                                   to_string(numeric_limits<int>::max()) + ".");
+        }
+    }
+    if (!configuration.m_server_limits.m_publish_rate_action.isNull() &&
+        !configuration.m_server_limits.m_publish_rate_action.asString().empty() &&
+        configuration.m_server_limits.m_publish_rate_action.asString() != "log" &&
+        configuration.m_server_limits.m_publish_rate_action.asString() != "silent" &&
+        configuration.m_server_limits.m_publish_rate_action.asString() != "disconnect")
+    {
+        throw invalid_argument("The configuration key 'server_limits.publish_rate_action' must be 'log', 'silent' or 'disconnect'.");
     }
     if (!configuration.m_server_limits.m_max_qos.isNull())
     {
@@ -2950,6 +2984,17 @@ void Settings::initialize()
     {
         m_server_limits.m_duplicate_action = "log";
     }
+    // The per-client publish rate limit is off until the configuration says otherwise: zero
+    // publishes per second means no limit, and the action is named so the publish path never
+    // reads an empty string.
+    if (m_server_limits.m_publish_rate_limit.isNull())
+    {
+        m_server_limits.m_publish_rate_limit = 0;
+    }
+    if (m_server_limits.m_publish_rate_action.isNull() || m_server_limits.m_publish_rate_action.asString().empty())
+    {
+        m_server_limits.m_publish_rate_action = "log";
+    }
 
     // Duplicate control and duplicate client ids stay on unless the configuration turns them off,
     // including when it says nothing at all: a file written before the options existed would
@@ -3670,6 +3715,14 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
             {
                 serverLimits.m_duplicate_action = m_server_limits.m_duplicate_action;
             }
+            if (serverLimits.m_publish_rate_limit.isNull())
+            {
+                serverLimits.m_publish_rate_limit = m_server_limits.m_publish_rate_limit;
+            }
+            if (serverLimits.m_publish_rate_action.isNull() || serverLimits.m_publish_rate_action.asString().empty())
+            {
+                serverLimits.m_publish_rate_action = m_server_limits.m_publish_rate_action;
+            }
         }
 
         // A queue limit the caller left out is unchanged, like the server limits above: a client
@@ -3677,6 +3730,32 @@ void Settings::limitsControl(const string& action, CServerLimits& serverLimits, 
         if (applyQueueLimits && queueLimits.m_max_inflight_bytes.isNull())
         {
             queueLimits.m_max_inflight_bytes = m_queue_limits.m_max_inflight_bytes;
+        }
+
+        // Refuse what the next start would refuse before anything is written: the two rate-limit
+        // fields are saved into the row as part of the protocol-policy JSON, and a bad value left
+        // there would only fail the configuration save, after the row and the memory already hold
+        // it. The file path repeats these checks in validateConfigurationValues().
+        if (applyServerLimits)
+        {
+            const auto& limitNode = serverLimits.m_publish_rate_limit;
+            if (!limitNode.isNull())
+            {
+                const auto limit = limitNode.asInteger();
+                if (limit < 0 || limit > numeric_limits<int>::max())
+                {
+                    throw invalid_argument(
+                        "The configuration key 'server_limits.publish_rate_limit' must be between 0 and " +
+                        to_string(numeric_limits<int>::max()) + ".");
+                }
+            }
+            const auto& rateAction = serverLimits.m_publish_rate_action;
+            if (!rateAction.isNull() && !rateAction.asString().empty() && rateAction.asString() != "log" &&
+                rateAction.asString() != "silent" && rateAction.asString() != "disconnect")
+            {
+                throw invalid_argument(
+                    "The configuration key 'server_limits.publish_rate_action' must be 'log', 'silent' or 'disconnect'.");
+            }
         }
 
         // The row first, and the configuration only if it was written: a database that refuses the
