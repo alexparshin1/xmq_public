@@ -432,10 +432,15 @@ IF (SPTK_FOUND)
         message(FATAL_ERROR "SPTK JSON Schema support:  probe binary not found under ${JSONSCHEMA_PROBE_DIR}/build")
     endif ()
     if (WIN32)
+        # SPTK ships its DLL in bin/ next to the lib/ next to the include/ it was found in;
+        # derive the prefix from the library path rather than assuming an install layout.
         get_filename_component(JSONSCHEMA_PROBE_LIB_DIR "${SPTK_LIBRARY_CORE}" DIRECTORY)
+        get_filename_component(JSONSCHEMA_PROBE_PREFIX "${JSONSCHEMA_PROBE_LIB_DIR}" DIRECTORY)
         get_filename_component(JSONSCHEMA_PROBE_BIN_DIR "${JSONSCHEMA_PROBE_BIN}" DIRECTORY)
-        file(COPY "${JSONSCHEMA_PROBE_LIB_DIR}/sputil5.dll"
-             DESTINATION "${JSONSCHEMA_PROBE_BIN_DIR}")
+        if (EXISTS "${JSONSCHEMA_PROBE_PREFIX}/bin/sputil5.dll")
+            file(COPY "${JSONSCHEMA_PROBE_PREFIX}/bin/sputil5.dll"
+                 DESTINATION "${JSONSCHEMA_PROBE_BIN_DIR}")
+        endif ()
     endif ()
     execute_process(
         COMMAND "${JSONSCHEMA_PROBE_BIN}"
