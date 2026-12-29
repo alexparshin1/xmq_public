@@ -80,7 +80,9 @@ TEST_F(XMQ_BridgeTests, OutBridge_performance)
         publisher->publish(topic, Buffer("Hello, World!"), Qos::Qos1);
     }
 
-    if (!receivedAll.wait_for(10s))
+    // A slow VM (the local Windows machine) can take longer than 10s to deliver 10000 QoS1
+    // messages through a bridge; 30s gives it room without hiding a real regression.
+    if (!receivedAll.wait_for(30s))
     {
         FAIL() << "Expected message wasn't received";
     }
