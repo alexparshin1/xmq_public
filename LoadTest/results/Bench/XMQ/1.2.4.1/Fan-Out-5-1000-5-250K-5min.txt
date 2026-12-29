@@ -1,0 +1,37 @@
+Server:   XMQ
+Version:  1.2.4.1
+Host:     thinker11
+Client:   xmq_runner, shared xmq_scn_worker, typed interval callback
+Date:     2026-12-29
+Started:  2026-12-29 08:28:42 AEDT
+Total execution time: 47:01
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: Fan-Out-5-1000-5-250K-5min
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms          14999000     1889us       249983     1872us     2800us     2960us     3328us      57 Mb    427%
+60000ms      15000000     1893us       250000     1880us     2800us     2960us     3328us      57 Mb    429%
+120000ms     15000000     1894us       250000     1880us     2800us     2960us     3344us      58 Mb    428%
+180000ms     15000000     1900us       250000     1880us     2800us     2976us     3424us      58 Mb    429%
+240000ms     15000000     1885us       250000     1872us     2784us     2960us     3328us      58 Mb    428%
+300000ms     15000000     1894us       250000     1872us     2800us     2976us     3344us      58 Mb    431%
+360000ms     15000000     1891us       250000     1872us     2800us     2960us     3344us      58 Mb    431%
+420000ms     15000000     1885us       250000     1872us     2784us     2960us     3328us      58 Mb    428%
+480000ms     15000000     1881us       250000     1864us     2784us     2944us     3296us      58 Mb    429%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total       149999000                                                                          58 Mb    431%
+Average                   1890us       249998     1872us     2800us     2960us     3344us      58 Mb    431%
+
+Percentiles
+p50    1872us
+p90    2800us
+p95    2960us
+p99    3344us
+p99.9  4288us
+max    17152us
+  interval p50 1872us over 9 samples (as xmq_scn reports it), range 1864-1880us
+  server CPU   mean 429%, peak 431%
+  server RSS   58 Mb peak
