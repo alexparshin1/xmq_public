@@ -300,6 +300,7 @@ void Bridge::stop()
         }
         m_mqttClient.disconnect();
     }
+    m_ready.store(false);
     m_remoteSubscriptions.clear();
 
     // Take the outbound subscriber back out of the local subscriptions. Its callback captures
@@ -316,7 +317,7 @@ void Bridge::stop()
 
 bool Bridge::isConnected() const
 {
-    return m_mqttClient.isConnected();
+    return m_ready.load() && m_mqttClient.isConnected();
 }
 
 STCPSocket Bridge::getSocket() const
@@ -446,6 +447,7 @@ chrono::milliseconds Bridge::reconnectInterval(const chrono::milliseconds config
 
 bool Bridge::connectAndSubscribe()
 {
+    m_ready.store(false);
     const auto& address = m_addresses[m_addressIndex % m_addresses.size()];
 
     auto remoteHost = make_unique<Host>(address);
@@ -680,6 +682,8 @@ bool Bridge::connectAndSubscribe()
             break;
         }
     }
+
+    m_ready.store(true);
 
     m_server->logMessage(LogSubject::ServerConnections, LogPriority::Info,
                          [this, &remoteHost, subscribedCount]

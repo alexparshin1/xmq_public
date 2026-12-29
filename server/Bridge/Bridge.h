@@ -165,6 +165,9 @@ private:
     int                      m_tcpKeepAliveSeconds {0}; ///< TCP keepalive idle and interval; zero disables it.
     int                      m_tcpUserTimeoutMs {-1}; ///< TCP_USER_TIMEOUT, milliseconds; negative leaves the system default.
     std::atomic<bool>        m_stateAnnounced {false}; ///< The state last announced, for announcing only on a change.
+    /// Set once connectAndSubscribe() has placed its subscriptions, so isConnected() does not
+    /// report a bridge connected in the window between CONNACK and its subscriptions being ready.
+    std::atomic<bool>        m_ready {false};
     client::MqttClient      m_mqttClient;         ///< The MQTT client to connect to remote node.
     SBridgeSubscriber       m_outboundSubscriber; ///< Local subscription feeding the outbound direction.
 
