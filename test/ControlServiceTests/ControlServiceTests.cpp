@@ -3775,7 +3775,10 @@ TEST_F(XMQ_ControlServiceTests, behaviourPolicyControlLiveTriggeredCountIsReport
     }
     EXPECT_GE(triggered, 0) << "the enabled policy must report a live count, not nothing";
 
-    store.setEnabled(id, false);
+    // The suite shares one database: leaving the row behind breaks the absolute-size
+    // expectations in behaviourPolicyControlCreatesEditsDisablesAndDeletes when the
+    // seed orders this test first.
+    store.remove(id);
     server->reloadBehaviourPolicies();
 }
 
