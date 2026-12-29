@@ -56,6 +56,19 @@ void appendVarint(string& out, uint64_t value)
 
 } // namespace
 
+string_view sparkplugMessageType(const SparkplugConfig& config,
+                                  const span<const string_view> topicPath)
+{
+    if (!config.m_enabled || topicPath.size() < 4 || topicPath.size() > 5 ||
+        topicPath.front() != config.m_namespace)
+        return {};
+    const auto type = topicPath[2];
+    if (type == "NBIRTH" || type == "NDEATH" || type == "DBIRTH" || type == "DDEATH" ||
+        type == "NDATA" || type == "DDATA" || type == "NCMD" || type == "DCMD")
+        return type;
+    return {};
+}
+
 SparkplugAction sparkplugActionFor(const SparkplugConfig& config,
                                   const span<const string_view> topicPath)
 {
@@ -183,6 +196,18 @@ SparkplugConfig sparkplugConfigFrom(const Settings& settings)
         config.m_namespace = "spBv1.0";
     config.m_rewriteNdeathTimestamp = !values.m_rewrite_ndeath_timestamp.isNull() &&
                                       values.m_rewrite_ndeath_timestamp.asBool();
+    config.m_validatePayloads = !values.m_validate_payloads.isNull() && values.m_validate_payloads.asBool();
+    const std::string invalidAction = values.m_invalid_action.isNull()
+                                          ? std::string("log")
+                                          : std::string(values.m_invalid_action.asString().trim().c_str());
+    if (invalidAction == "reject")
+        config.m_invalidAction = SparkplugInvalidAction::Reject;
+    else if (invalidAction == "drop")
+        config.m_invalidAction = SparkplugInvalidAction::Drop;
+    else
+        config.m_invalidAction = SparkplugInvalidAction::Log;
+    config.m_publishJson = !values.m_publish_json.isNull() && values.m_publish_json.asBool();
+    config.m_fanoutMetrics = !values.m_fanout_metrics.isNull() && values.m_fanout_metrics.asBool();
     return config;
 }
 

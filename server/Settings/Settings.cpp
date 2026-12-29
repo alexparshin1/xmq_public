@@ -3102,6 +3102,22 @@ void Settings::initialize()
     {
         m_sparkplug.m_rewrite_ndeath_timestamp = false;
     }
+    if (m_sparkplug.m_validate_payloads.isNull())
+    {
+        m_sparkplug.m_validate_payloads = false;
+    }
+    if (m_sparkplug.m_invalid_action.isNull() || m_sparkplug.m_invalid_action.asString().trim().empty())
+    {
+        m_sparkplug.m_invalid_action = "log";
+    }
+    if (m_sparkplug.m_publish_json.isNull())
+    {
+        m_sparkplug.m_publish_json = false;
+    }
+    if (m_sparkplug.m_fanout_metrics.isNull())
+    {
+        m_sparkplug.m_fanout_metrics = false;
+    }
 
     // The alerts are off until the node's row in the configuration database turns them on: a
     // rule that fires writes to the log, so watching is an administrator's choice, not a default.
@@ -5620,6 +5636,15 @@ void Settings::setAuditSettings(const CAudit& values)
 
 void Settings::validateSparkplugSettings(const CSparkplug& sparkplug)
 {
+    if (!sparkplug.m_invalid_action.isNull())
+    {
+        const std::string action = sparkplug.m_invalid_action.asString().trim().c_str();
+        if (!action.empty() && action != "log" && action != "reject" && action != "drop")
+        {
+            throw std::invalid_argument("The configuration key 'sparkplug.invalid_action' must be "
+                                        "'log', 'reject' or 'drop', got '" + action + "'.");
+        }
+    }
     if (sparkplug.m_namespace.isNull())
     {
         return;
@@ -5653,6 +5678,15 @@ CSparkplug Settings::sparkplugSettings() const
     values.m_namespace = (ns.empty() ? std::string("spBv1.0") : ns).c_str();
     values.m_rewrite_ndeath_timestamp = !m_sparkplug.m_rewrite_ndeath_timestamp.isNull() &&
                                         m_sparkplug.m_rewrite_ndeath_timestamp.asBool();
+    values.m_validate_payloads = !m_sparkplug.m_validate_payloads.isNull() && m_sparkplug.m_validate_payloads.asBool();
+    std::string invalidAction = m_sparkplug.m_invalid_action.isNull()
+                                    ? std::string("log")
+                                    : std::string(m_sparkplug.m_invalid_action.asString().trim().c_str());
+    if (invalidAction.empty())
+        invalidAction = "log";
+    values.m_invalid_action = invalidAction.c_str();
+    values.m_publish_json = !m_sparkplug.m_publish_json.isNull() && m_sparkplug.m_publish_json.asBool();
+    values.m_fanout_metrics = !m_sparkplug.m_fanout_metrics.isNull() && m_sparkplug.m_fanout_metrics.asBool();
     return values;
 }
 
@@ -5663,6 +5697,13 @@ void Settings::setSparkplugSettings(const CSparkplug& values)
     normalized.m_enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
     normalized.m_rewrite_ndeath_timestamp = !values.m_rewrite_ndeath_timestamp.isNull() &&
                                            values.m_rewrite_ndeath_timestamp.asBool();
+    normalized.m_validate_payloads = !values.m_validate_payloads.isNull() && values.m_validate_payloads.asBool();
+    std::string invalidAction = values.m_invalid_action.isNull()
+                                    ? std::string("log")
+                                    : std::string(values.m_invalid_action.asString().trim().c_str());
+    normalized.m_invalid_action = (invalidAction.empty() ? std::string("log") : invalidAction).c_str();
+    normalized.m_publish_json = !values.m_publish_json.isNull() && values.m_publish_json.asBool();
+    normalized.m_fanout_metrics = !values.m_fanout_metrics.isNull() && values.m_fanout_metrics.asBool();
     std::string ns = values.m_namespace.isNull() ? std::string() : std::string(values.m_namespace.asString().c_str());
     const auto first = ns.find_first_not_of(" \t\r\n");
     const auto last = ns.find_last_not_of(" \t\r\n");

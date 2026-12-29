@@ -15,6 +15,7 @@
 #include "ClientSession.h"
 #include "server/ReliableMessageStore.h"
 #include "Server.h"
+#include "SparkplugPayload.h"
 #include "base/LatencyTrace.h"
 #include "base/MessageProperties.h"
 #include "base/ProtocolException.h"
@@ -2330,7 +2331,53 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                     if (const auto sparkplug = server().sparkplugConfig();
                         sparkplug && sparkplug->m_enabled && !publishMessage->destination()->isCluster())
                     {
-                        const auto& destination = *publishMessage->destination();
+                        const auto&      destination = *publishMessage->destination();
+                        const std::string topicText(destination.fullName());
+                        const auto       messageType = sparkplugMessageType(*sparkplug, destination.path());
+                        SparkplugPayload decoded;
+                        bool             decodedOk = false;
+
+                        if (!messageType.empty() &&
+                            (sparkplug->m_validatePayloads || sparkplug->m_publishJson || sparkplug->m_fanoutMetrics))
+                        {
+                            std::string decodeError;
+                            bool valid = decodeSparkplugPayload(publishMessage->payload(), decoded, decodeError);
+                            if (valid && sparkplug->m_validatePayloads)
+                                valid = validateSparkplugPayload(decoded, messageType, decodeError);
+                            if (!valid)
+                            {
+                                if (auto* statistics = server().systemStatistics())
+                                    statistics->registerSparkplugInvalidPayload();
+                                const auto invalidAction = sparkplug->m_invalidAction;
+                                const auto logTopic = topicText;
+                                server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                    [logTopic, decodeError, invalidAction]
+                                                    {
+                                                        return "publish to '" + logTopic +
+                                                               "' SparkplugB payload invalid: " + decodeError +
+                                                               (invalidAction == SparkplugInvalidAction::Log
+                                                                    ? " (delivered unchanged)."
+                                                                    : invalidAction == SparkplugInvalidAction::Reject
+                                                                        ? " (publish rejected)."
+                                                                        : " (publish dropped).");
+                                                    });
+                                if (invalidAction == SparkplugInvalidAction::Reject)
+                                {
+                                    ackPublishMessage(msg, ReasonCode::PayloadFormatInvalid);
+                                    break;
+                                }
+                                if (invalidAction == SparkplugInvalidAction::Drop)
+                                {
+                                    ackPublishMessage(msg, ReasonCode::Success);
+                                    break;
+                                }
+                            }
+                            else
+                            {
+                                decodedOk = true;
+                            }
+                        }
+
                         const auto action = sparkplugActionFor(*sparkplug, destination.path());
                         if (!action.certificateTopic.empty())
                         {
@@ -2350,6 +2397,31 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                             const auto rewritten = rewriteSparkplugTimestamp(publishMessage->payload(),
                                                                            sparkplugTimestampNowMs());
                             const_cast<PublishMessage*>(publishMessage)->setPayload(rewritten);
+                            if (decodedOk && (sparkplug->m_publishJson || sparkplug->m_fanoutMetrics))
+                            {
+                                std::string decodeError;
+                                decodedOk = decodeSparkplugPayload(publishMessage->payload(), decoded, decodeError);
+                            }
+                        }
+
+                        if (decodedOk)
+                        {
+                            if (sparkplug->m_publishJson)
+                            {
+                                const auto json = sparkplugPayloadToJson(topicText, decoded);
+                                auto jsonMessage = make_shared<mqtt::PublishMessage>(
+                                    server().getTopic("$sparkplug/json/" + topicText), json);
+                                server().getSubscriptionManager()->publishMessage(jsonMessage, MessageDomain::Server);
+                            }
+                            if (sparkplug->m_fanoutMetrics)
+                            {
+                                for (const auto& publication: sparkplugMetricFanout(destination.path(), decoded))
+                                {
+                                    auto metricMessage = make_shared<mqtt::PublishMessage>(
+                                        server().getTopic(publication.topic), publication.payload);
+                                    server().getSubscriptionManager()->publishMessage(metricMessage, MessageDomain::Server);
+                                }
+                            }
                         }
                     }
                     if (auto* store = server().reliableMessageStore(); store && !publishMessage->destination()->isSystem())

@@ -67,7 +67,12 @@ Requires SPTK 5.6.26.
   internal server domain (no loop, late subscribers receive the certificate), and NDEATH
   payload timestamp field 1 can be rewritten to the UTC delivery time with the rest of the
   protobuf wire data preserved. `$sparkplug/...` is accepted as a system topic. The SparkplugB
-  validation/decoding/fan-out module (item 9/8d) still depends on Protobuf (item 15).
+  module adds `validate_payloads`/`invalid_action` (`log`, `reject`, `drop`), an invalid-payload
+  counter in `$SYS/broker/sparkplug/invalid_payloads` and Prometheus/OTLP
+  (`xmq_broker_sparkplug_invalid_payloads_total`), `publish_json` (JSON copies on
+  `$sparkplug/json/<topic>`) and `fanout_metrics` (scalar metrics on
+  `$sparkplug/metrics/<group>/<edge>[/<device>]/<metric>`), decoded by an in-tree protobuf wire
+  parser for the fixed SparkplugB schema (no external protobuf library).
 
 - **Administrative RBAC and identity-provider management login.** Administrative rights are named
   permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,

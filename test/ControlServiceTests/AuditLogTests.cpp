@@ -1010,7 +1010,7 @@ TEST_F(XMQ_AuditLogTests, sparkplugSettingsChangesAreRecorded)
     const auto lines = readLines(m_auditPath);
     ASSERT_EQ(start + 1, lines.size());
     EXPECT_TRUE(hasField(lines[start], "operation", "sparkplug.set"));
-    EXPECT_TRUE(hasField(lines[start], "target", "enabled=false,namespace=audit-sparkplug-ns,rewrite_ndeath_timestamp=false"))
+    EXPECT_TRUE(hasField(lines[start], "target", "enabled=false,namespace=audit-sparkplug-ns,rewrite_ndeath_timestamp=false,validate_payloads=false,invalid_action=log,publish_json=false,fanout_metrics=false"))
         << lines[start];
 
     CSparkplugControl restore;

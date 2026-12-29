@@ -117,7 +117,25 @@ rule, so it cannot loop, and a late subscriber receives it as a retained message
 NBIRTH/DBIRTH is still delivered normally and is not itself made retained. `$sparkplug/...` is a
 system topic and is subject to topic permissions for subscribing clients. The Aware behaviour is
 local to the node's configuration; the SparkplugB validation/decoding/fan-out module (item 9/8d)
-is not part of this and depends on Protobuf support (item 15).
+is part of the same screen/settings through three options:
+
+- `validate_payloads` — decode the SparkplugB `Payload`/`Metric` protobuf wire format and check
+  that every metric has a known datatype and a matching value (unless `is_null`), and that
+  NBIRTH/NDEATH contains a numeric `bdSeq`. `invalid_action` chooses `log` (default: count,
+  log and deliver unchanged), `reject` (MQTT 5 `Payload format invalid`) or `drop` (acknowledge
+  and deliver nothing). Every invalid payload increments `$SYS/broker/sparkplug/invalid_payloads`
+  (Prometheus/OTLP `xmq_broker_sparkplug_invalid_payloads_total`, statistics report
+  `sparkplug_invalid_payloads`).
+- `publish_json` — republish a valid SparkplugB message as JSON on
+  `$sparkplug/json/<original-topic>` (topic, timestamp, seq and decoded metrics with name, alias,
+  timestamp, datatype, is_null and value), internally through the server domain.
+- `fanout_metrics` — publish every named non-null scalar metric to
+  `$sparkplug/metrics/<group>/<edge>[/<device>]/<metric-name>` with its value as text
+  (numbers, `true`/`false`, strings; bytes as hex), internally through the server domain.
+
+The SparkplugB decoder is a small in-tree protobuf wire parser for the fixed SparkplugB schema
+(no external protobuf library); generic `.proto` schema validation for ingress policies is item
+15. DDEATH/NDATA/DDATA/NCMD/DCMD pass through normally (subject to module validation).
 
 ## Behaviour policies
 

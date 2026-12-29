@@ -33,6 +33,7 @@ struct BrokerMetrics
     uint64_t publishDropped {0};
     uint64_t publishDuplicate {0};
     uint64_t publishRateLimited {0};
+    uint64_t sparkplugInvalidPayloads {0};
 
     uint64_t messagesRetained {0};
     uint64_t messagesStored {0};

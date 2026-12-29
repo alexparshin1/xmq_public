@@ -38,6 +38,7 @@ const map<SystemStatistics::SysTopicKind, string> systemTopicNames = {
     {BrokerMessagesPublishDropped, "$SYS/broker/messages/publish/dropped"},
     {BrokerMessagesDuplicate, "$SYS/broker/messages/publish/duplicates"},
     {BrokerMessagesRateLimited, "$SYS/broker/messages/publish/rate_limited"},
+    {BrokerSparkplugInvalidPayloads, "$SYS/broker/sparkplug/invalid_payloads"},
     {BrokerMessagesPublishReceived, "$SYS/broker/messages/publish/received"},
     {BrokerMessagesPublishSent, "$SYS/broker/messages/publish/sent"},
     {BrokerMessagesRetainedCount, "$SYS/broker/messages/retained/count"},
@@ -141,6 +142,11 @@ void SystemStatistics::registerDuplicatePublish(const size_t count)
 void SystemStatistics::registerRateLimitExceeded(const size_t count)
 {
     m_publishRateLimited.fetch_add(count, memory_order_relaxed);
+}
+
+void SystemStatistics::registerSparkplugInvalidPayload(const size_t count)
+{
+    m_sparkplugInvalidPayloads.fetch_add(count, memory_order_relaxed);
 }
 
 void SystemStatistics::registerConnectedClient(const bool existingSessionIsConnected, const bool existingSessionIsClean)
@@ -270,6 +276,8 @@ std::string SystemStatistics::sysTopicKindToString(const SysTopicKind topicKind)
             return "BrokerMessagesDuplicate";
         case BrokerMessagesRateLimited:
             return "BrokerMessagesRateLimited";
+        case BrokerSparkplugInvalidPayloads:
+            return "BrokerSparkplugInvalidPayloads";
         case BrokerMessagesPublishReceived:
             return "BrokerMessagesPublishReceived";
         case BrokerMessagesPublishSent:
@@ -406,6 +414,7 @@ void SystemStatistics::clear()
     m_publishDropped.store(0, memory_order_relaxed);
     m_publishDuplicate.store(0, memory_order_relaxed);
     m_publishRateLimited.store(0, memory_order_relaxed);
+    m_sparkplugInvalidPayloads.store(0, memory_order_relaxed);
 
     std::scoped_lock lock(m_mutex);
     for (auto& metric: m_metrics)
@@ -427,6 +436,7 @@ atomic<uint64_t>* SystemStatistics::trafficCounter(const SysTopicKind topicKind)
         case BrokerMessagesPublishDropped: return &m_publishDropped;
         case BrokerMessagesDuplicate: return &m_publishDuplicate;
         case BrokerMessagesRateLimited: return &m_publishRateLimited;
+        case BrokerSparkplugInvalidPayloads: return &m_sparkplugInvalidPayloads;
         default: return nullptr;
     }
 }
@@ -455,4 +465,5 @@ void SystemStatistics::syncTrafficMetrics()
     sync(BrokerMessagesPublishDropped, m_publishDropped);
     sync(BrokerMessagesDuplicate, m_publishDuplicate);
     sync(BrokerMessagesRateLimited, m_publishRateLimited);
+    sync(BrokerSparkplugInvalidPayloads, m_sparkplugInvalidPayloads);
 }

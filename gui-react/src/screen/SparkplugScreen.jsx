@@ -14,6 +14,10 @@ export default class SparkplugScreen extends React.Component {
         enabled: false,
         namespace: "spBv1.0",
         rewrite_ndeath_timestamp: false,
+        validate_payloads: false,
+        invalid_action: "log",
+        publish_json: false,
+        fanout_metrics: false,
         message: "",
         error: "",
         saving: false
@@ -41,6 +45,10 @@ export default class SparkplugScreen extends React.Component {
                     enabled: Boolean(s.enabled),
                     namespace: s.namespace || "spBv1.0",
                     rewrite_ndeath_timestamp: Boolean(s.rewrite_ndeath_timestamp),
+                    validate_payloads: Boolean(s.validate_payloads),
+                    invalid_action: s.invalid_action || "log",
+                    publish_json: Boolean(s.publish_json),
+                    fanout_metrics: Boolean(s.fanout_metrics),
                     message: "", error: ""
                 });
             });
@@ -55,7 +63,11 @@ export default class SparkplugScreen extends React.Component {
                 settings: {
                     enabled: Boolean(this.state.enabled),
                     namespace: this.state.namespace,
-                    rewrite_ndeath_timestamp: Boolean(this.state.rewrite_ndeath_timestamp)
+                    rewrite_ndeath_timestamp: Boolean(this.state.rewrite_ndeath_timestamp),
+                    validate_payloads: Boolean(this.state.validate_payloads),
+                    invalid_action: this.state.invalid_action,
+                    publish_json: Boolean(this.state.publish_json),
+                    fanout_metrics: Boolean(this.state.fanout_metrics)
                 }
             }, true);
         } catch (e) {
@@ -77,6 +89,10 @@ export default class SparkplugScreen extends React.Component {
             enabled: Boolean(s.enabled),
             namespace: s.namespace || "spBv1.0",
             rewrite_ndeath_timestamp: Boolean(s.rewrite_ndeath_timestamp),
+            validate_payloads: Boolean(s.validate_payloads),
+            invalid_action: s.invalid_action || "log",
+            publish_json: Boolean(s.publish_json),
+            fanout_metrics: Boolean(s.fanout_metrics),
             message: result.message || "Sparkplug settings saved"
         });
     };
@@ -112,6 +128,29 @@ export default class SparkplugScreen extends React.Component {
                            checked={this.state.rewrite_ndeath_timestamp}
                            onChange={e => this.setState({rewrite_ndeath_timestamp: e.target.checked})}/>,
                     "sparkplug.rewrite_ndeath_timestamp")}
+                {fieldRow("validate_payloads", "Validate payloads",
+                    <input id="validate_payloads" type="checkbox" name="validate_payloads"
+                           checked={this.state.validate_payloads}
+                           onChange={e => this.setState({validate_payloads: e.target.checked})}/>,
+                    "sparkplug.validate_payloads")}
+                {fieldRow("invalid_action", "Invalid payload action",
+                    <select id="invalid_action" name="invalid_action" value={this.state.invalid_action}
+                            onChange={e => this.setState({invalid_action: e.target.value})}>
+                        <option value="log">log</option>
+                        <option value="reject">reject</option>
+                        <option value="drop">drop</option>
+                    </select>,
+                    "sparkplug.invalid_action")}
+                {fieldRow("publish_json", "Publish JSON",
+                    <input id="publish_json" type="checkbox" name="publish_json"
+                           checked={this.state.publish_json}
+                           onChange={e => this.setState({publish_json: e.target.checked})}/>,
+                    "sparkplug.publish_json")}
+                {fieldRow("fanout_metrics", "Fan out metrics",
+                    <input id="fanout_metrics" type="checkbox" name="fanout_metrics"
+                           checked={this.state.fanout_metrics}
+                           onChange={e => this.setState({fanout_metrics: e.target.checked})}/>,
+                    "sparkplug.fanout_metrics")}
                 </tbody>
             </table>
             <div style={{marginTop: 12}}>

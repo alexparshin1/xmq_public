@@ -633,6 +633,19 @@
                     <xsd:element name="namespace" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                     <!-- Replace NDEATH payload field 1 (timestamp) with the UTC delivery time. -->
                     <xsd:element name="rewrite_ndeath_timestamp" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- SparkplugB module: validate decoded payloads, publish JSON copies and
+                         fan metrics out to per-metric topics. Off by default. -->
+                    <xsd:element name="validate_payloads" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- What an invalid SparkplugB payload does: "log" (default) counts and logs
+                         and delivers it unchanged; "reject" refuses the publish with the MQTT 5
+                         Payload format invalid reason; "drop" acknowledges but delivers nothing. -->
+                    <xsd:element name="invalid_action" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Publish a JSON representation of valid SparkplugB payloads to
+                         $sparkplug/json/<original topic>. -->
+                    <xsd:element name="publish_json" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Publish each named scalar metric to
+                         $sparkplug/metrics/<group>/<edge>[/<device>]/<metric>. -->
+                    <xsd:element name="fanout_metrics" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

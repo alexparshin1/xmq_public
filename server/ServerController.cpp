@@ -821,6 +821,7 @@ std::string ServerController::createDiagnosticArchive(std::string& fileName)
             node->set("publish_dropped", static_cast<int64_t>(broker->publishDropped));
             node->set("publish_duplicate", static_cast<int64_t>(broker->publishDuplicate));
             node->set("publish_rate_limited", static_cast<int64_t>(broker->publishRateLimited));
+            node->set("sparkplug_invalid_payloads", static_cast<int64_t>(broker->sparkplugInvalidPayloads));
             node->set("messages_retained", static_cast<int64_t>(broker->messagesRetained));
             node->set("messages_stored", static_cast<int64_t>(broker->messagesStored));
             node->set("bytes_received", static_cast<int64_t>(broker->bytesReceived));
@@ -1424,6 +1425,7 @@ std::optional<BrokerMetrics> ServerController::brokerMetrics() const
     metrics.publishDropped = statistics->getValue(BrokerMessagesPublishDropped);
     metrics.publishDuplicate = statistics->getValue(BrokerMessagesDuplicate);
     metrics.publishRateLimited = statistics->getValue(BrokerMessagesRateLimited);
+    metrics.sparkplugInvalidPayloads = statistics->getValue(BrokerSparkplugInvalidPayloads);
     metrics.messagesRetained = statistics->getValue(BrokerMessagesRetainedCount);
     metrics.messagesStored = statistics->getValue(BrokerMessagesStored);
     metrics.bytesReceived = statistics->getValue(BrokerLoadBytesReceived);

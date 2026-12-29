@@ -55,6 +55,8 @@ public:
         // counter, counted on the way out regardless of whether the action was log, silent or
         // disconnect. Node-local, since the bucket it refills from is per client session.
         BrokerMessagesRateLimited,
+        // SparkplugB payloads the Sparkplug module found invalid. Node-local.
+        BrokerSparkplugInvalidPayloads,
         BrokerMessagesPublishReceived,
         BrokerMessagesPublishSent,
         BrokerMessagesRetainedCount,
@@ -223,6 +225,12 @@ public:
      */
     void registerRateLimitExceeded(size_t count = 1);
 
+    /**
+     * @brief Count a SparkplugB payload the Sparkplug module rejected as invalid.
+     * @param count Invalid payloads, 1 by default.
+     */
+    void registerSparkplugInvalidPayload(size_t count = 1);
+
     void registerConnectedClient(bool existingSessionIsConnected, bool existingSessionIsClean);
     void registerDisconnectedClient(bool isCleanSession);
 
@@ -278,6 +286,8 @@ private:
     std::atomic<uint64_t>        m_publishDuplicate{0};
     /// Publishes refused by the per-client rate limit. See registerRateLimitExceeded().
     std::atomic<uint64_t>        m_publishRateLimited{0};
+    /// Invalid SparkplugB payloads. See registerSparkplugInvalidPayload().
+    std::atomic<uint64_t>        m_sparkplugInvalidPayloads{0};
     /// Live connections, moved in lockstep with BrokerClientsConnected; see connectedClients().
     std::atomic<uint64_t>        m_connectedClients{0};
     std::function<QueueDepths()> m_queueDepthProvider; ///< Supplied by the broker; see setQueueDepthProvider().

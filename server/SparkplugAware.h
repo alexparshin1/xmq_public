@@ -25,11 +25,22 @@ struct Settings;
 /**
  * Sparkplug Aware broker settings, local to a node.
  */
+enum class SparkplugInvalidAction
+{
+    Log,
+    Reject,
+    Drop
+};
+
 struct SparkplugConfig
 {
-    bool        m_enabled {false};
-    std::string m_namespace {"spBv1.0"};
-    bool        m_rewriteNdeathTimestamp {false};
+    bool                   m_enabled {false};
+    std::string            m_namespace {"spBv1.0"};
+    bool                   m_rewriteNdeathTimestamp {false};
+    bool                   m_validatePayloads {false};
+    SparkplugInvalidAction m_invalidAction {SparkplugInvalidAction::Log};
+    bool                   m_publishJson {false};
+    bool                   m_fanoutMetrics {false};
 };
 
 /**
@@ -55,6 +66,13 @@ struct SparkplugAction
  */
 [[nodiscard]] SparkplugAction sparkplugActionFor(const SparkplugConfig& config,
                                                  std::span<const std::string_view> topicPath);
+
+/**
+ * @brief Returns the Sparkplug message type level (NBIRTH, NDATA, ...) when the topic is a
+ * recognised Sparkplug message in the configured namespace, or an empty view otherwise.
+ */
+[[nodiscard]] std::string_view sparkplugMessageType(const SparkplugConfig& config,
+                                                    std::span<const std::string_view> topicPath);
 
 /**
  * @brief Replaces the top-level protobuf field 1 (timestamp, varint) of a Sparkplug payload.

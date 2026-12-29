@@ -12,6 +12,8 @@
 */
 
 #include "server/SparkplugAware.h"
+#include "server/SparkplugPayload.h"
+#include "server/SystemStatistics.h"
 #include "test/ControlServiceTests/ControlServiceTests.h"
 #include "test/ServerTests/ServerTests.h"
 #include "test/SubscribeAndWait.h"
@@ -85,6 +87,119 @@ TEST(SparkplugAwareTests, rewritesTheTimestampVarintAndKeepsOtherFields)
     // Malformed wire data is returned unchanged.
     const string truncated("\x08\x80", 2);
     EXPECT_EQ(truncated, rewriteSparkplugTimestamp(truncated, 1000));
+}
+
+
+void putVarint(string& out, uint64_t value)
+{
+    do
+    {
+        auto byte = static_cast<uint8_t>(value & 0x7fU);
+        value >>= 7;
+        if (value != 0)
+            byte |= 0x80U;
+        out.push_back(static_cast<char>(byte));
+    } while (value != 0);
+}
+
+void putTag(string& out, uint32_t field, uint32_t wire)
+{
+    putVarint(out, (static_cast<uint64_t>(field) << 3) | wire);
+}
+
+void putLengthField(string& out, uint32_t field, string_view value)
+{
+    putTag(out, field, 2);
+    putVarint(out, value.size());
+    out.append(value);
+}
+
+string metricLong(string_view name, uint32_t datatype, uint64_t value)
+{
+    string out;
+    putLengthField(out, 1, name);
+    putTag(out, 4, 0);
+    putVarint(out, datatype);
+    putTag(out, 11, 0);
+    putVarint(out, value);
+    return out;
+}
+
+string metricDouble(string_view name, double value)
+{
+    string out;
+    putLengthField(out, 1, name);
+    putTag(out, 4, 0);
+    putVarint(out, 10);
+    putTag(out, 13, 1);
+    out.append(reinterpret_cast<const char*>(&value), sizeof(value));
+    return out;
+}
+
+string payloadWithMetrics(const vector<string>& metrics, uint64_t timestamp, uint64_t seq)
+{
+    string out;
+    putTag(out, 1, 0);
+    putVarint(out, timestamp);
+    for (const auto& metric: metrics)
+        putLengthField(out, 2, metric);
+    putTag(out, 3, 0);
+    putVarint(out, seq);
+    return out;
+}
+
+TEST(SparkplugAwareTests, decodesValidatesJsonAndFansOutMetrics)
+{
+    const auto bytes = payloadWithMetrics({metricLong("bdSeq", 4, 7), metricDouble("Temp", 21.5)}, 1234, 5);
+    SparkplugPayload payload;
+    string error;
+    ASSERT_TRUE(decodeSparkplugPayload(bytes, payload, error)) << error;
+    EXPECT_TRUE(payload.hasTimestamp);
+    EXPECT_EQ(1234U, payload.timestamp);
+    EXPECT_TRUE(payload.hasSeq);
+    EXPECT_EQ(5U, payload.seq);
+    ASSERT_EQ(2U, payload.metrics.size());
+    EXPECT_EQ("bdSeq", payload.metrics[0].name);
+    EXPECT_EQ(SparkplugMetric::ValueKind::Long, payload.metrics[0].valueKind);
+    EXPECT_EQ(7U, payload.metrics[0].longValue);
+    EXPECT_DOUBLE_EQ(21.5, payload.metrics[1].doubleValue);
+    EXPECT_TRUE(validateSparkplugPayload(payload, "NBIRTH", error)) << error;
+    EXPECT_TRUE(validateSparkplugPayload(payload, "NDEATH", error)) << error;
+
+    const auto json = sparkplugPayloadToJson("spBv1.0/g/NDATA/e", payload);
+    EXPECT_NE(string::npos, json.find("\"topic\":\"spBv1.0/g/NDATA/e\"")) << json;
+    EXPECT_NE(string::npos, json.find("\"bdSeq\"")) << json;
+    EXPECT_NE(string::npos, json.find("\"value\":21.5")) << json;
+
+    const vector<string_view> path {"spBv1.0", "g", "DDATA", "e", "d"};
+    const auto fanout = sparkplugMetricFanout(path, payload);
+    ASSERT_EQ(2U, fanout.size());
+    EXPECT_EQ("$sparkplug/metrics/g/e/d/bdSeq", fanout[0].topic);
+    EXPECT_EQ("7", fanout[0].payload);
+    EXPECT_EQ("$sparkplug/metrics/g/e/d/Temp", fanout[1].topic);
+    EXPECT_EQ("21.5", fanout[1].payload);
+
+    // Missing bdSeq is refused for NBIRTH, and a datatype/value mismatch is refused.
+    const auto noBdSeqBytes = payloadWithMetrics({metricDouble("Temp", 21.5)}, 1, 1);
+    SparkplugPayload noBdSeq;
+    ASSERT_TRUE(decodeSparkplugPayload(noBdSeqBytes, noBdSeq, error));
+    EXPECT_FALSE(validateSparkplugPayload(noBdSeq, "NBIRTH", error));
+    EXPECT_NE(string::npos, error.find("bdSeq")) << error;
+
+    string mismatched;
+    putLengthField(mismatched, 1, "x");
+    putTag(mismatched, 4, 0);
+    putVarint(mismatched, 12); // String
+    putTag(mismatched, 11, 0);
+    putVarint(mismatched, 7);  // long_value instead
+    const auto mismatchBytes = payloadWithMetrics({mismatched}, 1, 1);
+    SparkplugPayload mismatch;
+    ASSERT_TRUE(decodeSparkplugPayload(mismatchBytes, mismatch, error));
+    EXPECT_FALSE(validateSparkplugPayload(mismatch, "NDATA", error));
+
+    string malformed("\x08\x80", 2);
+    SparkplugPayload bad;
+    EXPECT_FALSE(decodeSparkplugPayload(malformed, bad, error));
 }
 
 class SparkplugAwareServerTests : public XMQ_ControlServiceTests
@@ -217,6 +332,79 @@ TEST_F(SparkplugAwareServerTests, retainsBirthCertificatesAndRewritesNdeathTimes
     nbirthSubscriber->disconnect();
     dbirthSubscriber->disconnect();
     ndeathSubscriber->disconnect();
+}
+
+TEST_F(SparkplugAwareServerTests, validatesPublishesJsonFansOutAndCountsInvalid)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    CSparkplugControl set;
+    set.m_action = "set";
+    set.m_settings.m_enabled = true;
+    set.m_settings.m_namespace = "spBv1.0";
+    set.m_settings.m_validate_payloads = true;
+    set.m_settings.m_invalid_action = "reject";
+    set.m_settings.m_publish_json = true;
+    set.m_settings.m_fanout_metrics = true;
+    CSparkplugControlResponse setResponse;
+    m_controlService->SparkplugControl(set, setResponse, &authentication);
+    ASSERT_TRUE(setResponse.m_result.m_success.asBool()) << setResponse.m_result.m_description.asString();
+
+    const auto jsonSubscriber = make_shared<TestMqttClient>(logEngine(), "sparkplug-json-sub", true, false, ProtocolVersion::MqttV5);
+    ASSERT_TRUE(jsonSubscriber->isConnected());
+    Semaphore jsonReceived;
+    string jsonPayload;
+    jsonSubscriber->onMessage([&](const SPublishMessage& message)
+    {
+        jsonPayload = string(message->payload());
+        jsonReceived.post();
+    });
+    ASSERT_TRUE(test::subscribeAndWait(jsonSubscriber, "$sparkplug/json/spBv1.0/grp/NDATA/edge1", Qos::Qos0));
+
+    const auto metricSubscriber = make_shared<TestMqttClient>(logEngine(), "sparkplug-metric-sub", true, false, ProtocolVersion::MqttV5);
+    ASSERT_TRUE(metricSubscriber->isConnected());
+    Semaphore metricReceived;
+    string metricPayload;
+    metricSubscriber->onMessage([&](const SPublishMessage& message)
+    {
+        metricPayload = string(message->payload());
+        metricReceived.post();
+    });
+    ASSERT_TRUE(test::subscribeAndWait(metricSubscriber, "$sparkplug/metrics/grp/edge1/Temp", Qos::Qos0));
+
+    TestMqttClient publisher(logEngine(), "sparkplug-module-pub", true, false, ProtocolVersion::MqttV5);
+    ASSERT_TRUE(publisher.isConnected());
+    Semaphore acked;
+    ReasonCode ackReason = ReasonCode::UnspecifiedError;
+    publisher.onAck([&](const SMessage& message)
+    {
+        if (!message || !message->is(Message::Type::PublishAck))
+            return;
+        if (const auto ack = dynamic_pointer_cast<AckMessage>(message))
+        {
+            ackReason = ack->getReasonCode();
+            acked.post();
+        }
+    });
+
+    const auto before = server()->systemStatistics()->getValue(SystemStatistics::SysTopicKind::BrokerSparkplugInvalidPayloads);
+    const auto validPayload = payloadWithMetrics({metricDouble("Temp", 21.5)}, 1234, 5);
+    publisher.publish("spBv1.0/grp/NDATA/edge1", validPayload, Qos::Qos1);
+    ASSERT_TRUE(acked.wait_for(5s));
+    EXPECT_EQ(ReasonCode::Success, ackReason);
+    ASSERT_TRUE(jsonReceived.wait_for(5s)) << "no JSON copy was published";
+    EXPECT_NE(string::npos, jsonPayload.find("\"value\":21.5")) << jsonPayload;
+    ASSERT_TRUE(metricReceived.wait_for(5s)) << "no metric fan-out was published";
+    EXPECT_EQ("21.5", metricPayload);
+
+    ackReason = ReasonCode::UnspecifiedError;
+    publisher.publish("spBv1.0/grp/NDATA/edge1", "not-a-protobuf-payload", Qos::Qos1);
+    ASSERT_TRUE(acked.wait_for(5s));
+    EXPECT_EQ(ReasonCode::PayloadFormatInvalid, ackReason);
+    EXPECT_EQ(before + 1, server()->systemStatistics()->getValue(SystemStatistics::SysTopicKind::BrokerSparkplugInvalidPayloads));
+
+    publisher.disconnect();
+    jsonSubscriber->disconnect();
+    metricSubscriber->disconnect();
 }
 
 } // namespace

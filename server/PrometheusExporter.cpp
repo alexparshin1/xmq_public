@@ -398,6 +398,9 @@ string PrometheusExporter::render()
         appendMetric(body, "xmq_broker_publish_rate_limited_total",
                      "PUBLISH messages refused by the per-client rate limit.", "counter",
                      broker->publishRateLimited);
+        appendMetric(body, "xmq_broker_sparkplug_invalid_payloads_total",
+                     "SparkplugB payloads refused by the Sparkplug module as invalid.", "counter",
+                     broker->sparkplugInvalidPayloads);
         appendMetric(body, "xmq_broker_retained_messages", "Retained messages held.", "gauge",
                      broker->messagesRetained);
         appendMetric(body, "xmq_broker_stored_messages", "Messages held for later delivery: retained plus queued.",

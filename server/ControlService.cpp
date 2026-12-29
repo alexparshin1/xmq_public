@@ -2412,7 +2412,14 @@ void ControlService::SparkplugControl(const CSparkplugControl& input, CSparkplug
             std::string("enabled=") + ((!applied.m_enabled.isNull() && applied.m_enabled.asBool()) ? "true" : "false") +
             ",namespace=" + std::string(applied.m_namespace.asString().c_str()) +
             ",rewrite_ndeath_timestamp=" +
-            ((!applied.m_rewrite_ndeath_timestamp.isNull() && applied.m_rewrite_ndeath_timestamp.asBool()) ? "true" : "false");
+            ((!applied.m_rewrite_ndeath_timestamp.isNull() && applied.m_rewrite_ndeath_timestamp.asBool()) ? "true" : "false") +
+            ",validate_payloads=" +
+            ((!applied.m_validate_payloads.isNull() && applied.m_validate_payloads.asBool()) ? "true" : "false") +
+            ",invalid_action=" + std::string(applied.m_invalid_action.isNull() ? "log" : applied.m_invalid_action.asString().c_str()) +
+            ",publish_json=" +
+            ((!applied.m_publish_json.isNull() && applied.m_publish_json.asBool()) ? "true" : "false") +
+            ",fanout_metrics=" +
+            ((!applied.m_fanout_metrics.isNull() && applied.m_fanout_metrics.asBool()) ? "true" : "false");
         auditEvent(user.m_username, "sparkplug.set", target, authentication);
         output.m_settings = applied;
         output.m_result.m_success = true;

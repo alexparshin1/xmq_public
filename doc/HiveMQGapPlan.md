@@ -697,7 +697,7 @@ and a late subscriber receives it; DBIRTH follows the per-device path; an NDEATH
 rewritten when configured; an invalid SparkplugB payload increments the configured metric and
 is handled per policy.
 
-**Delivered (2026-12-29, on the 1.2.4 tree), item 9 Aware-broker part only:** the `sparkplug`
+**Delivered (2026-12-29, on the 1.2.4 tree), item 9 (Aware broker + SparkplugB module):** the `sparkplug`
 settings section (`enabled`, `namespace` default `spBv1.0`, `rewrite_ndeath_timestamp`),
 `SparkplugControl` (`get`/`set`, `edit_config`, audited) and a Configuration → Sparkplug screen
 enable the optional Sparkplug 3.0 Aware broker behaviour: NBIRTH and DBIRTH publishes are
@@ -705,10 +705,16 @@ republished retained under `$sparkplug/certificates/...` through the internal se
 so the certificate copy does not re-enter validation/transformations and cannot loop, and a
 late subscriber receives it; NDEATH payload top-level field 1 (timestamp varint) is rewritten
 to the UTC delivery time when configured, preserving every other field; `$sparkplug/...` is a
-system topic. `SparkplugAwareTests` cover classification, wire rewrite and a live retained
-certificate plus NDEATH rewrite. Remaining in item 9/8d: SparkplugB payload validation,
-Protobuf decoding to JSON, metric fan-out and invalid-payload counter, which wait for
-Protobuf support (item 15).
+system topic. `SparkplugAwareTests` cover classification, wire rewrite and live retained
+certificates plus NDEATH rewrite. The SparkplugB module (item 8d) is delivered in the same
+tree: the fixed SparkplugB `Payload`/`Metric` protobuf wire format is decoded by an in-tree
+parser (`server/SparkplugPayload.{h,cpp}`, no external protobuf dependency); `validate_payloads`
+checks datatypes/values and requires a numeric `bdSeq` in NBIRTH/NDEATH, `invalid_action`
+(`log` default, `reject` with MQTT 5 Payload format invalid, `drop`), invalid payloads increment
+`$SYS/broker/sparkplug/invalid_payloads` and `xmq_broker_sparkplug_invalid_payloads_total`;
+`publish_json` publishes JSON copies on `$sparkplug/json/<topic>` and `fanout_metrics` publishes
+named scalar metrics on `$sparkplug/metrics/<group>/<edge>[/<device>]/<metric>`. Generic
+`.proto` schema validation for ingress policies remains item 15.
 
 ---
 
