@@ -94,7 +94,7 @@ void dropPolicyTable(DatabaseConnectionPool& pool)
     }
 }
 
-class XMQ_BehaviourPolicyStoreTests : public testing::Test
+class BehaviourPolicyStoreTests : public testing::Test
 {
 public:
     static void SetUpTestSuite()
@@ -152,7 +152,7 @@ public:
     static std::vector<pair<String, String>> m_databases;
 };
 
-vector<pair<String, String>> XMQ_BehaviourPolicyStoreTests::m_databases;
+vector<pair<String, String>> BehaviourPolicyStoreTests::m_databases;
 
 // ── Snapshot tests ──
 
@@ -191,7 +191,7 @@ protected:
 
 // ── Store ──
 
-TEST_F(XMQ_BehaviourPolicyStoreTests, roundTripInsertListFindUpdateRemove)
+TEST_F(BehaviourPolicyStoreTests, roundTripInsertListFindUpdateRemove)
 {
     for (const auto& [name, uri]: m_databases)
     {
@@ -230,7 +230,7 @@ TEST_F(XMQ_BehaviourPolicyStoreTests, roundTripInsertListFindUpdateRemove)
     }
 }
 
-TEST_F(XMQ_BehaviourPolicyStoreTests, validationRefusalsNameTheField)
+TEST_F(BehaviourPolicyStoreTests, validationRefusalsNameTheField)
 {
     for (const auto& [name, uri]: m_databases)
     {
@@ -262,7 +262,7 @@ TEST_F(XMQ_BehaviourPolicyStoreTests, validationRefusalsNameTheField)
     }
 }
 
-TEST_F(XMQ_BehaviourPolicyStoreTests, atMostOneEnabledPolicyPerKind)
+TEST_F(BehaviourPolicyStoreTests, atMostOneEnabledPolicyPerKind)
 {
     for (const auto& [name, uri]: m_databases)
     {
@@ -290,7 +290,7 @@ TEST_F(XMQ_BehaviourPolicyStoreTests, atMostOneEnabledPolicyPerKind)
     }
 }
 
-TEST_F(XMQ_BehaviourPolicyStoreTests, duplicateNamesAreRefusedCaseInsensitively)
+TEST_F(BehaviourPolicyStoreTests, duplicateNamesAreRefusedCaseInsensitively)
 {
     for (const auto& [name, uri]: m_databases)
     {
@@ -301,7 +301,7 @@ TEST_F(XMQ_BehaviourPolicyStoreTests, duplicateNamesAreRefusedCaseInsensitively)
     }
 }
 
-TEST_F(XMQ_BehaviourPolicyStoreTests, findEnabledReflectsTheDisabledState)
+TEST_F(BehaviourPolicyStoreTests, findEnabledReflectsTheDisabledState)
 {
     for (const auto& [name, uri]: m_databases)
     {
@@ -316,7 +316,7 @@ TEST_F(XMQ_BehaviourPolicyStoreTests, findEnabledReflectsTheDisabledState)
     }
 }
 
-TEST_F(XMQ_BehaviourPolicyStoreTests, setEnabledOnAMissingRowIsRefused)
+TEST_F(BehaviourPolicyStoreTests, setEnabledOnAMissingRowIsRefused)
 {
     for (const auto& [name, uri]: m_databases)
     {
@@ -344,7 +344,7 @@ TEST_F(BehaviourPolicySnapshotTests, enabledDuplicatePolicyOverridesServerLimits
     m_settings->m_server_limits.m_duplicate_action = "log";
 
     auto store = make_shared<BehaviourPolicyStore>(m_settings->accountsPool());
-    store->insert(XMQ_BehaviourPolicyStoreTests::duplicateRow("managed-dup", BehaviourPolicyStore::Action::Allow));
+    store->insert(BehaviourPolicyStoreTests::duplicateRow("managed-dup", BehaviourPolicyStore::Action::Allow));
 
     std::string warning;
     const auto policies = BehaviourPolicies::load(*m_settings, store, warning);
@@ -361,7 +361,7 @@ TEST_F(BehaviourPolicySnapshotTests, disabledPolicyFallsBackToServerLimits)
     m_settings->m_server_limits.m_duplicate_action = "silent";
 
     auto store = make_shared<BehaviourPolicyStore>(m_settings->accountsPool());
-    store->insert(XMQ_BehaviourPolicyStoreTests::duplicateRow("managed-dup-off", BehaviourPolicyStore::Action::Allow, false));
+    store->insert(BehaviourPolicyStoreTests::duplicateRow("managed-dup-off", BehaviourPolicyStore::Action::Allow, false));
 
     std::string warning;
     const auto policies = load(warning);
@@ -375,7 +375,7 @@ TEST_F(BehaviourPolicySnapshotTests, disabledPolicyFallsBackToServerLimits)
 TEST_F(BehaviourPolicySnapshotTests, publishRatePolicyOverridesServerLimits)
 {
     auto store = make_shared<BehaviourPolicyStore>(m_settings->accountsPool());
-    store->insert(XMQ_BehaviourPolicyStoreTests::rateRow("managed-rate", 5, BehaviourPolicyStore::Action::Disconnect));
+    store->insert(BehaviourPolicyStoreTests::rateRow("managed-rate", 5, BehaviourPolicyStore::Action::Disconnect));
 
     std::string warning;
     const auto policies = BehaviourPolicies::load(*m_settings, store, warning);
@@ -403,7 +403,7 @@ TEST_F(BehaviourPolicySnapshotTests, unreadableStoreFallsBackWithAWarning)
 
 constexpr uint16_t ManagedBehaviourPolicyPort = ServerTests_Suite::TestTcpPortNumber + 8; // 1888
 
-class ManagedBehaviourPolicyPublishTests : public ServerTests_Suite
+class BehaviourPolicyPublishTests : public ServerTests_Suite
 {
 protected:
     void SetUp() override
@@ -458,7 +458,7 @@ protected:
     }
 };
 
-TEST_F(ManagedBehaviourPolicyPublishTests, managedDuplicateAllowReachesTheSubscriber)
+TEST_F(BehaviourPolicyPublishTests, managedDuplicateAllowReachesTheSubscriber)
 {
     startServer();
     insertPolicy(duplicateRow("managed-dup-allow", BehaviourPolicyStore::Action::Allow));
@@ -492,7 +492,7 @@ TEST_F(ManagedBehaviourPolicyPublishTests, managedDuplicateAllowReachesTheSubscr
     publisher->disconnect();
 }
 
-TEST_F(ManagedBehaviourPolicyPublishTests, managedSilentDuplicateIsRefused)
+TEST_F(BehaviourPolicyPublishTests, managedSilentDuplicateIsRefused)
 {
     startServer();
     insertPolicy(duplicateRow("managed-dup-silent", BehaviourPolicyStore::Action::Silent));
@@ -526,7 +526,7 @@ TEST_F(ManagedBehaviourPolicyPublishTests, managedSilentDuplicateIsRefused)
     publisher->disconnect();
 }
 
-TEST_F(ManagedBehaviourPolicyPublishTests, managedPublishRateLimitOverridesServerLimits)
+TEST_F(BehaviourPolicyPublishTests, managedPublishRateLimitOverridesServerLimits)
 {
     startServer();
     // server_limits has no rate limit; the managed row sets one.
@@ -581,7 +581,7 @@ TEST_F(ManagedBehaviourPolicyPublishTests, managedPublishRateLimitOverridesServe
     publisher->disconnect();
 }
 
-TEST_F(ManagedBehaviourPolicyPublishTests, reloadPicksUpAChangedRow)
+TEST_F(BehaviourPolicyPublishTests, reloadPicksUpAChangedRow)
 {
     startServer();
     const auto server = XMQ_ServerTests::server();
@@ -617,7 +617,7 @@ TEST_F(ManagedBehaviourPolicyPublishTests, reloadPicksUpAChangedRow)
     EXPECT_EQ(0, snapshot->m_publishRateLimit) << "a disabled managed policy falls back to the server_limits default";
 }
 
-TEST_F(ManagedBehaviourPolicyPublishTests, disabledPolicyFallsBackToServerLimitsOnPublishPath)
+TEST_F(BehaviourPolicyPublishTests, disabledPolicyFallsBackToServerLimitsOnPublishPath)
 {
     // The managed row is present but disabled: the server_limits fallback governs.
     startServer();

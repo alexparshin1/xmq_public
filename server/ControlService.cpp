@@ -4807,6 +4807,10 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
                 }
                 runningServer->setTcpNoDelay(getSettings()->m_server_limits.m_set_tcp_nodelay.isNull() ||
                                              getSettings()->m_server_limits.m_set_tcp_nodelay.asBool());
+                // The publish path reads the behaviour-policy snapshot, not server_limits
+                // directly: without this, a changed duplicate or rate-limit setting would only
+                // take effect at the next restart unless a managed policy overrode it.
+                runningServer->reloadBehaviourPolicies();
             }
         }
         else if (action == "get")

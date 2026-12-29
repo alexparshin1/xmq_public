@@ -1711,6 +1711,75 @@ TEST_F(XMQ_ControlServiceTests, limitsControlMessageSizeLimit)
     verifyResult(restoreOutput.m_result);
 }
 
+TEST_F(XMQ_ControlServiceTests, limitsControlRefreshesTheBehaviourPolicyFallback)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    auto liveServer = server();
+    ASSERT_TRUE(liveServer);
+
+    // An enabled managed publish_rate row would override server_limits; set it aside for this
+    // test and restore it afterwards.
+    std::optional<BehaviourPolicyStore::Row> managedRate;
+    if (const auto pool = liveServer->getSettings()->accountsPool())
+    {
+        BehaviourPolicyStore store(pool);
+        store.createSchema();
+        managedRate = store.findEnabled(BehaviourPolicyStore::Kind::PublishRate);
+        if (managedRate.has_value())
+        {
+            store.setEnabled(managedRate->m_id, false);
+            liveServer->reloadBehaviourPolicies();
+        }
+    }
+
+    CLimitsControl getInput;
+    CLimitsControlResponse current;
+    getInput.m_action = "get";
+    m_controlService->LimitsControl(getInput, current, &authentication);
+    verifyResult(current.m_result);
+    const auto originalLimit = current.m_server_limits.m_publish_rate_limit;
+    const auto originalAction = current.m_server_limits.m_publish_rate_action;
+    const auto queueLimits = current.m_queue_limits;
+
+    CLimitsControl setInput;
+    setInput.m_action = "set";
+    setInput.m_server_limits = current.m_server_limits;
+    setInput.m_server_limits.m_publish_rate_limit = 17;
+    setInput.m_server_limits.m_publish_rate_action = "silent";
+    setInput.m_queue_limits = queueLimits;
+    CLimitsControlResponse setOutput;
+    m_controlService->LimitsControl(setInput, setOutput, &authentication);
+    verifyResult(setOutput.m_result);
+
+    // No restart and no explicit reload: the snapshot the publish path reads already carries
+    // the server_limits values the screen just saved.
+    auto snapshot = liveServer->behaviourPolicies();
+    ASSERT_TRUE(snapshot);
+    EXPECT_EQ(17, snapshot->m_publishRateLimit);
+    EXPECT_EQ(BehaviourPolicies::RateAction::Silent, snapshot->m_publishRateAction);
+
+    // Put the shared fixture back as it was.
+    CLimitsControl restoreInput;
+    restoreInput.m_action = "set";
+    restoreInput.m_server_limits = current.m_server_limits;
+    restoreInput.m_server_limits.m_publish_rate_limit = originalLimit;
+    restoreInput.m_server_limits.m_publish_rate_action = originalAction;
+    restoreInput.m_queue_limits = queueLimits;
+    CLimitsControlResponse restoreOutput;
+    m_controlService->LimitsControl(restoreInput, restoreOutput, &authentication);
+    verifyResult(restoreOutput.m_result);
+
+    if (managedRate.has_value())
+    {
+        if (const auto pool = liveServer->getSettings()->accountsPool())
+        {
+            BehaviourPolicyStore store(pool);
+            store.setEnabled(managedRate->m_id, true);
+            liveServer->reloadBehaviourPolicies();
+        }
+    }
+}
+
 TEST_F(XMQ_ControlServiceTests, serviceControl)
 {
     string token;
