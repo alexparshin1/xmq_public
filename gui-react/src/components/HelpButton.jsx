@@ -2,7 +2,6 @@ import React from "react";
 import {createPortal} from "react-dom";
 import {parameterHelp} from "../help/ParameterHelp";
 import MessageSign from "./MessageSign";
-import {Link} from "react-router-dom";
 import "../components/DialogWindow.css";
 import "./HelpButton.css";
 
@@ -82,10 +81,12 @@ export default class HelpButton extends React.Component
                         {this.renderHelpFact("Suggested", help.suggested)}
                         {help.link &&
                             <div className="helpFact helpLink">
-                                <Link to={help.link.path}
-                                      onClick={() => this.setState({showHelp: false})}>
+                                {/* A separate window, not the current page: the operator keeps
+                                    the help and the dialog they were editing, reads the manual
+                                    beside them and closes that window when done. */}
+                                <a href={help.link.path} target="_blank" rel="noopener noreferrer">
                                     {help.link.label}
-                                </Link>
+                                </a>
                             </div>}
                     </div>
                 </div>
