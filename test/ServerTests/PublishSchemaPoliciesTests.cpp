@@ -170,6 +170,69 @@ TEST_F(PublishSchemaPoliciesTests, RedirectRequiresATopic)
     EXPECT_THROW((void)PublishSchemaPolicies::fromInputs(wildcard), std::runtime_error);
 }
 
+TEST_F(PublishSchemaPoliciesTests, DropDisconnectAndRedirectUserProperties)
+{
+    if (!sptk::xdoc::JsonSchema::available())
+        GTEST_SKIP() << "SPTK schema validation is disabled";
+    const std::vector<PublishSchemaPolicies::RuleInput> inputs{
+        {"drop-bad", "drop/#", R"({"type":"number"})", "drop", "", ""},
+        {"disconnect-bad", "disconnect/#", R"({"type":"number"})", "disconnect", "", ""},
+        {"tagged", "redirect/#", R"({"type":"number"})", "redirect", "redirect/out",
+         "origin=policy\nreason=invalid"},
+    };
+    const auto policies = PublishSchemaPolicies::fromInputs(inputs);
+    ASSERT_NE(nullptr, policies);
+
+    const std::string_view dropTopic[]{"drop", "reading"};
+    auto decision = policies->validate(dropTopic, "\"text\"");
+    EXPECT_FALSE(decision.accepted);
+    EXPECT_TRUE(decision.drop);
+    EXPECT_FALSE(decision.disconnect);
+    EXPECT_FALSE(decision.redirect);
+    ASSERT_NE(nullptr, decision.rule);
+    EXPECT_EQ("drop-bad", decision.rule->name);
+
+    const std::string_view disconnectTopic[]{"disconnect", "reading"};
+    decision = policies->validate(disconnectTopic, "\"text\"");
+    EXPECT_FALSE(decision.accepted);
+    EXPECT_TRUE(decision.disconnect);
+    EXPECT_FALSE(decision.drop);
+    EXPECT_FALSE(decision.redirect);
+    ASSERT_NE(nullptr, decision.rule);
+    EXPECT_EQ("disconnect-bad", decision.rule->name);
+
+    const std::string_view redirectTopic[]{"redirect", "reading"};
+    decision = policies->validate(redirectTopic, "\"text\"");
+    EXPECT_FALSE(decision.accepted);
+    EXPECT_TRUE(decision.redirect);
+    ASSERT_NE(nullptr, decision.rule);
+    ASSERT_EQ(2U, decision.rule->userProperties.size());
+    EXPECT_EQ("origin", decision.rule->userProperties[0].first);
+    EXPECT_EQ("policy", decision.rule->userProperties[0].second);
+    EXPECT_EQ("reason", decision.rule->userProperties[1].first);
+    EXPECT_EQ("invalid", decision.rule->userProperties[1].second);
+
+    const auto stats = policies->stats();
+    ASSERT_EQ(3U, stats.size());
+    EXPECT_EQ(1U, stats[0].dropped);
+    EXPECT_EQ(1U, stats[1].disconnected);
+    EXPECT_EQ(1U, stats[2].redirected);
+
+    // User properties need the redirect action, and malformed lines are refused.
+    const std::vector<PublishSchemaPolicies::RuleInput> badAction{
+        {"broken", "drop/#", R"({"type":"number"})", "drop", "", "origin=policy"},
+    };
+    EXPECT_THROW((void)PublishSchemaPolicies::fromInputs(badAction), std::runtime_error);
+    const std::vector<PublishSchemaPolicies::RuleInput> badLine{
+        {"broken", "redirect/#", R"({"type":"number"})", "redirect", "redirect/out", "no-equals"},
+    };
+    EXPECT_THROW((void)PublishSchemaPolicies::fromInputs(badLine), std::runtime_error);
+    const std::vector<PublishSchemaPolicies::RuleInput> badValue{
+        {"broken", "x/#", R"({"type":"number"})", "reject", ""},
+    };
+    EXPECT_NO_THROW((void)PublishSchemaPolicies::fromInputs(badValue));
+}
+
 TEST_F(PublishSchemaPoliciesTests, AnEmptyStoreLoadsNothing)
 {
     EXPECT_EQ(nullptr, PublishSchemaPolicies::fromInputs({}));
@@ -398,6 +461,7 @@ TEST_F(PublishSchemaPoliciesServerTests, redirectPolicyDeliversToItsTopicWithout
     create.m_schema_json = R"({"type":"number"})";
     create.m_policy_action = "redirect";
     create.m_redirect_topic = redirectTopic;
+    create.m_user_properties = "origin=policy\nreason=invalid";
     CSchemaPolicyControlResponse created;
     m_controlService->SchemaPolicyControl(create, created, &authentication);
     ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
@@ -412,11 +476,13 @@ TEST_F(PublishSchemaPoliciesServerTests, redirectPolicyDeliversToItsTopicWithout
     const auto subscriber = make_shared<TestMqttClient>(logEngine(), "schema-redirect-sub-" + suffix,
                                                         true, false, ProtocolVersion::MqttV5);
     ASSERT_TRUE(subscriber->isConnected());
-    Semaphore receivedCount;
-    string    receivedPayload;
+    Semaphore       receivedCount;
+    string          receivedPayload;
+    SMessageProperties receivedProperties;
     subscriber->onMessage([&](const SPublishMessage& message)
     {
         receivedPayload = string(message->payload());
+        receivedProperties = message->getProperties();
         receivedCount.post();
     });
     ASSERT_TRUE(test::subscribeAndWait(subscriber, redirectTopic, Qos::Qos1));
@@ -441,6 +507,9 @@ TEST_F(PublishSchemaPoliciesServerTests, redirectPolicyDeliversToItsTopicWithout
     EXPECT_EQ(ReasonCode::Success, ackReason) << "a redirected publish is accepted: the payload is delivered elsewhere";
     ASSERT_TRUE(receivedCount.wait_for(5s)) << "the redirected payload was not delivered to its topic";
     EXPECT_EQ("not-a-number", receivedPayload);
+    ASSERT_NE(nullptr, receivedProperties) << "the redirected message lost its properties";
+    EXPECT_EQ("policy", receivedProperties->getUserProperty("origin"));
+    EXPECT_EQ("invalid", receivedProperties->getUserProperty("reason"));
     EXPECT_FALSE(receivedCount.wait_for(300ms)) << "the redirect re-entered the policy that produced it";
     publisher.disconnect();
     subscriber->disconnect();
@@ -459,8 +528,164 @@ TEST_F(PublishSchemaPoliciesServerTests, redirectPolicyDeliversToItsTopicWithout
         EXPECT_EQ(1, policy.m_evaluated.asInt64());
         EXPECT_EQ(0, policy.m_rejected.asInt64());
         EXPECT_EQ(1, policy.m_redirected.asInt64());
+        EXPECT_EQ(0, policy.m_dropped.asInt64());
+        EXPECT_EQ(0, policy.m_disconnected.asInt64());
+        EXPECT_EQ("origin=policy\nreason=invalid", policy.m_user_properties.asString());
     }
     EXPECT_TRUE(found) << "the created policy is missing from the list";
+
+    CSchemaPolicyControl remove;
+    remove.m_action = "delete";
+    remove.m_id = policyId;
+    CSchemaPolicyControlResponse removed;
+    m_controlService->SchemaPolicyControl(remove, removed, &authentication);
+    EXPECT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+#else
+    GTEST_SKIP() << "SPTK schema validation is disabled";
+#endif
+}
+
+TEST_F(PublishSchemaPoliciesServerTests, dropPolicyAcknowledgesWithoutDeliveringAndCountsIt)
+{
+#ifdef XMQ_SPTK_JSON_SCHEMA
+    if (!sptk::xdoc::JsonSchema::available())
+        GTEST_SKIP() << "SPTK schema validation is disabled";
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const string suffix = policySuffix();
+    const string policyName = "drop-policy-" + suffix;
+    const string filter = "schema-policy-drop-" + suffix + "/+";
+
+    CSchemaPolicyControl create;
+    create.m_action = "create";
+    create.m_name = policyName;
+    create.m_topic_filter = filter;
+    create.m_schema_json = R"({"type":"number"})";
+    create.m_policy_action = "drop";
+    CSchemaPolicyControlResponse created;
+    m_controlService->SchemaPolicyControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+    int64_t policyId = 0;
+    for (const auto& policy: created.m_list)
+    {
+        if (policy.m_name.asString() == policyName.c_str())
+            policyId = policy.m_id.asInt64();
+    }
+    ASSERT_GT(policyId, 0);
+
+    const string topic = filter.substr(0, filter.find('/')) + "/reading";
+    const auto subscriber = make_shared<TestMqttClient>(logEngine(), "schema-drop-sub-" + suffix,
+                                                        true, false, ProtocolVersion::MqttV5);
+    ASSERT_TRUE(subscriber->isConnected());
+    Semaphore receivedCount;
+    subscriber->onMessage([&](const SPublishMessage&)
+    {
+        receivedCount.post();
+    });
+    ASSERT_TRUE(test::subscribeAndWait(subscriber, topic, Qos::Qos1));
+
+    TestMqttClient publisher(logEngine(), "schema-drop-publisher-" + suffix, true, false, ProtocolVersion::MqttV5);
+    ASSERT_TRUE(publisher.isConnected());
+    Semaphore  acked;
+    ReasonCode ackReason = ReasonCode::UnspecifiedError;
+    publisher.onAck([&](const SMessage& message)
+    {
+        if (!message || !message->is(Message::Type::PublishAck))
+            return;
+        if (const auto ack = dynamic_pointer_cast<AckMessage>(message))
+        {
+            ackReason = ack->getReasonCode();
+            acked.post();
+        }
+    });
+    publisher.publish(topic, "not-a-number", Qos::Qos1);
+    ASSERT_TRUE(acked.wait_for(5s)) << "no PUBACK for the dropped publish";
+    EXPECT_EQ(ReasonCode::Success, ackReason) << "a dropped publish is acknowledged as accepted";
+    EXPECT_FALSE(receivedCount.wait_for(300ms)) << "a dropped publish was delivered";
+    publisher.disconnect();
+    subscriber->disconnect();
+
+    CSchemaPolicyControl list;
+    list.m_action = "list";
+    CSchemaPolicyControlResponse listed;
+    m_controlService->SchemaPolicyControl(list, listed, &authentication);
+    ASSERT_TRUE(listed.m_result.m_success.asBool()) << listed.m_result.m_description.asString();
+    bool found = false;
+    for (const auto& policy: listed.m_list)
+    {
+        if (policy.m_name.asString() != policyName.c_str())
+            continue;
+        found = true;
+        EXPECT_EQ(1, policy.m_evaluated.asInt64());
+        EXPECT_EQ(1, policy.m_dropped.asInt64());
+        EXPECT_EQ(0, policy.m_rejected.asInt64());
+    }
+    EXPECT_TRUE(found);
+
+    CSchemaPolicyControl remove;
+    remove.m_action = "delete";
+    remove.m_id = policyId;
+    CSchemaPolicyControlResponse removed;
+    m_controlService->SchemaPolicyControl(remove, removed, &authentication);
+    EXPECT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+#else
+    GTEST_SKIP() << "SPTK schema validation is disabled";
+#endif
+}
+
+TEST_F(PublishSchemaPoliciesServerTests, disconnectPolicyClosesThePublisherAndCountsIt)
+{
+#ifdef XMQ_SPTK_JSON_SCHEMA
+    if (!sptk::xdoc::JsonSchema::available())
+        GTEST_SKIP() << "SPTK schema validation is disabled";
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const string suffix = policySuffix();
+    const string policyName = "disconnect-policy-" + suffix;
+    const string filter = "schema-policy-disconnect-" + suffix + "/+";
+
+    CSchemaPolicyControl create;
+    create.m_action = "create";
+    create.m_name = policyName;
+    create.m_topic_filter = filter;
+    create.m_schema_json = R"({"type":"number"})";
+    create.m_policy_action = "disconnect";
+    CSchemaPolicyControlResponse created;
+    m_controlService->SchemaPolicyControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+    int64_t policyId = 0;
+    for (const auto& policy: created.m_list)
+    {
+        if (policy.m_name.asString() == policyName.c_str())
+            policyId = policy.m_id.asInt64();
+    }
+    ASSERT_GT(policyId, 0);
+
+    const string topic = filter.substr(0, filter.find('/')) + "/reading";
+    TestMqttClient publisher(logEngine(), "schema-disconnect-publisher-" + suffix, true, false, ProtocolVersion::MqttV5);
+    ASSERT_TRUE(publisher.isConnected());
+    Semaphore disconnected;
+    publisher.onDisconnect([&](const SMessage&)
+    {
+        disconnected.post();
+    });
+    publisher.publish(topic, "not-a-number", Qos::Qos1);
+    ASSERT_TRUE(disconnected.wait_for(5s)) << "the publisher was not disconnected by the policy";
+
+    CSchemaPolicyControl list;
+    list.m_action = "list";
+    CSchemaPolicyControlResponse listed;
+    m_controlService->SchemaPolicyControl(list, listed, &authentication);
+    ASSERT_TRUE(listed.m_result.m_success.asBool()) << listed.m_result.m_description.asString();
+    bool found = false;
+    for (const auto& policy: listed.m_list)
+    {
+        if (policy.m_name.asString() != policyName.c_str())
+            continue;
+        found = true;
+        EXPECT_EQ(1, policy.m_evaluated.asInt64());
+        EXPECT_EQ(1, policy.m_disconnected.asInt64());
+        EXPECT_EQ(0, policy.m_rejected.asInt64());
+    }
+    EXPECT_TRUE(found);
 
     CSchemaPolicyControl remove;
     remove.m_action = "delete";

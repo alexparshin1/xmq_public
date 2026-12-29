@@ -212,11 +212,18 @@ TEST_F(XMQ_SchemaPolicyStoreTests, redirectRowKeepsItsTopicAndAction)
         auto row = rejectRow("reading");
         row.m_action = SchemaPolicyStore::Action::Redirect;
         row.m_redirectTopic = "redirect/reading";
+        row.m_userProperties = "origin=policy\nreason=invalid";
         const auto id = store.insert(row);
         const auto found = store.find(id);
         ASSERT_TRUE(found.has_value());
         EXPECT_EQ("redirect", SchemaPolicyStore::actionName(found->m_action));
         EXPECT_EQ("redirect/reading", found->m_redirectTopic);
+        EXPECT_EQ("origin=policy\nreason=invalid", found->m_userProperties);
+        EXPECT_EQ("drop", SchemaPolicyStore::actionName(SchemaPolicyStore::Action::Drop));
+        EXPECT_EQ("disconnect", SchemaPolicyStore::actionName(SchemaPolicyStore::Action::Disconnect));
+        EXPECT_EQ(SchemaPolicyStore::Action::Drop, SchemaPolicyStore::actionFromName("drop"));
+        EXPECT_EQ(SchemaPolicyStore::Action::Disconnect, SchemaPolicyStore::actionFromName("disconnect"));
+        EXPECT_THROW((void)SchemaPolicyStore::actionFromName("nonsense"), sptk::Exception);
     }
 }
 

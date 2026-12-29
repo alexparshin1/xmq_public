@@ -72,8 +72,22 @@ export default class HelpButton extends React.Component
                             sentences(paragraph).map((sentence, at) =>
                                 <p key={index + "." + at}>{sentence}</p>))}
                         {this.props.details}
+                        {help.example &&
+                            <div className="helpExampleBlock">
+                                <div className="helpExampleLabel">Example:</div>
+                                <pre className="helpExample"><code>{help.example}</code></pre>
+                            </div>}
                         {this.renderHelpFact("Range", help.range)}
                         {this.renderHelpFact("Suggested", help.suggested)}
+                        {help.link &&
+                            <div className="helpFact helpLink">
+                                {/* A separate window, not the current page: the operator keeps
+                                    the help and the dialog they were editing, reads the manual
+                                    beside them and closes that window when done. */}
+                                <a href={help.link.path} target="_blank" rel="noopener noreferrer">
+                                    {help.link.label}
+                                </a>
+                            </div>}
                     </div>
                 </div>
                 <hr className="modalDivider"/>

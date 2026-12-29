@@ -21,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sptk::xdoc { class JsonSchema; }
@@ -39,7 +40,9 @@ public:
     enum class Action
     {
         Reject = 0,
-        Redirect = 1
+        Redirect = 1,
+        Drop = 2,
+        Disconnect = 3
     };
 
     struct RuleInput
@@ -47,8 +50,9 @@ public:
         std::string name;
         std::string topicFilter;   ///< MQTT topic filter; must not contain $share/ or wildcards in the wrong place
         std::string schemaJson;    ///< JSON Schema Draft 2020-12, validated when loaded
-        std::string action;        ///< "reject" (default) or "redirect"
+        std::string action;        ///< "reject" (default), "redirect", "drop" or "disconnect"
         std::string redirectTopic; ///< required when action is "redirect"
+        std::string userProperties; ///< newline-separated key=value pairs, only with "redirect"
     };
 
     struct Rule
@@ -59,9 +63,12 @@ public:
         std::shared_ptr<sptk::xdoc::JsonSchema> schema;
         Action                             action {Action::Reject};
         std::string                        redirectTopic;
+        std::vector<std::pair<std::string, std::string>> userProperties;
         std::atomic<uint64_t>              evaluated {0};
         std::atomic<uint64_t>              rejected {0};
         std::atomic<uint64_t>              redirected {0};
+        std::atomic<uint64_t>              dropped {0};
+        std::atomic<uint64_t>              disconnected {0};
     };
 
     struct Decision
@@ -69,6 +76,8 @@ public:
         bool accepted = true;
         const Rule* rule = nullptr; ///< rule that refused or redirected, when not accepted
         bool redirect = false;      ///< redirect the payload instead of rejecting the publish
+        bool drop = false;          ///< accept and discard the payload, delivering it nowhere
+        bool disconnect = false;    ///< disconnect the publishing client
     };
 
     struct RuleStat
@@ -80,6 +89,8 @@ public:
         uint64_t    evaluated {0};
         uint64_t    rejected {0};
         uint64_t    redirected {0};
+        uint64_t    dropped {0};
+        uint64_t    disconnected {0};
     };
 
     /** Reads the legacy file's entries (filter -> schema text) for import into a store. */

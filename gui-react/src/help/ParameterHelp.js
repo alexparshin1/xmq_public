@@ -14,6 +14,8 @@
  *   warning    Function of the current value, returning a note to show next to the field,
  *              or null when there is nothing to say. Used for values that are allowed but
  *              rarely a good idea. Optional.
+ *   example    A short piece of example text or JSON shown in a code block in the popup. Optional.
+ *   link       {label, path} pointing at a manual page inside the interface. Optional.
  */
 const ParameterHelp = {
 
@@ -1964,6 +1966,48 @@ const ParameterHelp = {
         warning: (value) => value > 1000
                             ? "A crash could lose up to this many messages."
                             : null
+    },
+
+    "ingress_policy.schema_json": {
+        title: "Policy JSON Schema",
+        text: [
+            "A JSON Schema Draft 2020-12 document that the payload of every publish matching " +
+            "the topic filter must validate against. The payload is read as UTF-8 JSON: a " +
+            "payload that is not valid JSON fails validation. The broker compiles the schema " +
+            "when the policy is saved and refuses a policy whose schema does not compile.",
+            "A failed validation triggers the policy action: reject (default, MQTT 5 " +
+            "'Payload format invalid' reason), redirect to the redirect topic, drop the " +
+            "publish, or disconnect the publisher.",
+            "Common keywords: type (object, array, string, number, integer, boolean, null), " +
+            "required (array of mandatory property names), properties (schema per property), " +
+            "additionalProperties (false refuses unknown properties), items (array elements), " +
+            "minimum/maximum, minLength/maxLength/pattern, enum/const, anyOf/oneOf/allOf/not."
+        ],
+        example: `{
+  "type": "object",
+  "required": ["temp", "unit"],
+  "properties": {
+    "temp": { "type": "number", "minimum": -100, "maximum": 200 },
+    "unit": { "type": "string", "enum": ["C", "F", "K"] }
+  },
+  "additionalProperties": false
+}`,
+        link: {label: "Ingress Policies manual: writing a JSON Schema", path: "/xmq_doc_ingress_policies"}
+    },
+
+    "ingress_policy.user_properties": {
+        title: "User properties on redirect",
+        text: [
+            "Extra MQTT 5 user properties added to the message a redirect policy republishes " +
+            "to its redirect topic. Subscribers on MQTT 3 receive the payload without them.",
+            "Write one property per line as key=value, for example source=edge and " +
+            "reason=invalid. The value may be empty or contain '=', the name before the first " +
+            "'=' must not be empty. Blank lines are ignored.",
+            "The properties are only used when the policy action is redirect; the broker " +
+            "refuses them for reject, drop and disconnect."
+        ],
+        suggested: "one key=value per line; leave empty for no extra properties",
+        link: {label: "Ingress Policies manual", path: "/xmq_doc_ingress_policies"}
     }
 };
 

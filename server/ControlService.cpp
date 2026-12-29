@@ -1528,7 +1528,8 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             for (const auto& row: prospective)
             {
                 inputs.push_back({row.m_name, row.m_topicFilter, row.m_schemaJson,
-                                  SchemaPolicyStore::actionName(row.m_action), row.m_redirectTopic});
+                                  SchemaPolicyStore::actionName(row.m_action), row.m_redirectTopic,
+                                  row.m_userProperties});
             }
             try
             {
@@ -1581,6 +1582,7 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             const auto schemaJson = input.m_schema_json.asString();
             const auto policyAction = input.m_policy_action.asString();
             const auto redirectTopic = input.m_redirect_topic.asString();
+            const auto userProperties = input.m_user_properties.asString();
             if (name.empty())
             {
                 throw Exception("A schema policy needs a name");
@@ -1593,14 +1595,19 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             {
                 throw Exception("A schema policy needs a JSON Schema");
             }
-            if (!policyAction.empty() && policyAction != "reject" && policyAction != "redirect")
+            if (!policyAction.empty() && policyAction != "reject" && policyAction != "redirect" &&
+                policyAction != "drop" && policyAction != "disconnect")
             {
-                throw Exception("Unknown policy action '" + std::string(policyAction.c_str()) + "': expected reject or redirect");
+                throw Exception("Unknown policy action '" + std::string(policyAction.c_str()) + "': expected reject, redirect, drop or disconnect");
             }
             const auto actionEnum = SchemaPolicyStore::actionFromName(policyAction.empty() ? "reject" : std::string(policyAction.c_str()));
             if (actionEnum == SchemaPolicyStore::Action::Redirect && redirectTopic.empty())
             {
                 throw Exception("A redirect policy needs a redirect topic");
+            }
+            if (actionEnum != SchemaPolicyStore::Action::Redirect && !userProperties.empty())
+            {
+                throw Exception("User properties are only supported with the redirect action");
             }
 
             SchemaPolicyStore::Row row;
@@ -1610,6 +1617,7 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             row.m_schemaJson = std::string(schemaJson.c_str());
             row.m_action = actionEnum;
             row.m_redirectTopic = actionEnum == SchemaPolicyStore::Action::Redirect ? std::string(redirectTopic.c_str()) : "";
+            row.m_userProperties = actionEnum == SchemaPolicyStore::Action::Redirect ? std::string(userProperties.c_str()) : "";
 
             auto prospective = store.list();
             prospective.push_back(row);
@@ -1633,6 +1641,8 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             auto schemaJson = input.m_schema_json.asString();
             auto policyAction = input.m_policy_action.asString();
             auto redirectTopic = input.m_redirect_topic.asString();
+            auto userProperties = input.m_user_properties.isNull() ? existing->m_userProperties
+                                                                   : std::string(input.m_user_properties.asString().c_str());
             auto newName = name.empty() ? std::string(existing->m_name.c_str()) : std::string(name.c_str());
             if (topicFilter.empty())
             {
@@ -1650,14 +1660,23 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             {
                 redirectTopic = existing->m_redirectTopic;
             }
-            if (policyAction != "reject" && policyAction != "redirect")
+            if (policyAction != "reject" && policyAction != "redirect" &&
+                policyAction != "drop" && policyAction != "disconnect")
             {
-                throw Exception("Unknown policy action '" + std::string(policyAction.c_str()) + "': expected reject or redirect");
+                throw Exception("Unknown policy action '" + std::string(policyAction.c_str()) + "': expected reject, redirect, drop or disconnect");
             }
             const auto actionEnum = SchemaPolicyStore::actionFromName(std::string(policyAction.c_str()));
             if (actionEnum == SchemaPolicyStore::Action::Redirect && redirectTopic.empty())
             {
                 throw Exception("A redirect policy needs a redirect topic");
+            }
+            if (actionEnum != SchemaPolicyStore::Action::Redirect)
+            {
+                if (!input.m_user_properties.isNull() && !input.m_user_properties.asString().empty())
+                {
+                    throw Exception("User properties are only supported with the redirect action");
+                }
+                userProperties.clear();
             }
 
             SchemaPolicyStore::Row row = *existing;
@@ -1670,6 +1689,7 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             row.m_schemaJson = std::string(schemaJson.c_str());
             row.m_action = actionEnum;
             row.m_redirectTopic = actionEnum == SchemaPolicyStore::Action::Redirect ? std::string(redirectTopic.c_str()) : "";
+            row.m_userProperties = std::string(userProperties.c_str());
 
             auto prospective = store.list();
             for (auto& candidate: prospective)
@@ -1756,11 +1776,17 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
             {
                 one.m_redirect_topic = row.m_redirectTopic;
             }
+            if (!row.m_userProperties.empty())
+            {
+                one.m_user_properties = row.m_userProperties;
+            }
             if (const auto found = liveStats.find(row.m_name); found != liveStats.end())
             {
                 one.m_evaluated = static_cast<int>(found->second.evaluated);
                 one.m_rejected = static_cast<int>(found->second.rejected);
                 one.m_redirected = static_cast<int>(found->second.redirected);
+                one.m_dropped = static_cast<int>(found->second.dropped);
+                one.m_disconnected = static_cast<int>(found->second.disconnected);
             }
             output.m_list.push_back(one);
         }

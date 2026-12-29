@@ -70,3 +70,29 @@
     width: 90px;
     font-weight: bold;
 }
+
+.helpExampleBlock {
+    margin: 8px 0;
+}
+
+.helpExampleLabel {
+    font-weight: bold;
+    margin-bottom: 4px;
+}
+
+.helpExample {
+    margin: 0;
+    padding: 8px;
+    background-color: #f5f7fa;
+    border: 1px solid #d0d7de;
+    border-radius: 4px;
+    overflow-x: auto;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: pre;
+    text-align: left;
+}
+
+.helpLink {
+    margin-top: 8px;
+}

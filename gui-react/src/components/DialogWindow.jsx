@@ -340,9 +340,10 @@ export default class DialogWindow extends React.Component {
         if (context.inputType === "textarea") {
             return <textarea name={field.field}
                               value={this.state.values[field.field] ?? ""}
+                              placeholder={context.placeholder}
                               autoComplete="off"
                               onChange={(e) => this.previewValueChange(field, e.target.value)}
-                              style={{width: 460, minHeight: 120, resize: "vertical", fontFamily: "monospace"}}
+                              style={{width: "calc(100% - 180px)", minHeight: 120, resize: "vertical", fontFamily: "monospace"}}
                               required={context.required !== false}/>
         }
 
@@ -364,6 +365,7 @@ export default class DialogWindow extends React.Component {
         return <input type={inputType}
                       name={field.field}
                       value={this.state.values[field.field] ?? ""}
+                      placeholder={context.placeholder}
                       autoComplete={context.autoComplete ?? "off"}
                       readOnly={readOnly}
                       onChange={(e) => this.previewValueChange(field, e.target.value)}

@@ -15,8 +15,10 @@ avoid duplicate deliveries.
 When the broker runs with an accounts database (the default SQLite file beside
 the configuration, or a PostgreSQL/MySQL URI), ingress JSON Schema validation is
 managed clusters-wide in the shared `xmq_schema_policy` table: one row per
-policy, with the topic filter, the schema, an action (`reject` or `redirect`)
-and, for `redirect`, the target topic. The broker compiles every enabled policy
+policy, with the topic filter, the schema and an action: `reject`, `redirect`,
+`drop` or `disconnect`; a redirect policy also carries the target topic and
+optional newline-separated `key=value` user properties added to the redirected
+message. The broker compiles every enabled policy
 at startup and refuses to start MQTT if a compiled policy cannot be loaded or
 if the SPTK build lacks validation support. Disabled policies are kept in the
 table but never enforced. The Ingress Policies screen in the web interface and
@@ -34,9 +36,12 @@ A `redirect` action republishes a publication to its configured topic through an
 internal delivery path (the same internal path retained replay and last-will
 use), so the redirect never re-enters validation. The original publish is
 acknowledged to the client as accepted: the payload is delivered, just somewhere
-else. Per-policy
-`evaluated`, `rejected` and `redirected` counters are kept in memory per node
-and reset on reload.
+else. A `drop` action acknowledges the publish but delivers and retains nothing.
+A `disconnect` action closes the publisher's connection (on MQTT 5 with the
+`Payload format invalid` DISCONNECT reason) and publishes its last will. The
+default `reject` action answers with the `Payload format invalid` reason.
+Per-policy `evaluated`, `rejected`, `redirected`, `dropped` and `disconnected`
+counters are kept in memory per node and reset on reload.
 
 With no database the behaviour is unchanged: create `xmq_publish_schemas.json`
 beside the broker configuration and restart MQTT to enforce JSON Schema on
