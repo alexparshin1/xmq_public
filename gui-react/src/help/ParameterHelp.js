@@ -2008,6 +2008,24 @@ const ParameterHelp = {
         ],
         suggested: "one key=value per line; leave empty for no extra properties",
         link: {label: "Ingress Policies manual", path: "/xmq_doc_ingress_policies"}
+    },
+
+    "transformation_policy.script": {
+        title: "Transformation script",
+        text: [
+            "JavaScript (ES5.1 with partial ES2015 extensions, no classes/arrow functions/let/" +
+            "const/Promise/Map/Set) evaluated by the embedded sandboxed Duktape engine. The script " +
+            "is the body of a function with parameters payload and topic; it must return the new " +
+            "payload string. Both parameters and the return value are strings.",
+            "Use JSON.parse(payload) to read JSON and JSON.stringify(obj) to produce the result. " +
+            "There is no filesystem, network, process, print or timer; Duktape is not exposed. " +
+            "Each call is limited in memory and wall-clock time (100 ms); a failure or timeout " +
+            "refuses the publish with the Implementation specific error reason.",
+            "Matching policies run in creation order; a later policy receives the previous " +
+            "policy's output. The broker compiles the script when the policy is saved and refuses " +
+            "a syntax error without storing the policy."
+        ],
+        example: "var obj = JSON.parse(payload);\nobj.processed = true;\nobj.topic = topic;\nreturn JSON.stringify(obj);"
     }
 };
 

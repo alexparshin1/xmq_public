@@ -2281,6 +2281,52 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                             }
                         }
                     }
+                    if (const auto transformations = server().publishTransformations();
+                        transformations && !publishMessage->destination()->isCluster())
+                    {
+                        const auto& destination = *publishMessage->destination();
+                        const auto  topicName = destination.fullName();
+                        const auto  currentPayload = publishMessage->payload();
+                        const bool  retainedClear = publishMessage->isRetain() && currentPayload.empty();
+                        const bool  clusterControl = (topicName == "cluster/hello" || topicName == "cluster/join" ||
+                            topicName == "cluster/node-action") && getUsername() == "cluster";
+                        if (!retainedClear && !clusterControl)
+                        {
+                            const auto decision = transformations->transform(destination.path(), topicName, currentPayload);
+                            if (!decision.accepted)
+                            {
+                                // A QoS 2 message accepted before a restart can still be awaiting PUBREL;
+                                // its ack must not be re-sent as a refusal.
+                                if (publishMessage->getQos() == Qos::Qos2)
+                                {
+                                    const shared_lock lock(m_mutex);
+                                    if (m_unreleasedQos2Ids.contains(publishMessage->getId()))
+                                    {
+                                        ackPublishMessage(msg, ReasonCode::Success);
+                                        break;
+                                    }
+                                }
+                                const std::string refusedTopic(topicName);
+                                const auto        policyName = decision.rule ? decision.rule->name : std::string();
+                                const auto        failure = decision.error;
+                                server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                    [refusedTopic, policyName, failure]
+                                                    {
+                                                        return "publish to '" + refusedTopic + "' refused: transformation policy '" +
+                                                               policyName + "' failed: " + failure;
+                                                    });
+                                ackPublishMessage(msg, ReasonCode::ImplementationSpecificError);
+                                break;
+                            }
+                            if (decision.matched && decision.payload != currentPayload)
+                            {
+                                // The handler receives the message as const, but it is this
+                                // session's own parsed PUBLISH and is rewritten in place before
+                                // delivery, retain storage and queueing.
+                                const_cast<PublishMessage*>(publishMessage)->setPayload(decision.payload);
+                            }
+                        }
+                    }
                     if (auto* store = server().reliableMessageStore(); store && !publishMessage->destination()->isSystem())
                     {
                         if (!server().deliversOnReceiveThread())

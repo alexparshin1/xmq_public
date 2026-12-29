@@ -1431,6 +1431,59 @@
                 </xsd:complexType>
             </xsd:element>
 
+            <!-- One managed payload transformation policy. The script is the body of an
+                 ECMAScript (ES5.1 + Duktape extensions) function with parameters payload and
+                 topic; it returns the new payload string. Counters are node-local and reset on
+                 every (re)load. -->
+            <xsd:complexType name="TransformationPolicy">
+                <xsd:sequence>
+                    <xsd:element name="id" type="xsd:int"/>
+                    <xsd:element name="name" type="xsd:string"/>
+                    <xsd:element name="enabled" type="xsd:boolean"/>
+                    <xsd:element name="topic_filter" type="xsd:string"/>
+                    <xsd:element name="script" type="xsd:string"/>
+                    <xsd:element name="evaluated" type="xsd:int"/>
+                    <xsd:element name="transformed" type="xsd:int"/>
+                    <xsd:element name="failed" type="xsd:int"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:element name="TransformationPolicyControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="list"></xsd:enumeration>
+                                    <xsd:enumeration value="get"></xsd:enumeration>
+                                    <xsd:enumeration value="create"></xsd:enumeration>
+                                    <xsd:enumeration value="update"></xsd:enumeration>
+                                    <xsd:enumeration value="delete"></xsd:enumeration>
+                                    <xsd:enumeration value="set_enabled"></xsd:enumeration>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="id" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="name" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="topic_filter" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <!-- Function body; use return to produce the new payload string. -->
+                        <xsd:element name="script" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
+            <xsd:element name="TransformationPolicyControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"></xsd:element>
+                        <xsd:element name="message" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="list" type="tns:TransformationPolicy"
+                                     maxOccurs="unbounded" minOccurs="0"></xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
             <xsd:element name="ExtensionControl">
                 <xsd:complexType>
                     <xsd:sequence>
@@ -3541,6 +3594,12 @@
     <wsdl:message name="SchemaPolicyControlResponse">
         <wsdl:part name="parameters" element="tns:SchemaPolicyControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="TransformationPolicyControlRequest">
+        <wsdl:part name="parameters" element="tns:TransformationPolicyControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="TransformationPolicyControlResponse">
+        <wsdl:part name="parameters" element="tns:TransformationPolicyControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="UserGroupControlRequest">
         <wsdl:part name="parameters" element="tns:UserGroupControl"></wsdl:part>
     </wsdl:message>
@@ -3760,6 +3819,10 @@
             <wsdl:input message="tns:SchemaPolicyControlRequest"></wsdl:input>
             <wsdl:output message="tns:SchemaPolicyControlResponse"></wsdl:output>
         </wsdl:operation>
+        <wsdl:operation name="TransformationPolicyControl">
+            <wsdl:input message="tns:TransformationPolicyControlRequest"></wsdl:input>
+            <wsdl:output message="tns:TransformationPolicyControlResponse"></wsdl:output>
+        </wsdl:operation>
         <wsdl:operation name="UserGroupControl">
             <wsdl:input message="tns:UserGroupControlRequest"></wsdl:input>
             <wsdl:output message="tns:UserGroupControlResponse"></wsdl:output>
@@ -3975,6 +4038,16 @@
         <wsdl:operation name="SchemaPolicyControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/SchemaPolicyControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="TransformationPolicyControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/TransformationPolicyControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

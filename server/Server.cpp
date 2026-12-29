@@ -26,7 +26,9 @@
 #include "SchemaPolicyLoading.h"
 #include "BehaviourPolicies.h"
 #include "Settings/BehaviourPolicyStore.h"
+#include "Settings/TransformationPolicyStore.h"
 #include "PublishSchemaPolicies.h"
+#include "PublishTransformations.h"
 
 #include <sptk5/net/CachedSSLContext.h>
 #include <sptk5/net/SSLSocket.h>
@@ -457,6 +459,45 @@ void Server::reloadBehaviourPolicies()
     }
 }
 
+void Server::reloadTransformationPolicies()
+{
+    const auto settings = getSettings();
+    if (!settings)
+    {
+        m_publishTransformations.store(nullptr);
+        return;
+    }
+    std::vector<PublishTransformations::RuleInput> inputs;
+    try
+    {
+        if (const auto pool = settings->accountsPool())
+        {
+            TransformationPolicyStore store(pool);
+            store.createSchema();
+            for (const auto& row: store.list())
+            {
+                if (row.m_enabled)
+                {
+                    inputs.push_back({row.m_name, row.m_topicFilter, row.m_script});
+                }
+            }
+        }
+    }
+    catch (const std::exception& error)
+    {
+        // An unreadable store must not take the publish path or the broker down; no policies
+        // apply until it is readable again.
+        logMessage(LogSubject::ServerEvents, LogPriority::Warning,
+                   std::string("Managed transformation policies unavailable: ") + error.what());
+        m_publishTransformations.store(nullptr);
+        return;
+    }
+    // A script that does not compile is a hard error: ControlService validates before writing,
+    // so this is only reachable from a corrupted store, and silently skipping transformations
+    // would deliver untransformed payloads.
+    m_publishTransformations.store(PublishTransformations::fromInputs(inputs));
+}
+
 void Server::reloadSchemaPolicies(bool importFileOnce)
 {
     const auto init = loadSchemaPolicies(*getSettings(), importFileOnce);
@@ -477,6 +518,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
       , m_sessionTimer(make_shared<Timer>())
       , m_publishSchemaPolicies(static_cast<std::shared_ptr<const PublishSchemaPolicies>>(nullptr))
       , m_behaviourPolicies(static_cast<std::shared_ptr<const BehaviourPolicies>>(nullptr))
+      , m_publishTransformations(static_cast<std::shared_ptr<const PublishTransformations>>(nullptr))
       , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
       , m_storage(initializeStorage(*settings, cleanStart))
       , m_redisStorage(dynamic_pointer_cast<RedisStorage>(m_storageBackend))
@@ -510,6 +552,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
 {
     reloadSchemaPolicies(true);
     reloadBehaviourPolicies();
+    reloadTransformationPolicies();
 
     // Before anything serves: a node that could not read the cluster's configuration does not know
     // whether it belongs to a cluster, and serving on a guess risks writing over the sessions of a

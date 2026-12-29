@@ -47,6 +47,18 @@ Requires SPTK 5.6.26.
   the shared store and the `BehaviourPoliciesChanged` cluster command. `server_limits.duplicate_action`
   and `server_limits.publish_rate_*` are documented as the per-kind fallback.
 
+- **Managed payload transformation policies.** A new `xmq_transformation_policy` table in the
+  shared configuration database holds transformations matched by topic filter; each script is the
+  body of an ECMAScript (ES5.1 + Duktape extensions) function `(payload, topic)` returning the new
+  payload, compiled into a sandboxed Duktape runtime vendored in SPTK (`sptk::JavaScriptEngine`,
+  per-call 2 MiB heap, 100 ms timeout, 64 KiB script limit, no host functions). Matching policies
+  run in creation order before delivery; a script error, timeout or memory exhaustion refuses the
+  publish with the Implementation specific error reason. `TransformationPolicyControl`
+  (list/get/create/update/delete/set_enabled, `edit_config`, audited) and the Transformation
+  Policies screen manage them; a mutation reloads the node and broadcasts the
+  `TransformationPoliciesChanged` cluster invitation so every node re-reads the shared table.
+  Per-policy evaluated/transformed/failed counters are reported.
+
 - **Administrative RBAC and identity-provider management login.** Administrative rights are named
   permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,
   `manage_sessions`, `manage_server`, `backup`, `manage_extensions`) assigned to groups; the

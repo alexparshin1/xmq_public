@@ -148,6 +148,12 @@ public:
     [[nodiscard]] virtual const uint8_t* payloadData() const = 0;
 
     /**
+     * @brief Replaces the message payload.
+     * @param data New payload bytes.
+     */
+    virtual void setPayload(std::string_view data) = 0;
+
+    /**
      * @brief Get message payload size.
      * @return message payload size.
      */

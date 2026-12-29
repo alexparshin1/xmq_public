@@ -1872,6 +1872,9 @@ void Cluster::notifyAllNodes(const Command clusterCommand, const string& content
             case BehaviourPoliciesChanged:
                 node->publish(make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(BehaviourPoliciesChanged), string_view(content)));
                 break;
+            case TransformationPoliciesChanged:
+                node->publish(make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(TransformationPoliciesChanged), string_view(content)));
+                break;
             default:
                 break;
         }
@@ -1895,6 +1898,11 @@ void Cluster::notifyBehaviourPoliciesChanged() const
     // No payload: every node reads the shared store itself, so the message is only the
     // invitation to look.
     notifyAllNodes(Command::BehaviourPoliciesChanged);
+}
+
+void Cluster::notifyTransformationPoliciesChanged() const
+{
+    notifyAllNodes(Command::TransformationPoliciesChanged);
 }
 
 void Cluster::notifyUserChanged(const char action, const int64_t id, const string& username, const string& timestamp) const
@@ -3050,6 +3058,9 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
             // The policies themselves never travel either: each node reads the shared store, so a
             // message is an invitation to look.
             m_server->reloadBehaviourPolicies();
+            break;
+        case TransformationPoliciesChanged:
+            m_server->reloadTransformationPolicies();
             break;
         case AccountsChanged:
             // An empty message covers group or anonymous-access changes. A user event carries

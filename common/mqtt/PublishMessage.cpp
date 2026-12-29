@@ -14,6 +14,8 @@
 
 #include "PublishMessage.h"
 
+#include <limits>
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
@@ -162,4 +164,16 @@ string mqtt::PublishMessage::toString() const
     }
 
     return str.str();
+}
+
+void mqtt::PublishMessage::setPayload(const std::string_view data)
+{
+    if (data.size() > std::numeric_limits<uint32_t>::max())
+        throw Exception("Publish payload is too large");
+    const auto payloadOffset = static_cast<size_t>(m_payload - m_messageData.data());
+    m_messageData.resize(payloadOffset + data.size());
+    m_payload = m_messageData.data() + payloadOffset;
+    m_payloadSize = static_cast<uint32_t>(data.size());
+    if (!data.empty())
+        memcpy(m_payload, data.data(), data.size());
 }
