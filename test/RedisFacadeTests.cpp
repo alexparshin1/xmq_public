@@ -25,6 +25,8 @@
 #include <gtest/gtest.h>
 #include <sptk5/net/RedisCommand.h>
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <future>
 #include <map>
@@ -39,6 +41,23 @@ using namespace xmq;
 
 namespace {
 
+size_t testRedisDatabase()
+{
+    string path = URL(TestServers::redisUri()).path();
+    if (!path.empty() && path.front() == '/')
+    {
+        path.erase(0, 1);
+    }
+    // As in the connection itself: a numeric path selects that database; anything else leaves
+    // the connection in database 0.
+    if (path.empty() || path.size() > 5 ||
+        !all_of(path.begin(), path.end(), [](const char c) { return isdigit(static_cast<unsigned char>(c)) != 0; }))
+    {
+        return 0;
+    }
+    return stoi(path);
+}
+
 size_t countRedisClients()
 {
     const auto      redis = testRedisConnection(URL(TestServers::redisUri()));
@@ -48,14 +67,39 @@ size_t countRedisClients()
     {
         return 0;
     }
-    const auto list = results.front().asString();
-    size_t     clients = list.empty() ? 0 : 1;
-    for (const char c: list)
+    // CLIENT LIST is server-wide, and the build farm runs other systems' tests against other
+    // databases of the same Redis server at the same time - so only the clients in this test's
+    // own database are counted.
+    const auto database = testRedisDatabase();
+    const auto list = string(results.front().asString().c_str());
+    size_t     clients = 0;
+    size_t     position = 0;
+    while (position < list.size())
     {
-        if (c == '\n')
+        auto end = list.find('\n', position);
+        if (end == string::npos)
         {
-            ++clients;
+            end = list.size();
         }
+        const string_view line(list.data() + position, end - position);
+        const auto       dbPosition = line.find(" db=");
+        if (dbPosition != string_view::npos)
+        {
+            const auto start = dbPosition + 4;
+            auto       stop = line.find(' ', start);
+            if (stop == string_view::npos)
+            {
+                stop = line.size();
+            }
+            const auto digits = line.substr(start, stop - start);
+            if (!digits.empty() &&
+                all_of(digits.begin(), digits.end(), [](const char c) { return isdigit(static_cast<unsigned char>(c)) != 0; }) &&
+                stoi(string(digits)) == static_cast<int>(database))
+            {
+                ++clients;
+            }
+        }
+        position = end + 1;
     }
     return clients;
 }
