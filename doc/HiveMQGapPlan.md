@@ -659,6 +659,8 @@ screen and through `SchemaPolicyControl` (list/get/create/update/delete/set_enab
 `edit_config` permission, audited). The file-based `xmq_publish_schemas.json` is not
 consulted once the store is present and healthy. Since Protobuf is deliberately not part of 8a (it is item 15), 8b1, 8b2 and 8b3 are delivered and 8c (transformations) remains.
 
+**Delivered (2026-12-29, on the 1.2.4 tree), item 8c:** payload transformations are a managed, cluster-wide policy (table `xmq_transformation_policy` in `server/Settings/TransformationPolicyStore.{h,cpp}`): name, enabled, topic filter and an ECMAScript (ES5.1 with Duktape's partial ES2015 extensions) function body with parameters `payload` and `topic` returning the new payload string. Scripts run in the vendored Duktape 2.7 runtime wrapped by SPTK's `sptk::JavaScriptEngine` (`sptk5/JavaScript.h`, `duktape/` in SPTK): 2 MiB heap, 100 ms wall-clock timeout per call, 64 KiB script size, no filesystem/network/process/timers, `Duktape` hidden; the broker compiles the function when the policy is saved and refuses what does not compile. Matching policies run in creation order before delivery; a failure (script error, timeout or memory) refuses the publish with the MQTT 5 Implementation specific error reason and increments the rule's `failed` counter. `TransformationPolicyControl` (list/get/create/update/delete/set_enabled, `edit_config`, audited) and the Transformation Policies screen manage the set; mutations reload the node and broadcast `TransformationPoliciesChanged` (`$CLUSTER/request/transformation_policies_changed`) so every node re-reads the shared table. Protobuf is still item 15; 8d remains (Sparkplug module, item 9).
+
 
 ---
 

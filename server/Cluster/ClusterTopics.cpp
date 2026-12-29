@@ -38,6 +38,7 @@ constexpr string_view PskKeysChanged = "$CLUSTER/request/psk_keys_changed";
 constexpr string_view MaintenanceRequest = "$CLUSTER/request/maintenance";
 constexpr string_view MaintenanceResponse = "$CLUSTER/request/maintenance_response";
 constexpr string_view BehaviourPoliciesChanged = "$CLUSTER/request/behaviour_policies_changed";
+constexpr string_view TransformationPoliciesChanged = "$CLUSTER/request/transformation_policies_changed";
 } // namespace
 
 Topics::Topics(const STopicManager& topicManager)
@@ -60,6 +61,7 @@ Topics::Topics(const STopicManager& topicManager)
           {MaintenanceRequest, Command::MaintenanceRequest},
           {MaintenanceResponse, Command::MaintenanceResponse},
           {BehaviourPoliciesChanged, Command::BehaviourPoliciesChanged},
+          {TransformationPoliciesChanged, Command::TransformationPoliciesChanged},
       }
     , m_commandTopic {
           {Command::AttachNodeRequest, topicManager->getTopic(AttachNodeRequest)},
@@ -80,6 +82,7 @@ Topics::Topics(const STopicManager& topicManager)
           {Command::MaintenanceRequest, topicManager->getTopic(MaintenanceRequest)},
           {Command::MaintenanceResponse, topicManager->getTopic(MaintenanceResponse)},
           {Command::BehaviourPoliciesChanged, topicManager->getTopic(BehaviourPoliciesChanged)},
+          {Command::TransformationPoliciesChanged, topicManager->getTopic(TransformationPoliciesChanged)},
       }
 {
 }

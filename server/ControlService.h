@@ -96,6 +96,10 @@ public:
     void BehaviourPolicyControl(const CBehaviourPolicyControl& input, CBehaviourPolicyControlResponse& output,
                                 sptk::HttpAuthentication* authentication) override;
 
+    void TransformationPolicyControl(const CTransformationPolicyControl& input,
+                                     CTransformationPolicyControlResponse& output,
+                                     sptk::HttpAuthentication* authentication) override;
+
     void UserGroupControl(const CUserGroupControl& input, CUserGroupControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;
 

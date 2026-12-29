@@ -68,6 +68,34 @@ acknowledgements carry no failure reason. Empty retained publishes can still
 clear a retained value. Internal cluster control and broker-originated messages
 are outside client ingress validation.
 
+## Payload transformations
+
+Managed transformation policies live in the shared `xmq_transformation_policy` table (same
+configuration database as the ingress and behaviour policies): `id`, `name`, `enabled`,
+`topic_filter` and `script`. A matching publish on a topic matching the filter has its payload
+rewritten before delivery, retain storage and queueing; policies run in creation order and each
+receives the previous policy's output. The script is the body of a sandboxed ECMAScript (ES5.1
+with Duktape's partial ES2015 extensions) function with parameters `payload` and `topic`; it
+returns the new payload string. For example:
+
+```javascript
+var obj = JSON.parse(payload);
+obj.total = obj.a + obj.b;
+return JSON.stringify(obj);
+```
+
+Scripts run in the embedded Duktape runtime with no filesystem, network, process, timers or host
+functions; `Duktape` is not exposed. Every call is limited to 2 MiB of heap, 100 ms of wall-clock
+time and a 64 KiB script source; a syntax error is refused when the policy is saved. A script
+error, timeout or memory exhaustion refuses the publish with the MQTT 5 `Implementation specific
+error` reason (logged, counted per rule as `failed`). `TransformationPolicyControl`
+(list/get/create/update/delete/set_enabled, `edit_config` permission, audited) and the
+Transformation Policies screen manage the policies; a mutation reloads the node and broadcasts
+`TransformationPoliciesChanged` (`$CLUSTER/request/transformation_policies_changed`) so every
+node re-reads the shared table. Per-node `evaluated`/`transformed`/`failed` counters are reported
+in the list response and on the screen. A node with no configuration database applies no managed
+transformation policies.
+
 ## Behaviour policies
 
 Two managed policies live in the same shared `xmq_behaviour_policy` table (SQLite beside the

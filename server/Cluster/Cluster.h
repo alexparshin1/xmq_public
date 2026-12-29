@@ -314,6 +314,9 @@ public:
 
     /// Invites every connected node to re-read the managed behaviour policies.
     void notifyBehaviourPoliciesChanged() const;
+
+    /// Invites every connected node to re-read the managed transformation policies.
+    void notifyTransformationPoliciesChanged() const;
     void notifyUserChanged(char action, int64_t id, const std::string& username, const std::string& timestamp) const;
 
     /**

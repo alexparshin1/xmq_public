@@ -15,6 +15,7 @@
 
 #include "PublishSchemaPolicies.h"
 #include "BehaviourPolicies.h"
+#include "PublishTransformations.h"
 #include <atomic>
 #include <bitset>
 #include <functional>
@@ -163,6 +164,17 @@ public:
     /// Reloads the effective behaviour policies from the shared configuration database.
     /// Called at start and after every management action, or when another node reports a change.
     void reloadBehaviourPolicies();
+
+    /// The compiled payload transformation policies; nullptr when none are enabled or no
+    /// configuration database is configured. Read on the publish path, never the store.
+    [[nodiscard]] std::shared_ptr<const PublishTransformations> publishTransformations() const
+    {
+        return m_publishTransformations.load();
+    }
+
+    /// Reloads transformation policies from the shared configuration database. Called at
+    /// start, after a management action, and when another node reports a change.
+    void reloadTransformationPolicies();
 
     Server(const Server&) = delete;
     Server(Server&&) = delete;
@@ -767,6 +779,7 @@ private:
 
     AtomicSharedPtr<const PublishSchemaPolicies> m_publishSchemaPolicies;         ///< Read on every publish, replaced on reload.
     AtomicSharedPtr<const BehaviourPolicies> m_behaviourPolicies;            ///< Read on every publish, replaced on reload.
+    AtomicSharedPtr<const PublishTransformations> m_publishTransformations;  ///< Read on every publish, replaced on reload.
     SStorageBackend                   m_storageBackend;                                          ///< Persistent storage backend (Redis or SQL).
     SStorage                          m_storage;                                                 ///< Optionally persistent storage.
     std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis view of m_storageBackend, when that is the backend.

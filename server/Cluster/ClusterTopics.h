@@ -44,7 +44,10 @@ enum class Command
     MaintenanceResponse,
     /// Managed behaviour policies changed in the shared table; the message carries no payload,
     /// since every node reads the shared store itself.
-    BehaviourPoliciesChanged
+    BehaviourPoliciesChanged,
+    /// Managed transformation policies changed in the shared table; the message carries no
+    /// payload, since every node reads the shared store itself.
+    TransformationPoliciesChanged
 };
 
 /**

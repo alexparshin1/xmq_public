@@ -107,6 +107,15 @@ public:
     }
 
     /**
+     * @brief Replaces the message payload in place.
+     * The payload lives in the message's own packet buffer after the topic, packet id and
+     * properties; a transformation policy rewrites it before delivery, retain storage and
+     * queueing.
+     * @param data New payload bytes.
+     */
+    void setPayload(std::string_view data);
+
+    /**
      * @brief Get the message payload pointer.
      * @return Message payload pointer.
      */

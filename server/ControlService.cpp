@@ -32,8 +32,10 @@
 #include "Settings/AclRules.h"
 #include "Settings/SchemaPolicyStore.h"
 #include "Settings/BehaviourPolicyStore.h"
+#include "Settings/TransformationPolicyStore.h"
 #include "Settings/UriSecret.h"
 #include "PublishSchemaPolicies.h"
+#include "PublishTransformations.h"
 #include "Cluster/Coordinator.h"
 #include "Cluster/NodeIdentity.h"
 #include "OSService.h"
@@ -1000,6 +1002,7 @@ const std::set<std::string>& permissionCheckedOperations()
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
         "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
+        "TransformationPolicyControl",
         "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl",
         "UserGroupControl"
     };
@@ -2101,6 +2104,271 @@ void ControlService::BehaviourPolicyControl(const CBehaviourPolicyControl& input
     }
 }
 
+
+
+void ControlService::TransformationPolicyControl(const CTransformationPolicyControl& input,
+                                                 CTransformationPolicyControlResponse& output,
+                                                 sptk::HttpAuthentication* authentication)
+{
+    try
+    {
+        std::set<std::string> permissions;
+        CUser caller;
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "TransformationPolicyControl", admin_permissions::edit_config, authentication);
+
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "create" || action == "update" ||
+                              action == "delete" || action == "set_enabled";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+
+        const auto settings = getSettings();
+        if (!settings)
+        {
+            throw Exception("Settings are not loaded");
+        }
+        const auto pool = settings->accountsPool();
+        if (!pool)
+        {
+            throw Exception("Transformation policies need a configuration database");
+        }
+
+        TransformationPolicyStore store(pool);
+        store.createSchema();
+
+        const auto name = input.m_name.asString();
+        const auto id = input.m_id.asInt64();
+        std::string auditTarget = name.empty() ? (id > 0 ? "id " + std::to_string(id) : "") : std::string(name.c_str());
+
+        const auto validateProspective = [](const std::vector<TransformationPolicyStore::Row>& prospective)
+        {
+            // Disabled rows are compiled too: a script saved broken would only surface when
+            // somebody enables it.
+            std::vector<PublishTransformations::RuleInput> inputs;
+            for (const auto& row: prospective)
+            {
+                inputs.push_back({row.m_name, row.m_topicFilter, row.m_script});
+            }
+            try
+            {
+                (void)PublishTransformations::fromInputs(inputs);
+            }
+            catch (const std::exception& error)
+            {
+                throw Exception(std::string("The policy is not usable: ") + error.what());
+            }
+        };
+
+        std::vector<TransformationPolicyStore::Row> responseRows;
+
+        if (action == "list")
+        {
+            // below
+        }
+        else if (action == "get")
+        {
+            std::optional<TransformationPolicyStore::Row> found;
+            if (id > 0)
+            {
+                found = store.find(id);
+            }
+            else if (!name.empty())
+            {
+                for (const auto& row: store.list())
+                {
+                    if (row.m_name == std::string(name.c_str()))
+                    {
+                        found = row;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                throw Exception("A get needs the policy id or name");
+            }
+            if (!found.has_value())
+            {
+                throw Exception(id > 0 ? "No transformation policy with id " + std::to_string(id)
+                                       : "No transformation policy named '" + std::string(name.c_str()) + "'");
+            }
+            responseRows.push_back(*found);
+        }
+        else if (action == "create")
+        {
+            const auto topicFilter = input.m_topic_filter.asString();
+            const auto script = input.m_script.asString();
+            if (name.empty())
+            {
+                throw Exception("A transformation policy needs a name");
+            }
+            if (topicFilter.empty())
+            {
+                throw Exception("A transformation policy needs a topic filter");
+            }
+            if (script.empty())
+            {
+                throw Exception("A transformation policy needs a script");
+            }
+            TransformationPolicyStore::Row row;
+            row.m_name = std::string(name.c_str());
+            row.m_enabled = !input.m_enabled.isNull() ? input.m_enabled.asBool() : true;
+            row.m_topicFilter = std::string(topicFilter.c_str());
+            row.m_script = std::string(script.c_str());
+            auto prospective = store.list();
+            prospective.push_back(row);
+            validateProspective(prospective);
+            store.insert(row);
+            auditTarget = row.m_name;
+        }
+        else if (action == "update")
+        {
+            if (id <= 0)
+            {
+                throw Exception("An update needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No transformation policy with id " + std::to_string(id));
+            }
+            auto topicFilter = input.m_topic_filter.asString();
+            auto script = input.m_script.asString();
+            TransformationPolicyStore::Row row = *existing;
+            if (!name.empty())
+            {
+                row.m_name = std::string(name.c_str());
+            }
+            if (!input.m_enabled.isNull())
+            {
+                row.m_enabled = input.m_enabled.asBool();
+            }
+            if (!topicFilter.empty())
+            {
+                row.m_topicFilter = std::string(topicFilter.c_str());
+            }
+            if (!script.empty())
+            {
+                row.m_script = std::string(script.c_str());
+            }
+            auto prospective = store.list();
+            for (auto& candidate: prospective)
+            {
+                if (candidate.m_id == row.m_id)
+                {
+                    candidate = row;
+                    break;
+                }
+            }
+            validateProspective(prospective);
+            store.update(row);
+            auditTarget = row.m_name;
+        }
+        else if (action == "delete")
+        {
+            if (id <= 0)
+            {
+                throw Exception("A delete needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No transformation policy with id " + std::to_string(id));
+            }
+            store.remove(id);
+            auditTarget = existing->m_name;
+        }
+        else if (action == "set_enabled")
+        {
+            if (id <= 0)
+            {
+                throw Exception("A set_enabled needs the policy id");
+            }
+            if (input.m_enabled.isNull())
+            {
+                throw Exception("A set_enabled needs the enabled flag");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No transformation policy with id " + std::to_string(id));
+            }
+            store.setEnabled(id, input.m_enabled.asBool());
+            auditTarget = existing->m_name;
+        }
+        else
+        {
+            throw Exception("Unknown action: " + action);
+        }
+
+        if (mutating)
+        {
+            if (auto* liveServer = server())
+            {
+                liveServer->reloadTransformationPolicies();
+                if (const auto runningCluster = liveServer->cluster())
+                {
+                    runningCluster->notifyTransformationPoliciesChanged();
+                }
+            }
+        }
+
+        if (action != "get")
+        {
+            responseRows = store.list();
+        }
+        std::map<std::string, PublishTransformations::RuleStat> liveStats;
+        if (auto* liveServer = server())
+        {
+            if (const auto policies = liveServer->publishTransformations())
+            {
+                for (const auto& stat: policies->stats())
+                {
+                    liveStats[stat.name] = stat;
+                }
+            }
+        }
+        for (const auto& row: responseRows)
+        {
+            CTransformationPolicy one;
+            one.m_id = row.m_id;
+            one.m_name = row.m_name;
+            one.m_enabled = row.m_enabled;
+            one.m_topic_filter = row.m_topicFilter;
+            one.m_script = row.m_script;
+            if (const auto found = liveStats.find(row.m_name); found != liveStats.end())
+            {
+                one.m_evaluated = static_cast<int>(found->second.evaluated);
+                one.m_transformed = static_cast<int>(found->second.transformed);
+                one.m_failed = static_cast<int>(found->second.failed);
+            }
+            output.m_list.push_back(one);
+        }
+
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "transformation_policy." + std::string(action.c_str()), auditTarget, authentication);
+        }
+        output.m_result.m_success = true;
+        output.m_message = mutating ? String("Changes are accepted")
+                                    : action == "get" ? String("Transformation policy listed")
+                                                      : String("Transformation policies listed");
+    }
+    catch (const sptk::HTTPException&) { throw; }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
 
 void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroupControlResponse& output,
                                       HttpAuthentication* authentication)

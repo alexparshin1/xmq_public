@@ -140,6 +140,9 @@ SET (xmq_files
   service/CTraceControlResponse.cpp service/CTraceControlResponse.h
   service/CTraceRecording.cpp service/CTraceRecording.h
   service/CTraceSettings.cpp service/CTraceSettings.h
+  service/CTransformationPolicy.cpp service/CTransformationPolicy.h
+  service/CTransformationPolicyControl.cpp service/CTransformationPolicyControl.h
+  service/CTransformationPolicyControlResponse.cpp service/CTransformationPolicyControlResponse.h
   service/CUser.cpp service/CUser.h
   service/CUserControl.cpp service/CUserControl.h
   service/CUserControlResponse.cpp service/CUserControlResponse.h
