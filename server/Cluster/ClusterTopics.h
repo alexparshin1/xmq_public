@@ -41,7 +41,10 @@ enum class Command
     /// Cluster maintenance barrier request (pause/resume/local artefacts/restore).
     MaintenanceRequest,
     /// Reply to a cluster maintenance request.
-    MaintenanceResponse
+    MaintenanceResponse,
+    /// Managed behaviour policies changed in the shared table; the message carries no payload,
+    /// since every node reads the shared store itself.
+    BehaviourPoliciesChanged
 };
 
 /**

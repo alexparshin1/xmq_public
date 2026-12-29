@@ -17,6 +17,7 @@
 #include "server/ServerController.h"
 #include "server/Settings/UserStore.h"
 #include "server/Settings/AdminPermissions.h"
+#include "server/Settings/BehaviourPolicyStore.h"
 #include "server/Settings/PasswordHash.h"
 #include "test/TestServers.h"
 #include "test/TestMqttClient.h"
@@ -3283,7 +3284,7 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "Login", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
-        "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl",
+        "BehaviourPolicyControl", "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl",
         "SSLKeysControl", "ServerControl", "ServiceControl", "SettingsControl", "SetupState",
         "TraceControl", "UserControl", "UserGroupControl"
     };
@@ -3293,13 +3294,13 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
-        "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
-        "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
+        "BehaviourPolicyControl", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
+        "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
         "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl",
         "UserGroupControl"
     };
-    EXPECT_EQ(38U, implementedOperations.size()) << "the test's list is out of date with the service";
-    EXPECT_EQ(36U, permissionChecked.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(39U, implementedOperations.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(37U, permissionChecked.size()) << "the test's list is out of date with the service";
 
     xdoc::Document document;
     document.root()->load(xdoc::DataFormat::JSON, m_controlService->openapi());
@@ -3517,6 +3518,196 @@ TEST_F(XMQ_ControlServiceTests, schemaPolicyControlCreatesEditsDisablesAndDelete
 #else
     GTEST_SKIP() << "SPTK schema validation is disabled";
 #endif
+}
+
+TEST_F(XMQ_ControlServiceTests, behaviourPolicyControlListsAndRefusesAnUnknownActionAndAMissingGet)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+
+    CBehaviourPolicyControl listRequest;
+    listRequest.m_action = "list";
+    CBehaviourPolicyControlResponse listResponse;
+    m_controlService->BehaviourPolicyControl(listRequest, listResponse, &authentication);
+    ASSERT_TRUE(listResponse.m_result.m_success.asBool()) << listResponse.m_result.m_description.asString();
+
+    CBehaviourPolicyControl bad;
+    bad.m_action = "create";
+    bad.m_name = "test-unknown-action-" + std::to_string(::getpid());
+    bad.m_kind = "duplicate";
+    bad.m_policy_action = "explode";
+    CBehaviourPolicyControlResponse badResponse;
+    m_controlService->BehaviourPolicyControl(bad, badResponse, &authentication);
+    EXPECT_FALSE(badResponse.m_result.m_success.asBool());
+    const std::string message(badResponse.m_result.m_description.asString().c_str());
+    EXPECT_NE(std::string::npos, message.find("Unknown action")) << message;
+
+    // A get for a row that is not there names the id it looked for.
+    CBehaviourPolicyControl missing;
+    missing.m_action = "get";
+    missing.m_id = 987654321;
+    CBehaviourPolicyControlResponse missingResponse;
+    m_controlService->BehaviourPolicyControl(missing, missingResponse, &authentication);
+    EXPECT_FALSE(missingResponse.m_result.m_success.asBool());
+    const std::string missingMessage(missingResponse.m_result.m_description.asString().c_str());
+    EXPECT_NE(std::string::npos, missingMessage.find("987654321")) << missingMessage;
+}
+
+TEST_F(XMQ_ControlServiceTests, behaviourPolicyControlCreatesEditsDisablesAndDeletes)
+{
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    const std::string name = "test-behaviour-policy-" + std::to_string(::getpid());
+
+    // A publish_rate policy.
+    CBehaviourPolicyControl create;
+    create.m_action = "create";
+    create.m_name = name;
+    create.m_kind = "publish_rate";
+    create.m_policy_action = "disconnect";
+    create.m_limit_per_second = 7;
+    CBehaviourPolicyControlResponse created;
+    m_controlService->BehaviourPolicyControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+    ASSERT_EQ(1U, created.m_list.size());
+    const auto id = created.m_list[0].m_id.asInt64();
+    EXPECT_GT(id, 0);
+    EXPECT_EQ(name, std::string(created.m_list[0].m_name.asString().c_str()));
+    EXPECT_EQ("publish_rate", std::string(created.m_list[0].m_kind.asString().c_str()));
+    EXPECT_EQ("disconnect", std::string(created.m_list[0].m_policy_action.asString().c_str()));
+    EXPECT_EQ(7, created.m_list[0].m_limit_per_second.asInteger());
+
+    // get by id and by name each answer with that one policy.
+    CBehaviourPolicyControl getById;
+    getById.m_action = "get";
+    getById.m_id = id;
+    CBehaviourPolicyControlResponse got;
+    m_controlService->BehaviourPolicyControl(getById, got, &authentication);
+    ASSERT_TRUE(got.m_result.m_success.asBool()) << got.m_result.m_description.asString();
+    ASSERT_EQ(1U, got.m_list.size());
+    EXPECT_EQ(name, std::string(got.m_list[0].m_name.asString().c_str()));
+
+    CBehaviourPolicyControl getByName;
+    getByName.m_action = "get";
+    getByName.m_name = name;
+    CBehaviourPolicyControlResponse gotByName;
+    m_controlService->BehaviourPolicyControl(getByName, gotByName, &authentication);
+    ASSERT_TRUE(gotByName.m_result.m_success.asBool()) << gotByName.m_result.m_description.asString();
+    ASSERT_EQ(1U, gotByName.m_list.size());
+    EXPECT_EQ(id, gotByName.m_list[0].m_id.asInt64());
+
+    // The same name again is refused.
+    CBehaviourPolicyControl duplicate = create;
+    CBehaviourPolicyControlResponse duplicateResponse;
+    m_controlService->BehaviourPolicyControl(duplicate, duplicateResponse, &authentication);
+    EXPECT_FALSE(duplicateResponse.m_result.m_success.asBool());
+
+    // Update narrows the limit.
+    CBehaviourPolicyControl update;
+    update.m_action = "update";
+    update.m_id = id;
+    update.m_limit_per_second = 3;
+    CBehaviourPolicyControlResponse updated;
+    m_controlService->BehaviourPolicyControl(update, updated, &authentication);
+    ASSERT_TRUE(updated.m_result.m_success.asBool()) << updated.m_result.m_description.asString();
+    ASSERT_EQ(1U, updated.m_list.size());
+    EXPECT_EQ(3, updated.m_list[0].m_limit_per_second.asInteger());
+
+    // Disable keeps the row, marked disabled.
+    CBehaviourPolicyControl disable;
+    disable.m_action = "set_enabled";
+    disable.m_id = id;
+    disable.m_enabled = false;
+    CBehaviourPolicyControlResponse disabled;
+    m_controlService->BehaviourPolicyControl(disable, disabled, &authentication);
+    ASSERT_TRUE(disabled.m_result.m_success.asBool()) << disabled.m_result.m_description.asString();
+    ASSERT_EQ(1U, disabled.m_list.size());
+    EXPECT_FALSE(disabled.m_list[0].m_enabled.asBool());
+
+    // Delete removes it.
+    CBehaviourPolicyControl remove;
+    remove.m_action = "delete";
+    remove.m_id = id;
+    CBehaviourPolicyControlResponse removed;
+    m_controlService->BehaviourPolicyControl(remove, removed, &authentication);
+    ASSERT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+    EXPECT_EQ(0U, removed.m_list.size());
+}
+
+TEST_F(XMQ_ControlServiceTests, behaviourPolicyControlRefusesANonAdminCaller)
+{
+    // A plain user has no edit_config right.
+    CUserControl createUser;
+    createUser.m_action = "add";
+    CUser user;
+    user.m_id = 0;
+    user.m_username = "behaviour-policy-refuser-" + std::to_string(::getpid());
+    user.m_password = "Refuser-1!";
+    user.m_is_enabled = true;
+    createUser.m_user = user;
+
+    HttpAuthentication adminAuthentication("bearer " + Login("admin", "admin"));
+    CUserControlResponse created;
+    m_controlService->UserControl(createUser, created, &adminAuthentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+
+    HttpAuthentication plainAuthentication("bearer " + Login(user.m_username.asString().c_str(), "Refuser-1!"));
+
+    CBehaviourPolicyControl create;
+    create.m_action = "create";
+    create.m_name = "should-not-exist-" + std::to_string(::getpid());
+    create.m_kind = "duplicate";
+    create.m_policy_action = "silent";
+    CBehaviourPolicyControlResponse response;
+    EXPECT_THROW(m_controlService->BehaviourPolicyControl(create, response, &plainAuthentication), sptk::HTTPException);
+}
+
+TEST_F(XMQ_ControlServiceTests, behaviourPolicyControlLiveTriggeredCountIsReported)
+{
+    // With the live broker up, the enabled duplicate policy reports the node's live counter.
+    auto liveServer = server();
+    const auto server = liveServer;
+    ASSERT_TRUE(server);
+    const auto pool = server->getSettings()->accountsPool();
+    ASSERT_TRUE(pool);
+
+    BehaviourPolicyStore store(pool);
+    BehaviourPolicyStore::Row row;
+    row.m_name = "live-triggered-" + std::to_string(::getpid());
+    row.m_enabled = true;
+    row.m_kind = BehaviourPolicyStore::Kind::Duplicate;
+    row.m_action = BehaviourPolicyStore::Action::Silent;
+    row.m_limitPerSecond = 0;
+
+    // Clean up whatever a previous run left, so the enabled duplicate is this one.
+    if (const auto existing = store.findEnabled(BehaviourPolicyStore::Kind::Duplicate))
+    {
+        if (existing->m_name != row.m_name)
+        {
+            store.setEnabled(existing->m_id, false);
+        }
+    }
+    const auto id = store.insert(row);
+    server->reloadBehaviourPolicies();
+
+    HttpAuthentication authentication("bearer " + Login("admin", "admin"));
+    CBehaviourPolicyControl list;
+    list.m_action = "list";
+    CBehaviourPolicyControlResponse listResponse;
+    m_controlService->BehaviourPolicyControl(list, listResponse, &authentication);
+    ASSERT_TRUE(listResponse.m_result.m_success.asBool()) << listResponse.m_result.m_description.asString();
+
+    int triggered = -1;
+    for (const auto& policy: listResponse.m_list)
+    {
+        if (policy.m_id.asInt64() == id)
+        {
+            triggered = policy.m_triggered.asInteger();
+            break;
+        }
+    }
+    EXPECT_GE(triggered, 0) << "the enabled policy must report a live count, not nothing";
+
+    store.setEnabled(id, false);
+    server->reloadBehaviourPolicies();
 }
 
 } // namespace xmq

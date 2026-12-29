@@ -28,6 +28,20 @@ Requires SPTK 5.6.26.
   `edit_config` permission, audit-logged) and an **Ingress Policies** screen in the web
   interface manage the set; the file is not consulted once the store is present and healthy.
 
+- **Managed behaviour policies.** The duplicate-publish handling and the per-client publish rate
+  limit are now managed in the shared configuration database instead of `server_limits` alone: a
+  `xmq_behaviour_policy` table (SQLite beside the configuration by default) holds a name, a kind
+  (`duplicate` or `publish_rate`), an action (`allow|log|silent` for duplicate, `log|silent|disconnect`
+  for publish_rate), a limit per second (publish_rate only, 1..2147483647) and an enabled flag, at most
+  one enabled row per kind. The publish path reads an immutable snapshot rebuilt at start, after a
+  management action and after a `BehaviourPoliciesChanged` cluster invitation; no store or no enabled
+  row of a kind falls back to that kind's `server_limits`, and an enabled row of a kind overrides the
+  whole kind's `server_limits`. `BehaviourPolicyControl` (list/get/create/update/delete/set_enabled,
+  `edit_config` permission, audit-logged, reports the per-node live triggered count per row) and a
+  **Behaviour Policies** screen under Configuration manage the set; cluster-wide consistency follows
+  the shared store and the `BehaviourPoliciesChanged` cluster command. `server_limits.duplicate_action`
+  and `server_limits.publish_rate_*` are documented as the per-kind fallback.
+
 - **Administrative RBAC and identity-provider management login.** Administrative rights are named
   permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,
   `manage_sessions`, `manage_server`, `backup`, `manage_extensions`) assigned to groups; the

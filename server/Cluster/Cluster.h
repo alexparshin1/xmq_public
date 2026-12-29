@@ -311,6 +311,9 @@ public:
     /// Tells the other nodes that the shared pre-shared key table changed, carrying the database
     /// clock of the change so a node already at that stamp can skip the read.
     void notifyPskKeysChanged(const std::string& cursor) const;
+
+    /// Invites every connected node to re-read the managed behaviour policies.
+    void notifyBehaviourPoliciesChanged() const;
     void notifyUserChanged(char action, int64_t id, const std::string& username, const std::string& timestamp) const;
 
     /**

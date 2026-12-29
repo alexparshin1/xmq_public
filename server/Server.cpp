@@ -24,6 +24,8 @@
 #include "Settings/UriSecret.h"
 #include "Settings/ConfigurationStore.h"
 #include "SchemaPolicyLoading.h"
+#include "BehaviourPolicies.h"
+#include "Settings/BehaviourPolicyStore.h"
 #include "PublishSchemaPolicies.h"
 
 #include <sptk5/net/CachedSSLContext.h>
@@ -438,6 +440,23 @@ SStorage Server::initializeStorage(const Settings& settings, const std::optional
 }
 
 
+void Server::reloadBehaviourPolicies()
+{
+    const auto settings = getSettings();
+    if (!settings)
+    {
+        return; // keep the previous snapshot
+    }
+    const auto pool = settings->accountsPool();
+    auto store = pool ? std::make_shared<BehaviourPolicyStore>(pool) : nullptr;
+    std::string warning;
+    m_behaviourPolicies.store(BehaviourPolicies::load(*settings, store, warning));
+    if (!warning.empty())
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Warning, warning);
+    }
+}
+
 void Server::reloadSchemaPolicies(bool importFileOnce)
 {
     const auto init = loadSchemaPolicies(*getSettings(), importFileOnce);
@@ -457,6 +476,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     : ServerData(settings, logEngine, socketEventsMode, trace)
       , m_sessionTimer(make_shared<Timer>())
       , m_publishSchemaPolicies(static_cast<std::shared_ptr<const PublishSchemaPolicies>>(nullptr))
+      , m_behaviourPolicies(static_cast<std::shared_ptr<const BehaviourPolicies>>(nullptr))
       , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
       , m_storage(initializeStorage(*settings, cleanStart))
       , m_redisStorage(dynamic_pointer_cast<RedisStorage>(m_storageBackend))
@@ -489,6 +509,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
                                 : settings->m_server_limits.m_sys_interval.asInteger())))
 {
     reloadSchemaPolicies(true);
+    reloadBehaviourPolicies();
 
     // Before anything serves: a node that could not read the cluster's configuration does not know
     // whether it belongs to a cluster, and serving on a guess risks writing over the sessions of a

@@ -14,6 +14,7 @@
 #pragma once
 
 #include "PublishSchemaPolicies.h"
+#include "BehaviourPolicies.h"
 #include <atomic>
 #include <bitset>
 #include <functional>
@@ -151,6 +152,17 @@ public:
     /// so the legacy file is adopted once when the store is empty) and after every management action.
     /// @param importFileOnce  When true, adopt the legacy file's entries into an empty store.
     void reloadSchemaPolicies(bool importFileOnce = false);
+
+    /// The effective behaviour policies (duplicate handling and per-client rate limit).
+    /// The publish path reads only this snapshot, never the store.
+    [[nodiscard]] std::shared_ptr<const BehaviourPolicies> behaviourPolicies() const
+    {
+        return m_behaviourPolicies.load();
+    }
+
+    /// Reloads the effective behaviour policies from the shared configuration database.
+    /// Called at start and after every management action, or when another node reports a change.
+    void reloadBehaviourPolicies();
 
     Server(const Server&) = delete;
     Server(Server&&) = delete;
@@ -754,6 +766,7 @@ private:
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 
     AtomicSharedPtr<const PublishSchemaPolicies> m_publishSchemaPolicies;         ///< Read on every publish, replaced on reload.
+    AtomicSharedPtr<const BehaviourPolicies> m_behaviourPolicies;            ///< Read on every publish, replaced on reload.
     SStorageBackend                   m_storageBackend;                                          ///< Persistent storage backend (Redis or SQL).
     SStorage                          m_storage;                                                 ///< Optionally persistent storage.
     std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis view of m_storageBackend, when that is the backend.

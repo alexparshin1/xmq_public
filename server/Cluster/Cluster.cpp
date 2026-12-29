@@ -1869,6 +1869,9 @@ void Cluster::notifyAllNodes(const Command clusterCommand, const string& content
             case PskKeysChanged:
                 node->publish(make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(PskKeysChanged), string_view(content)));
                 break;
+            case BehaviourPoliciesChanged:
+                node->publish(make_shared<mqtt::PublishMessage>(m_clusterTopics.getTopic(BehaviourPoliciesChanged), string_view(content)));
+                break;
             default:
                 break;
         }
@@ -1885,6 +1888,13 @@ void Cluster::notifyPskKeysChanged(const string& cursor) const
     // The cursor, not the keys: every node reads the shared table itself, so what travels here is
     // which change to look for. A node already at that stamp does nothing.
     notifyAllNodes(Command::PskKeysChanged, cursor);
+}
+
+void Cluster::notifyBehaviourPoliciesChanged() const
+{
+    // No payload: every node reads the shared store itself, so the message is only the
+    // invitation to look.
+    notifyAllNodes(Command::BehaviourPoliciesChanged);
 }
 
 void Cluster::notifyUserChanged(const char action, const int64_t id, const string& username, const string& timestamp) const
@@ -3035,6 +3045,11 @@ void Cluster::processClusterMessage(const SPublishMessage& message, const string
             // an invitation to look rather than the change. A reload that finds nothing different
             // leaves the TLS contexts alone, which is why this is safe to repeat.
             m_server->pskKeysChanged();
+            break;
+        case BehaviourPoliciesChanged:
+            // The policies themselves never travel either: each node reads the shared store, so a
+            // message is an invitation to look.
+            m_server->reloadBehaviourPolicies();
             break;
         case AccountsChanged:
             // An empty message covers group or anonymous-access changes. A user event carries
