@@ -2010,6 +2010,80 @@ const ParameterHelp = {
         link: {label: "Ingress Policies manual", path: "/xmq_doc_ingress_policies"}
     },
 
+    "sparkplug.enabled": {
+        title: "Sparkplug Aware broker",
+        text: [
+            "When enabled, the broker behaves as a Sparkplug 3.0 Aware broker for the configured " +
+            "namespace: NBIRTH and DBIRTH messages are stored and republished retained under " +
+            "$sparkplug/certificates/<namespace>/<group_id>/<NBIRTH|DBIRTH>/<edge_node_id>[/<device_id>] " +
+            "so late-joining applications can retrieve the birth certificate.",
+            "The original birth message is still delivered normally; the certificate copy is an " +
+            "internal publication and never re-enters validation, transformations or this rule. " +
+            "Regular Sparkplug traffic works with the option off."
+        ]
+    },
+
+    "sparkplug.namespace": {
+        title: "Sparkplug namespace",
+        text: [
+            "The first topic level of the Sparkplug namespace, spBv1.0 by default. It must be a " +
+            "single MQTT topic level: no '/', '+', '#' or whitespace."
+        ],
+        suggested: "spBv1.0"
+    },
+
+    "sparkplug.validate_payloads": {
+        title: "Validate SparkplugB payloads",
+        text: [
+            "When enabled, SparkplugB payloads on Sparkplug topics in the namespace are decoded " +
+            "as protobuf Payload/Metric messages and checked: a datatype and a matching value " +
+            "are required for every metric (unless is_null is set), and NBIRTH/NDEATH must " +
+            "contain a numeric bdSeq metric.",
+            "An invalid payload increments $SYS/broker/sparkplug/invalid_payloads (Prometheus " +
+            "xmq_broker_sparkplug_invalid_payloads_total) and is handled by Invalid payload " +
+            "action. Decoding depends on no external protobuf library."
+        ]
+    },
+
+    "sparkplug.invalid_action": {
+        title: "Invalid SparkplugB payload action",
+        text: [
+            "log (the default) counts and logs the invalid payload and delivers it unchanged.",
+            "reject refuses the publish with the MQTT 5 Payload format invalid reason.",
+            "drop acknowledges the publish and delivers nothing."
+        ]
+    },
+
+    "sparkplug.publish_json": {
+        title: "Publish SparkplugB JSON",
+        text: [
+            "When enabled, each valid SparkplugB message is also published by the broker as a " +
+            "JSON object to $sparkplug/json/<original-topic>, containing topic, timestamp, seq " +
+            "and the decoded metrics with name, alias, timestamp, datatype, is_null and value.",
+            "The internal publication does not re-enter client validation or transformations."
+        ]
+    },
+
+    "sparkplug.fanout_metrics": {
+        title: "SparkplugB metric fan-out",
+        text: [
+            "When enabled, each named scalar metric of a valid SparkplugB message is published " +
+            "to $sparkplug/metrics/<group>/<edge>[/<device>]/<metric> with its value as text " +
+            "(numbers, true/false, strings; bytes as hex). Internal publications do not loop."
+        ]
+    },
+
+    "sparkplug.rewrite_ndeath_timestamp": {
+        title: "Rewrite NDEATH timestamp",
+        text: [
+            "When enabled, the broker replaces the top-level protobuf field 1 (timestamp, " +
+            "milliseconds since the Unix epoch) of NDEATH payloads with the UTC delivery time, " +
+            "leaving every other protobuf field untouched. A malformed payload is left unchanged.",
+            "Requires the Sparkplug Aware broker to be enabled. This does not decode or validate " +
+            "SparkplugB payloads."
+        ]
+    },
+
     "transformation_policy.script": {
         title: "Transformation script",
         text: [

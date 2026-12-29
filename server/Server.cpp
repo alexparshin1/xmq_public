@@ -29,6 +29,7 @@
 #include "Settings/TransformationPolicyStore.h"
 #include "PublishSchemaPolicies.h"
 #include "PublishTransformations.h"
+#include "SparkplugAware.h"
 
 #include <sptk5/net/CachedSSLContext.h>
 #include <sptk5/net/SSLSocket.h>
@@ -498,6 +499,34 @@ void Server::reloadTransformationPolicies()
     m_publishTransformations.store(PublishTransformations::fromInputs(inputs));
 }
 
+void Server::reloadSparkplugConfig()
+{
+    if (const auto settings = getSettings())
+    {
+        const auto values = settings->sparkplugSettings();
+        auto config = make_shared<SparkplugConfig>();
+        config->m_enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
+        config->m_namespace = values.m_namespace.isNull() ? "spBv1.0" : std::string(values.m_namespace.asString().c_str());
+        if (config->m_namespace.empty())
+            config->m_namespace = "spBv1.0";
+        config->m_rewriteNdeathTimestamp = !values.m_rewrite_ndeath_timestamp.isNull() &&
+                                           values.m_rewrite_ndeath_timestamp.asBool();
+        config->m_validatePayloads = !values.m_validate_payloads.isNull() && values.m_validate_payloads.asBool();
+        const std::string invalidAction = values.m_invalid_action.isNull()
+                                              ? std::string("log")
+                                              : std::string(values.m_invalid_action.asString().trim().c_str());
+        if (invalidAction == "reject")
+            config->m_invalidAction = SparkplugInvalidAction::Reject;
+        else if (invalidAction == "drop")
+            config->m_invalidAction = SparkplugInvalidAction::Drop;
+        else
+            config->m_invalidAction = SparkplugInvalidAction::Log;
+        config->m_publishJson = !values.m_publish_json.isNull() && values.m_publish_json.asBool();
+        config->m_fanoutMetrics = !values.m_fanout_metrics.isNull() && values.m_fanout_metrics.asBool();
+        m_sparkplugConfig.store(config);
+    }
+}
+
 void Server::reloadSchemaPolicies(bool importFileOnce)
 {
     const auto init = loadSchemaPolicies(*getSettings(), importFileOnce);
@@ -519,6 +548,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
       , m_publishSchemaPolicies(static_cast<std::shared_ptr<const PublishSchemaPolicies>>(nullptr))
       , m_behaviourPolicies(static_cast<std::shared_ptr<const BehaviourPolicies>>(nullptr))
       , m_publishTransformations(static_cast<std::shared_ptr<const PublishTransformations>>(nullptr))
+      , m_sparkplugConfig(static_cast<std::shared_ptr<const SparkplugConfig>>(nullptr))
       , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
       , m_storage(initializeStorage(*settings, cleanStart))
       , m_redisStorage(dynamic_pointer_cast<RedisStorage>(m_storageBackend))
@@ -553,6 +583,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     reloadSchemaPolicies(true);
     reloadBehaviourPolicies();
     reloadTransformationPolicies();
+    reloadSparkplugConfig();
 
     // Before anything serves: a node that could not read the cluster's configuration does not know
     // whether it belongs to a cluster, and serving on a guess risks writing over the sessions of a

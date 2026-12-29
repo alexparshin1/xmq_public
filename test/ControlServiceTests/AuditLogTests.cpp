@@ -988,6 +988,39 @@ TEST_F(XMQ_AuditLogTests, permissionRefusalsAndRoleChangesAreRecorded)
         << joinLines(lines);
 }
 
+TEST_F(XMQ_AuditLogTests, sparkplugSettingsChangesAreRecorded)
+{
+    auto authentication = signIn("192.0.2.123");
+    CSparkplugControl get;
+    get.m_action = "get";
+    CSparkplugControlResponse current;
+    m_controlService->SparkplugControl(get, current, &authentication);
+    ASSERT_TRUE(current.m_result.m_success.asBool()) << current.m_result.m_description.asString();
+    const auto original = current.m_settings;
+
+    const auto start = readLines(m_auditPath).size();
+    CSparkplugControl set;
+    set.m_action = "set";
+    set.m_settings = original;
+    set.m_settings.m_namespace = "audit-sparkplug-ns";
+    CSparkplugControlResponse saved;
+    m_controlService->SparkplugControl(set, saved, &authentication);
+    ASSERT_TRUE(saved.m_result.m_success.asBool()) << saved.m_result.m_description.asString();
+
+    const auto lines = readLines(m_auditPath);
+    ASSERT_EQ(start + 1, lines.size());
+    EXPECT_TRUE(hasField(lines[start], "operation", "sparkplug.set"));
+    EXPECT_TRUE(hasField(lines[start], "target", "enabled=false,namespace=audit-sparkplug-ns,rewrite_ndeath_timestamp=false,validate_payloads=false,invalid_action=log,publish_json=false,fanout_metrics=false"))
+        << lines[start];
+
+    CSparkplugControl restore;
+    restore.m_action = "set";
+    restore.m_settings = original;
+    CSparkplugControlResponse restored;
+    m_controlService->SparkplugControl(restore, restored, &authentication);
+    ASSERT_TRUE(restored.m_result.m_success.asBool()) << restored.m_result.m_description.asString();
+}
+
 TEST_F(XMQ_AuditLogTests, transformationPolicyMutationsAreRecorded)
 {
     auto authentication = signIn("192.0.2.123");

@@ -293,6 +293,9 @@ Buffer buildOtlpMetricsRequest(const optional<BrokerMetrics>& broker, const Host
         counters("xmq_broker_publish_rate_limited_total",
                  "PUBLISH messages refused by the per-client rate limit.",
                  nullptr, broker->publishRateLimited);
+        counters("xmq_broker_sparkplug_invalid_payloads_total",
+                 "SparkplugB payloads refused by the Sparkplug module as invalid.",
+                 nullptr, broker->sparkplugInvalidPayloads);
         gauges("xmq_broker_retained_messages", "Retained messages held.", nullptr, broker->messagesRetained);
         gauges("xmq_broker_stored_messages", "Messages held for later delivery: retained plus queued.", nullptr,
                broker->messagesStored);

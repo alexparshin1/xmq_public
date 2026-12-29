@@ -15,6 +15,7 @@
 #include "ClientSession.h"
 #include "server/ReliableMessageStore.h"
 #include "Server.h"
+#include "SparkplugPayload.h"
 #include "base/LatencyTrace.h"
 #include "base/MessageProperties.h"
 #include "base/ProtocolException.h"
@@ -2324,6 +2325,102 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                 // session's own parsed PUBLISH and is rewritten in place before
                                 // delivery, retain storage and queueing.
                                 const_cast<PublishMessage*>(publishMessage)->setPayload(decision.payload);
+                            }
+                        }
+                    }
+                    if (const auto sparkplug = server().sparkplugConfig();
+                        sparkplug && sparkplug->m_enabled && !publishMessage->destination()->isCluster())
+                    {
+                        const auto&      destination = *publishMessage->destination();
+                        const std::string topicText(destination.fullName());
+                        const auto       messageType = sparkplugMessageType(*sparkplug, destination.path());
+                        SparkplugPayload decoded;
+                        bool             decodedOk = false;
+
+                        if (!messageType.empty() &&
+                            (sparkplug->m_validatePayloads || sparkplug->m_publishJson || sparkplug->m_fanoutMetrics))
+                        {
+                            std::string decodeError;
+                            bool valid = decodeSparkplugPayload(publishMessage->payload(), decoded, decodeError);
+                            if (valid && sparkplug->m_validatePayloads)
+                                valid = validateSparkplugPayload(decoded, messageType, decodeError);
+                            if (!valid)
+                            {
+                                if (auto* statistics = server().systemStatistics())
+                                    statistics->registerSparkplugInvalidPayload();
+                                const auto invalidAction = sparkplug->m_invalidAction;
+                                const auto logTopic = topicText;
+                                server().logMessage(LogSubject::Publish, LogPriority::Info,
+                                                    [logTopic, decodeError, invalidAction]
+                                                    {
+                                                        return "publish to '" + logTopic +
+                                                               "' SparkplugB payload invalid: " + decodeError +
+                                                               (invalidAction == SparkplugInvalidAction::Log
+                                                                    ? " (delivered unchanged)."
+                                                                    : invalidAction == SparkplugInvalidAction::Reject
+                                                                        ? " (publish rejected)."
+                                                                        : " (publish dropped).");
+                                                    });
+                                if (invalidAction == SparkplugInvalidAction::Reject)
+                                {
+                                    ackPublishMessage(msg, ReasonCode::PayloadFormatInvalid);
+                                    break;
+                                }
+                                if (invalidAction == SparkplugInvalidAction::Drop)
+                                {
+                                    ackPublishMessage(msg, ReasonCode::Success);
+                                    break;
+                                }
+                            }
+                            else
+                            {
+                                decodedOk = true;
+                            }
+                        }
+
+                        const auto action = sparkplugActionFor(*sparkplug, destination.path());
+                        if (!action.certificateTopic.empty())
+                        {
+                            // Retain the birth message under its certificate topic through the
+                            // internal delivery path: it neither re-enters client policies nor
+                            // returns to this publish path, so a certificate copy cannot loop.
+                            auto certificate = make_shared<mqtt::PublishMessage>(
+                                server().getTopic(action.certificateTopic), publishMessage->payload(),
+                                static_cast<MessageId>(0), true);
+                            // Broker-originated publication: the certificate topic is a system
+                            // topic ($sparkplug/...), which a client-domain publication may not
+                            // write or retain.
+                            server().getSubscriptionManager()->publishMessage(certificate, MessageDomain::Server);
+                        }
+                        else if (action.rewriteNdeathTimestamp)
+                        {
+                            const auto rewritten = rewriteSparkplugTimestamp(publishMessage->payload(),
+                                                                           sparkplugTimestampNowMs());
+                            const_cast<PublishMessage*>(publishMessage)->setPayload(rewritten);
+                            if (decodedOk && (sparkplug->m_publishJson || sparkplug->m_fanoutMetrics))
+                            {
+                                std::string decodeError;
+                                decodedOk = decodeSparkplugPayload(publishMessage->payload(), decoded, decodeError);
+                            }
+                        }
+
+                        if (decodedOk)
+                        {
+                            if (sparkplug->m_publishJson)
+                            {
+                                const auto json = sparkplugPayloadToJson(topicText, decoded);
+                                auto jsonMessage = make_shared<mqtt::PublishMessage>(
+                                    server().getTopic("$sparkplug/json/" + topicText), json);
+                                server().getSubscriptionManager()->publishMessage(jsonMessage, MessageDomain::Server);
+                            }
+                            if (sparkplug->m_fanoutMetrics)
+                            {
+                                for (const auto& publication: sparkplugMetricFanout(destination.path(), decoded))
+                                {
+                                    auto metricMessage = make_shared<mqtt::PublishMessage>(
+                                        server().getTopic(publication.topic), publication.payload);
+                                    server().getSubscriptionManager()->publishMessage(metricMessage, MessageDomain::Server);
+                                }
                             }
                         }
                     }

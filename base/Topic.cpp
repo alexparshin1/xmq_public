@@ -50,6 +50,11 @@ void Topic::analyzeDollarTopic(const char*& elementStart)
     {
         m_isCluster = true;
     }
+    else if (strncasecmp(elementStart, "$sparkplug/", 11) == 0)
+    {
+        // Sparkplug Aware certificate topics ($sparkplug/certificates/...).
+        m_isSystem = true;
+    }
     else
     {
         throw Exception("Invalid topic name '" + string(m_buffer.c_str()) + "'");

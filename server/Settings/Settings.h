@@ -25,6 +25,7 @@
 #include "UserManager.h"
 #include "service/CInitialSetup.h"
 #include "service/CAudit.h"
+#include "service/CSparkplug.h"
 #include "service/CHistorySettings.h"
 #include "service/CAlerts.h"
 #include "service/CPrometheusSettings.h"
@@ -189,6 +190,15 @@ public:
      * @return the resolved path.
      */
     [[nodiscard]] static std::filesystem::path resolveAuditPath(const std::string& configured);
+
+    /// The Sparkplug Aware settings as the interface edits them, with defaults filled in.
+    [[nodiscard]] CSparkplug sparkplugSettings() const;
+
+    /// Stores the Sparkplug Aware settings and writes them to the configuration file.
+    void setSparkplugSettings(const CSparkplug& values);
+
+    /// Refuses a Sparkplug namespace the broker cannot use; throws invalid_argument naming the key.
+    static void validateSparkplugSettings(const CSparkplug& sparkplug);
 
     /// The metric history settings as the interface edits them, with the defaults filled in.
     [[nodiscard]] CHistorySettings historySettings() const;

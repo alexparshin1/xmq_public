@@ -16,6 +16,7 @@
 #include "PublishSchemaPolicies.h"
 #include "BehaviourPolicies.h"
 #include "PublishTransformations.h"
+#include "SparkplugAware.h"
 #include <atomic>
 #include <bitset>
 #include <functional>
@@ -175,6 +176,15 @@ public:
     /// Reloads transformation policies from the shared configuration database. Called at
     /// start, after a management action, and when another node reports a change.
     void reloadTransformationPolicies();
+
+    /// Sparkplug Aware broker settings (enabled, namespace, NDEATH timestamp rewrite).
+    [[nodiscard]] std::shared_ptr<const SparkplugConfig> sparkplugConfig() const
+    {
+        return m_sparkplugConfig.load();
+    }
+
+    /// Reloads the Sparkplug Aware settings from the local configuration.
+    void reloadSparkplugConfig();
 
     Server(const Server&) = delete;
     Server(Server&&) = delete;
@@ -780,6 +790,7 @@ private:
     AtomicSharedPtr<const PublishSchemaPolicies> m_publishSchemaPolicies;         ///< Read on every publish, replaced on reload.
     AtomicSharedPtr<const BehaviourPolicies> m_behaviourPolicies;            ///< Read on every publish, replaced on reload.
     AtomicSharedPtr<const PublishTransformations> m_publishTransformations;  ///< Read on every publish, replaced on reload.
+    AtomicSharedPtr<const SparkplugConfig>       m_sparkplugConfig;           ///< Read on every publish, replaced on reload.
     SStorageBackend                   m_storageBackend;                                          ///< Persistent storage backend (Redis or SQL).
     SStorage                          m_storage;                                                 ///< Optionally persistent storage.
     std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis view of m_storageBackend, when that is the backend.
