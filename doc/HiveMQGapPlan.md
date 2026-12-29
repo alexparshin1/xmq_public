@@ -697,6 +697,19 @@ and a late subscriber receives it; DBIRTH follows the per-device path; an NDEATH
 rewritten when configured; an invalid SparkplugB payload increments the configured metric and
 is handled per policy.
 
+**Delivered (2026-12-29, on the 1.2.4 tree), item 9 Aware-broker part only:** the `sparkplug`
+settings section (`enabled`, `namespace` default `spBv1.0`, `rewrite_ndeath_timestamp`),
+`SparkplugControl` (`get`/`set`, `edit_config`, audited) and a Configuration → Sparkplug screen
+enable the optional Sparkplug 3.0 Aware broker behaviour: NBIRTH and DBIRTH publishes are
+republished retained under `$sparkplug/certificates/...` through the internal server domain,
+so the certificate copy does not re-enter validation/transformations and cannot loop, and a
+late subscriber receives it; NDEATH payload top-level field 1 (timestamp varint) is rewritten
+to the UTC delivery time when configured, preserving every other field; `$sparkplug/...` is a
+system topic. `SparkplugAwareTests` cover classification, wire rewrite and a live retained
+certificate plus NDEATH rewrite. Remaining in item 9/8d: SparkplugB payload validation,
+Protobuf decoding to JSON, metric fan-out and invalid-payload counter, which wait for
+Protobuf support (item 15).
+
 ---
 
 #### 10. MQTT add-ons: analytical topics, client lifecycle topic, declared shared subscriptions

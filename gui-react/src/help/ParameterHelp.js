@@ -2010,6 +2010,39 @@ const ParameterHelp = {
         link: {label: "Ingress Policies manual", path: "/xmq_doc_ingress_policies"}
     },
 
+    "sparkplug.enabled": {
+        title: "Sparkplug Aware broker",
+        text: [
+            "When enabled, the broker behaves as a Sparkplug 3.0 Aware broker for the configured " +
+            "namespace: NBIRTH and DBIRTH messages are stored and republished retained under " +
+            "$sparkplug/certificates/<namespace>/<group_id>/<NBIRTH|DBIRTH>/<edge_node_id>[/<device_id>] " +
+            "so late-joining applications can retrieve the birth certificate.",
+            "The original birth message is still delivered normally; the certificate copy is an " +
+            "internal publication and never re-enters validation, transformations or this rule. " +
+            "Regular Sparkplug traffic works with the option off."
+        ]
+    },
+
+    "sparkplug.namespace": {
+        title: "Sparkplug namespace",
+        text: [
+            "The first topic level of the Sparkplug namespace, spBv1.0 by default. It must be a " +
+            "single MQTT topic level: no '/', '+', '#' or whitespace."
+        ],
+        suggested: "spBv1.0"
+    },
+
+    "sparkplug.rewrite_ndeath_timestamp": {
+        title: "Rewrite NDEATH timestamp",
+        text: [
+            "When enabled, the broker replaces the top-level protobuf field 1 (timestamp, " +
+            "milliseconds since the Unix epoch) of NDEATH payloads with the UTC delivery time, " +
+            "leaving every other protobuf field untouched. A malformed payload is left unchanged.",
+            "Requires the Sparkplug Aware broker to be enabled. This does not decode or validate " +
+            "SparkplugB payloads."
+        ]
+    },
+
     "transformation_policy.script": {
         title: "Transformation script",
         text: [

@@ -100,6 +100,9 @@ public:
                                      CTransformationPolicyControlResponse& output,
                                      sptk::HttpAuthentication* authentication) override;
 
+    void SparkplugControl(const CSparkplugControl& input, CSparkplugControlResponse& output,
+                          sptk::HttpAuthentication* authentication) override;
+
     void UserGroupControl(const CUserGroupControl& input, CUserGroupControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;
 

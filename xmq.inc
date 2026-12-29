@@ -124,6 +124,9 @@ SET (xmq_files
   service/CSettingsControlResponse.cpp service/CSettingsControlResponse.h
   service/CSetupState.cpp service/CSetupState.h
   service/CSetupStateResponse.cpp service/CSetupStateResponse.h
+  service/CSparkplug.cpp service/CSparkplug.h
+  service/CSparkplugControl.cpp service/CSparkplugControl.h
+  service/CSparkplugControlResponse.cpp service/CSparkplugControlResponse.h
   service/CStartupCluster.cpp service/CStartupCluster.h
   service/CStartupConnections.cpp service/CStartupConnections.h
   service/CStartupSettings.cpp service/CStartupSettings.h

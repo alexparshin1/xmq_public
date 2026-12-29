@@ -96,6 +96,29 @@ node re-reads the shared table. Per-node `evaluated`/`transformed`/`failed` coun
 in the list response and on the screen. A node with no configuration database applies no managed
 transformation policies.
 
+## Sparkplug Aware broker
+
+Configuration → Sparkplug (control operation `SparkplugControl`, `edit_config`, audited as
+`sparkplug.set`) enables the optional Sparkplug 3.0 Aware broker behaviour for a namespace
+(`sparkplug.enabled`, `sparkplug.namespace`, default `spBv1.0`; `sparkplug.rewrite_ndeath_timestamp`).
+With it enabled:
+
+- an NBIRTH published on `<namespace>/<group_id>/NBIRTH/<edge_node_id>` is republished retained
+  on `$sparkplug/certificates/<namespace>/<group_id>/NBIRTH/<edge_node_id>`;
+- a DBIRTH on `<namespace>/<group_id>/DBIRTH/<edge_node_id>/<device_id>` is republished retained
+  on `$sparkplug/certificates/<namespace>/<group_id>/DBIRTH/<edge_node_id>/<device_id>`;
+- with `rewrite_ndeath_timestamp` on, an NDEATH payload's top-level protobuf field 1 (timestamp)
+  is replaced with the UTC delivery time in milliseconds, every other field preserved; malformed
+  wire data is left unchanged.
+
+The certificate copy is a broker-originated publication through the internal delivery path
+(`MessageDomain::Server`): it does not re-enter client validation, transformations or the Aware
+rule, so it cannot loop, and a late subscriber receives it as a retained message. The original
+NBIRTH/DBIRTH is still delivered normally and is not itself made retained. `$sparkplug/...` is a
+system topic and is subject to topic permissions for subscribing clients. The Aware behaviour is
+local to the node's configuration; the SparkplugB validation/decoding/fan-out module (item 9/8d)
+is not part of this and depends on Protobuf support (item 15).
+
 ## Behaviour policies
 
 Two managed policies live in the same shared `xmq_behaviour_policy` table (SQLite beside the

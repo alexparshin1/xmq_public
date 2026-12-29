@@ -1002,7 +1002,7 @@ const std::set<std::string>& permissionCheckedOperations()
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
         "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
-        "TransformationPolicyControl",
+        "SparkplugControl", "TransformationPolicyControl",
         "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl",
         "UserGroupControl"
     };
@@ -2356,6 +2356,67 @@ void ControlService::TransformationPolicyControl(const CTransformationPolicyCont
         output.m_message = mutating ? String("Changes are accepted")
                                     : action == "get" ? String("Transformation policy listed")
                                                       : String("Transformation policies listed");
+    }
+    catch (const sptk::HTTPException&) { throw; }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::SparkplugControl(const CSparkplugControl& input, CSparkplugControlResponse& output,
+                                      HttpAuthentication* authentication)
+{
+    try
+    {
+        std::set<std::string> permissions;
+        CUser user;
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "SparkplugControl",
+                          admin_permissions::edit_config, authentication);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        if (action == "get")
+        {
+            output.m_settings = settings->sparkplugSettings();
+            output.m_result.m_success = true;
+            return;
+        }
+        if (action != "set")
+        {
+            throw Exception("Unknown Sparkplug action: " + action);
+        }
+        if (input.m_settings.isNull())
+        {
+            throw Exception("Sparkplug settings are required.");
+        }
+        if (m_controller && m_controller->isMqttPaused())
+        {
+            throw Exception("MQTT is paused; resume MQTT before changing the configuration.");
+        }
+        auditPrepare();
+        settings->setSparkplugSettings(input.m_settings);
+        const auto applied = settings->sparkplugSettings();
+        if (auto* liveServer = server())
+        {
+            liveServer->reloadSparkplugConfig();
+        }
+        const std::string target =
+            std::string("enabled=") + ((!applied.m_enabled.isNull() && applied.m_enabled.asBool()) ? "true" : "false") +
+            ",namespace=" + std::string(applied.m_namespace.asString().c_str()) +
+            ",rewrite_ndeath_timestamp=" +
+            ((!applied.m_rewrite_ndeath_timestamp.isNull() && applied.m_rewrite_ndeath_timestamp.asBool()) ? "true" : "false");
+        auditEvent(user.m_username, "sparkplug.set", target, authentication);
+        output.m_settings = applied;
+        output.m_result.m_success = true;
+        output.m_message = "Sparkplug settings saved";
     }
     catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)

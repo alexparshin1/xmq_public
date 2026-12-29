@@ -479,6 +479,9 @@
                          node's record survives its stop and a crash. -->
                     <xsd:element name="history"
                                  type="tns:History" maxOccurs="1" minOccurs="0"/>
+                    <!-- Sparkplug Aware broker behaviour, off unless enabled. -->
+                    <xsd:element name="sparkplug"
+                                 type="tns:Sparkplug" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="bridges" type="tns:Bridge"
                                  maxOccurs="unbounded" minOccurs="0">
                     </xsd:element>
@@ -518,6 +521,8 @@
                     <!-- Whether the node's metric history is recorded in its configuration
                          database; the samples are the database's, not this file's. -->
                     <xsd:element name="history" type="tns:History" maxOccurs="1" minOccurs="0"/>
+                    <!-- Sparkplug aware settings stay with the local file like audit/history. -->
+                    <xsd:element name="sparkplug" type="tns:Sparkplug" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="cluster" type="tns:StartupCluster"
                                  maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
@@ -614,6 +619,20 @@
                          every five minutes, one row with a column per metric, and rows older than
                          24 hours are removed by their timestamp. Off by default. -->
                     <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:complexType name="Sparkplug">
+                <xsd:sequence>
+                    <!-- Sparkplug Aware broker behaviour: retain NBIRTH/DBIRTH under
+                         $sparkplug/certificates/... and optionally rewrite NDEATH timestamps.
+                         Off by default. -->
+                    <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Sparkplug namespace (first topic level); default spBv1.0. Must not
+                         contain '/', '+' or '#'. -->
+                    <xsd:element name="namespace" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Replace NDEATH payload field 1 (timestamp) with the UTC delivery time. -->
+                    <xsd:element name="rewrite_ndeath_timestamp" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -2071,6 +2090,34 @@
                         <xsd:element name="result" type="tns:Result"></xsd:element>
                         <xsd:element name="settings"
                                      type="tns:Audit" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="SparkplugControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="get"></xsd:enumeration>
+                                    <xsd:enumeration value="set"></xsd:enumeration>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="settings"
+                                     type="tns:Sparkplug" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="SparkplugControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"></xsd:element>
+                        <xsd:element name="message" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="settings"
+                                     type="tns:Sparkplug" maxOccurs="1" minOccurs="0">
                         </xsd:element>
                     </xsd:sequence>
                 </xsd:complexType>
@@ -3672,6 +3719,12 @@
     <wsdl:message name="AuditControlResponse">
         <wsdl:part name="parameters" element="tns:AuditControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="SparkplugControlRequest">
+        <wsdl:part name="parameters" element="tns:SparkplugControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="SparkplugControlResponse">
+        <wsdl:part name="parameters" element="tns:SparkplugControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="ServiceControlRequest">
         <wsdl:part name="parameters" element="tns:ServiceControl"></wsdl:part>
     </wsdl:message>
@@ -3866,6 +3919,10 @@
         <wsdl:operation name="AuditControl">
             <wsdl:input message="tns:AuditControlRequest"></wsdl:input>
             <wsdl:output message="tns:AuditControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="SparkplugControl">
+            <wsdl:input message="tns:SparkplugControlRequest"></wsdl:input>
+            <wsdl:output message="tns:SparkplugControlResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="ServiceControl">
             <wsdl:input message="tns:ServiceControlRequest"></wsdl:input>
@@ -4148,6 +4205,16 @@
         <wsdl:operation name="AuditControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/AuditControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="SparkplugControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/SparkplugControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

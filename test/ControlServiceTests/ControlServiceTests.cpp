@@ -3355,7 +3355,7 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "Login", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
         "BehaviourPolicyControl", "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl",
         "SSLKeysControl", "ServerControl", "ServiceControl", "SettingsControl", "SetupState",
-        "TraceControl", "TransformationPolicyControl", "UserControl", "UserGroupControl"
+        "SparkplugControl", "TraceControl", "TransformationPolicyControl", "UserControl", "UserGroupControl"
     };
     const std::set<std::string> permissionChecked {
         "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
@@ -3365,11 +3365,11 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
         "BehaviourPolicyControl", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
         "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
-        "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl",
+        "ServiceControl", "SettingsControl", "SSLKeysControl", "SparkplugControl", "TraceControl",
         "TransformationPolicyControl", "UserControl", "UserGroupControl"
     };
-    EXPECT_EQ(40U, implementedOperations.size()) << "the test's list is out of date with the service";
-    EXPECT_EQ(38U, permissionChecked.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(41U, implementedOperations.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(39U, permissionChecked.size()) << "the test's list is out of date with the service";
 
     xdoc::Document document;
     document.root()->load(xdoc::DataFormat::JSON, m_controlService->openapi());

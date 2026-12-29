@@ -2327,6 +2327,31 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                             }
                         }
                     }
+                    if (const auto sparkplug = server().sparkplugConfig();
+                        sparkplug && sparkplug->m_enabled && !publishMessage->destination()->isCluster())
+                    {
+                        const auto& destination = *publishMessage->destination();
+                        const auto action = sparkplugActionFor(*sparkplug, destination.path());
+                        if (!action.certificateTopic.empty())
+                        {
+                            // Retain the birth message under its certificate topic through the
+                            // internal delivery path: it neither re-enters client policies nor
+                            // returns to this publish path, so a certificate copy cannot loop.
+                            auto certificate = make_shared<mqtt::PublishMessage>(
+                                server().getTopic(action.certificateTopic), publishMessage->payload(),
+                                static_cast<MessageId>(0), true);
+                            // Broker-originated publication: the certificate topic is a system
+                            // topic ($sparkplug/...), which a client-domain publication may not
+                            // write or retain.
+                            server().getSubscriptionManager()->publishMessage(certificate, MessageDomain::Server);
+                        }
+                        else if (action.rewriteNdeathTimestamp)
+                        {
+                            const auto rewritten = rewriteSparkplugTimestamp(publishMessage->payload(),
+                                                                           sparkplugTimestampNowMs());
+                            const_cast<PublishMessage*>(publishMessage)->setPayload(rewritten);
+                        }
+                    }
                     if (auto* store = server().reliableMessageStore(); store && !publishMessage->destination()->isSystem())
                     {
                         if (!server().deliversOnReceiveThread())

@@ -59,6 +59,16 @@ Requires SPTK 5.6.26.
   `TransformationPoliciesChanged` cluster invitation so every node re-reads the shared table.
   Per-policy evaluated/transformed/failed counters are reported.
 
+- **Sparkplug Aware broker.** A new `sparkplug` settings section (`enabled`, `namespace`
+  default `spBv1.0`, `rewrite_ndeath_timestamp`), `SparkplugControl` (`get`/`set`, `edit_config`,
+  audited as `sparkplug.set`) and a Configuration → Sparkplug screen enable the optional
+  Sparkplug 3.0 Aware broker behaviour: NBIRTH and DBIRTH publishes are republished retained
+  under `$sparkplug/certificates/<namespace>/<group>/<type>/<edge>[/<device>]` through the
+  internal server domain (no loop, late subscribers receive the certificate), and NDEATH
+  payload timestamp field 1 can be rewritten to the UTC delivery time with the rest of the
+  protobuf wire data preserved. `$sparkplug/...` is accepted as a system topic. The SparkplugB
+  validation/decoding/fan-out module (item 9/8d) still depends on Protobuf (item 15).
+
 - **Administrative RBAC and identity-provider management login.** Administrative rights are named
   permissions (`read_state`, `edit_config`, `edit_security`, `manage_users`, `manage_cluster`,
   `manage_sessions`, `manage_server`, `backup`, `manage_extensions`) assigned to groups; the

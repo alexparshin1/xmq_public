@@ -779,6 +779,10 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_history = startup.m_history;
     }
+    if (!startup.m_sparkplug.isNull())
+    {
+        target.m_sparkplug = startup.m_sparkplug;
+    }
     if (!startup.m_database_uri.isNull())
     {
         target.m_cluster.m_database_uri = startup.m_database_uri;
@@ -1147,6 +1151,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_otlp = m_otlp;
     startup.m_audit = m_audit;
     startup.m_history = m_history;
+    startup.m_sparkplug = m_sparkplug;
     // The alert rules are stored only in the node's row in the configuration database; the file
     // never carries them, whether it is a stub or a full configuration.
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
@@ -1576,6 +1581,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     if (!configuration.m_management_auth.isNull())
     {
         ManagementAuth::validateConfiguration(configuration.m_management_auth);
+    }
+
+    if (!configuration.m_sparkplug.isNull())
+    {
+        Settings::validateSparkplugSettings(configuration.m_sparkplug);
     }
 
     if (!configuration.m_audit.isNull())
@@ -3077,6 +3087,20 @@ void Settings::initialize()
     if (m_history.m_enabled.isNull())
     {
         m_history.m_enabled = false;
+    }
+
+    // Sparkplug Aware broker behaviour is off by default; the standard namespace is spBv1.0.
+    if (m_sparkplug.m_enabled.isNull())
+    {
+        m_sparkplug.m_enabled = false;
+    }
+    if (m_sparkplug.m_namespace.isNull() || m_sparkplug.m_namespace.asString().trim().empty())
+    {
+        m_sparkplug.m_namespace = "spBv1.0";
+    }
+    if (m_sparkplug.m_rewrite_ndeath_timestamp.isNull())
+    {
+        m_sparkplug.m_rewrite_ndeath_timestamp = false;
     }
 
     // The alerts are off until the node's row in the configuration database turns them on: a
@@ -5590,6 +5614,71 @@ void Settings::setAuditSettings(const CAudit& values)
     catch (...)
     {
         m_audit = previous;
+        throw;
+    }
+}
+
+void Settings::validateSparkplugSettings(const CSparkplug& sparkplug)
+{
+    if (sparkplug.m_namespace.isNull())
+    {
+        return;
+    }
+    const std::string raw(sparkplug.m_namespace.asString().c_str());
+    const auto first = raw.find_first_not_of(" \t\r\n");
+    const auto last = raw.find_last_not_of(" \t\r\n");
+    const std::string value = first == std::string::npos ? std::string() : raw.substr(first, last - first + 1);
+    if (value.empty())
+    {
+        throw std::invalid_argument("The configuration key 'sparkplug.namespace' must not be empty.");
+    }
+    if (value.find_first_of("/+#") != std::string::npos ||
+        value.find('\0') != std::string::npos ||
+        value.find_first_of(" \t\r\n") != std::string::npos)
+    {
+        throw std::invalid_argument("The configuration key 'sparkplug.namespace' must be a single MQTT topic level "
+                                    "without '/', '+', '#' or whitespace: '" + value + "'.");
+    }
+}
+
+CSparkplug Settings::sparkplugSettings() const
+{
+    const ReadLock lock(m_mutex);
+    CSparkplug values;
+    values.m_enabled = !m_sparkplug.m_enabled.isNull() && m_sparkplug.m_enabled.asBool();
+    const std::string raw = m_sparkplug.m_namespace.isNull() ? std::string() : std::string(m_sparkplug.m_namespace.asString().c_str());
+    const auto first = raw.find_first_not_of(" \t\r\n");
+    const auto last = raw.find_last_not_of(" \t\r\n");
+    const std::string ns = first == std::string::npos ? std::string() : raw.substr(first, last - first + 1);
+    values.m_namespace = (ns.empty() ? std::string("spBv1.0") : ns).c_str();
+    values.m_rewrite_ndeath_timestamp = !m_sparkplug.m_rewrite_ndeath_timestamp.isNull() &&
+                                        m_sparkplug.m_rewrite_ndeath_timestamp.asBool();
+    return values;
+}
+
+void Settings::setSparkplugSettings(const CSparkplug& values)
+{
+    const WriteLock lock(m_mutex);
+    CSparkplug normalized;
+    normalized.m_enabled = !values.m_enabled.isNull() && values.m_enabled.asBool();
+    normalized.m_rewrite_ndeath_timestamp = !values.m_rewrite_ndeath_timestamp.isNull() &&
+                                           values.m_rewrite_ndeath_timestamp.asBool();
+    std::string ns = values.m_namespace.isNull() ? std::string() : std::string(values.m_namespace.asString().c_str());
+    const auto first = ns.find_first_not_of(" \t\r\n");
+    const auto last = ns.find_last_not_of(" \t\r\n");
+    ns = first == std::string::npos ? std::string() : ns.substr(first, last - first + 1);
+    normalized.m_namespace = (ns.empty() ? std::string("spBv1.0") : ns).c_str();
+    validateSparkplugSettings(normalized);
+
+    const CSparkplug previous = m_sparkplug;
+    m_sparkplug = normalized;
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_sparkplug = previous;
         throw;
     }
 }
