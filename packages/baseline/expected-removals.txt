@@ -78,3 +78,20 @@ usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-75K.json
 # Historical AWS campaign sets removed before 1.2.4 (the October 2026 campaign sets).
 usr/local/share/xmq/xmq_runner/Scenario-Set-AWS-MQTT5.txt
 usr/local/share/xmq/xmq_runner/Scenario-Set-AWS-Persistence.txt
+
+# Scenario files removed before 1.2.4 (commit 6c5266c). They were installed in
+# previous releases and are gone on purpose: the runner ships its own set.
+usr/local/share/xmq/xmq_runner/500K-Connections-10000-rate.scn
+usr/local/share/xmq/xmq_runner/Experiment-50K-1-50K-100K.scn
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-100K.scn
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-50K.scn
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-75K.scn
+usr/local/share/xmq/xmq_runner/Scenario-Set-Diag-Connections.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Diag100K.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Diag50K.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-DiagFew.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-DiagScale.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Experiment.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-P2P.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Regression-2.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Regression-4.txt
