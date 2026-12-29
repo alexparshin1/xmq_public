@@ -1965,8 +1965,15 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                             statistics->registerDuplicatePublish();
                         }
                     }
-                    if (retransmission &&
-                        !server().getSettings()->m_server_limits.m_allow_duplicate_messages.asBool())
+                    const auto policies = server().behaviourPolicies();
+                    const auto duplicateAction = policies
+                        ? policies->m_duplicateAction
+                        : server().getSettings()->m_server_limits.m_allow_duplicate_messages.asBool()
+                            ? BehaviourPolicies::DuplicateAction::Allow
+                            : (server().getSettings()->m_server_limits.m_duplicate_action.asString() == "silent"
+                               ? BehaviourPolicies::DuplicateAction::Silent
+                               : BehaviourPolicies::DuplicateAction::Log);
+                    if (retransmission && duplicateAction != BehaviourPolicies::DuplicateAction::Allow)
                     {
                         // Refused out loud, like every other publish refusal: on MQTT 5 the reason
                         // code rides the PUBACK/PUBREC, on MQTT 3 the client is told nothing and the
@@ -1975,9 +1982,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                         // one line a retry, and a policy the operator turned on is not an emergency.
                         // duplicate_action = "silent" turns that line off for a client that retries
                         // too often to read; the refusal and the counter are unchanged either way.
-                        const auto duplicateAction =
-                            server().getSettings()->m_server_limits.m_duplicate_action.asString();
-                        if (duplicateAction != "silent")
+                        if (duplicateAction == BehaviourPolicies::DuplicateAction::Log)
                         {
                             const string topic(publishMessage->destination()->fullName());
                             const string publisher =
@@ -2063,8 +2068,12 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                 if (rc == ReasonCode::Success && !isClusterSession() && bridgeOrigin().empty())
                 {
                     const auto& settings = server().getSettings();
-                    const auto& rateLimitNode = settings->m_server_limits.m_publish_rate_limit;
-                    const auto  rateLimit = rateLimitNode.isNull() ? 0 : rateLimitNode.asInteger();
+                    const auto policies = server().behaviourPolicies();
+                    const auto rateLimit = policies
+                        ? policies->m_publishRateLimit
+                        : (settings->m_server_limits.m_publish_rate_limit.isNull()
+                           ? 0
+                           : settings->m_server_limits.m_publish_rate_limit.asInteger());
                     if (rateLimit > 0)
                     {
                         if (m_rateBucket.limit() != rateLimit)
@@ -2077,7 +2086,18 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                             {
                                 statistics->registerRateLimitExceeded();
                             }
-                            const auto action = settings->m_server_limits.m_publish_rate_action.asString();
+                            const auto rateAction =
+                                policies ? policies->m_publishRateAction
+                                         : (settings->m_server_limits.m_publish_rate_action.asString() == "silent"
+                                            ? BehaviourPolicies::RateAction::Silent
+                                            : (settings->m_server_limits.m_publish_rate_action.asString() == "disconnect"
+                                               ? BehaviourPolicies::RateAction::Disconnect
+                                               : BehaviourPolicies::RateAction::Log));
+                            const auto action = rateAction == BehaviourPolicies::RateAction::Disconnect
+                                ? "disconnect"
+                                : rateAction == BehaviourPolicies::RateAction::Silent
+                                    ? "silent"
+                                    : "log";
                             const string topic(publishMessage->destination()->fullName());
                             const string publisher =
                                 getUsername().empty() ? string(getClientId()) : string(getUsername());

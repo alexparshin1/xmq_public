@@ -987,3 +987,35 @@ TEST_F(XMQ_AuditLogTests, permissionRefusalsAndRoleChangesAreRecorded)
     EXPECT_TRUE(hasEvent("group.update", "admin", "success", "permissions: read_state,backup"))
         << joinLines(lines);
 }
+
+TEST_F(XMQ_AuditLogTests, behaviourPolicyMutationsAreRecorded)
+{
+    auto authentication = signIn("192.0.2.123");
+    const auto start = readLines(m_auditPath).size();
+    const string name = "audit-behaviour-policy-" + to_string(chrono::steady_clock::now().time_since_epoch().count());
+
+    CBehaviourPolicyControl create;
+    create.m_action = "create";
+    create.m_name = name;
+    create.m_kind = "duplicate";
+    create.m_policy_action = "silent";
+    CBehaviourPolicyControlResponse created;
+    m_controlService->BehaviourPolicyControl(create, created, &authentication);
+    ASSERT_TRUE(created.m_result.m_success.asBool()) << created.m_result.m_description.asString();
+    ASSERT_EQ(1U, created.m_list.size());
+    const auto id = created.m_list[0].m_id.asInt64();
+
+    CBehaviourPolicyControl remove;
+    remove.m_action = "delete";
+    remove.m_id = id;
+    CBehaviourPolicyControlResponse removed;
+    m_controlService->BehaviourPolicyControl(remove, removed, &authentication);
+    ASSERT_TRUE(removed.m_result.m_success.asBool()) << removed.m_result.m_description.asString();
+
+    const auto lines = readLines(m_auditPath);
+    ASSERT_EQ(start + 2, lines.size());
+    EXPECT_TRUE(hasField(lines[start], "operation", "behaviour_policy.create"));
+    EXPECT_TRUE(hasField(lines[start], "target", name));
+    EXPECT_TRUE(hasField(lines[start + 1], "operation", "behaviour_policy.delete"));
+    EXPECT_TRUE(hasField(lines[start + 1], "target", name));
+}

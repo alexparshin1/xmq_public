@@ -63,6 +63,28 @@ acknowledgements carry no failure reason. Empty retained publishes can still
 clear a retained value. Internal cluster control and broker-originated messages
 are outside client ingress validation.
 
+## Behaviour policies
+
+Two managed policies live in the same shared `xmq_behaviour_policy` table (SQLite beside the
+configuration by default, or a PostgreSQL/MySQL URI): one for duplicate publishes (`kind` `duplicate`),
+one for the per-client publish rate limit (`kind` `publish_rate`). At most one enabled row per kind.
+
+- **`duplicate`** — `action` is `allow`, `log` or `silent`. `allow` accepts the republished publish
+  (the broker-level duplicate counter still increments; no refusal). `log` and `silent` refuse the
+  publish as before, with one log line for `log`.
+- **`publish_rate`** — `action` is `log`, `silent` or `disconnect`. `limit_per_second` is the
+  per-client token bucket rate, 1..2147483647. `disconnect` also sends a DISCONNECT with the
+  quota-exceeded reason and closes the session and connection.
+
+An enabled row of a kind overrides the whole kind's `server_limits`; a missing table, an empty
+set of enabled rows, or an unreadable store falls back to the `server_limits` values for that kind
+(`server_limits.duplicate_action` / `server_limits.publish_rate_limit` /
+`server_limits.publish_rate_action`), with a warning naming the error when the store cannot be
+read. The publish path never reads the store: it reads an immutable snapshot the broker rebuilds on
+start, after a management action and after a `BehaviourPoliciesChanged` cluster invitation.
+`BehaviourPolicyControl` (list/get/create/update/delete/set_enabled) and the Behaviour Policies page
+manage the rows; the response reports a per-node live count of what the enabled policy has triggered.
+
 ## Validate the sink payload
 
 Set `json_schema` on a message or log exporter to a JSON Schema Draft 2020-12

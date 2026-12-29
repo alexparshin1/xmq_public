@@ -31,6 +31,7 @@
 #include "Settings/PasswordHash.h"
 #include "Settings/AclRules.h"
 #include "Settings/SchemaPolicyStore.h"
+#include "Settings/BehaviourPolicyStore.h"
 #include "Settings/UriSecret.h"
 #include "PublishSchemaPolicies.h"
 #include "Cluster/Coordinator.h"
@@ -992,7 +993,7 @@ namespace
 const std::set<std::string>& permissionCheckedOperations()
 {
     static const std::set<std::string> operations {
-        "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
+        "AlertControl", "AuditControl", "BehaviourPolicyControl", "BridgeControl", "ClientControl", "ClusterControl",
         "CountState", "ExtensionControl", "ExportUsers", "GetAlerts", "GetBackupArchive",
         "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
@@ -1784,6 +1785,296 @@ void ControlService::SchemaPolicyControl(const CSchemaPolicyControl& input, CSch
         output.m_result.m_description = e.what();
     }
 }
+
+void ControlService::BehaviourPolicyControl(const CBehaviourPolicyControl& input, CBehaviourPolicyControlResponse& output,
+                                            sptk::HttpAuthentication* authentication)
+{
+    try
+    {
+        std::set<std::string> permissions;
+        CUser caller;
+        authenticate(authentication, caller, permissions);
+        requirePermission(caller, permissions, "BehaviourPolicyControl", admin_permissions::edit_config, authentication);
+
+        const auto action = input.m_action.asString();
+        const bool mutating = action == "create" || action == "update" ||
+                              action == "delete" || action == "set_enabled";
+        if (mutating)
+        {
+            auditPrepare();
+        }
+
+        const auto settings = getSettings();
+        if (!settings)
+        {
+            throw Exception("Settings are not loaded");
+        }
+        const auto pool = settings->accountsPool();
+        if (!pool)
+        {
+            throw Exception("Behaviour policies need a configuration database");
+        }
+
+        BehaviourPolicyStore store(pool);
+        store.createSchema();
+
+        const auto name = input.m_name.asString();
+        const auto id = input.m_id.asInt64();
+        const auto limitInput = input.m_limit_per_second.asInteger();
+        std::string auditTarget = name.empty() ? (id > 0 ? "id " + std::to_string(id) : "") : std::string(name.c_str());
+
+        std::vector<BehaviourPolicyStore::Row> responseRows;
+
+        if (action == "list")
+        {
+            // below
+        }
+        else if (action == "get")
+        {
+            std::optional<BehaviourPolicyStore::Row> found;
+            if (id > 0)
+            {
+                found = store.find(id);
+            }
+            else if (!name.empty())
+            {
+                for (const auto& row: store.list())
+                {
+                    if (row.m_name == std::string(name.c_str()))
+                    {
+                        found = row;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                throw Exception("A get needs the policy id or name");
+            }
+            if (!found.has_value())
+            {
+                throw Exception(id > 0 ? "No behaviour policy with id " + std::to_string(id)
+                                       : "No behaviour policy named '" + std::string(name.c_str()) + "'");
+            }
+            responseRows.push_back(*found);
+        }
+        else if (action == "create")
+        {
+            const auto kind = input.m_kind.asString();
+            const auto policyAction = input.m_policy_action.asString();
+            if (name.empty())
+            {
+                throw Exception("A behaviour policy needs a name");
+            }
+            if (kind.empty())
+            {
+                throw Exception("A behaviour policy needs a kind");
+            }
+            if (policyAction.empty())
+            {
+                throw Exception("A behaviour policy needs a policy action");
+            }
+            BehaviourPolicyStore::Kind kindEnum;
+            try
+            {
+                kindEnum = BehaviourPolicyStore::kindFromName(std::string(kind.c_str()));
+            }
+            catch (const Exception& e)
+            {
+                throw Exception(e.what());
+            }
+            BehaviourPolicyStore::Action actionEnum;
+            try
+            {
+                actionEnum = BehaviourPolicyStore::actionFromName(std::string(policyAction.c_str()));
+            }
+            catch (const Exception& e)
+            {
+                throw Exception(e.what());
+            }
+            int limit = kindEnum == BehaviourPolicyStore::Kind::PublishRate ? limitInput : 0;
+            // An explicit limit for a duplicate policy is an error, not a force-to-zero.
+            if (kindEnum == BehaviourPolicyStore::Kind::Duplicate && !input.m_limit_per_second.isNull() && limitInput != 0)
+            {
+                throw Exception("limit_per_second must be 0 for a duplicate policy, got " + std::to_string(limitInput));
+            }
+
+            BehaviourPolicyStore::Row row;
+            row.m_name = std::string(name.c_str());
+            row.m_enabled = !input.m_enabled.isNull() ? input.m_enabled.asBool() : true;
+            row.m_kind = kindEnum;
+            row.m_action = actionEnum;
+            row.m_limitPerSecond = limit;
+            // The store's validate() is the single rule: name, kind/action per kind, limit range,
+            // duplicate name and one enabled policy per kind.
+            row.m_id = store.insert(row);
+            auditTarget = row.m_name;
+        }
+        else if (action == "update")
+        {
+            if (id <= 0)
+            {
+                throw Exception("An update needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No behaviour policy with id " + std::to_string(id));
+            }
+            auto newName = name.empty() ? std::string(existing->m_name.c_str()) : std::string(name.c_str());
+            auto newKind = existing->m_kind;
+            if (const auto kind = input.m_kind.asString(); !kind.empty())
+            {
+                try
+                {
+                    newKind = BehaviourPolicyStore::kindFromName(std::string(kind.c_str()));
+                }
+                catch (const Exception& e)
+                {
+                    throw Exception(e.what());
+                }
+            }
+            auto newAction = existing->m_action;
+            if (const auto policyAction = input.m_policy_action.asString(); !policyAction.empty())
+            {
+                try
+                {
+                    newAction = BehaviourPolicyStore::actionFromName(std::string(policyAction.c_str()));
+                }
+                catch (const Exception& e)
+                {
+                    throw Exception(e.what());
+                }
+            }
+            int newLimit = existing->m_limitPerSecond;
+            if (!input.m_limit_per_second.isNull())
+            {
+                newLimit = limitInput;
+            }
+            BehaviourPolicyStore::Row row = *existing;
+            row.m_name = newName;
+            row.m_kind = newKind;
+            row.m_action = newAction;
+            row.m_limitPerSecond = newLimit;
+            if (!input.m_enabled.isNull())
+            {
+                row.m_enabled = input.m_enabled.asBool();
+            }
+            store.update(row);
+            auditTarget = row.m_name;
+        }
+        else if (action == "delete")
+        {
+            if (id <= 0)
+            {
+                throw Exception("A delete needs the policy id");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No behaviour policy with id " + std::to_string(id));
+            }
+            store.remove(id);
+            auditTarget = existing->m_name;
+        }
+        else if (action == "set_enabled")
+        {
+            if (id <= 0)
+            {
+                throw Exception("A set_enabled needs the policy id");
+            }
+            if (input.m_enabled.isNull())
+            {
+                throw Exception("A set_enabled needs the enabled flag");
+            }
+            auto existing = store.find(id);
+            if (!existing.has_value())
+            {
+                throw Exception("No behaviour policy with id " + std::to_string(id));
+            }
+            store.setEnabled(id, input.m_enabled.asBool());
+            auditTarget = existing->m_name;
+        }
+        else
+        {
+            throw Exception("Unknown action: " + action);
+        }
+
+        // Reload the publish path after any mutating action, then answer with the state as it stands.
+        if (mutating)
+        {
+            if (auto* liveServer = server())
+            {
+                liveServer->reloadBehaviourPolicies();
+                if (const auto runningCluster = liveServer->cluster())
+                {
+                    runningCluster->notifyBehaviourPoliciesChanged();
+                }
+            }
+        }
+
+        // Rebuild the list from the store, showing the state just left, counters from the live path.
+        if (action != "get")
+        {
+            responseRows = store.list();
+        }
+        std::map<int, int> liveTriggered;
+        if (auto* liveServer = server())
+        {
+            if (const auto policies = liveServer->behaviourPolicies())
+            {
+                if (const auto stats = liveServer->systemStatistics())
+                {
+                    if (policies->m_duplicatePolicyId > 0)
+                    {
+                        liveTriggered[policies->m_duplicatePolicyId] =
+                            static_cast<int>(stats->getValue(SystemStatistics::SysTopicKind::BrokerMessagesDuplicate));
+                    }
+                    if (policies->m_publishRatePolicyId > 0)
+                    {
+                        liveTriggered[policies->m_publishRatePolicyId] =
+                            static_cast<int>(stats->getValue(SystemStatistics::SysTopicKind::BrokerMessagesRateLimited));
+                    }
+                }
+            }
+        }
+        for (const auto& row: responseRows)
+        {
+            CBehaviourPolicy one;
+            one.m_id = row.m_id;
+            one.m_name = row.m_name;
+            one.m_enabled = row.m_enabled;
+            one.m_kind = BehaviourPolicyStore::kindName(row.m_kind);
+            one.m_policy_action = BehaviourPolicyStore::actionName(row.m_action);
+            one.m_limit_per_second = row.m_limitPerSecond;
+            if (const auto found = liveTriggered.find(row.m_id); found != liveTriggered.end())
+            {
+                one.m_triggered = found->second;
+            }
+            output.m_list.push_back(one);
+        }
+
+        if (mutating)
+        {
+            auditEvent(caller.m_username, "behaviour_policy." + std::string(action.c_str()), auditTarget, authentication);
+        }
+        output.m_result.m_success = true;
+        output.m_message = mutating ? String("Changes are accepted")
+                                    : action == "get" ? String("Behaviour policy listed") : String("Behaviour policies listed");
+    }
+    catch (const sptk::HTTPException&) { throw; }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
 
 void ControlService::UserGroupControl(const CUserGroupControl& input, CUserGroupControlResponse& output,
                                       HttpAuthentication* authentication)
@@ -4516,6 +4807,10 @@ void ControlService::LimitsControl(const CLimitsControl& input, CLimitsControlRe
                 }
                 runningServer->setTcpNoDelay(getSettings()->m_server_limits.m_set_tcp_nodelay.isNull() ||
                                              getSettings()->m_server_limits.m_set_tcp_nodelay.asBool());
+                // The publish path reads the behaviour-policy snapshot, not server_limits
+                // directly: without this, a changed duplicate or rate-limit setting would only
+                // take effect at the next restart unless a managed policy overrode it.
+                runningServer->reloadBehaviourPolicies();
             }
         }
         else if (action == "get")

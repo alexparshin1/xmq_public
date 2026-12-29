@@ -223,7 +223,9 @@
                          logs one line per refused duplicate at Info level, as the refusal always
                          did; "silent" refuses and keeps no line. Every detected duplicate,
                          refused or accepted, increments the broker's duplicate-publish metric.
-                         Only applies when allow_duplicate_messages is off. -->
+                         Only applies when allow_duplicate_messages is off. A managed duplicate
+                         behaviour policy (BehaviourPolicyControl) overrides allow_duplicate_messages
+                         and duplicate_action when one is enabled. -->
                     <xsd:element name="duplicate_action" maxOccurs="1" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:string">
@@ -253,7 +255,9 @@
                          line; "disconnect" sends DISCONNECT with the "quota exceeded" reason on
                          MQTT 5 and closes the connection and the session, publishing the last will
                          as for any dropped link. Every refused publish, dropped or disconnected
-                         from, increments the broker's rate-limited-publish metric. -->
+                         from, increments the broker's rate-limited-publish metric. A managed
+                         publish_rate behaviour policy (BehaviourPolicyControl) overrides
+                         publish_rate_limit and publish_rate_action when one is enabled. -->
                     <xsd:element name="publish_rate_action" maxOccurs="1" minOccurs="0">
                         <xsd:simpleType>
                             <xsd:restriction base="xsd:string">
@@ -1324,6 +1328,59 @@
                     <xsd:element name="redirected" type="xsd:int"/>
                 </xsd:sequence>
             </xsd:complexType>
+
+            <!-- One managed behaviour policy: duplicate-publish handling or a per-client publish
+                 rate limit. `triggered` is the node-local live count since broker start; it is 0
+                 for a disabled policy and when no live server is attached. -->
+            <xsd:complexType name="BehaviourPolicy">
+                <xsd:sequence>
+                    <xsd:element name="id" type="xsd:int"/>
+                    <xsd:element name="name" type="xsd:string"/>
+                    <xsd:element name="enabled" type="xsd:boolean"/>
+                    <xsd:element name="kind" type="xsd:string"/>
+                    <xsd:element name="policy_action" type="xsd:string"/>
+                    <xsd:element name="limit_per_second" type="xsd:int"/>
+                    <xsd:element name="triggered" type="xsd:int"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:element name="BehaviourPolicyControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="list"></xsd:enumeration>
+                                    <xsd:enumeration value="get"></xsd:enumeration>
+                                    <xsd:enumeration value="create"></xsd:enumeration>
+                                    <xsd:enumeration value="update"></xsd:enumeration>
+                                    <xsd:enumeration value="delete"></xsd:enumeration>
+                                    <xsd:enumeration value="set_enabled"></xsd:enumeration>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="id" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="name" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="kind" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <!-- What the policy does when the policy fires: allow | log | silent for a
+                             duplicate policy, log | silent | disconnect for a publish_rate policy. -->
+                        <xsd:element name="policy_action" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="limit_per_second" type="xsd:int" maxOccurs="1" minOccurs="0"/>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+
+            <xsd:element name="BehaviourPolicyControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"></xsd:element>
+                        <xsd:element name="message" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="list" type="tns:BehaviourPolicy"
+                                     maxOccurs="unbounded" minOccurs="0"></xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
 
             <xsd:element name="SchemaPolicyControl">
                 <xsd:complexType>
@@ -3461,6 +3518,12 @@
     <wsdl:message name="ExtensionControlResponse">
         <wsdl:part name="parameters" element="tns:ExtensionControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="BehaviourPolicyControlRequest">
+        <wsdl:part name="parameters" element="tns:BehaviourPolicyControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="BehaviourPolicyControlResponse">
+        <wsdl:part name="parameters" element="tns:BehaviourPolicyControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="SchemaPolicyControlRequest">
         <wsdl:part name="parameters" element="tns:SchemaPolicyControl"></wsdl:part>
     </wsdl:message>
@@ -3678,6 +3741,10 @@
             <wsdl:input message="tns:ExtensionControlRequest"></wsdl:input>
             <wsdl:output message="tns:ExtensionControlResponse"></wsdl:output>
         </wsdl:operation>
+        <wsdl:operation name="BehaviourPolicyControl">
+            <wsdl:input message="tns:BehaviourPolicyControlRequest"></wsdl:input>
+            <wsdl:output message="tns:BehaviourPolicyControlResponse"></wsdl:output>
+        </wsdl:operation>
         <wsdl:operation name="SchemaPolicyControl">
             <wsdl:input message="tns:SchemaPolicyControlRequest"></wsdl:input>
             <wsdl:output message="tns:SchemaPolicyControlResponse"></wsdl:output>
@@ -3877,6 +3944,16 @@
         <wsdl:operation name="ExtensionControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/ExtensionControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="BehaviourPolicyControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/BehaviourPolicyControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

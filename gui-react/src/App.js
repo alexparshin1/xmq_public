@@ -43,6 +43,7 @@ import DiagnosticArchiveScreen from "./screen/DiagnosticArchiveScreen";
 import BackupScreen from "./screen/BackupScreen";
 import AuditScreen from "./screen/AuditScreen";
 import PoliciesScreen from "./screen/PoliciesScreen";
+import BehaviourPoliciesScreen from "./screen/BehaviourPoliciesScreen";
 import ConfigurationsScreen from "./screen/ConfigurationsScreen";
 import {humanName} from "./extensionGroups";
 
@@ -131,6 +132,7 @@ class App extends React.Component {
                                     <Route path="/serverlimits" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><ServerLimitsScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/logging" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><LoggingScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/policies" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><PoliciesScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/behaviour-policies" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><BehaviourPoliciesScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/prometheus" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><PrometheusScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/otlp" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><OtlpScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/alerts" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><AlertsScreen/></RequirePermission></RequireAuth>}/>

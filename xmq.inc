@@ -14,6 +14,9 @@ SET (xmq_files
   service/CAuditControl.cpp service/CAuditControl.h
   service/CAuditControlResponse.cpp service/CAuditControlResponse.h
   service/CAuthentication.cpp service/CAuthentication.h
+  service/CBehaviourPolicy.cpp service/CBehaviourPolicy.h
+  service/CBehaviourPolicyControl.cpp service/CBehaviourPolicyControl.h
+  service/CBehaviourPolicyControlResponse.cpp service/CBehaviourPolicyControlResponse.h
   service/CBridge.cpp service/CBridge.h
   service/CBridgeControl.cpp service/CBridgeControl.h
   service/CBridgeControlResponse.cpp service/CBridgeControlResponse.h
