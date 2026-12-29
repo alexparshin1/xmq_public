@@ -600,7 +600,7 @@ bad device data.
 
 - 8a. **Managed validation policies**: move ingress schema config from a file into the
   shared store, expose read/create/update/delete through the Control API and UI, support
-  JSON Schema first and Protobuf if SPTK/schema tooling is available, add per-policy
+  JSON Schema first (Protobuf is item 15), add per-policy
   counters and a redirect/drop action. `server/PublishSchemaPolicies.cpp`,
   `server/ControlService.cpp`, `xmq.wsdl`, `DataIntegrationsScreen`/new Policies screen,
   cluster distribution.
@@ -641,6 +641,8 @@ documented import path.
 
 **Delivered (2026-12-28, on the 1.2.4 tree), item 8b2:** a per-client publish rate limit, node-local, per client session: `server_limits.publish_rate_limit` (publishes per second, token bucket with capacity equal to the rate, default 0 = off) and `server_limits.publish_rate_action` (`log` = refuse + one line, `silent` = refuse, `disconnect` = send DISCONNECT with the quota-exceeded reason on MQTT 5, close the connection and the session, and publish the last will). Every refused publish increments `$SYS/broker/messages/publish/rate_limited`, the `publish_rate_limited` field on `BrokerMetrics`, the Prometheus and OTLP `xmq_broker_publish_rate_limited_total` counter and the statistics report line. Cluster links and bridge sessions are exempt, as they are for the other client publish policies; the limit is not cluster-wide - that is 8b3. The bucket is per-session and resets on CONNECT: a long-lived session keeps its own bucket, and nothing is shared across nodes.
 
+**Delivered (2026-12-28, on the 1.2.4 tree), item 8b1:** the broker counts every duplicate publish it detects - a QoS 1 retransmission by the DUP flag and a QoS 2 replay by an unreleased packet id - in `$SYS/broker/messages/publish/duplicates`, the `publish_duplicate` field on `BrokerMetrics`, the Prometheus and OTLP `xmq_broker_publish_duplicate_total` counter and the statistics report line; detection is independent of the refusal, so a duplicate accepted under `allow_duplicate_messages` is counted too. `server_limits.duplicate_action` (`log`, the default, writes one line per refused duplicate at Info level; `silent` keeps no line) rides `protocol_policy_json` and is selectable in the Server Limits screen; the refusal itself is unchanged by the action. `DuplicateMessageControlTests` covers it. Per-policy duplicate counters and per-topic windows are not part of 8b1.
+
 **Delivered (2026-12-28, on the 1.2.4 tree), item 8a:** the managed ingress policy set lives in the
 shared configuration database (`server/Settings/SchemaPolicyStore.{h,cpp}`, table
 `xmq_schema_policy`), cluster-wide and consistent on all nodes; the publish path reloads it at
@@ -650,7 +652,7 @@ re-published to the configured topic through the internal delivery path); per-po
 evaluated/rejected/redirected counters appear on the Ingress Policies screen and through
 `SchemaPolicyControl` (list/get/create/update/delete/set_enabled, `edit_config` permission,
 audited). The file-based `xmq_publish_schemas.json` is not consulted once the store is present
-and healthy. Protobuf is still absent; 8b1 is started, 8b2/8b3 and 8c remain.
+and healthy. Protobuf is deliberately not part of 8a; it is item 15. 8b1 and 8b2 are delivered, 8b3 (managed behaviour policies) and 8c (transformations) remain.
 
 ---
 
@@ -891,6 +893,51 @@ HTTP/DB/Kafka sinks).
 
 ---
 
+#### 15. Protobuf schema validation for ingress policies
+
+**HiveMQ:** Data Hub schemas support JSON Schema and Protobuf; a managed policy validates
+payloads against either before delivery.
+
+**XMQ today:** managed ingress policies (item 8a) validate JSON Schema only, through the
+header-only jsoncons vendored in SPTK. Protobuf support was deliberately moved out of 8a
+to keep 8a free of new native dependencies; it is this separate item.
+
+**Why it matters:** Protobuf-based devices (and the Sparkplug module, item 9, which
+decodes SparkplugB payloads) need payload validation before fan-out; without it the data
+quality story covers only JSON devices.
+
+**Where it lands:**
+
+- a pure C++ Protobuf schema validator built with SPTK, with no external protobuf runtime,
+  `libprotoc` or `protoc`: a `.proto` text parser for the proto2/proto3 subset needed
+  (messages, scalar fields, nested messages/enums, repeated/packed, maps, oneof, imports
+  and well-known types) plus a wire-format validator, vendored like jsoncons/sqlite3 or
+  written in-house.
+- do not add Google protobuf as a build or runtime dependency: it needs a native library
+  and DLL/SO per platform (Windows MSI, BSD ports, Linux sonames), and compiling managed
+  `.proto` text at runtime would also need `libprotoc`/`protoc` on the broker host. A
+  CMake option that can be off on some nodes is not acceptable either, because the policy
+  store is cluster-wide and every node must enforce the same policy.
+- `SchemaPolicyStore`/`xmq_schema_policy` gains a schema type (`json_schema` |
+  `protobuf`); `SchemaPolicyControl` and the Ingress Policies screen let the operator
+  choose it and validate the schema at save; `PublishSchemaPolicies` validates Protobuf
+  payloads on the existing reject/redirect path and keeps the per-policy counters.
+- tests for the parser and validator (valid/invalid payloads, nested/map/repeated/oneof,
+  required fields, well-known types), the Control API/UI round-trip and the publish path.
+
+**Sizing:** 3–5 unknowns (coverage of the `.proto` parser and wire validator, well-known
+types, cost of validation without a compiled schema object); unbounded only if the Google
+protobuf runtime path is taken instead.
+
+**Done when:** a policy with a Protobuf schema created through the UI/API without a
+restart rejects an invalid payload on its topic with the documented MQTT 5 reason code and
+accepts a valid one; per-policy counters increment; the policy is consistent on all
+cluster nodes; `./test/xmq_unit_tests` passes; and the build pulls in no new native
+library on Linux, BSD or Windows compared with 1.2.4. The Sparkplug module (item 9)
+reuses the same parser.
+
+---
+
 ## Suggested work order
 
 Do not read the tier order as a strict sequence; these are the dependencies:
@@ -911,6 +958,8 @@ Do not read the tier order as a strict sequence; these are the dependencies:
 8. **Enhanced auth / token lifecycle (12)** and **OCSP/CRL (13)** are bounded protocol items.
 9. **Connectors (14)** last and only on demand; the object storage sink is already tracked
    in `doc/Tasks-1.2.1.md`.
+10. **Protobuf schema validation (15)** last: a pure C++ validator in SPTK with no new
+    native dependency; 8a is finished without it, and Sparkplug (item 9) reuses it.
 
 Parallelism note from project rules: only one full test/build run at a time through
 `~/.local/bin/xmq-tests-locked`; do not run two farm builds at once; documentation changes go
