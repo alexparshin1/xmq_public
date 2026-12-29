@@ -4,11 +4,38 @@ import DocumentationPage from "./DocumentationPage";
 export default function InstallDocumentation() {
     return <DocumentationPage page="install">
             <section>
-            <h4 id="install">Download and install binaries</h4>
+            <h4 id="install">Install XMQ</h4>
 
             <p>
-                The only official download location is <a href="https://sptk.net/Downloads">here</a>.
-                Select the latest SPTK version and your operating system, and download xmq_server package.
+                XMQ can be installed from the Ubuntu PPA, from a binary package for your
+                operating system, or built from source.
+            </p>
+
+            <h5 id="install-ppa">Ubuntu, Debian, Linux Mint: Install from PPA</h5>
+
+            <p>
+                The official PPA is <code>ppa:alexeyparshin/xmq</code>. It currently builds
+                for Ubuntu 24.04 (noble) and derivatives based on it, including Linux Mint 22.
+                On another Debian or Ubuntu release, use the downloaded package or build from
+                source instead.
+            </p>
+
+            <pre className="userManualCode">{`sudo add-apt-repository ppa:alexeyparshin/xmq
+sudo apt update
+sudo apt install xmq-server`}</pre>
+
+            <p>
+                The PPA package installs under <code>/usr</code>: binaries in
+                <code>/usr/bin</code>, the web interface in <code>/usr/lib/xmq</code> and
+                extensions in <code>/usr/lib/xmq-extensions</code>.
+            </p>
+
+            <h5 id="install-package">Linux, Windows, FreeBSD: Download and install package</h5>
+
+            <p>
+                The only official download location is <a href="https://xmq.sptk.net/downloads">here</a>.
+                Select the latest XMQ version and your operating system, and download the
+                XMQ server package.
             </p>
 
             <p>
@@ -22,21 +49,70 @@ export default function InstallDocumentation() {
                 below use a wildcard. Run them in the directory the package was downloaded to.
             </p>
 
-            <h5>Debian and Ubuntu</h5>
-            <pre className="userManualCode">{`sudo apt install ./xmq-server_*.deb`}</pre>
+            <pre className="userManualCode">{`# Debian and Ubuntu
+sudo apt install ./xmq-server_*.deb
 
-            <h5>Fedora and Oracle Linux</h5>
-            <pre className="userManualCode">{`sudo dnf install ./XMQ-server-*.rpm`}</pre>
+# Fedora and Oracle Linux
+sudo dnf install ./xmq-server-*.rpm
 
-            <h5>FreeBSD</h5>
-            <pre className="userManualCode">{`sudo pkg install ./XMQ-server-*.pkg`}</pre>
+# FreeBSD
+sudo pkg install ./XMQ-server-*.pkg`}</pre>
 
             <p>
                 Installing through the package manager rather than <code>dpkg -i</code> or
                 <code>rpm -i</code> lets it resolve the shared libraries the package depends on.
+                On Windows, run the downloaded <code>XMQ-*.exe</code> installer.
+            </p>
+
+            <h5 id="install-source">Install from source</h5>
+
+            <p>
+                The broker uses C++20 and CMake 3.15 or newer. Install a C++20 compiler, CMake,
+                Node.js with npm, OpenSSL, PCRE2, zlib, and GoogleTest development headers and
+                libraries. On Windows, use a C++20-capable Visual Studio toolchain and the
+                Windows SDK. Brotli is optional. The build needs network access the first time
+                <code>npm ci</code> installs the web interface dependencies.
+            </p>
+
+            <p>
+                Clone the XMQ source first: the file <code>VERSION.SPTK.txt</code> in the XMQ source
+                directory names the exact SPTK version required for this build (for XMQ 1.2.4 that
+                is 5.6.26). Install <a href="https://github.com/alexparshin1/sptk5">SPTK</a> at that
+                version and make sure <code>wsdl2cxx</code> from that installation is on
+                <code>PATH</code>:
+            </p>
+
+            <pre className="userManualCode">{`git clone https://github.com/alexparshin1/xmq_public.git
+cd xmq_public
+SPTK_VERSION=$(cat VERSION.SPTK.txt)
+cd ..
+git clone --branch "$SPTK_VERSION" https://github.com/alexparshin1/sptk5.git
+cmake -S sptk5/code -B sptk5-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build sptk5-build --parallel
+cmake --install sptk5-build
+export PATH="$HOME/.local/bin:$PATH"`}</pre>
+
+            <p>
+                Then build and install XMQ. On Windows, add <code>--config Release</code> to the
+                build commands and use a C++20-capable Visual Studio generator; the test binary
+                is built only when explicitly requested.
+            </p>
+
+            <pre className="userManualCode">{`cmake -S xmq_public -B xmq-build -DCMAKE_BUILD_TYPE=Release -DBUILD_WITH_COVERAGE=OFF -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+cmake --build xmq-build --parallel
+cmake --install xmq-build`}</pre>
+
+            <p>
+                The build generates files under <code>service/</code> from <code>xmq.wsdl</code>,
+                so the source checkout must be writable while configuring and building.
             </p>
 
             <h5>What gets installed</h5>
+            <p>
+                The PPA package installs to <code>/usr</code>. The downloaded Linux and FreeBSD
+                package installs under <code>/usr/local</code>; the paths in the table are for that
+                package unless noted otherwise.
+            </p>
             <table className="userManualTable">
                 <thead>
                 <tr>
@@ -46,7 +122,7 @@ export default function InstallDocumentation() {
                 </thead>
                 <tbody>
                 <tr>
-                    <td><code>/usr/local/bin</code></td>
+                    <td><code>/usr/local/bin</code> (PPA: <code>/usr/bin</code>)</td>
                     <td><code>xmq_server</code> and the <code>xmq_pub</code>, <code>xmq_sub</code>,
                         <code>xmq_con</code>, <code>xmq_scn</code> utilities
                     </td>
@@ -64,11 +140,15 @@ export default function InstallDocumentation() {
                     <td>TLS certificates and keys installed from the SSL Keys page</td>
                 </tr>
                 <tr>
+                    <td><code>/usr/local/lib/xmq</code> (PPA: <code>/usr/lib/xmq</code>)</td>
+                    <td>Web interface files served by the broker</td>
+                </tr>
+                <tr>
                     <td><code>/var/log/xmq</code></td>
                     <td>Server log</td>
                 </tr>
                 <tr>
-                    <td><code>/usr/local/share/xmq</code></td>
+                    <td><code>/usr/local/share/xmq</code> (PPA: <code>/usr/share/xmq</code>)</td>
                     <td>Load-test scenarios, host tuning files, helper scripts</td>
                 </tr>
                 </tbody>
