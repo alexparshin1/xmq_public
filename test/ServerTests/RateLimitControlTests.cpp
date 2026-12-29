@@ -21,7 +21,11 @@
 
 #include <sptk5/cnet>
 
+#ifndef _WIN32
 #include <poll.h>
+#else
+#include <ws2tcpip.h>
+#endif
 
 using namespace sptk;
 using namespace std;
@@ -98,7 +102,11 @@ vector<uint8_t> mqttPublishQos0(const string& topic, const string& payload)
 bool waitForEvents(TCPSocket& socket, const int16_t events, const int timeoutMs)
 {
     pollfd descriptor {socket.fd(), events, 0};
+#ifdef _WIN32
+    return WSAPoll(&descriptor, 1, timeoutMs) > 0;
+#else
     return ::poll(&descriptor, 1, timeoutMs) > 0;
+#endif
 }
 
 bool readExactly(TCPSocket& socket, uint8_t* data, const size_t size, const int timeoutMs = 2000)
