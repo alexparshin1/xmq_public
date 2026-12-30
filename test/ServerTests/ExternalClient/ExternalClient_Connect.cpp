@@ -14,12 +14,42 @@
 
 #include "ExternalClient.h"
 #include "test/ServerTests/ServerTests.h"
+#include "test/TestTimeout.h"
 
 using namespace std;
 using namespace sptk;
 using namespace xmq;
 
 namespace {
+
+bool brokerHasSubscription(const string& clientId, const string& topicName)
+{
+    const auto subscriptions = XMQ_ServerTests::server()->getSubscriptionManager()->getSubscriptions(topicName);
+    for (const auto& [topic, subscription]: subscriptions)
+    {
+        if (const auto shared = subscription.lock())
+        {
+            for (const auto& clientSession: shared->getClientSessions())
+            {
+                if (clientSession->getClientId() == clientId)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool waitForSubscription(const string& clientId, const string& topicName)
+{
+    const auto deadline = chrono::steady_clock::now() + test::scaledTestTimeout(chrono::seconds(5));
+    while (!brokerHasSubscription(clientId, topicName) && chrono::steady_clock::now() < deadline)
+    {
+        this_thread::sleep_for(10ms);
+    }
+    return brokerHasSubscription(clientId, topicName);
+}
 
 shared_ptr<client::MqttClient> makeSubscriber(const string& clientId, size_t totalSendMessageCount, size_t& receivedMessageCount,
                                               Semaphore& allMessagesReceived, const string& topicName)
@@ -87,7 +117,11 @@ void sendAndReceiveTest(const ExternalClient::ClientKind externalClientKind, con
     const auto subscriber = client2.startSubscriber(topicName, Qos::Qos1,
                                                     totalSendMessageCount, ExternalClient::SessionMode::Clean, {},
                                                     ExternalClient::OutputMode::Quiet, 10s);
-    this_thread::sleep_for(100ms);
+    // The subscriber is a separate process and on the Windows VM it can take seconds to start and
+    // subscribe. A fixed sleep published the messages before the subscription existed and the
+    // subscriber then timed out without receiving any; ask the broker until it lists it instead.
+    ASSERT_TRUE(waitForSubscription(subscriberClientId, topicName))
+        << "The broker did not register the subscription of " << subscriberClientId << " on " << topicName;
 
     const auto publisher = client1.startPublisher(topicName, Qos::Qos1,
                                                   totalSendMessageCount, {},
