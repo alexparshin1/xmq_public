@@ -8,9 +8,17 @@ This file starts at 0.9.14. Earlier releases are not described here; their histo
 Announcements published on the website live in `doc/news/` and are a different thing: they are written for readers who
 are not upgrading anything, and most releases do not get one.
 
-## 1.2.5 — unreleased
+## 1.2.5 — 2026-12-30
 
 Requires SPTK 5.6.27.
+
+### Changed
+
+- Baseline package set refreshed for 1.2.5 (`packages/baseline/*.json` and `expected-dependencies.txt`).
+
+### Documentation
+
+- New pages: client session actions (disconnect, delete session, manage subscriptions) and trace recordings plus the diagnostic archive, with a link between the backup and diagnostic archive pages.
 
 ## 1.2.4 — 2026-12-30
 
