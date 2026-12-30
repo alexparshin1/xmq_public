@@ -22,6 +22,8 @@ import PrometheusDocumentation from "./PrometheusDocumentation";
 import OtlpDocumentation from "./OtlpDocumentation";
 import AuditDocumentation from "./AuditDocumentation";
 import BackupDocumentation from "./BackupDocumentation";
+import ClientControlDocumentation from "./ClientControlDocumentation";
+import TraceDiagnosticDocumentation from "./TraceDiagnosticDocumentation";
 import SysTopicsDocumentation from "./SysTopicsDocumentation";
 import ClusterDocumentation from "./ClusterDocumentation";
 import LoadBalancerDocumentation from "./LoadBalancerDocumentation";
@@ -62,6 +64,8 @@ const screens = {
     otlp: OtlpDocumentation,
     audit: AuditDocumentation,
     backup: BackupDocumentation,
+    "client-control": ClientControlDocumentation,
+    "trace-diagnostic": TraceDiagnosticDocumentation,
     "sys-topics": SysTopicsDocumentation,
     cluster: ClusterDocumentation,
     sizing: SizingDocumentation,
