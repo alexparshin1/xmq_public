@@ -391,7 +391,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     bool sshToBroker = true;
     {
         const auto probeCommand = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(sshTarget(spec.server, spec.sshUser)) +
-                                  " true </dev/null";
+                                  " echo ssh-ok </dev/null";
         if (call(probeCommand, out, logFile) != 0)
         {
             sshToBroker = false;

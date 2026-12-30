@@ -136,7 +136,7 @@ bool sshReachable(const string& server, const string& sshUser)
     // stdin is redirected as well as the output: the child inherits the terminal otherwise, and
     // an ssh that reads from it eats the keys the screen is waiting for. That is what made every
     // press take several tries - the check runs between one key and the next.
-    const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + sshTarget(server, sshUser) + " true </dev/null >/dev/null 2>&1";
+    const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + sshTarget(server, sshUser) + " echo ssh-ok </dev/null >/dev/null 2>&1";
     return system(command.c_str()) == 0;
 }
 
