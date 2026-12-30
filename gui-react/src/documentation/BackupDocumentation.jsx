@@ -1,4 +1,5 @@
 import React from "react";
+import {Link} from "react-router-dom";
 import DocumentationPage from "./DocumentationPage";
 
 export default function BackupDocumentation() {
@@ -13,10 +14,10 @@ export default function BackupDocumentation() {
             or broker working data.
         </p>
         <p>
-            Neither is the diagnostic archive. The diagnostic archive is the support bundle with
-            redacted configuration, logs, statistics and recent metric history; the configuration
-            database is deliberately not copied into it. Use a backup for disaster recovery and a
-            template for a new deployment, never as a support attachment.
+            Neither is the <Link to="/xmq_doc_trace">diagnostic archive</Link>. The diagnostic archive
+            is the support bundle with redacted configuration, logs, statistics and recent metric
+            history; the configuration database is deliberately not copied into it. Use a backup for
+            disaster recovery and a template for a new deployment, never as a support attachment.
         </p>
 
         <h2 id="backup-archive">Making a backup</h2>
