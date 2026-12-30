@@ -1,0 +1,141 @@
+<!--
+  News item for the website. The body below is what goes in the "News" field; the title and date
+  are the other two fields on the form.
+
+  Title: XMQ 1.2.4: managed policies, Sparkplug Aware, RBAC and audit, SQL persistence, OTLP and backup
+  Date:  2026-12-30 (the date of the release - change it if the release moves)
+
+  Kept here as the record of what was published, and when. It is not the changelog: CHANGELOG.md is
+  written for someone upgrading and lists every change with its measurement, while this is written
+  for a reader who is not upgrading anything.
+-->
+
+<p>
+    XMQ 1.2.4 is out. It turns the broker's policy, monitoring and administration layers into
+    managed, shared-database features with a web interface: ingress, behaviour and payload
+    transformation policies, Sparkplug Aware broker behaviour, role-based access control with an
+    audit log, per-client session actions, SQL persistence backends, OpenTelemetry export and a
+    backup/restore story for standalone and clustered brokers. <a href='/downloads'>Download XMQ 1.2.4</a>.
+</p>
+
+<h3>Managed policies</h3>
+<ul>
+    <li>
+        <b>Ingress policies.</b> The JSON Schema validation of incoming publications is now a
+        cluster-wide managed policy set: a <code>xmq_schema_policy</code> table holds topic
+        filters, schemas, an action (<code>reject</code>, <code>redirect</code>, <code>drop</code>
+        or <code>disconnect</code>) and, for redirect, the target topic and optional user properties.
+        Counters for evaluated, rejected, redirected and dropped publishes are reported per policy,
+        and an Ingress Policies screen manages the set.
+    </li>
+    <li>
+        <b>Behaviour policies.</b> Duplicate-publish handling and the per-client publish rate limit
+        are now managed rows (a <code>xmq_behaviour_policy</code> table) instead of
+        <code>server_limits</code> alone: <code>allow|log|silent</code> for duplicates,
+        <code>log|silent|disconnect</code> for rate limits. A enabled row overrides the whole
+        kind's <code>server_limits</code>; no row falls back to it.
+    </li>
+    <li>
+        <b>Transformation policies.</b> A new <code>xmq_transformation_policy</code> table holds
+        per-filter ECMAScript (ES5.1) scripts that rewrite the payload before delivery, compiled
+        into a sandboxed Duktape runtime (2 MiB heap, 100 ms timeout, 64 KiB script limit, no host
+        functions).
+    </li>
+</ul>
+
+<h3>Sparkplug Aware broker</h3>
+<p>
+    A new <code>sparkplug</code> section, <code>SparkplugControl</code> and a Configuration →
+    Sparkplug screen enable optional Sparkplug 3.0 Aware broker behaviour: NBIRTH and DBIRTH
+    publishes are republished retained under <code>$sparkplug/certificates/...</code> (no loop,
+    late subscribers receive the certificate), NDEATH payload timestamps can be rewritten to UTC
+    delivery time, and the SparkplugB module adds payload validation, an invalid-payload metric,
+    JSON copies under <code>$sparkplug/json/...</code> and decoded scalar metrics under
+    <code>$sparkplug/metrics/...</code>.
+</p>
+
+<h3>Administration: RBAC, audit and client sessions</h3>
+<ul>
+    <li>
+        <b>Administrative RBAC.</b> Rights are named permissions (<code>read_state</code>,
+        <code>edit_config</code>, <code>manage_users</code>, <code>manage_cluster</code>,
+        <code>manage_sessions</code>, <code>manage_server</code>, <code>backup</code>, ...) assigned
+        to groups. Every control operation is checked against the caller's permissions, a refusal
+        names the missing permission and is written to the audit log, and the web interface hides
+        pages the account may not use. Management authentication can be <code>local</code>,
+        <code>jwt</code>/OIDC (HS256/RS256/ES256, PEM or JWKS) or <code>ldap</code>/Active Directory
+        (LDAPS or StartTLS).
+    </li>
+    <li>
+        <b>Audit log.</b> The control API appends one JSON record per line for sign-in success and
+        failure, account and group changes, topic permissions, listeners, server
+        start/stop/reload, limits, persistence, logging, Prometheus, web interface, initial setup,
+        extensions, bridges, TLS keys and PSKs, imports, exports, audit settings and accepted
+        cluster actions. A daily-rotated, owner-restricted file; an unrecordable action is refused
+        (fail-closed).
+    </li>
+    <li>
+        <b>Client administration actions.</b> <code>ClientControl</code> (and the Sessions page)
+        disconnects a client with or without publishing its last will, deletes a persistent session
+        with its record, queued messages and ownership marker, and lists, adds or removes
+        subscriptions. A cluster node that does not hold the session routes the action to the owner.
+    </li>
+</ul>
+
+<h3>Storage and observability</h3>
+<ul>
+    <li>
+        <b>SQL persistence backends.</b> <code>persistence.uri</code> selects the backend by scheme:
+        <code>sqlite3://</code>, <code>postgresql://</code> and <code>mysql://</code> (also
+        <code>mariadb://</code>) alongside <code>redis://</code> and <code>rediss://</code>.
+        Existing <code>redis_uri</code> and <code>max_redis_connections</code> keep working as aliases.
+    </li>
+    <li>
+        <b>OpenTelemetry export.</b> The new <code>otlp</code> section and
+        <code>OtlpControl</code> push the broker's counters (SystemStatistics and host figures,
+        same as the Prometheus endpoint) and, optionally, log lines to an OTLP/HTTP collector —
+        <code>/v1/metrics</code> and <code>/v1/logs</code>, with optional Basic authentication.
+    </li>
+</ul>
+
+<h3>Backup, template and restore</h3>
+<p>
+    <code>xmq_server --backup FILE</code> and the Backup and Restore page write one compressed ZIP
+    with the full configuration (secrets included), node identity, TLS material, extension files,
+    a logical JSONL dump of every configuration table and backend-neutral storage records. A
+    <code>--template FILE</code> variant produces a sanitized deployment ZIP with a fresh node
+    identity and no secrets. Restore is hard-overwrite with a <code>preserve|restore|clear</code>
+    data mode, and cluster backups pause every member through a distributed maintenance barrier,
+    each member's local artefacts bundle included. <code>xmq_server --restore FILE</code> is the
+    offline recovery command.
+</p>
+
+<h3>Also in 1.2.4</h3>
+<ul>
+    <li>
+        <b>MQTT pause, resume and configuration reload.</b> <code>ServerControl</code> gains
+        <code>pause</code>, <code>resume</code> and <code>reload-configuration</code> actions and
+        the Service page gains matching buttons; pause closes client sessions without wills and
+        refuses new connections, and configuration-changing control operations until resumed.
+    </li>
+    <li>
+        <b>HTTP control API.</b> The control API now answers with real HTTP status codes
+        (401/403/400/406/404/500) and serves an OpenAPI 3.0 document built from the implementation.
+    </li>
+    <li>
+        <b>The operator.</b> <code>helm install xmq-operator chart/</code> replaces three
+        <code>kubectl apply</code> steps; the operator integrates with cert-manager and rotates
+        pod certificates automatically, accepts every 1.2.x version from 1.2.1, and manages managed
+        Redis and PostgreSQL instances.
+    </li>
+    <li>
+        <b>CLI runner.</b> <code>xmq_runner</code> samples broker CPU and RSS from <code>/proc</code>
+        over SSH, so older versions and other brokers show live figures; a managed run on a host
+        without passwordless SSH still files its scenarios.
+    </li>
+</ul>
+
+<p>
+    XMQ 1.2.4 requires SPTK 5.6.26. <a href='/changelog'>See the changelog</a> for the full list of
+    changes.
+</p>
