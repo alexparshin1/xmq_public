@@ -1,0 +1,3 @@
+# The old Unicode notice appears only as removed/context lines of the quilt patch
+# that replaces it; the files in the source package carry the Unicode License V3.
+xmq-server source: license-problem-old-unicode debian/patches/0001-fix-old-unicode-license-in-jsoncons.patch
