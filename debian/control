@@ -4,10 +4,10 @@ Priority: optional
 Maintainer: Alexey Parshin <alexeyp@gmail.com>
 Build-Depends:
     debhelper-compat (= 13),
-    build-essential,
+    libdebhelper-perl,
     cmake (>= 3.15),
     ninja-build,
-    pkg-config,
+    pkgconf,
     libssl-dev,
     libpcre2-dev,
     zlib1g-dev,
