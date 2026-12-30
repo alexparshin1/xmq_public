@@ -30,6 +30,11 @@ rm -rf vendor/sptk
 mkdir -p vendor/sptk
 git -C "$SPTK_REPO" archive "$SPTK_REF" code | tar -x -C vendor/sptk --strip-components=1
 
+# Drop editor backup files from the pinned tag: dh_clean deletes *.orig files from
+# the build tree, which makes dpkg-source report a deleted file that is not in the
+# patch series. The backup is not part of the release.
+find vendor/sptk -type f -name '*.orig' -delete
+
 # Verify: the vendored copy carries exactly the pinned SPTK version.
 VENDOR_VERSION=$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' vendor/sptk/VERSION.txt)
 [ "$VENDOR_VERSION" = "$SPTK_VERSION" ] || {
