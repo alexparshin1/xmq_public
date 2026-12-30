@@ -1,0 +1,43 @@
+XMQ Debian source package
+=========================
+
+Source format
+-------------
+3.0 (quilt). The upstream tarball (xmq-server_<version>.orig.tar.xz) is built
+from the XMQ source tree at the release tag plus the vendored SPTK copy
+described below; debian/ is carried in the Debian diff.
+
+Vendored SPTK
+-------------
+SPTK (the runtime libraries XMQ links against) is not packaged in Debian.
+debian/vendor-sync.sh copies SPTK from the SPTK repository at the tag named
+in VERSION.SPTK.txt into vendor/sptk/ at release-tarball time. The copy is
+frozen with the tarball and is not updated by an ordinary build. Re-run the
+script from a checkout to refresh it:
+
+    SPTK_REPO=~/workspace/sptk5 debian/vendor-sync.sh
+
+The binary package ships libsputil5, libspwsdl5, libspdb5 and its SQL
+drivers from the vendored copy.
+
+Web interface
+-------------
+The React web interface is built from gui-react/ and checked in as a built
+bundle under debian/prebuilt/react/ because Debian buildds have no network
+access and cannot run npm ci. Regenerate it with debian/update-prebuilt-gui.sh
+when gui-react/ changes. debian/rules installs the prebuilt bundle into the
+XMQ build tree with fresh timestamps so make does not try to rebuild it.
+
+Patches
+-------
+debian/patches/0001-fix-old-unicode-license-in-jsoncons.patch updates the
+pre-2004 Unicode license notice in the vendored jsoncons header to the
+Unicode License V3 (DFSG-free, see Debian bug #854209).
+
+Build
+-----
+debian/rules builds SPTK first out-of-tree into .sptk-stage with CMake and
+Ninja, then configures and builds XMQ against that prefix. The only binary
+package is xmq-server; it depends on systemd (or systemd-standalone-sysusers)
+to create the xmq system user through /usr/lib/sysusers.d/xmq-server.conf,
+and on systemd-tmpfiles to create /var/lib/xmq and /var/log/xmq.
