@@ -15,7 +15,7 @@ Point-To-Point-50K-50K-50K-100K.scn
 
 # TLS: a scenario selects it with "encrypted": true, so only this one moves to the encrypted
 # listener; the port is overridden per invocation when a broker's TLS listener is not 8883.
-Point-To-Point-TLS-50K-50K-50K-50K.scn
+Point-To-Point-TLS-50K-50K-50K-100K.scn
 
 500K-Subscriptions-5000-rate.scn
 
