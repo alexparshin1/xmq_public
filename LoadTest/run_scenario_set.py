@@ -371,7 +371,10 @@ def extract_block(log, name):
 # run - the measurement is the last table, and it ends as the run does - which puts them within the
 # few seconds the clients take to disconnect. Nothing is printed without samples or a table.
 def memory_block(block_file, samples_file, ended):
-    if not (os.path.getsize(samples_file) > 0 and os.path.getsize(block_file) > 0):
+    # With --allow-no-stats no samples file is written at all; a missing one means "no samples",
+    # not a reason to fail the scenario after the run.
+    if not (os.path.isfile(samples_file) and os.path.isfile(block_file)
+            and os.path.getsize(samples_file) > 0 and os.path.getsize(block_file) > 0):
         return ''
     cpu = []
     rss = []
