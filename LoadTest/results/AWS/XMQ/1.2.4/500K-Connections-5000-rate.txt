@@ -1,0 +1,37 @@
+Server:   XMQ
+Version:  1.2.4
+Host:     AWS c5n.4xlarge, XMQ on 1883/8883
+Client:   AWS c5n.4xlarge, client flags: none
+Started:  2026-12-30 13:09:26 AEDT
+Total execution time: 00:48:38
+Campaign status: passed
+
+Broker restarted before each scenario.
+
+Scenario: 500K-Connections-5000-rate
+Interval        Count    Latency       Rate/s        p50        p90        p95        p99        RSS     CPU
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+0ms             49998      397us         4999      310us      498us      624us     2416us    1463 Mb     47%
+10000ms         50000      343us         5000      304us      484us      580us      692us    1627 Mb     47%
+20000ms         49999      340us         4999      298us      478us      568us      680us    1684 Mb     20%
+30000ms         50002      347us         5000      300us      470us      556us      684us    1684 Mb      6%
+40000ms         49999      370us         4999      300us      484us      580us      728us    1684 Mb      6%
+50000ms         49999      359us         4999      306us      486us      580us      704us    1684 Mb      5%
+60000ms         50002      344us         5000      310us      500us      612us      696us    1684 Mb      5%
+70000ms         49999      334us         4999      302us      474us      572us      680us    1684 Mb      6%
+80000ms         49999      332us         4999      300us      474us      560us      672us    1684 Mb     57%
+90000ms         50000      330us         5000      296us      472us      560us      668us    1684 Mb     81%
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Total          499997                                                                        1656 Mb     28%
+Average                    350us         4999      302us      482us      580us      696us    1656 Mb     28%
+
+Percentiles
+p50    302us
+p90    482us
+p95    580us
+p99    696us
+p99.9  6304us
+max    19072us
+  interval p50 302us over 10 samples (as xmq_scn reports it), range 330-397us
+  server CPU   mean 36%, peak 84%
+  server RSS   1684 Mb peak
