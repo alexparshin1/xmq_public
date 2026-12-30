@@ -3,7 +3,7 @@ Section: net
 Priority: optional
 Maintainer: Alexey Parshin <alexeyp@gmail.com>
 Build-Depends:
-    debhelper-compat (= 14),
+    debhelper-compat (= 13),
     build-essential,
     cmake (>= 3.15),
     ninja-build,
@@ -15,8 +15,7 @@ Build-Depends:
     libsqlite3-dev,
     libpq-dev,
     libmariadb-dev,
-    nodejs (>= 18),
-    npm
+    libgtest-dev
 Standards-Version: 4.6.0
 Homepage: https://www.sptk.net
 

@@ -13,6 +13,19 @@ SPTK_STAGE := $(CURDIR)/.sptk-stage
 SPTK_BUILD := $(CURDIR)/.sptk-build
 XMQ_BUILD  := $(CURDIR)/.xmq-build
 
+# DEB_BUILD_OPTIONS=parallel=N caps the build parallelism; without it cmake
+# uses every available core.
+BUILD_JOBS := $(patsubst parallel=%,%,$(filter parallel=%,$(DEB_BUILD_OPTIONS)))
+CMAKE_PARALLEL := $(if $(BUILD_JOBS),--parallel $(BUILD_JOBS))
+
+# The GUI comes from debian/prebuilt/react (produced from gui-react/ with
+# `npm ci && npm run build`, see debian/update-prebuilt-gui.sh). Launchpad
+# and Debian buildds have no network, so npm ci cannot run there: the staged
+# bundle and the two stamps the gui-react rules key on
+# (node_modules/.package-lock.json, build/index.html) are planted with a fresh
+# mtime. XMQ is configured with Unix Makefiles (not Ninja) for that reason -
+# make trusts the timestamps, while ninja would rebuild a stamp that has no
+# entry in its .ninja_log.
 build:
 	if [ ! -d vendor/sptk ]; then \
 		echo "debian/rules: vendor/sptk is missing."; \
@@ -28,19 +41,23 @@ build:
 			-DUSE_POSTGRESQL=ON -DUSE_GTEST=OFF -DUSE_SQLITE3=ON \
 			-DBUILD_EXAMPLES=OFF -DBUILD_PACKAGE=OFF -DBUILD_INSTALLER=OFF; \
 		echo "==> Building SPTK (the long step; a slow box takes a while)"; \
-		cmake --build "$(SPTK_BUILD)" --parallel; \
+		cmake --build "$(SPTK_BUILD)" $(CMAKE_PARALLEL); \
 		echo "==> Installing SPTK into $(SPTK_STAGE)"; \
 		cmake --install "$(SPTK_BUILD)"; \
 	fi
+	mkdir -p "$(XMQ_BUILD)/gui-react/build" "$(XMQ_BUILD)/gui-react/node_modules"
+	cp -a debian/prebuilt/react/. "$(XMQ_BUILD)/gui-react/build/"
+	touch "$(XMQ_BUILD)/gui-react/build/index.html" \
+		"$(XMQ_BUILD)/gui-react/node_modules/.package-lock.json"
 	export PATH="$(SPTK_STAGE)/bin:$$PATH"; \
 	echo "==> Configuring XMQ"; \
-	cmake -S . -B "$(XMQ_BUILD)" -G Ninja \
+	cmake -S . -B "$(XMQ_BUILD)" \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_INSTALL_PREFIX=/usr \
 		-DCMAKE_PREFIX_PATH="$(SPTK_STAGE)" \
 		-DBUILD_PACKAGE=OFF; \
-	echo "==> Building XMQ (GUI included; npm ci may download web dependencies)"; \
-	cmake --build "$(XMQ_BUILD)" --parallel
+	echo "==> Building XMQ (GUI from prebuilt bundle)"; \
+	cmake --build "$(XMQ_BUILD)" $(CMAKE_PARALLEL)
 
 clean:
 	rm -rf "$(SPTK_BUILD)" "$(XMQ_BUILD)" "$(SPTK_STAGE)" debian/xmq-server
