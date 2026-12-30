@@ -22,7 +22,8 @@ Homepage: https://www.sptk.net
 
 Package: xmq-server
 Architecture: any
-Depends: ${misc:Depends}, ${shlibs:Depends}, python3
+Depends: ${misc:Depends}, ${shlibs:Depends}, python3,
+    systemd | systemd-standalone-sysusers | systemd-sysusers
 Description: MQTT 5.0, 3.1.1 and 3.1 message broker
  XMQ is a cross-platform MQTT message broker with a web interface, optional
  Redis-backed session persistence, bridging and clustering. XMQ bundles the

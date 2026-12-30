@@ -88,4 +88,4 @@ override_dh_auto_install:
 		debian/xmq-server/etc/systemd 2>/dev/null || true
 
 %:
-	dh $@ --with=single-binary
+	dh $@ --with=single-binary,installsysusers
