@@ -309,9 +309,28 @@ void substituteClientGroup(const sptk::xdoc::SNode& group, const string& fileLab
 
 } // namespace
 
+string ServerSettings::settingsFileName()
+{
+    const char* value = getenv("XMQ_SCN_SETTINGS_FILE");
+    if (value == nullptr)
+    {
+        return "xmq_scn.settings";
+    }
+    const string name(value);
+    if (name.empty() || name == "." || name == "..")
+    {
+        return "xmq_scn.settings";
+    }
+    if (name.find_first_of("/\\") != string::npos)
+    {
+        return "xmq_scn.settings";
+    }
+    return name;
+}
+
 fs::path ServerSettings::settingsFile()
 {
-    return userScenarioDirectory() / "xmq_scn.settings";
+    return userScenarioDirectory() / settingsFileName();
 }
 
 fs::path ServerSettings::userScenarioDirectory()

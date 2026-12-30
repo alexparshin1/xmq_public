@@ -462,9 +462,10 @@ public:
         stop();
     }
 
-    void start(const string& server, const string& broker)
+    void start(const string& server, const string& broker, const string& sshUser = {})
     {
         m_server = server;
+        m_sshUser = sshUser;
         m_broker = broker;
         m_load.state = "waiting";
         m_lastAt = chrono::steady_clock::now();
@@ -473,6 +474,7 @@ public:
     void stop()
     {
         m_server.clear();
+        m_sshUser.clear();
         m_load.state = "off";
     }
 
@@ -485,7 +487,7 @@ public:
         }
         // ConnectTimeout and stdin from nowhere: the screen calls this synchronously once per tick,
         // and an unreachable broker host must not freeze the keyboard for ssh's default two minutes.
-        const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(m_server) +
+        const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(stand::sshTarget(m_server, m_sshUser)) +
                              " 'pid=$(" + brokerPgrep(m_broker) + " | head -1);"
                              " [ -n \"$pid\" ] || exit 0;"
                              " echo $pid;"
@@ -542,6 +544,7 @@ private:
     BrokerLoad m_load;
     ProcSample m_last;
     string     m_server;
+    string     m_sshUser;
     string     m_broker;
     chrono::steady_clock::time_point m_lastAt {chrono::steady_clock::now()};
 };
@@ -2542,7 +2545,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
     BrokerWatch watch;
     if (runSpec && !runSpec->server.empty())
     {
-        watch.start(runSpec->server, runSpec->broker);
+        watch.start(runSpec->server, runSpec->broker, runSpec->sshUser);
     }
 
     optional<stand::RunControl> control;
@@ -2574,7 +2577,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                 control->setOverrides(runSpec->broker, runSpec->version);
                 // The setup screen may have named a different broker than the run file carried;
                 // watch the process that run will actually measure.
-                watch.start(runSpec->server, runSpec->broker);
+                watch.start(runSpec->server, runSpec->broker, runSpec->sshUser);
                 control->start();
             }
             else if (askSetup)
@@ -2707,7 +2710,7 @@ int monitorRun(filesystem::path dir, const string& runFile, const bool once, con
                         {
                             control.emplace(*runSpec);
                             control->setOverrides(runSpec->broker, runSpec->version);
-                            watch.start(runSpec->server, runSpec->broker);
+                            watch.start(runSpec->server, runSpec->broker, runSpec->sshUser);
                             control->start();
                         }
                         if (control->state().phase == stand::RunPhase::Running)

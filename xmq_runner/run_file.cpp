@@ -559,6 +559,15 @@ fs::path newestRunDirectory(const RunSpec& spec)
     return newest;
 }
 
+string sshTarget(const string& server, const string& sshUser)
+{
+    if (sshUser.empty())
+    {
+        return server;
+    }
+    return sshUser + "@" + server;
+}
+
 string displayPath(const fs::path& path)
 {
     if (path.empty())
@@ -617,6 +626,7 @@ RunTargetSettings loadRunTargetSettings()
     RunTargetSettings target;
     const auto broker = xmq::scn::ServerSettings::parseServerUri(required("PRIMARY_BROKER"));
     target.server = broker.hostname;
+    target.sshUser = settings.count("PRIMARY_SSH_USER") ? settings.at("PRIMARY_SSH_USER") : string {};
     target.port = broker.port;
     target.brokerUser = broker.username;
     target.brokerPassword = broker.password;
@@ -640,6 +650,7 @@ void applyRunTargetSettings(RunSpec& spec)
 {
     const auto target = loadRunTargetSettings();
     spec.server = target.server;
+    spec.sshUser = target.sshUser;
     spec.brokerUser = target.brokerUser;
     spec.brokerPassword = target.brokerPassword;
     spec.brokerPort = target.port;

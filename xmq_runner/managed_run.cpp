@@ -135,11 +135,11 @@ void writeRecord(const filesystem::path& path, const RunSpec& spec,
     }
     else if (spec.restartBroker)
     {
-        out << "Broker not restarted: no passwordless ssh to " << spec.server << ".\n\n";
+        out << "Broker not restarted: no passwordless ssh to " << sshTarget(spec.server, spec.sshUser) << ".\n\n";
     }
     if (!sshToBroker)
     {
-        out << "No passwordless ssh to " << spec.server
+        out << "No passwordless ssh to " << sshTarget(spec.server, spec.sshUser)
             << ": broker persistence mode not switched and broker CPU/RSS not sampled (recorded as 0).\n\n";
     }
     for (const auto& result: results)
@@ -270,7 +270,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         if (spec.restartBroker && !spec.server.empty())
         {
             const auto serverPreflight = "python3 " + shellQuote((loadTest / "preflight.py").string()) +
-                                         " -H " + shellQuote(spec.server) + " -r server";
+                                         " -H " + shellQuote(sshTarget(spec.server, spec.sshUser)) + " -r server";
             if (call(serverPreflight, out, logFile) != 0)
             {
                 out << "xmq_runner: server preflight reported a problem" << endl;
@@ -325,7 +325,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                        : brokerLower.starts_with("hivemq")  ? string("pgrep -f \"^java .*hivemq.jar\"")
                                                             : string("pgrep -x xmq_server");
     // hz from the broker's own clock ticks, since the ticks in /proc/pid/stat are in those.
-    const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(spec.server) +
+    const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(sshTarget(spec.server, spec.sshUser)) +
                               " 'pid=$(" + pgrep + " | head -1); [ -n \"$pid\" ] || exit 0;"
                               " echo $pid;"
                               " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
@@ -390,12 +390,12 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     // above reports them when it gets nothing back.
     bool sshToBroker = true;
     {
-        const auto probeCommand = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(spec.server) +
-                                  " true </dev/null";
+        const auto probeCommand = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(sshTarget(spec.server, spec.sshUser)) +
+                                  " echo ssh-ok </dev/null";
         if (call(probeCommand, out, logFile) != 0)
         {
             sshToBroker = false;
-            const auto warning = "no passwordless ssh to " + spec.server +
+            const auto warning = "no passwordless ssh to " + sshTarget(spec.server, spec.sshUser) +
                                  "; continuing without broker restart before tests, persistence mode switch, "
                                  "or broker CPU/RSS (recorded as 0)";
             out << "xmq_runner: WARNING: " << warning << endl;
@@ -508,7 +508,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         }
         // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
         const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
-        const auto persistence = "ssh -o BatchMode=yes " + shellQuote(spec.server) + " " + shellQuote(persistenceRemote);
+        const auto persistence = "ssh -o BatchMode=yes " + shellQuote(sshTarget(spec.server, spec.sshUser)) + " " + shellQuote(persistenceRemote);
         const auto persistenceRc = sshToBroker ? call(persistence, out, logFile) : 0;
         if (persistenceRc != 0)
         {
@@ -539,7 +539,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                     detail = trimmed;
                 }
             }
-            failureOut = "broker persistence switch failed on " + spec.server;
+            failureOut = "broker persistence switch failed on " + sshTarget(spec.server, spec.sshUser);
             if (!detail.empty())
             {
                 failureOut += ": " + detail;
@@ -567,7 +567,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                 // going: the persistence switch is a convenience, and the record's CPU and RSS
                 // columns carry 0 for the scenario without it.
                 sshToBroker = false;
-                const auto warning = "ssh to " + spec.server +
+                const auto warning = "ssh to " + sshTarget(spec.server, spec.sshUser) +
                                      " stopped answering; continuing without broker restart before tests, "
                                      "persistence mode switch, or broker CPU/RSS (recorded as 0)";
                 out << "xmq_runner: WARNING: " << warning << endl;

@@ -51,6 +51,7 @@ broker = ""
 set_arg = None
 scenario_names = []
 server = None
+ssh_host = None
 broker_port = None
 nic = None
 subnet = None
@@ -227,7 +228,7 @@ def bash_quote(value):
 
 
 def ssh(arguments, remote, capture=False, stdin_text=None):
-    command = ["ssh"] + arguments + [server, remote]
+    command = ["ssh"] + arguments + [ssh_host, remote]
     try:
         return subprocess.run(command, input=None if stdin_text is None else stdin_text.encode(),
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
@@ -298,7 +299,7 @@ def process_pgrep(process):
 
 def main():
     global version, broker, systemd_unit, existing_broker
-    global server, broker_port, nic, subnet, first_octet, count, user, password, tls_port, stats_process
+    global server, ssh_host, broker_port, nic, subnet, first_octet, count, user, password, tls_port, stats_process
     global out_dir, results_dir, environment, server_note, client_note, setup_cmd
     global notes, file_results, dry_run, skip_preflight, skip_readiness, stop_other_brokers
 
@@ -318,6 +319,8 @@ def main():
     except ValueError as error:
         die(str(error))
     server = server if server is not None else target["server"]
+    ssh_user = target.get("ssh_user", "").strip()
+    ssh_host = "{0}@{1}".format(ssh_user, server) if ssh_user else server
     broker_port = target["port"]
     nic = nic if nic is not None else target["nic"]
     subnet = subnet if subnet is not None else target["subnet"]
@@ -426,7 +429,7 @@ def main():
         # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
         # numbers by tens of percent and looks exactly like a broker regression. A persistence
         # scenario is the only one allowed to run with persistence enabled.
-        readiness = [os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", server]
+        readiness = [os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", ssh_host]
         if any("persist" in name.lower() for name in scenario_names):
             readiness.append("--persistent")
         result = subprocess.call(readiness)
@@ -444,7 +447,7 @@ def main():
             if re.search(r"FAIL|NOTE|warn|===", line):
                 print(line)
         if not existing_broker:
-            output = run_captured([os.path.join(SCRIPT_DIR, "preflight.py"), "-H", server, "-r", "server"])
+            output = run_captured([os.path.join(SCRIPT_DIR, "preflight.py"), "-H", ssh_host, "-r", "server"])
             for line in output.split("\n"):
                 if re.search(r"FAIL|NOTE|warn|===", line):
                     print(line)
@@ -525,9 +528,9 @@ def main():
     if existing_broker:
         cmd.append("--allow-no-stats")
         if ssh_stats:
-            cmd += ["--stats-host", server, "--stats-process", stats_process]
+            cmd += ["--stats-host", ssh_host, "--stats-process", stats_process]
     else:
-        restart_cmd = "ssh -o BatchMode=yes {0} sudo -n systemctl restart {1}".format(server, systemd_unit)
+        restart_cmd = "ssh -o BatchMode=yes {0} sudo -n systemctl restart {1}".format(ssh_host, systemd_unit)
         # The sampler reads /proc for the broker's CPU and RSS, and the default name is the XMQ
         # binary: without this a Mosquitto run records "no process named xmq_server" instead of the
         # figures the record exists to carry.
@@ -536,7 +539,7 @@ def main():
                 stats_process = "java"
             else:
                 stats_process = systemd_unit
-        cmd += ["--restart-cmd", restart_cmd, "--stats-host", server]
+        cmd += ["--restart-cmd", restart_cmd, "--stats-host", ssh_host]
         if stats_process:
             cmd += ["--stats-process", stats_process]
     if setup_cmd:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Shared reader for ~/.config/xmq/xmq_runner/xmq_scn.settings.
+"""Shared reader for ~/.config/xmq/xmq_runner/xmq_scn.settings
+(or $XMQ_SCN_SETTINGS_FILE, when it names a plain file).
 
 The settings file is the single source of truth for the broker URI, credentials and the client
 source-address parameters used by stand_run.py and the other load-test scripts. The environment
@@ -23,8 +24,17 @@ def user_directory():
     return os.path.join(base, "xmq", "xmq_runner")
 
 
+def settings_file_name():
+    # XMQ_SCN_SETTINGS_FILE names the settings file next to the scenarios; a plain file name
+    # only - empty or a path is not a name and falls back to the default.
+    name = os.environ.get("XMQ_SCN_SETTINGS_FILE", "").strip()
+    if not name or name in (".", "..") or "/" in name or "\\" in name:
+        return "xmq_scn.settings"
+    return name
+
+
 def settings_path():
-    return os.path.join(user_directory(), "xmq_scn.settings")
+    return os.path.join(user_directory(), settings_file_name())
 
 
 def environment():
@@ -109,6 +119,9 @@ def target(settings=None):
         raise ValueError("{0}: PRIMARY_BROKER_TLS: {1}".format(settings_path(), error))
     return {
         "server": primary["hostname"],
+        # PRIMARY_SSH_USER, when set, is the account ssh logs in as; empty means the current
+        # account, exactly as before the variable existed.
+        "ssh_user": settings.get("PRIMARY_SSH_USER", ""),
         "port": primary["port"],
         "username": primary["username"],
         "password": primary["password"],

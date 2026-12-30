@@ -131,12 +131,12 @@ size_t boundAddressCount(const string& nic, const string& subnet, const int firs
     return present;
 }
 
-bool sshReachable(const string& server)
+bool sshReachable(const string& server, const string& sshUser)
 {
     // stdin is redirected as well as the output: the child inherits the terminal otherwise, and
     // an ssh that reads from it eats the keys the screen is waiting for. That is what made every
     // press take several tries - the check runs between one key and the next.
-    const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + server + " true </dev/null >/dev/null 2>&1";
+    const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + sshTarget(server, sshUser) + " echo ssh-ok </dev/null >/dev/null 2>&1";
     return system(command.c_str()) == 0;
 }
 
@@ -294,10 +294,10 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         static string sshServer;
         static bool   sshOk = false;
         static auto   sshCheckedAt = chrono::steady_clock::time_point {};
-        if (sshServer != spec.server || chrono::steady_clock::now() - sshCheckedAt > chrono::seconds(5))
+        if (sshServer != spec.server + "|" + spec.sshUser || chrono::steady_clock::now() - sshCheckedAt > chrono::seconds(5))
         {
-            sshOk = sshReachable(spec.server);
-            sshServer = spec.server;
+            sshOk = sshReachable(spec.server, spec.sshUser);
+            sshServer = spec.server + "|" + spec.sshUser;
             sshCheckedAt = chrono::steady_clock::now();
         }
         const auto sshWorks = sshOk;
@@ -346,7 +346,7 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         }
         if (!sshWorks)
         {
-            notes.push_back(" ! ssh to " + spec.server + " is unavailable without a password");
+            notes.push_back(" ! ssh to " + sshTarget(spec.server, spec.sshUser) + " is unavailable without a password");
             notes.push_back(" ! consequences: no broker restart before tests");
             notes.push_back(" !               no persistence mode switch");
             notes.push_back(" !               no broker RSS or CPU (recorded as 0)");

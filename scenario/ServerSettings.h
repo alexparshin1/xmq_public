@@ -31,8 +31,9 @@ namespace scn {
  * highest first:
  *
  *  1. the process environment (NAME=value),
- *  2. the settings file ~/.config/xmq/xmq_runner/xmq_scn.settings (or $XDG_CONFIG_HOME/xmq/...), a JSON
- *     map of variable name to string value,
+ *  2. the settings file ~/.config/xmq/xmq_runner/<name> (or $XDG_CONFIG_HOME/xmq/...), a JSON
+ *     map of variable name to string value; <name> is $XMQ_SCN_SETTINGS_FILE when it names a
+ *     plain file, "xmq_scn.settings" otherwise,
  *  3. a ${VAR:-default} written in the scenario itself.
  *
  * This unit holds the settings-file reader, the whole-server URI parser and the substitution
@@ -42,8 +43,15 @@ class ServerSettings final
 {
 public:
     /**
-     * @brief The settings file: $XDG_CONFIG_HOME/xmq/xmq_runner/xmq_scn.settings, or
-     *        ~/.config/xmq/xmq_runner/xmq_scn.settings when XDG_CONFIG_HOME is not set.
+     * @brief The settings file name: $XMQ_SCN_SETTINGS_FILE when it names a plain file, or
+     *        "xmq_scn.settings" otherwise. A value that is empty or contains path separators
+     *        is not a name and falls back to the default.
+     */
+    [[nodiscard]] static std::string settingsFileName();
+
+    /**
+     * @brief The settings file: $XDG_CONFIG_HOME/xmq/xmq_runner/<settingsFileName()>, or
+     *        ~/.config/xmq/xmq_runner/<settingsFileName()> when XDG_CONFIG_HOME is not set.
      */
     [[nodiscard]] static std::filesystem::path settingsFile();
 
