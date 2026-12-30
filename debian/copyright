@@ -1,53 +1,294 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Source: https://github.com/alexparshin1/xmq_public
 Upstream-Name: XMQ
+Source: https://github.com/alexparshin1/xmq_public
+Comment: SPTK 5.6.27 is vendored under vendor/sptk/ from
+ https://github.com/alexparshin1/sptk5 (tag 5.6.27), as the binary package
+ bundles its runtime libraries.
 
 Files: *
 Copyright: 1999-2026, Alexey Parshin <alexeyp@gmail.com>
 License: MPL-2.0
- License: MPL-2.0, full text in the file LICENSE.
- Comment:
- On Debian systems, the full text of the Mozilla Public License 2.0 can be found
- in '/usr/share/common-licenses/MPL-2.0'.
+ On Debian systems, the complete text of the Mozilla Public License 2.0 can be
+ found in '/usr/share/common-licenses/MPL-2.0'.
 
 Files: debian/*
 Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
 License: MPL-2.0
 
-Files: vendor/sptk/**
+Files: debian/prebuilt/react/*
 Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+ 2013-present, Facebook, Inc. and its affiliates
+ 2022-present, Remix Software Inc.
+License: MPL-2.0 and MIT
+Comment: Generated from gui-react/ by "npm run build" (see
+ debian/update-prebuilt-gui.sh). The license notices of the bundled third-party
+ JavaScript libraries are collected in
+ debian/prebuilt/react/static/js/*.LICENSE.txt.
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+Files: gtl/*
+Copyright: 2017-2023, Gregory Popovitch <greg7mdp@gmail.com>
+ 2018, The Abseil Authors
+License: Apache-2.0
+ On Debian systems, the complete text of the Apache License 2.0 can be found
+ in '/usr/share/common-licenses/Apache-2.0'.
+
+Files: gtl/combinators.hpp
+Copyright: 2022, Conor Hoekstra
+License: Expat
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+Files: gtl/intrusive.hpp
+Copyright: 2022, Gregory Popovitch <greg7mdp@gmail.com>
+ 2001-2002, Peter Dimov
+ 2007-2013, Andrey Semashev
+License: Apache-2.0 and BSL-1.0
+ On Debian systems, the complete text of the Apache License 2.0 can be found
+ in '/usr/share/common-licenses/Apache-2.0' and of the Boost Software
+ License 1.0 in '/usr/share/common-licenses/BSL-1.0'.
+
+Files: gtl/phmap_utils.hpp
+Copyright: 2019-2022, Gregory Popovitch <greg7mdp@gmail.com>
+ 2005-2014, Daniel James
+License: Apache-2.0 and BSL-1.0
+ On Debian systems, the complete text of the Apache License 2.0 can be found
+ in '/usr/share/common-licenses/Apache-2.0' and of the Boost Software
+ License 1.0 in '/usr/share/common-licenses/BSL-1.0'.
+
+Files: gtl/soa.hpp
+Copyright: 2022, Gregory Popovitch <greg7mdp@gmail.com>
+ 2018, Mark Liu
+License: Apache-2.0 and Expat
+ On Debian systems, the complete text of the Apache License 2.0 can be found
+ in '/usr/share/common-licenses/Apache-2.0'.
+ .
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
+
+Files: vendor/sptk/**
+Copyright: 1999-2026, Alexey Parshin <alexeyp@gmail.com>
 License: LGPL-2.1+ with linking exception
- Full text: vendor/sptk/COPYING.LGPL (LGPL-2.1 plus the linking exception granted there).
+ This library is free software; you can redistribute it and/or modify it
+ under the terms of the GNU Library General Public License as published by
+ the Free Software Foundation; either version 2 of the License, or (at your
+ option) any later version.
+ .
+ This library is distributed in the hope that it will be useful, but
+ WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+ or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Library General Public
+ License for more details.
+ .
+ As a special exception, the copyright holder gives permission to link
+ this library with independent modules, whether statically or dynamically,
+ and to distribute the resulting work under terms of your choice, without
+ any of the additional requirements of section 6 of the GNU Library General
+ Public License. An independent module is a module which is not derived from
+ or based on this library. If you modify this library, you must extend this
+ exception to your version, but you are not obliged to do so; if you do not
+ wish to, delete this exception statement from your version.
+ .
+ On Debian systems, the complete text of the GNU Library General Public
+ License version 2.1 can be found in '/usr/share/common-licenses/LGPL-2.1'.
 
 Files: vendor/sptk/duktape/**
-Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+Copyright: 2013-present, Duktape authors
 License: MIT
- Full text: vendor/sptk/duktape/LICENSE.txt
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
 
 Files: vendor/sptk/jsoncons/**
-Copyright: 2026, Daniel Parker
+Copyright: 2013-2025, Daniel Parker
 License: BSL-1.0
- Full text: vendor/sptk/jsoncons/LICENSE.jsoncons.txt
+ On Debian systems, the complete text of the Boost Software License 1.0 can be
+ found in '/usr/share/common-licenses/BSL-1.0'.
+
+Files: vendor/sptk/jsoncons/LICENSE.jsoncons.txt
+Copyright: 2025, Shengqi Chen <harry@debian.org>
+License: Expat
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
 
 Files: vendor/sptk/jsoncons/include/jsoncons/detail/grisu3.hpp
 Copyright: 2009, Florian Loitsch
 License: Expat
- Full text: vendor/sptk/jsoncons/LICENSE.jsoncons.txt (Expat license excerpt)
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+ .
+ The above copyright notice and this permission notice shall be included in all
+ copies or substantial portions of the Software.
+ .
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ SOFTWARE.
 
 Files: vendor/sptk/jsoncons/include/jsoncons_ext/bson/bson_decimal128.hpp
        vendor/sptk/jsoncons/include/jsoncons_ext/bson/bson_oid.hpp
 Copyright: 2015, MongoDB, Inc.
 License: Apache-2.0
- Comment: On Debian systems, the full text of Apache License 2.0 can be found in '/usr/share/common-licenses/Apache-2.0'.
-
-Files: vendor/sptk/sqlite3/**
-Copyright: 2017-2024, SQLite Consortium
-License: public-domain
- This work is in the public domain: it is not subject to copyright in any
- jurisdiction, so no license is required for any purpose. The SQLite authors
- have asserted that to be the case. Full text: vendor/sptk/sqlite3/README.txt.
+ On Debian systems, the complete text of the Apache License 2.0 can be found
+ in '/usr/share/common-licenses/Apache-2.0'.
 
 Files: vendor/sptk/googletest/**
-Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+Copyright: 2008, Google Inc.
 License: BSD-3-clause
- Full text: vendor/sptk/googletest/LICENSE
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ .
+  * Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+  * Neither the name of Google Inc. nor the names of its contributors may be
+    used to endorse or promote products derived from this software without
+    specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.
+
+Files: vendor/sptk/src/sputil/wepoll/**
+Copyright: 2012-2020, Bert Belder <bertbelder@gmail.com>
+License: BSD-2-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are met:
+ .
+  * Redistributions of source code must retain the above copyright notice,
+    this list of conditions and the following disclaimer.
+  * Redistributions in binary form must reproduce the above copyright notice,
+    this list of conditions and the following disclaimer in the documentation
+    and/or other materials provided with the distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.
+
+Files: vendor/sptk/sqlite3/**
+Copyright: The author disclaims copyright to this source code
+License: public-domain
+ This work is in the public domain: the author disclaims copyright to this
+ source code. It is not subject to copyright in any jurisdiction, so no
+ license is required for any purpose.
+
+Files: vendor/sptk/sptk5/md5.h
+       vendor/sptk/src/sputil/core/md5.cpp
+Copyright: 1991-1992, RSA Data Security, Inc.
+ Frank Thilo <thilo@unix-ag.org>
+License: RSA-MD5
+ License to copy and use this software is granted provided that it is
+ identified as the "RSA Data Security, Inc. MD5 Message-Digest Algorithm" in
+ all material mentioning or referencing this software or this function.
+ .
+ License is also granted to make and use derivative works provided that such
+ works are identified as "derived from the RSA Data Security, Inc. MD5
+ Message-Digest Algorithm" in all material mentioning or referencing the
+ derived work.
+ .
+ RSA Data Security, Inc. makes no representations concerning either the
+ merchantability of this software or the suitability of this software for any
+ particular purpose. It is provided "as is" without express or implied
+ warranty of any kind.
+ .
+ These notices must be retained in any copies of any part of this
+ documentation and/or software.
