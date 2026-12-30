@@ -1,0 +1,3 @@
+version=4
+
+https://github.com/alexparshin1/xmq_public.*\n  /alexparshin1/xmq_public/tags\n  (refs/tags/version-)?([0-9][^/]*)\n  debian uupdate

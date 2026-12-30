@@ -1,0 +1,17 @@
+[Unit]
+Description=XMQ MQTT broker
+After=network.target
+
+[Service]
+User=xmq
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/xmq_server
+Restart=always
+WatchdogSec=30
+RestartSec=5
+LimitNOFILE=2097152
+TimeoutStopSec=300
+
+[Install]
+WantedBy=multi-user.target

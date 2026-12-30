@@ -1,0 +1,67 @@
+#!/usr/bin/make -f
+# XMQ — Debian source package.
+#
+# SPTK is vendored into vendor/sptk/ (see debian/vendor-sync.sh) and built
+# first into a staging prefix; XMQ is then built against that prefix and the
+# SPTK libraries it links travel with the package, so the operator installs
+# one package.
+.PHONY: build clean
+
+export DH_VERBOSE=1
+
+SPTK_STAGE := $(CURDIR)/.sptk-stage
+SPTK_BUILD := $(CURDIR)/.sptk-build
+XMQ_BUILD  := $(CURDIR)/.xmq-build
+
+build:
+	if [ ! -d vendor/sptk ]; then \
+		echo "debian/rules: vendor/sptk is missing."; \
+		echo "  Run debian/vendor-sync.sh first (it vendors SPTK into vendor/sptk/)."; \
+		exit 1; \
+	fi
+	if [ ! -x "$(SPTK_STAGE)/bin/wsdl2cxx" ]; then \
+		echo "==> Configuring SPTK"; \
+		cmake -S vendor/sptk -B "$(SPTK_BUILD)" -G Ninja \
+			-DCMAKE_BUILD_TYPE=Release \
+			-DCMAKE_INSTALL_PREFIX="$(SPTK_STAGE)" \
+			-DUSE_FLTK=OFF -DUSE_MYSQL=ON -DUSE_ODBC=OFF -DUSE_ORACLE=OFF \
+			-DUSE_POSTGRESQL=ON -DUSE_GTEST=OFF -DUSE_SQLITE3=ON \
+			-DBUILD_EXAMPLES=OFF -DBUILD_PACKAGE=OFF -DBUILD_INSTALLER=OFF; \
+		echo "==> Building SPTK (the long step; a slow box takes a while)"; \
+		cmake --build "$(SPTK_BUILD)" --parallel; \
+		echo "==> Installing SPTK into $(SPTK_STAGE)"; \
+		cmake --install "$(SPTK_BUILD)"; \
+	fi
+	export PATH="$(SPTK_STAGE)/bin:$$PATH"; \
+	echo "==> Configuring XMQ"; \
+	cmake -S . -B "$(XMQ_BUILD)" -G Ninja \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_INSTALL_PREFIX=/usr \
+		-DCMAKE_PREFIX_PATH="$(SPTK_STAGE)" \
+		-DBUILD_PACKAGE=OFF; \
+	echo "==> Building XMQ (GUI included; npm ci may download web dependencies)"; \
+	cmake --build "$(XMQ_BUILD)" --parallel
+
+clean:
+	rm -rf "$(SPTK_BUILD)" "$(XMQ_BUILD)" "$(SPTK_STAGE)" debian/xmq-server
+	dh_clean
+
+# XMQ is configured and built by the build target above (the vendored SPTK is a
+# two-stage build, which dh cannot express on its own). These overrides tell
+# dh that the configure/build steps will not be redone.
+override_dh_auto_configure:
+	@echo "==> dh_auto_configure: XMQ already configured by debian/rules (build target)"
+
+override_dh_auto_build:
+	@echo "==> dh_auto_build: XMQ already built by debian/rules (build target)"
+
+override_dh_auto_test:
+	@echo "==> dh_auto_test: no test suite in the package build (see .github/workflows)"
+
+override_dh_auto_install:
+	mkdir -p debian/xmq-server
+	rm -rf debian/xmq-server/usr debian/xmq-server/etc debian/xmq-server/var
+	DESTDIR="$(CURDIR)/debian/xmq-server" cmake --install "$(XMQ_BUILD)"
+
+%:
+	dh $@ --with=single-binary

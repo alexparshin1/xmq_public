@@ -1,0 +1,53 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Source: https://github.com/alexparshin1/xmq_public
+Upstream-Name: XMQ
+
+Files: *
+Copyright: 1999-2026, Alexey Parshin <alexeyp@gmail.com>
+License: MPL-2.0
+ License: MPL-2.0, full text in the file LICENSE.
+ Comment:
+ On Debian systems, the full text of the Mozilla Public License 2.0 can be found
+ in '/usr/share/common-licenses/MPL-2.0'.
+
+Files: debian/*
+Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+License: MPL-2.0
+
+Files: vendor/sptk/**
+Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+License: LGPL-2.1+ with linking exception
+ Full text: vendor/sptk/COPYING.LGPL (LGPL-2.1 plus the linking exception granted there).
+
+Files: vendor/sptk/duktape/**
+Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+License: MIT
+ Full text: vendor/sptk/duktape/LICENSE.txt
+
+Files: vendor/sptk/jsoncons/**
+Copyright: 2026, Daniel Parker
+License: BSL-1.0
+ Full text: vendor/sptk/jsoncons/LICENSE.jsoncons.txt
+
+Files: vendor/sptk/jsoncons/include/jsoncons/detail/grisu3.hpp
+Copyright: 2009, Florian Loitsch
+License: Expat
+ Full text: vendor/sptk/jsoncons/LICENSE.jsoncons.txt (Expat license excerpt)
+
+Files: vendor/sptk/jsoncons/include/jsoncons_ext/bson/bson_decimal128.hpp
+       vendor/sptk/jsoncons/include/jsoncons_ext/bson/bson_oid.hpp
+Copyright: 2015, MongoDB, Inc.
+License: Apache-2.0
+ Comment: On Debian systems, the full text of Apache License 2.0 can be found in '/usr/share/common-licenses/Apache-2.0'.
+
+Files: vendor/sptk/sqlite3/**
+Copyright: 2017-2024, SQLite Consortium
+License: public-domain
+ This work is in the public domain: it is not subject to copyright in any
+ jurisdiction, so no license is required for any purpose. The SQLite authors
+ have asserted that to be the case. Full text: vendor/sptk/sqlite3/README.txt.
+
+Files: vendor/sptk/googletest/**
+Copyright: 2026, Alexey Parshin <alexeyp@gmail.com>
+License: BSD-3-clause
+ Full text: vendor/sptk/googletest/LICENSE

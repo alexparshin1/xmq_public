@@ -1,0 +1,31 @@
+Source: xmq-server
+Section: net
+Priority: optional
+Maintainer: Alexey Parshin <alexeyp@gmail.com>
+Build-Depends:
+    debhelper-compat (= 14),
+    build-essential,
+    cmake (>= 3.15),
+    ninja-build,
+    pkg-config,
+    libssl-dev,
+    libpcre2-dev,
+    zlib1g-dev,
+    libbrotli-dev,
+    libsqlite3-dev,
+    libpq-dev,
+    libmariadb-dev,
+    nodejs (>= 18),
+    npm
+Standards-Version: 4.6.0
+Homepage: https://www.sptk.net
+
+Package: xmq-server
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}, python3
+Description: MQTT 5.0, 3.1.1 and 3.1 message broker
+ XMQ is a cross-platform MQTT message broker with a web interface, optional
+ Redis-backed session persistence, bridging and clustering. XMQ bundles the
+ SPTK runtime libraries it links against (libsputil5, libspwsdl5, libspdb5
+ and the sqlite3/postgresql/mysql drivers) as part of this package, so an
+ operator does not install SPTK separately.
