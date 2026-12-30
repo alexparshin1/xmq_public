@@ -124,16 +124,18 @@ load-test failure.
   hypervisor doesn't drop their traffic.
 - `emqx/`, `mosquitto/`, `nanomq/` — install and config files for running the same scenarios
   against these brokers for comparison.
-- `Scenario-Set.txt` — the common, ordered scenario set for all four brokers on both the home
-  bench and AWS. `Scenario-Set-Bench.txt` and `Scenario-Set-AWS.txt` are links to this one file,
-  so the two environments cannot silently select different tests.
+- `Load Testing.run.sh` — the standard run file shipped with `xmq_runner`; its `scenarios`
+  array selects the six standard scenarios in order. A run file lists its scenarios directly,
+  and the broker, credentials and client source-address parameters come from
+  `~/.config/xmq/xmq_runner/xmq_scn.settings`. `XMQ_ENV` (default `Bench`) selects the results
+  tree `~/xmq_runner/<env-name>/results/`.
 - `results/` — `AWS/<version>/` and `Bench/<version>/`, one file per test; see
   `results/README.md`. Every version needs both before it is released.
 - `file_results.py` — files a scenario-set record into `results/`.
 
 ## Repeatable comparison runs
 
-Run every broker against the same `Scenario-Set.txt` and scenario .scn files. Record the broker
+Run every broker against the same standard six scenarios and the same scenario settings. Record the broker
 and `xmq_scn` versions; the exact client flags; the broker's effective listener, thread, queue,
 authentication and persistence settings; the Redis settings used by the persistent scenario;
 the host OS and kernel; CPU affinity; the client source address range; and NIC drops. Restart

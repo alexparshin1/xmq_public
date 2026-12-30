@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-# Runs a whole scenario set - one of the Scenario-Set-*.txt files - through run_load_test.py,
-# one scenario at a time, and prints the interval p50 for each plus a summary at the end.
+# Runs a scenario set through run_load_test.py, one scenario at a time, and prints the interval p50
+# for each plus a summary at the end.
 #
-# The set files say WHICH scenarios and in WHAT order; this says HOW a set is run. Two rules from
+# The caller names WHICH scenarios and in WHAT order; this says HOW a set is run. Two rules from
 # results/README.md are enforced here rather than left to whoever is running it:
 #
 #   - the broker is restarted before every scenario (--restart-cmd). A broker still holding the
@@ -27,13 +27,14 @@ import sys
 import tempfile
 import time
 
+import scenario_settings
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # --setup-cmd and --restart-cmd are shell command lines, and bash is what they were written for.
 # Its path is not /bin/bash everywhere the package installs: FreeBSD puts it in /usr/local/bin.
 BASH = shutil.which("bash") or "/bin/sh"
 
-set_file = ""
 scenario_args = []
 restart_cmd = ""
 allow_no_stats = 0
@@ -75,16 +76,12 @@ interval_re = re.compile(interval_row)
 def usage(stream=None):
     if stream is None:
         stream = sys.stdout
-    text = """Usage: {script} [options] <set file> [-- <run_load_test.py options>]
-       {script} [options] --scenario NAME --scenario NAME [-- <run_load_test.py options>]
+    text = """Usage: {script} [options] --scenario NAME --scenario NAME [-- <run_load_test.py options>]
 
-  <set file>                A Scenario-Set-*.txt file: one scenario per line, '#' comments and
-                            blank lines ignored. Scenario names are resolved relative to the set
-                            file's own directory.
-  --scenario NAME           One scenario, repeatable: names the set itself instead of a set file.
-                            A name carries no extension (run_scenario_set adds .scn), is resolved
-                            next to this script and may also be given as a full file name.
-                            Mutually exclusive with a set file.
+  --scenario NAME           One scenario, repeatable: names the set and its order. A name carries
+                            no extension (run_scenario_set adds .scn) and is resolved in
+                            ~/.config/xmq/xmq_runner first, then next to this script; a full file
+                            name or an absolute path is also accepted.
 
 Options:
   --setup-cmd CMD           Shell command run before the restart, with the scenario's file name
@@ -118,7 +115,7 @@ Options:
                             guessed - guessing it from the default route is how 50 bench addresses
                             once ended up on a VPN interface.
   --out DIR                 Where per-scenario logs go (default: a dated directory under
-                            results/raw/, which is not kept in git).
+                            ~/xmq_runner/<XMQ_ENV>/results/raw/).
 
 Writing the record:
   --record FILE             Also write the run up as a record: a header,
@@ -138,12 +135,11 @@ Writing the record:
                             what was different this time.
   -h, --help                This.
 
-Example - the bench set, restarting the broker on the server host before each scenario:
+Example - restarting the broker on the server host before each scenario:
 
-  ./run_scenario_set.py Scenario-Set-Bench.txt \\
-      --restart-cmd 'ssh 10.0.0.1 sudo -n systemctl restart xmq_server' \\
-      --wait-for 10.0.0.1:1883 \\
-      -- --skip-ip-setup --subnet 10.1.1 --first 150 -h 10.0.0.1 -u user -P secret
+  ./run_scenario_set.py --scenario Fan-Out-5-1000-5-250K-5min \
+      --restart-cmd 'ssh 10.0.0.1 sudo -n systemctl restart xmq_server' \
+      --wait-for 10.0.0.1:1883 -- --skip-ip-setup
 """.format(script=os.path.basename(sys.argv[0]))
     stream.write(text)
 
@@ -154,7 +150,7 @@ def die(message):
 
 
 def parse_args(argv):
-    global set_file, scenario_args, restart_cmd, allow_no_stats, stats_host, stats_process
+    global scenario_args, restart_cmd, allow_no_stats, stats_host, stats_process
     global output_mode, setup_cmd, wait_host, wait_port
     global out_dir, record, version, broker, server_note, client_note, notes, passthrough, nic
 
@@ -210,8 +206,9 @@ def parse_args(argv):
             usage()
             sys.exit(1)
         else:
-            set_file = arg
-            i += 1
+            sys.stderr.write("Unexpected argument: {0} (name every scenario with --scenario)\n".format(arg))
+            usage(sys.stderr)
+            sys.exit(1)
 
 
 def awk_num(value):
@@ -729,10 +726,11 @@ def xmq_scn_running():
 
 
 def main():
-    global set_file, restart_cmd, allow_no_stats, stats_host, stats_process
+    global restart_cmd, allow_no_stats, stats_host, stats_process
     global output_mode, setup_cmd, wait_host, wait_port
     global out_dir, record, version, broker, server_note, client_note, notes, passthrough
     global scenarios, scenario_path, failed, median_reckoned_here
+    global nic
 
     # run.log is a file when the runner or agent_run redirects it: line-buffer, or the set's
     # progress appears in 4 KB bursts instead of as it happens, the way bash's echo did.
@@ -745,50 +743,28 @@ def main():
 
     parse_args(sys.argv[1:])
 
-    # The directory scenario names are resolved against: the set file's own directory when a set
-    # file is given, otherwise this script's directory, where the scenario files live.
-    set_dir = SCRIPT_DIR
-    if scenario_args:
-        # The scenarios were named on the command line: that is the whole set. A set file besides
-        # them would be two answers to which scenarios run.
-        if set_file:
-            sys.stderr.write("Pass either a set file or --scenario names, not both.\n")
-            usage(sys.stderr)
-            sys.exit(1)
-        for name in scenario_args:
-            if not name:
-                die("--scenario cannot be empty")
-            scenarios.append(name if name.endswith('.scn') else name + '.scn')
-    else:
-        if not set_file:
-            sys.stderr.write("No set file given.\n")
-            usage()
-            sys.exit(1)
-        if not os.path.isfile(set_file) or not os.access(set_file, os.R_OK):
-            die("Cannot read set file: " + set_file)
-
-        set_dir = os.path.dirname(os.path.abspath(set_file))
-        for line in open(set_file, encoding='utf-8', errors='replace'):
-            line = line.split('#', 1)[0]
-            fields = line.split()
-            if fields:
-                scenarios.append(fields[0])
+    if not scenario_args:
+        sys.stderr.write("No scenarios given; pass --scenario NAME for each scenario.\n")
+        usage(sys.stderr)
+        sys.exit(1)
+    for name in scenario_args:
+        if not name:
+            die("--scenario cannot be empty")
+        scenarios.append(name if name.endswith('.scn') else name + '.scn')
     if record and not version:
         die("--record needs --version: a recorded figure without the version that produced it cannot be reproduced later.")
     if record and not stats_host and not allow_no_stats:
         die("--record needs --stats-host: every recorded test shows the broker's CPU and memory, and a record without them is one the site would show with dashes.")
     if not scenarios:
-        die("No scenarios in " + (set_file or "--scenario"))
+        die("No scenarios in --scenario")
 
-    # Next to the set file, or next to this script: a set kept somewhere else - a one-off tail of a
-    # series, a set under review - still names scenarios that live here.
+    # The user copy shadows the shipped copy; next to this script is where the shipped ones live.
     for scenario in scenarios:
-        if os.path.isfile(os.path.join(set_dir, scenario)) and os.access(os.path.join(set_dir, scenario), os.R_OK):
-            scenario_path[scenario] = os.path.join(set_dir, scenario)
-        elif os.path.isfile(os.path.join(SCRIPT_DIR, scenario)) and os.access(os.path.join(SCRIPT_DIR, scenario), os.R_OK):
-            scenario_path[scenario] = os.path.join(SCRIPT_DIR, scenario)
+        path = scenario_settings.resolve_scenario(scenario, SCRIPT_DIR)
+        if os.path.isfile(path) and os.access(path, os.R_OK):
+            scenario_path[scenario] = path
         else:
-            die("Missing scenario file: {0} (looked in {1} and {2})".format(scenario, set_dir, SCRIPT_DIR))
+            die("Missing scenario file: {0} (looked in {1})".format(scenario, path))
 
     # Two load tests at once measure neither, and both look plausible while they do it. This has
     # happened: a second series started from a stale marker while the first was still running, and
@@ -804,8 +780,13 @@ def main():
             pass
         sys.exit(1)
 
+    if not nic:
+        try:
+            nic = scenario_settings.target()["nic"]
+        except ValueError:
+            nic = ""
     if not out_dir:
-        out_dir = os.path.join(SCRIPT_DIR, "results", "raw", time.strftime("%Y-%m-%d-%H%M"))
+        out_dir = os.path.join(scenario_settings.results_dir(), "raw", time.strftime("%Y-%m-%d-%H%M"))
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError:

@@ -259,10 +259,13 @@ filesystem::path Scenario::resolveScenarioFile(const filesystem::path& scenarioF
 
     const auto installedScenarioDirectory = executableDirectory / ".." / "share" / "xmq";
     error_code installedError;
-    if (const auto installedScenarioFile = installedScenarioDirectory / scenarioFile;
-        filesystem::exists(installedScenarioFile, installedError))
+    for (const auto& packageDirectory: {installedScenarioDirectory / "xmq_runner", installedScenarioDirectory})
     {
-        return installedScenarioFile;
+        if (const auto installedScenarioFile = packageDirectory / scenarioFile;
+            filesystem::exists(installedScenarioFile, installedError))
+        {
+            return installedScenarioFile;
+        }
     }
 
     throw Exception("Scenario file '" + scenarioFile.string() + "' is not found in the current directory, in '" +

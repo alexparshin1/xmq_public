@@ -84,24 +84,6 @@ int call(const string& command, ostream& out, const string& logFile = {})
     return system(redirected.c_str());
 }
 
-vector<string> scenarioNames(const filesystem::path& setFile)
-{
-    vector<string> names;
-    ifstream input(setFile);
-    string line;
-    while (getline(input, line))
-    {
-        const auto first = line.find_first_not_of(" \t\r\n");
-        if (first == string::npos || line[first] == '#')
-        {
-            continue;
-        }
-        const auto last = line.find_last_not_of(" \t\r\n");
-        names.push_back(line.substr(first, last - first + 1));
-    }
-    return names;
-}
-
 string timeText(long seconds)
 {
     ostringstream out;
@@ -267,20 +249,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     } outputGuard(out);
 
     const auto loadTest = loadTestDirectory();
-    // The run's scenarios: the array the run file carries, or the names of a Scenario-Set-*.txt
-    // file for a run file written before scenarios were an array.
-    vector<string> names = spec.scenarios;
-    if (names.empty() && !spec.setFile.empty())
-    {
-        const auto setFile = filesystem::path(spec.setFile).is_absolute() ? filesystem::path(spec.setFile)
-                                                                          : loadTest / spec.setFile;
-        if (!filesystem::exists(setFile))
-        {
-            out << "xmq_runner: no scenario set at " << setFile << endl;
-            return 2;
-        }
-        names = scenarioNames(setFile);
-    }
+    // The run's scenarios: the array the run file carries.
+    const auto names = spec.scenarios;
     if (names.empty())
     {
         out << "xmq_runner: no scenarios to run" << endl;
@@ -448,17 +418,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         {
             break;
         }
-        // A set entry is normally a bare file name. Only an absolute path is complete; treating
-        // any *.scn name as absolute would look for it in the TUI's working directory.
-        auto         scenarioFile = filesystem::path(name);
-        if (!scenarioFile.is_absolute())
-        {
-            scenarioFile = loadTest / scenarioFile;
-        }
-        if (scenarioFile.extension() != ".scn")
-        {
-            scenarioFile += ".scn";
-        }
+        // A user scenario shadows the package copy; an absolute path is taken as it is.
+        const auto scenarioFile = resolveScenarioPath(name);
         if (!filesystem::exists(scenarioFile))
         {
             failureOut = "no scenario file " + scenarioFile.string();
@@ -535,7 +496,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // asks for a restart before every scenario. A failed switch aborts the scenario. Without
         // passwordless ssh there is nothing to switch: the run measures the broker as it is
         // configured, and its CPU and RSS stay at 0 (see the probe above).
-        auto persistenceCommand = "python3 /usr/local/share/xmq/broker_persistent_mode.py " +
+        auto persistenceCommand = "python3 " + shellQuote((loadTest / "broker_persistent_mode.py").string()) + " " +
                                   shellQuote(spec.broker) + " " + persistenceMode;
         if (!persistenceDatabaseUri.empty())
         {
@@ -762,10 +723,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     out << "xmq_runner: record " << record << endl;
     if (spec.fileResults)
     {
-        const auto resultsDir = filesystem::path(loadTest) / "results";
-        const auto command = "python3 " + shellQuote((loadTest / "file_results.py").string()) +
-                             " --env " + shellQuote(spec.env) + " --results-dir " + shellQuote(resultsDir.string()) +
-                             " " + shellQuote(record.string());
+        const auto command = "python3 " + shellQuote((loadTest / "file_results.py").string()) + " " +
+                             shellQuote(record.string());
         if (call(command, out, logFile) != 0)
         {
             out << "xmq_runner: filing the record failed" << endl;

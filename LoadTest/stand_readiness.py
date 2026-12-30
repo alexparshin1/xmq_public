@@ -12,6 +12,8 @@ import os
 import subprocess
 import sys
 
+import scenario_settings
+
 # The remote snippets are passed to ssh as a single argument, exactly as the bash original
 # single-quoted them: $HOME, $(...) and the embedded quotes are expanded on the remote side,
 # never by this process or a local shell.
@@ -48,10 +50,10 @@ fails = 0
 
 def usage():
     lines = [
-        "Usage: {0} [--server HOST] [--set FILE] [--node NAME]".format(os.path.basename(sys.argv[0])),
+        "Usage: {0} [--server HOST] [--persistent] [--node NAME]".format(os.path.basename(sys.argv[0])),
         "",
-        "  --server HOST   broker host (default: thinker11)",
-        "  --set FILE      scenario set; a name containing 'persist' skips the persistence-off check",
+        "  --server HOST   broker host (default: PRIMARY_BROKER host from xmq_scn.settings)",
+        "  --persistent    persistence campaign: skip the persistence-off check",
         "  --node NAME     xmq_node row whose persist_enabled is read (default: the remote node name)",
         "  -h, --help      this",
         "",
@@ -62,8 +64,8 @@ def usage():
 
 
 def parse_args(argv):
-    server = "thinker11"
-    set_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Scenario-Set-Bench.txt")
+    server = ""
+    persistent = False
     node = ""
     i = 0
     while i < len(argv):
@@ -74,12 +76,8 @@ def parse_args(argv):
                 sys.stderr.write("stand_readiness: missing value for --server\n")
                 sys.exit(1)
             server = argv[i]
-        elif a == "--set":
-            i += 1
-            if i >= len(argv):
-                sys.stderr.write("stand_readiness: missing value for --set\n")
-                sys.exit(1)
-            set_file = argv[i]
+        elif a == "--persistent":
+            persistent = True
         elif a == "--node":
             i += 1
             if i >= len(argv):
@@ -92,7 +90,13 @@ def parse_args(argv):
             sys.stderr.write("stand_readiness: unknown option {0}\n".format(a))
             sys.exit(1)
         i += 1
-    return server, set_file, node
+    if not server:
+        try:
+            server = scenario_settings.target()["server"]
+        except ValueError as error:
+            sys.stderr.write("stand_readiness: {0}\n".format(error))
+            sys.exit(1)
+    return server, persistent, node
 
 
 def capture(argv):
@@ -153,7 +157,7 @@ def release_binary(label, path):
     ok("{0}: Release build ({1})".format(label, path))
 
 
-server, set_file, node = parse_args(sys.argv[1:])
+server, persistent, node = parse_args(sys.argv[1:])
 
 sys.stdout.write("== readiness checks ==\n")
 
@@ -192,7 +196,7 @@ elif remote_type.startswith("cache:"):
 
 # Persistence lives in the configuration database, so this answer does not depend on a broker
 # being up at check time. Dedicated persistence campaigns are the only exception.
-if "persist" in os.path.basename(set_file).lower():
+if persistent:
     sys.stdout.write("  NOTE  persistence-enabled set: persistence-off check skipped\n")
 else:
     # The node is the one initial setup configured on the broker; without --node the query reads

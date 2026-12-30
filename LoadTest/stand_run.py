@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# One bench run on the home stand, from the client host: thinker10 drives, thinker11 serves.
+# One bench run, from the client host: the client drives, the broker host serves.
 #
 # Why this exists: the bench procedure is a dozen decisions - which systemd unit is the broker on
 # the server, which restart command, which interface the client binds from, where the record goes,
@@ -14,9 +14,11 @@
 #   ./stand_run.py --version 1.1.2 --dry-run
 #   ./stand_run.py --version 1.1.2 --systemd-unit xmq_server
 #
-# It runs the whole set (Scenario-Set-Bench.txt by default), restarts the broker before every
-# scenario, waits for it to carry a message, samples its CPU and RSS, watches the client NIC,
-# writes a record, and - with --file - files the record into results/Bench/<version>/.
+# It runs the scenarios named by the run file (or the standard six when --set is omitted),
+# restarts the broker before every scenario when asked, waits for it to carry a message, samples
+# its CPU and RSS, watches the client NIC, writes a record, and - with --file - files it under
+# ~/xmq_runner/<XMQ_ENV>/results/. Broker URI, credentials, client NIC and source addresses come
+# from ~/.config/xmq/xmq_runner/xmq_scn.settings.
 #
 # It does not decide whether the numbers are good. Read the summary it prints at the end and
 # compare with results/Bench/<previous version>/ before filing by hand; --file is there for the
@@ -29,32 +31,42 @@ import subprocess
 import sys
 import time
 
+import scenario_settings
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
+DEFAULT_SCENARIOS = [
+    "Fan-In-50K-500-50K-50K",
+    "Point-To-Point-50K-50K-50K-100K",
+    "500K-Connections-5000-rate",
+    "Point-To-Point-TLS-50K-50K-50K-100K",
+    "Fan-Out-5-1000-5-250K-5min",
+    "500K-Subscriptions-5000-rate",
+]
+
 version = ""
 broker = ""
-# --set holds either a set file (Scenario-Set-*.txt) or scenario names without extensions,
-# separated by '|'. resolve_set() turns it into one of the two in main().
+# --set holds scenario names without extensions, separated by '|'.
 set_arg = None
-set_file = os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt")
 scenario_names = []
-server = "thinker11"
-nic = "enp86s0"
-subnet = "10.1.1"
-first_octet = "150"
-count = "29"
+server = None
+broker_port = None
+nic = None
+subnet = None
+first_octet = None
+count = None
 systemd_unit = ""
 # Process whose /proc CPU and RSS the sampler reads on the server; empty means "derive it from the
 # broker name or the systemd unit". Only --stats-process sets it directly.
 stats_process = ""
-user = "user"
-password = "Secret#123"
-tls_port = ""
+user = None
+password = None
+tls_port = None
 out_dir = ""
-results_dir = os.path.join(SCRIPT_DIR, "results")
-# Bench (home stand) or AWS: the two are different instruments, and a record must say which.
-environment = "Bench"
+results_dir = ""
+# Environment name from XMQ_ENV (Bench when unset): names the results root.
+environment = ""
 server_note = ""
 client_note = ""
 setup_cmd = ""
@@ -88,36 +100,33 @@ Options:
   --managed-profile      Restart the broker's systemd unit before each scenario.
   --set SET              Scenarios to run, without extensions and separated by '|', e.g.
                          Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate. Each name is
-                         resolved to <name>.scn next to this script. A set file (default:
-                         Scenario-Set-Bench.txt, one scenario per line) is still accepted.
-  --server HOST          Server host (default: thinker11).
-  --nic IFACE            Client NIC to watch for drops (default: enp86s0).
-  --subnet NET           Client source subnet (default: 10.1.1).
-  --first OCTET          First host octet in that subnet (default: 150).
-  --count N              Number of source addresses (default: 29).
-  --user NAME            Broker account (default: user).
-  --password PASS        Broker password (default: Secret#123).
-  --tls-port PORT        TLS listener port for scenarios marked encrypted (default: the
-                         scenario's own server.port, e.g. 8883).
+                         resolved in ~/.config/xmq/xmq_runner first and then next to this script.
+                         Without --set the standard six shipped scenarios run.
+  --server HOST          Override the server host from PRIMARY_BROKER in xmq_scn.settings.
+  --nic IFACE            Override CLIENT_NIC from xmq_scn.settings.
+  --subnet NET           Override CLIENT_SUBNET from xmq_scn.settings.
+  --first OCTET          Override CLIENT_FIRST from xmq_scn.settings.
+  --count N              Override CLIENT_COUNT from xmq_scn.settings.
+  --user NAME            Override the PRIMARY_BROKER account.
+  --password PASS        Override the PRIMARY_BROKER password.
+  --tls-port PORT        Override PRIMARY_BROKER_TLS's port for encrypted scenarios.
   --stats-process NAME   Process whose CPU and RSS are sampled on the server. Default is derived:
                          xmq_server for XMQ, flashmq, mosquitto, beam.smp for EMQX, java for HiveMQ,
                          and the systemd unit name when one is restarted. Name it for a broker not
                          in that list; without it such a run records no CPU or RSS.
-  --out DIR              Per-scenario log directory (default: results/raw/<date-time>-xmq<V>-bench).
+  --out DIR              Per-scenario log directory (default: ~/xmq_runner/<XMQ_ENV>/results/raw/...).
   --server-note TEXT     Record's Host: line. Default names the host and the systemd unit; pass
                          the previous record's Host line to keep a series comparable.
   --client-note TEXT     Record's Client: line. Default: this host, the bound-address count, xmq_scn.
   --setup-cmd CMD        Passed to run_scenario_set.py --setup-cmd, with $XMQ_SCENARIO set.
   --note TEXT            Free-text line for the record; repeatable.
-  --results-dir DIR      Results root for default raw logs and filed Bench results.
-  --env NAME             Bench (default) or AWS: names the environment in the raw path and in filing.
-  --file                 File the record with file_results.py --env ${{environment}} when the set succeeds.
+  --file                 File the record under ~/xmq_runner/<XMQ_ENV>/results when the set succeeds.
   --skip-preflight       Do not run preflight.py on either host.
   --skip-readiness       Do not run stand_readiness.py (persistence off, Release builds). Use only
                          for an intentionally different configuration, never for a published set.
   --keep-other-brokers   Refuse to start if any broker on the server is not the unit under test.
                          By default such a broker - another systemd unit, or a stray process left
-                         in ~/.local/bin - is stopped first, so one that keeps 1883 is not measured
+                         in ~/.local/bin - is stopped first, so one that keeps the broker port is not measured
                          while the record names another broker. A systemd unit is stopped through
                          systemd, because Restart=always would bring it back.
   --stop-other-brokers   Accepted for compatibility; this is the default.
@@ -126,7 +135,7 @@ Options:
 
 Exit status: 0 only if the set ran to the end, wrote a record and every scenario produced a
 result. A failed scenario, an unreachable server or a missing systemd unit exits non-zero.
-""".format(script=os.path.basename(sys.argv[0]), environment=environment)
+""".format(script=os.path.basename(sys.argv[0]))
     stream.write(text)
 
 
@@ -136,12 +145,11 @@ def die(message):
 
 
 def parse_args(argv):
-    global version, broker, systemd_unit, set_file, server, nic, subnet
-    global first_octet, count, user, password, tls_port, stats_process, out_dir, results_dir
-    global environment, server_note, client_note, setup_cmd, notes, file_results
+    global version, broker, systemd_unit, server, nic, subnet
+    global first_octet, count, user, password, tls_port, stats_process, out_dir
+    global server_note, client_note, setup_cmd, notes, file_results
     global dry_run, skip_preflight, skip_readiness, stop_other_brokers, existing_broker
 
-    global _help_requested
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -163,8 +171,6 @@ def parse_args(argv):
             "--tls-port": lambda v: _set("tls_port", v),
             "--stats-process": lambda v: _set("stats_process", v),
             "--out": lambda v: _set("out_dir", v),
-            "--results-dir": lambda v: _set("results_dir", v),
-            "--env": lambda v: _set("environment", v),
             "--server-note": lambda v: _set("server_note", v),
             "--client-note": lambda v: _set("client_note", v),
             "--setup-cmd": lambda v: _set("setup_cmd", v),
@@ -258,41 +264,29 @@ def xmq_scn_running():
 
 
 def resolve_set():
-    """Turns --set into a set file or a scenario list.
+    """Turns --set (or its default) into the scenario name list.
 
-    Returns the set file when --set names one (or was omitted, leaving the default), and None
-    when --set is a scenario list: names separated by '|', without extensions, each resolved to
-    <name>.scn next to this script.
+    Names are separated by '|', without extensions, and are resolved in the user scenario
+    directory first, then next to this script.
     """
-    global set_file, scenario_names
-    if set_arg is None:
-        return set_file
-    if not set_arg:
+    global scenario_names
+    arg = set_arg if set_arg is not None else "|".join(DEFAULT_SCENARIOS)
+    if not arg:
         die("--set is empty")
-    # A readable file path is a set file - the published Scenario-Set-*.txt sets and the run
-    # files that name one. A scenario file (*.scn) is one scenario, not a set of them.
-    if not set_arg.endswith(".scn"):
-        for candidate in (set_arg, os.path.join(SCRIPT_DIR, set_arg)):
-            if os.path.isfile(candidate) and os.access(candidate, os.R_OK):
-                set_file = candidate
-                return set_file
-    if "|" not in set_arg and set_arg.endswith(".txt"):
-        die("cannot read set file: " + set_arg)
-    # Names separated by '|'; a name carries no path and no extension in the canonical form,
-    # and an extension that is present is dropped rather than doubled.
-    for raw in set_arg.split("|"):
+    for raw in arg.split("|"):
         name = raw.strip()
         if not name:
-            die("empty scenario name in --set: " + set_arg)
+            die("empty scenario name in --set: " + arg)
         if name.endswith(".scn"):
             name = name[:-4]
-        scenario_path = os.path.join(SCRIPT_DIR, name + ".scn")
+        scenario_path = scenario_settings.resolve_scenario(name, SCRIPT_DIR)
         if not os.path.isfile(scenario_path) or not os.access(scenario_path, os.R_OK):
-            die("no scenario {0} (looked for {1})".format(name, scenario_path))
+            die("no scenario {0} (looked for {1} and {2})".format(
+                name, os.path.join(scenario_settings.user_directory(), name + ".scn"),
+                os.path.join(SCRIPT_DIR, name + ".scn")))
         scenario_names.append(name)
     if not scenario_names:
         die("empty scenario list in --set")
-    return None
 
 
 def process_pgrep(process):
@@ -303,8 +297,8 @@ def process_pgrep(process):
 
 
 def main():
-    global version, broker, systemd_unit, existing_broker, set_file
-    global server, nic, subnet, first_octet, count, user, password, tls_port, stats_process
+    global version, broker, systemd_unit, existing_broker
+    global server, broker_port, nic, subnet, first_octet, count, user, password, tls_port, stats_process
     global out_dir, results_dir, environment, server_note, client_note, setup_cmd
     global notes, file_results, dry_run, skip_preflight, skip_readiness, stop_other_brokers
 
@@ -316,6 +310,24 @@ def main():
         pass
 
     parse_args(sys.argv[1:])
+
+    # The settings file is the single source of truth for the broker endpoint, credentials and
+    # client source addresses; XMQ_ENV alone selects the results environment.
+    try:
+        target = scenario_settings.target()
+    except ValueError as error:
+        die(str(error))
+    server = server if server is not None else target["server"]
+    broker_port = target["port"]
+    nic = nic if nic is not None else target["nic"]
+    subnet = subnet if subnet is not None else target["subnet"]
+    first_octet = first_octet if first_octet is not None else target["first"]
+    count = count if count is not None else target["count"]
+    user = user if user is not None else target["username"]
+    password = password if password is not None else target["password"]
+    tls_port = tls_port if tls_port is not None else str(target["tls_port"])
+    environment = scenario_settings.environment()
+    results_dir = scenario_settings.results_dir(environment)
 
     # Naming a unit is the whole statement that the broker is to be restarted before each scenario:
     # the endpoint is then managed, not an already-running one, and it must not fall back to the
@@ -331,14 +343,8 @@ def main():
     if "/" in broker or ".." in broker:
         die("invalid broker name: " + broker)
     resolve_set()
-    if not scenario_names and (not set_file or not os.path.isfile(set_file) or not os.access(set_file, os.R_OK)):
-        die("cannot read set file: " + set_file)
     if existing_broker and setup_cmd:
         die("--setup-cmd is not supported when testing an existing broker")
-
-    if socket.gethostname().split(".")[0] != "thinker10":
-        sys.stderr.write("stand_run: WARNING: this is {0}, not thinker10; the client notes will say so\n".format(
-            socket.gethostname().split(".")[0]))
 
     # A managed broker is restarted through its systemd unit. The unit is a fact about the machine,
     # not about the broker's name: HiveMQ's is called hivemq-bench on this stand and could be called
@@ -364,7 +370,7 @@ def main():
     # A unit named explicitly is used as given, xmq_server included: every broker on this stand is
     # restarted through systemd.
 
-    # A broker under test needs 1883 to itself. The others are stopped through systemd rather than by
+    # A broker under test needs its port to itself. The others are stopped through systemd rather than by
     # signal: a unit with Restart=always comes back five seconds after its process is killed, and the
     # clients would then be answered by a broker the record does not name. A stray xmq_server left
     # outside systemd is stopped by name as well.
@@ -378,9 +384,9 @@ def main():
                 else:
                     if not ssh_ok(SSH_OPTIONS,
                                   "sudo -n systemctl stop {0} 2>/dev/null || true".format(unit)):
-                        die("could not stop {0} on {1}, and it holds 1883".format(unit, server))
-                    notes.append("the {0} broker on {1} was stopped so the unit under test could use 1883".format(unit, server))
-        # A process outside systemd can still hold 1883, but the unit's own process must not be killed
+                        die("could not stop {0} on {1}, and it holds the broker port".format(unit, server))
+                    notes.append("the {0} broker on {1} was stopped so the unit under test could use the broker port".format(unit, server))
+        # A process outside systemd can still hold the broker port, but the unit's own process must not be killed
         # by name: systemd would see it die and restart it five seconds later, in the middle of the
         # scenario. If the unit is active, the systemctl stop above (or the restart before the first
         # scenario) is what moves it, and nothing here touches it.
@@ -392,7 +398,7 @@ def main():
                 ssh(SSH_OPTIONS, "pkill -TERM -x xmq_server")
                 time.sleep(2)
                 ssh(SSH_OPTIONS, "pkill -KILL -x xmq_server")
-                notes.append("a stray xmq_server on {0} was stopped so the unit under test could use 1883".format(server))
+                notes.append("a stray xmq_server on {0} was stopped so the unit under test could use the broker port".format(server))
 
     # A recorded figure needs the broker's CPU and memory next to it, and a run measured while
     # another client was publishing measures neither. run_scenario_set.py refuses the second of
@@ -418,16 +424,12 @@ def main():
 
     if not existing_broker and not skip_readiness and broker.lower() == "xmq":
         # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
-        # numbers by tens of percent and looks exactly like a broker regression. stand_readiness.py
-        # reads the set file's name, not its lines, for its "persist" rule: a list of names is
-        # named the way a persistent set is when a chosen scenario is a persistent one.
-        readiness_set = set_file
-        if scenario_names:
-            persistent = any("persist" in name.lower() for name in scenario_names)
-            readiness_set = os.path.join(SCRIPT_DIR, "Scenario-Set-Persistent.txt" if persistent
-                                                     else "Scenario-Set-List.txt")
-        result = subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"),
-                                  "--server", server, "--set", readiness_set])
+        # numbers by tens of percent and looks exactly like a broker regression. A persistence
+        # scenario is the only one allowed to run with persistence enabled.
+        readiness = [os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", server]
+        if any("persist" in name.lower() for name in scenario_names):
+            readiness.append("--persistent")
+        result = subprocess.call(readiness)
         if result != 0:
             sys.exit(1)
 
@@ -451,7 +453,7 @@ def main():
     if not out_dir:
         # The same shape the runner uses, with the script standing in for a run file: one directory
         # per run, named by the environment, the broker, the version and the start time.
-        out_dir = os.path.join(results_dir, "raw", environment,
+        out_dir = os.path.join(results_dir, "raw",
                                re.sub(r"[^A-Za-z0-9.\-]", "-", broker), version, "stand_run",
                                time.strftime("%y-%m-%d-%H:%M"))
     try:
@@ -463,7 +465,7 @@ def main():
     ssh_stats = False
     if existing_broker:
         if not server_note:
-            server_note = server + ":1883"
+            server_note = server + ":" + str(broker_port)
         # The broker is not ours to restart, but its host may still be ours to log into: /proc over ssh
         # gives the same CPU and RSS a managed run reads, whatever the broker is.
         if not stats_process:
@@ -489,7 +491,7 @@ def main():
             notes.append("Existing broker; no restart between scenarios and no CPU/RSS sampling.")
     else:
         if not server_note:
-            server_note = "{0}; systemd unit {1}; MQTT1883".format(server, systemd_unit)
+            server_note = "{0}; systemd unit {1}; MQTT{2}".format(server, systemd_unit, broker_port)
     if not client_note:
         # The client has its own version, and for a broker that is not XMQ it is the only version the
         # client half of the record could honestly name: the run's --version is the broker's.
@@ -509,12 +511,9 @@ def main():
             socket.gethostname().split(".")[0], bound_addresses, client_version)
 
     cmd = [os.path.join(SCRIPT_DIR, "run_scenario_set.py")]
-    if scenario_names:
-        for name in scenario_names:
-            cmd += ["--scenario", name]
-    else:
-        cmd.append(set_file)
-    cmd += ["--wait-for", "{0}:1883".format(server),
+    for name in scenario_names:
+        cmd += ["--scenario", name]
+    cmd += ["--wait-for", "{0}:{1}".format(server, broker_port),
            "--nic", nic,
            "--out", out_dir,
            "--record", record,
@@ -553,22 +552,25 @@ def main():
     print("  version    : {0}".format(version))
     print("  broker     : {0}".format(broker))
     if existing_broker:
-        print("  endpoint   : {0}:1883 (already running)".format(server))
+        print("  endpoint   : {0}:{1} (already running)".format(server, broker_port))
     else:
         print("  unit       : {0} on {1}".format(systemd_unit, server))
         print("  restart    : {0}".format(restart_cmd))
     if tls_port:
         print("  TLS port   : {0}".format(tls_port))
-    if scenario_names:
-        print("  scenarios  : {0}".format(", ".join(name + ".scn" for name in scenario_names)))
-    else:
-        print("  set        : {0}".format(set_file))
+    print("  scenarios  : {0}".format(", ".join(name + ".scn" for name in scenario_names)))
     print("  logs       : {0}".format(out_dir))
     print("  record     : {0}".format(record))
 
     if dry_run:
         print("== dry run, not starting ==")
-        sys.stdout.write("".join("  {0} ".format(bash_quote(a)) for a in cmd[:-1] + ["<redacted>"]))
+        redacted = []
+        for index, argument in enumerate(cmd):
+            if index > 0 and cmd[index - 1] in ("-P", "--password"):
+                redacted.append("<redacted>")
+            else:
+                redacted.append(argument)
+        sys.stdout.write("".join("  {0} ".format(bash_quote(a)) for a in redacted))
         print()
         return 0
 
@@ -599,8 +601,7 @@ def main():
     print("  record: {0}".format(record))
 
     if file_results:
-        if subprocess.call([os.path.join(SCRIPT_DIR, "file_results.py"), "--env", environment,
-                            "--results-dir", results_dir, record]) != 0:
+        if subprocess.call([os.path.join(SCRIPT_DIR, "file_results.py"), record]) != 0:
             die("file_results.py refused the record")
     return 0
 

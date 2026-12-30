@@ -4,15 +4,9 @@
 # tuning, brings up the secondary bind IPs, then runs xmq_scn. Assumes
 # xmq_server is already running on the server host (see 1M-Connection-Test-Plan.md).
 #
-# The server host and port can be optionally defined by the environment variables
-# XMQ_SERVER_HOST, XMQ_SERVER_PORT and XMQ_SERVER_TLS_PORT that change the script defaults.
-#
-# The creation of the extra IP addresses can be optionally defined by the environment variables
-# XMQ_CLIENT_SUBNET, XMQ_CLIENT_FIRST, and XMQ_CLIENT_COUNT.
-#
-# The example environment setup is init_environment_aws.sh.
-# It can be customized per clients's server host so the scenario files don't require
-# any changes.
+# Broker host, port, credentials, client NIC and source-address range come from
+# ~/.config/xmq/xmq_runner/xmq_scn.settings (xmq_runner F6 Settings). Command-line options
+# override them for one invocation. XMQ_ENV names the results environment.
 
 import json
 import os
@@ -21,31 +15,45 @@ import socket
 import subprocess
 import platform
 
+import scenario_settings
+
 
 def usage(stream=None):
     if stream is None:
         stream = sys.stdout
     script_name = os.path.basename(sys.argv[0])
-    subnet_env = os.environ.get("XMQ_CLIENT_SUBNET", "172.31.14")
-    first_env = os.environ.get("XMQ_CLIENT_FIRST", "150")
-    count_env = os.environ.get("XMQ_CLIENT_COUNT", "29")
-    server_host = os.environ.get("XMQ_SERVER_HOST", "")
-    server_port = os.environ.get("XMQ_SERVER_PORT", "1883")
-    user = os.environ.get("XMQ_CLIENT_USER", "")
-    password = os.environ.get("XMQ_CLIENT_PASSWORD", "")
+    try:
+        values = scenario_settings.target()
+        settings = scenario_settings.load_settings()
+        subnet_env = values["subnet"]
+        first_env = values["first"]
+        count_env = values["count"]
+        server_host = values["server"]
+        server_port = str(values["port"])
+        tls_port = str(values["tls_port"])
+        user = values["username"]
+        password = values["password"]
+        prefix = settings.get("CLIENT_ID_PREFIX", "client-")
+    except ValueError:
+        subnet_env = first_env = count_env = server_host = server_port = tls_port = ""
+        user = password = ""
+        prefix = "client-"
     text = (
         "Usage: {script} [options] <scenario file.scn>\n"
         "\n"
+        "Defaults for host, credentials, NIC and source addresses come from\n"
+        "~/.config/xmq/xmq_runner/xmq_scn.settings (xmq_runner F6 Settings).\n"
+        "\n"
         "Client identity / scenario:\n"
-        "  --id-prefix PREFIX        xmq_scn --id-prefix, e.g. vm1- or vm2- (default: vm1-).\n"
+        "  --id-prefix PREFIX        xmq_scn --id-prefix (default: {prefix}).\n"
         "  --scenario FILE           Scenario .scn file, relative to this directory or absolute path.\n"
         "\n"
         "Secondary-IP setup (passed through to make_ip_addresses.py):\n"
-        "  --iface IFACE             Interface to bind to, default: autodetect.\n"
-        "  --subnet SUBNET           Subnet to bind to, default: 172.31.14 or {subnet}.\n"
+        "  --iface IFACE             Interface to bind to (default: {nic}).\n"
+        "  --subnet SUBNET           Subnet to bind to (default: {subnet}).\n"
         "  --prefix-len LEN          Subnet prefix length, default: 24.\n"
-        "  --first OCTET             Subnet bind first IP address octet, default: 150 or {first}.\n"
-        "  --count N                 The number of IP addresses to bind to, default: 29 or {count}.\n"
+        "  --first OCTET             Subnet bind first IP address octet (default: {first}).\n"
+        "  --count N                 The number of IP addresses to bind to (default: {count}).\n"
         "  --skip-ip-setup           Don't run make_ip_addresses.py (e.g. already done this session).\n"
         "\n"
         "OS tuning:\n"
@@ -61,31 +69,31 @@ def usage(stream=None):
         "\n"
         "Scenario overrides (passed through to xmq_scn; omit to use the scenario file's own values):\n"
         "  -h, --host N              Override server host (default: {server_host}).\n"
-        "  -p, --port N              Override server port (default: the scenario's server.port, or\n"
-        "                            1883; overrides the TLS port too unless --tls-port is given).\n"
+        "  -p, --port N              Override server port (default: the scenario's server.port).\n"
         "      --tls-port N          Override the server port of scenarios marked encrypted\n"
-        "                            (default: XMQ_SERVER_TLS_PORT, otherwise --port, otherwise\n"
-        "                            the scenario's own server.port).\n"
+        "                            (default: the scenario's TLS server URI / {tls_port}).\n"
         "  -u, --user <username>     Username for the server (default: {user}).\n"
-        "  -P, --password <password> Password for the server (default: {password}).\n"
+        "  -P, --password <password> Password for the server (default: from settings).\n"
         "  -r, --connection-rate N   Client connection rate.\n"
         "  -q, --qos N               Client connection QOS.\n"
         "  -x, --payload-size N      Client PUBLISH message payload size.\n"
         "  -k, --keep-alive SECONDS  Client keep alive, seconds.\n"
         "  --duration SECONDS        Limit test duration to, seconds.\n"
-        "  --max-inflight N          Cap each client's un-acked QoS1/2 messages (throttles publishers against\n"
-        "                            their own ack latency instead of a broker that can't keep up)\n"
+        "  --max-inflight N          Cap each client's un-acked QoS1/2 messages.\n"
         "\n"
-        "  -h, --help                Show this help.\n"
+        "  --help                    Show this help.\n"
     ).format(
         script=script_name,
+        nic=scenario_settings.target()["nic"] if server_host else "",
         subnet=subnet_env,
         first=first_env,
         count=count_env,
         server_host=server_host,
         server_port=server_port,
+        tls_port=tls_port,
         user=user,
         password=password,
+        prefix=prefix,
     )
     stream.write(text)
 
@@ -97,23 +105,33 @@ def _die_unknown(option):
 
 
 def parse_args(argv):
-    id_prefix = os.environ.get("XMQ_CLIENT_PREFIX", "vm1-")
-    scenario = "100K-Connections-2500-rate.scn"
-    iface = ""
-    subnet = os.environ.get("XMQ_CLIENT_SUBNET", "172.31.14")
+    if "--help" in argv:
+        usage()
+        sys.exit(0)
+    try:
+        settings = scenario_settings.load_settings()
+        target = scenario_settings.target(settings)
+    except ValueError as error:
+        sys.stderr.write("run_load_test: {0}\n".format(error))
+        sys.exit(1)
+    id_prefix = settings.get("CLIENT_ID_PREFIX", "client-")
+    scenario = ""
+    iface = target["nic"]
+    subnet = target["subnet"]
     prefix_len = 24
-    first = os.environ.get("XMQ_CLIENT_FIRST", "150")
-    count = os.environ.get("XMQ_CLIENT_COUNT", "29")
+    first = target["first"]
+    count = target["count"]
     skip_ip_setup = False
     apply_sysctl = False
     progress = True
     output = ""
     verbose = False
-    server_host = os.environ.get("XMQ_SERVER_HOST", "")
-    server_port = os.environ.get("XMQ_SERVER_PORT", "")
-    tls_port = os.environ.get("XMQ_SERVER_TLS_PORT", "")
-    user = os.environ.get("XMQ_CLIENT_USER", "")
-    password = os.environ.get("XMQ_CLIENT_PASSWORD", "")
+    server_host = target["server"]
+    server_host_explicit = False
+    server_port = ""
+    tls_port = ""
+    user = target["username"]
+    password = target["password"]
     connection_rate = ""
     qos = "1"
     payload_size = ""
@@ -172,6 +190,7 @@ def parse_args(argv):
             if i >= n:
                 _die_unknown(arg)
             server_host = argv[i]
+            server_host_explicit = True
         elif arg in ("-p", "--port"):
             i += 1
             if i >= n:
@@ -240,6 +259,8 @@ def parse_args(argv):
         i += 1
 
     return {
+        "_target": target,
+        "server_host_explicit": server_host_explicit,
         "id_prefix": id_prefix,
         "scenario": scenario,
         "iface": iface,
@@ -278,19 +299,15 @@ def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
     scenario = args["scenario"]
+    if not scenario:
+        sys.stderr.write("run_load_test: no scenario file given; pass a .scn file\n")
+        sys.exit(2)
     scenario_path = scenario
+    target = args["_target"]
 
-    # 1. Server host must be set (by -h or XMQ_SERVER_HOST).
-    if not args["server_host"]:
-        sys.stderr.write("Could not read server hostname from {0}\n".format(scenario_path))
-        sys.exit(1)
-
-    server_host = args["server_host"]
-
-    # How a scenario connects belongs to the scenario file: "encrypted": true selects TLS and the
-    # scenario's server.port is the listener to use. A port given on the command line (or by
-    # XMQ_SERVER_PORT) still overrides it, as it always did; --tls-port overrides the port of an
-    # encrypted scenario without touching the plain scenarios running beside it in the same set.
+    # How a scenario connects belongs to the scenario file or the server settings: "encrypted":
+    # true selects TLS and the scenario's server.port. A port given on the command line still
+    # overrides it; --tls-port overrides the port of an encrypted scenario.
     scenario_encrypted = False
     scenario_port = ""
     for candidate in (scenario_path, os.path.join(script_dir, scenario_path)):
@@ -306,12 +323,20 @@ def main():
         except (OSError, ValueError):
             continue
 
+    if not args["server_host_explicit"] and scenario_encrypted:
+        args["server_host"] = target["tls_host"]
+    if not args["server_host"]:
+        sys.stderr.write("Could not read server hostname from {0}\n".format(scenario_path))
+        sys.exit(1)
+    server_host = args["server_host"]
+
     port_override = ""
     if scenario_encrypted and args["tls_port"]:
         port_override = args["tls_port"]
     elif args["server_port"]:
         port_override = args["server_port"]
-    server_port = port_override or scenario_port or "1883"
+    default_port = str(target["tls_port"] if scenario_encrypted else target["port"])
+    server_port = port_override or scenario_port or default_port
 
     # 2. TCP reachability check. A port that is not a number cannot be reached either, and the
     # message is the one bash printed for it.

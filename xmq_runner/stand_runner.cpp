@@ -585,15 +585,7 @@ ScenarioPlan readScenarioPlan(const vector<string>& scenarios)
     const regex durationPattern {R"("duration_sec"\s*:\s*(\d+))"};
     for (const auto& scenario: scenarios)
     {
-        auto scenarioFile = filesystem::path(scenario);
-        if (!scenarioFile.is_absolute())
-        {
-            scenarioFile = stand::loadTestDirectory() / scenarioFile;
-        }
-        if (scenarioFile.extension() != ".scn")
-        {
-            scenarioFile += ".scn";
-        }
+        const auto scenarioFile = stand::resolveScenarioPath(scenario);
         error_code error;
         if (!filesystem::is_regular_file(scenarioFile, error))
         {
@@ -610,19 +602,10 @@ ScenarioPlan readScenarioPlan(const vector<string>& scenarios)
     return plan;
 }
 
-/// The scenarios a run is set to execute: its own array, or the names of the set file an older
-/// run file names.
+/// The scenarios a run is set to execute: its own array.
 vector<string> scenarioNamesOf(const stand::RunSpec& spec)
 {
-    if (!spec.scenarios.empty())
-    {
-        return spec.scenarios;
-    }
-    if (!spec.setFile.empty())
-    {
-        return stand::scenariosOfSet(spec.setFile);
-    }
-    return {};
+    return spec.scenarios;
 }
 
 /// A fresh run is one whose log was written after this screen opened (or after the operator pressed
@@ -1246,7 +1229,7 @@ bool comparisonSide(const string& text, string& env, string& path)
     {
         env = text.substr(0, colon);
         path = text.substr(colon + 1);
-        if (env != "Bench" && env != "AWS")
+        if (env.empty() || env == "." || env == ".." || env.find_first_of("/\\") != string::npos)
         {
             return false;
         }
@@ -1261,15 +1244,15 @@ vector<ComparisonRow> compareVersions(const string& first, const string& second,
     string firstEnv, secondEnv, firstPath, secondPath;
     if (!comparisonSide(first, firstEnv, firstPath) || !comparisonSide(second, secondEnv, secondPath))
     {
-        problem = "a comparison side is <env>:<broker>/<version>, with env Bench or AWS";
+        problem = "a comparison side is <env>:<broker>/<version>, with env Bench, AWS or another XMQ_ENV name";
         return {};
     }
     // The label names the environment too: home-stand and AWS numbers are different instruments,
     // and the heading is where a reader learns which one a column came from.
     firstLabel = firstEnv + " " + resultLabel(firstPath);
     secondLabel = secondEnv + " " + resultLabel(secondPath);
-    const auto root = stand::resultsDirectory();
-    return compareDirectories(root / firstEnv / firstPath, root / secondEnv / secondPath, firstLabel,
+    return compareDirectories(stand::resultsDirectoryForEnv(firstEnv) / firstPath,
+                              stand::resultsDirectoryForEnv(secondEnv) / secondPath, firstLabel,
                               secondLabel, problem);
 }
 
@@ -2398,6 +2381,14 @@ int main(int argc, char** argv)
                             editTarget.c_str());
                     return 2;
                 }
+                error_code pathError;
+                const auto targetDir = filesystem::weakly_canonical(filesystem::path(editTarget).parent_path(), pathError);
+                const auto packageDir = filesystem::weakly_canonical(stand::loadTestDirectory(), pathError);
+                if (targetDir == packageDir)
+                {
+                    // Editing a package run file writes a user copy; the package stays untouched.
+                    spec.file = stand::runDirectory() / filesystem::path(editTarget).filename();
+                }
             }
             else
             {
@@ -2446,6 +2437,15 @@ int main(int argc, char** argv)
         if (!stand::fromScript(runFile, spec))
         {
             fprintf(stderr, "xmq_runner: cannot read %s\n", runFile.c_str());
+            return 2;
+        }
+        try
+        {
+            stand::applyRunTargetSettings(spec);
+        }
+        catch (const sptk::Exception& e)
+        {
+            fprintf(stderr, "xmq_runner: %s\n", e.message().c_str());
             return 2;
         }
         return stand::runHeadless(spec);
@@ -3642,7 +3642,7 @@ int showResults(const bool once)
         }
         if (results.empty())
         {
-            printf("No filed results under %s\n", stand::resultsDirectory().string().c_str());
+            printf("No filed results under %s\n", stand::resultsBaseDirectory().string().c_str());
         }
         return 0;
     }
@@ -3876,16 +3876,11 @@ int browseRuns(const string& initialStatus)
         const auto dir = stand::runDirectory();
         vector<RunEntry> entries;
         error_code scanError;
-        for (filesystem::directory_iterator it(dir, scanError), end; !scanError && it != end; it.increment(scanError))
+        for (const auto& path: stand::availableRunFiles())
         {
             error_code error;
-            if ((it->path().filename().string().ends_with(".run.sh") ||
-                 it->path().filename().string().ends_with(".run.py")) &&
-                it->is_regular_file(error))
-            {
-                const auto modified = it->last_write_time(error);
-                entries.push_back({it->path(), error ? filesystem::file_time_type::min() : modified});
-            }
+            const auto modified = filesystem::last_write_time(path, error);
+            entries.push_back({path, error ? filesystem::file_time_type::min() : modified});
         }
         sort(entries.begin(), entries.end(), [](const RunEntry& a, const RunEntry& b)
         {
@@ -4269,7 +4264,11 @@ int browseRuns(const string& initialStatus)
         }
         else if (action == tui::Key::F8)
         {
-            if (unlink(selectedPath.c_str()) != 0)
+            if (selectedPath.parent_path() != dir)
+            {
+                message = "Package run files cannot be deleted; edit one to save your own copy.";
+            }
+            else if (unlink(selectedPath.c_str()) != 0)
             {
                 message = "Cannot delete " + selectedPath.filename().string() + ": " + strerror(errno);
             }
@@ -4285,9 +4284,18 @@ int browseRuns(const string& initialStatus)
             {
                 message = "Cannot read " + selectedPath.filename().string();
             }
-            else if (stand::editRunFile(spec, false) == stand::FormAction::Saved)
+            else
             {
-                selectedPath = spec.file;
+                // A package run file is a template: editing it saves a user copy in
+                // ~/.config/xmq/xmq_runner and never writes into the package directory.
+                if (selectedPath.parent_path() != dir)
+                {
+                    spec.file = dir / selectedPath.filename();
+                }
+                if (stand::editRunFile(spec, false) == stand::FormAction::Saved)
+                {
+                    selectedPath = spec.file;
+                }
             }
         }
         else

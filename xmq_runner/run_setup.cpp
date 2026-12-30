@@ -1,5 +1,7 @@
 #include "run_setup.h"
 
+#include <sptk5/Exception.h>
+
 #include "dialog.h"
 #include "frame.h"
 #include "theme.h"
@@ -69,9 +71,19 @@ bool isEthernet(const string& nic)
 
 vector<string> clientInterfaces()
 {
+    error_code error;
+    if (!filesystem::is_directory("/sys/class/net", error))
+    {
+        return {};
+    }
     vector<string> result;
     for (const auto& entry: filesystem::directory_iterator("/sys/class/net"))
     {
+        error_code ignored;
+        if (!entry.is_symlink(ignored) && !filesystem::is_directory(entry.path(), ignored))
+        {
+            continue;
+        }
         const auto name = entry.path().filename().string();
         // Only ports with a cable: a list of names a person has to know the machine to read is
         // not a choice, and picking one that is down binds the source addresses to nothing.
@@ -200,6 +212,17 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     {
         return true;
     }
+    // Broker host, credentials and client source addresses come from xmq_scn.settings; the
+    // dialog shows them but does not offer a second place to change them.
+    try
+    {
+        applyRunTargetSettings(spec);
+    }
+    catch (const sptk::Exception& e)
+    {
+        fprintf(stderr, "xmq_runner: %s\n", e.message().c_str());
+        return false;
+    }
 
     // The screen the run was started from keeps its own terminal open, and two objects driving
     // one descriptor put it in raw mode twice and restore it twice. Use the caller's when there
@@ -214,18 +237,6 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     tui::Frame     localFrame;
     tui::Frame&    frame = canvas != nullptr ? *canvas : localFrame;
 
-    auto interfaces = clientInterfaces();
-    if (interfaces.empty())
-    {
-        interfaces.emplace_back();
-    }
-    auto chosen = find(interfaces.begin(), interfaces.end(), spec.nic);
-    if (chosen == interfaces.end())
-    {
-        chosen = interfaces.begin();
-    }
-
-    auto interfaceIndex = static_cast<size_t>(distance(interfaces.begin(), chosen));
     auto       first = max(1, atoi(spec.firstOctet.c_str()));
     auto       count = max(1, atoi(spec.count.c_str()));
     auto       row = 0;
@@ -259,8 +270,6 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     };
     const auto setRow = [&](const int next)
     {
-        // A number field is shown after it has been clamped, so leaving it with "999" shows the
-        // address the dialog will actually use.
         firstText = to_string(first);
         countText = to_string(count);
         row = next;
@@ -276,7 +285,7 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
 
     while (!done)
     {
-        const auto nic = interfaces[interfaceIndex];
+        const auto nic = spec.nic;
         const auto present = boundAddressCount(nic, spec.subnet, first, count);
         const auto carrier = interfaceHasCarrier(nic);
 
@@ -385,12 +394,21 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         };
         drawTextField(0, "Broker", broker, brokerCursor, "(none)");
         drawTextField(1, "Version", version, versionCursor, "(none)");
-        dialog.field(4, "Interface",
-                     "< " + (nic.empty() ? string {"(none with a link)"} : nic) + " >", active(2));
-        drawTextField(3, "First address (" + spec.subnet + ".N)", firstText, firstCursor, "(none)");
-        drawTextField(4, "Addresses (" + to_string(present) + " present)", countText, countCursor, "(none)");
-        dialog.field(10, "Restart broker", "< " + string(spec.restartBroker ? "yes" : "no") + " >",
-                     active(5));
+        const auto drawChoiceField = [&](const int index, const string& label, const string& value)
+        {
+            dialog.field(index * 2, label, value, active(index));
+            if (row == index)
+            {
+                showCaret = true;
+                caretRow = dialog.contentTop() + index * 2 + 1;
+                caretColumn = dialog.contentLeft();
+            }
+        };
+        const auto shownInterface = nic.empty() ? "(none)" : "< " + nic + " >";
+        drawChoiceField(2, "Interface (Settings)", shownInterface);
+        drawTextField(3, "First address (" + spec.subnet + ".N, Settings)", firstText, firstCursor, "(none)");
+        drawTextField(4, "Addresses (" + to_string(present) + " present, Settings)", countText, countCursor, "(none)");
+        dialog.field(10, "Restart broker", "< " + string(spec.restartBroker ? "yes" : "no") + " >", active(5));
         for (size_t index = 0; index < notes.size(); ++index)
         {
             dialog.line(2 * fieldCount + static_cast<int>(index), notes[index], theme::warning);
@@ -401,7 +419,9 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         tui::putMarked(frame, height, 2, theme::status, theme::statusKey,
                        row == 0 || row == 1 || row == 3 || row == 4
                            ? "~↑↓/Tab/Shift+Tab~ field  ~←/→~ cursor  ~Enter~ Ok  ~Esc~ cancel"
-                           : "~↑↓/Tab/Shift+Tab~ field  ~←/→~ change  ~Enter~ Ok  ~Esc~ cancel");
+                           : row == 2
+                               ? "~↑↓/Tab/Shift+Tab~ field  ~←/→~ interface  ~Enter~ Ok  ~Esc~ cancel"
+                               : "~↑↓/Tab/Shift+Tab~ field  ~←/→~ change  ~Enter~ Ok  ~Esc~ cancel");
         frame.flush();
         if (showCaret)
         {
@@ -419,6 +439,7 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
         {
             return false;
         }
+
         const auto digit = [&press]() -> int
         {
             return press.text.size() == 1 && press.text[0] >= '0' && press.text[0] <= '9' ? press.text[0] - '0' : -1;
@@ -513,6 +534,27 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
             auto& cursor = row == 0 ? brokerCursor : versionCursor;
             tui::editText(press, text, cursor);
         }
+        else if (row == 2 &&
+                 (press.key == tui::Key::Left || press.key == tui::Key::Right))
+        {
+            const auto interfaces = clientInterfaces();
+            if (!interfaces.empty())
+            {
+                const auto found = find(interfaces.begin(), interfaces.end(), nic);
+                size_t index = found == interfaces.end()
+                    ? (press.key == tui::Key::Right ? 0 : interfaces.size() - 1)
+                    : static_cast<size_t>(found - interfaces.begin());
+                if (press.key == tui::Key::Left)
+                {
+                    index = index == 0 ? interfaces.size() - 1 : index - 1;
+                }
+                else
+                {
+                    index = index + 1 >= interfaces.size() ? 0 : index + 1;
+                }
+                spec.nic = interfaces[index];
+            }
+        }
         else if ((row == 3 || row == 4) && (press.key != tui::Key::Character || digit() >= 0))
         {
             auto& text = row == 3 ? firstText : countText;
@@ -531,22 +573,10 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
                 firstText = to_string(first);
             }
         }
-        else if ((row == 2 || row == 5) &&
+        else if (row == 5 &&
                  (press.key == tui::Key::Left || press.key == tui::Key::Right || press.text == " "))
         {
-            const auto forward = press.key != tui::Key::Left;
-            if (row == 2)
-            {
-                if (interfaces.size() > 1)
-                {
-                    const auto step = forward ? 1 : interfaces.size() - 1;
-                    interfaceIndex = (interfaceIndex + step) % interfaces.size();
-                }
-            }
-            else
-            {
-                spec.restartBroker = !spec.restartBroker;
-            }
+            spec.restartBroker = !spec.restartBroker;
         }
         (void)terminal.takeResized();
     }
@@ -555,11 +585,10 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     {
         return false;
     }
-    spec.nic = interfaces[interfaceIndex];
-    spec.firstOctet = to_string(first);
-    spec.count = to_string(count);
     spec.broker = broker;
     spec.version = version;
+    spec.firstOctet = to_string(first);
+    spec.count = to_string(count);
     return true;
 }
 

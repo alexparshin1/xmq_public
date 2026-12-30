@@ -1,5 +1,7 @@
 #include "run_control.h"
 
+#include <sptk5/Exception.h>
+
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -261,6 +263,15 @@ void RunControl::start()
 
     m_state.failure.clear();
     m_state.warning.clear();
+    try
+    {
+        applyRunTargetSettings(m_spec);
+    }
+    catch (const sptk::Exception& e)
+    {
+        m_state.lastAction = e.message();
+        return;
+    }
     // The directory names the run as it is started: results/raw/<broker>/<version>/<run file>/<time>.
     // A run file that names one keeps it; one that does not gets a directory of its own now.
     if (m_spec.out.empty())
@@ -380,7 +391,7 @@ string RunControl::filingTarget() const
     {
         if (ch == ' ') ch = '-';
     }
-    return broker.empty() || version.empty() ? string{} : "Bench/" + broker + "/" + version;
+    return broker.empty() || version.empty() ? string{} : resultEnvironment() + "/" + broker + "/" + version;
 }
 
 void RunControl::file()
@@ -391,9 +402,7 @@ void RunControl::file()
     }
 
     const auto script = loadTestDirectory() / "file_results.py";
-    const auto environment = m_spec.env.empty() ? string("Bench") : m_spec.env;
-    const auto command = quote(script.string()) + " --env " + quote(environment) + " --results-dir " +
-                         quote(resultsDirectory().string()) + " " + quote(m_state.record) + " 2>&1";
+    const auto command = quote(script.string()) + " " + quote(m_state.record) + " 2>&1";
 
     vector<string> output;
     if (FILE* pipe = popen(command.c_str(), "r"); pipe != nullptr)

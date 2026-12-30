@@ -165,8 +165,8 @@ void substituteNode(const sptk::xdoc::SNode& node,
     if (!value.has_value())
     {
         throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
-                               "} is not defined; set it in ~/.config/xmq/xmq_scn.settings "
-                               "(xmq_runner, F6 Settings) or in the environment.");
+                               "} is not defined; set it in " + ServerSettings::settingsFile().string() +
+                               " (xmq_runner, F6 Settings) or in the environment.");
     }
 
     // A JSON string at a numeric field is substituted, then re-parsed: the node becomes a
@@ -311,11 +311,7 @@ void substituteClientGroup(const sptk::xdoc::SNode& group, const string& fileLab
 
 fs::path ServerSettings::settingsFile()
 {
-    if (const char* xdgConfig = getenv("XDG_CONFIG_HOME"); xdgConfig != nullptr && *xdgConfig != '\0')
-    {
-        return fs::path(xdgConfig) / "xmq" / "xmq_scn.settings";
-    }
-    return fs::path(getenv("HOME") ? getenv("HOME") : "") / ".config" / "xmq" / "xmq_scn.settings";
+    return userScenarioDirectory() / "xmq_scn.settings";
 }
 
 fs::path ServerSettings::userScenarioDirectory()
@@ -461,8 +457,8 @@ sptk::xdoc::SNode ServerSettings::expandServerUri(const string& uri,
     if (!value.has_value())
     {
         throw sptk::Exception("Scenario file '" + fileLabel + "': " + path + ": variable ${" + name +
-                               "} is not defined; set it in ~/.config/xmq/xmq_scn.settings "
-                               "(xmq_runner, F6 Settings) or in the environment.");
+                               "} is not defined; set it in " + ServerSettings::settingsFile().string() +
+                               " (xmq_runner, F6 Settings) or in the environment.");
     }
 
     Server server;

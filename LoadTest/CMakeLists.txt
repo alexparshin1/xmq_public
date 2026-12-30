@@ -40,6 +40,7 @@ LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/run_load_test.py")
 # checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/run_scenario_set\\.sh$")
 LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/run_scenario_set.py")
+LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/scenario_settings.py")
 # stand_run.sh stays for one release as a wrapper around stand_run.py: old .run.sh files exec it.
 LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/stand_run.py")
 # agent_run.sh became agent_run.py in 1.2.1; the filter keeps a stale copy in an old
@@ -50,6 +51,8 @@ LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/agent_run.py")
 # checkout from being installed. packages/baseline/expected-removals.txt declares its removal.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/regression\\.sh$")
 LIST(APPEND XMQ_SCN_FILES "${CMAKE_CURRENT_SOURCE_DIR}/regression.py")
+# The one standard run file belongs to the runner package directory, not to share/xmq.
+LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/Load Testing\\.run\\.sh$")
 # Local to our own machines and ignored by git (see .gitignore): the glob would still find them on a
 # disk that has them, and the 0.9.18 package shipped both that way.
 LIST(FILTER XMQ_SCN_FILES EXCLUDE REGEX "/(aws_campaign|init_environment_client-host)\\.sh$")

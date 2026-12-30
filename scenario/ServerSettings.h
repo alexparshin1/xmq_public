@@ -31,7 +31,7 @@ namespace scn {
  * highest first:
  *
  *  1. the process environment (NAME=value),
- *  2. the settings file ~/.config/xmq/xmq_scn.settings (or $XDG_CONFIG_HOME/xmq/...), a JSON
+ *  2. the settings file ~/.config/xmq/xmq_runner/xmq_scn.settings (or $XDG_CONFIG_HOME/xmq/...), a JSON
  *     map of variable name to string value,
  *  3. a ${VAR:-default} written in the scenario itself.
  *
@@ -42,8 +42,8 @@ class ServerSettings final
 {
 public:
     /**
-     * @brief The settings file: $XDG_CONFIG_HOME/xmq/xmq_scn.settings, or
-     *        ~/.config/xmq/xmq_scn.settings when XDG_CONFIG_HOME is not set.
+     * @brief The settings file: $XDG_CONFIG_HOME/xmq/xmq_runner/xmq_scn.settings, or
+     *        ~/.config/xmq/xmq_runner/xmq_scn.settings when XDG_CONFIG_HOME is not set.
      */
     [[nodiscard]] static std::filesystem::path settingsFile();
 

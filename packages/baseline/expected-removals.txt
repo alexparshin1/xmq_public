@@ -95,3 +95,22 @@ usr/local/share/xmq/xmq_runner/Scenario-Set-Experiment.txt
 usr/local/share/xmq/xmq_runner/Scenario-Set-P2P.txt
 usr/local/share/xmq/xmq_runner/Scenario-Set-Regression-2.txt
 usr/local/share/xmq/xmq_runner/Scenario-Set-Regression-4.txt
+
+
+# Package scenario set narrowed to the six standard runner scenarios in 1.2.5, and the obsolete
+# Scenario-Set-*.txt files removed: run files list scenarios directly and settings live in
+# ~/.config/xmq/xmq_runner/xmq_scn.settings.
+usr/local/share/xmq/xmq_runner/Cluster-12-500K-Connections.scn
+usr/local/share/xmq/xmq_runner/Cluster-4-Fan-In-50K-500-50K-50K.scn
+usr/local/share/xmq/xmq_runner/Cluster-4-Fan-Out-5-1000-5-250K-5min.scn
+usr/local/share/xmq/xmq_runner/Cluster-4-P2P-50K-50K-50K-100K.scn
+usr/local/share/xmq/xmq_runner/Cluster-P2P-100K-cross.scn
+usr/local/share/xmq/xmq_runner/Cluster-P2P-100K-lb.scn
+usr/local/share/xmq/xmq_runner/Cluster-P2P-50K-cross.scn
+usr/local/share/xmq/xmq_runner/Cluster-P2P-50K-lb.scn
+usr/local/share/xmq/xmq_runner/Point-To-Point-60K-persistent.scn
+usr/local/share/xmq/xmq_runner/Point-To-Point-TLS-50K-50K-50K-50K.scn
+usr/local/share/xmq/xmq_runner/Scenario-Set-AWS.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Bench.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set-Smoke.txt
+usr/local/share/xmq/xmq_runner/Scenario-Set.txt

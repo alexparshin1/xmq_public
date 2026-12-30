@@ -800,7 +800,7 @@ TEST(ScenarioUtilityTests, PersistenceDatabaseUriIsParsed)
 TEST(ScenarioUtilityTests, LoadsTwelveNode500KConnections)
 {
     // The shipped file references variables; give it the standard values so the test does not
-    // depend on the developer's environment or ~/.config/xmq/xmq_scn.settings. Environment wins
+    // depend on the developer's environment or ~/.config/xmq/xmq_runner/xmq_scn.settings. Environment wins
     // over the settings file, so these hold even when one is present.
     EnvironmentVariableGuard prefixGuard("CLIENT_ID_PREFIX");
     EnvironmentVariableGuard protocolGuard("PROTOCOL_VERSION");
@@ -831,7 +831,7 @@ TEST(ServerSettingsTests, SettingsFileRespectsXDG_CONFIG_HOME)
     EnvironmentVariableGuard xdgGuard("XDG_CONFIG_HOME");
     setTestEnvironmentVariable("XDG_CONFIG_HOME", tempDir.string());
 
-    EXPECT_EQ(ServerSettings::settingsFile(), (tempDir / "xmq" / "xmq_scn.settings"));
+    EXPECT_EQ(ServerSettings::settingsFile(), (tempDir / "xmq" / "xmq_runner" / "xmq_scn.settings"));
     EXPECT_EQ(ServerSettings::userScenarioDirectory(), (tempDir / "xmq" / "xmq_runner"));
 
     filesystem::remove_all(tempDir);

@@ -1,11 +1,13 @@
 #include "settings_form.h"
 
 #include "frame.h"
+#include "run_setup.h"
 #include "theme.h"
 #include "tui.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -34,7 +36,153 @@ map<string, string> defaultServerSettings()
         {"MAX_DURATION_SEC", "600"},
         {"PAYLOAD_SIZE", "16"},
         {"PERSISTENCE_DB_URI", "postgresql://test_user:test_password@localhost:5432"},
+        {"CLIENT_NIC", clientInterfaces().empty() ? string {} : clientInterfaces().front()},
+        {"CLIENT_SUBNET", "10.1.1"},
+        {"CLIENT_FIRST", "150"},
+        {"CLIENT_COUNT", "29"},
     };
+}
+
+vector<string> validateServerSettings(const map<string, string>& settings)
+{
+    vector<string> problems;
+    const auto valueOf = [&settings](const string& name) -> const string*
+    {
+        const auto found = settings.find(name);
+        return found == settings.end() ? nullptr : &found->second;
+    };
+    const auto parseInteger = [](const string& text, long long& value)
+    {
+        if (text.empty())
+        {
+            return false;
+        }
+        const auto* begin = text.data();
+        const auto* end = begin + text.size();
+        const auto [ptr, ec] = from_chars(begin, end, value);
+        return ec == errc() && ptr == end;
+    };
+    const auto validateUri = [&](const string& name)
+    {
+        const auto* value = valueOf(name);
+        if (value == nullptr)
+        {
+            return;
+        }
+        try
+        {
+            (void)xmq::scn::ServerSettings::parseServerUri(*value);
+        }
+        catch (const sptk::Exception& e)
+        {
+            problems.push_back(name + ": " + e.message());
+        }
+    };
+    const auto validateInteger = [&](const string& name, const long long minimum, const long long maximum)
+    {
+        const auto* value = valueOf(name);
+        if (value == nullptr)
+        {
+            return;
+        }
+        long long number = 0;
+        if (!parseInteger(*value, number))
+        {
+            problems.push_back(name + ": value '" + *value + "' is not an integer");
+            return;
+        }
+        if (number < minimum || number > maximum)
+        {
+            problems.push_back(name + ": value " + *value + " is outside " + to_string(minimum) + ".." + to_string(maximum));
+        }
+    };
+
+    validateUri("PRIMARY_BROKER");
+    validateUri("PRIMARY_BROKER_TLS");
+    validateInteger("PROTOCOL_VERSION", 3, 5);
+    validateInteger("CONNECTION_RATE", 1, 2147483647);
+    validateInteger("MAX_DURATION_SEC", 1, 2147483647);
+    validateInteger("PAYLOAD_SIZE", 1, 268435455);
+
+    if (const auto* uri = valueOf("PERSISTENCE_DB_URI"); uri != nullptr && uri->find("://") == string::npos)
+    {
+        problems.push_back("PERSISTENCE_DB_URI: value '" + *uri + "' has no scheme (expected scheme://...)");
+    }
+    if (const auto* nic = valueOf("CLIENT_NIC"); nic != nullptr)
+    {
+        if (nic->empty() || nic->find_first_of(" \t\r\n/") != string::npos || *nic == "." || *nic == "..")
+        {
+            problems.push_back("CLIENT_NIC: value '" + *nic + "' is not a network interface name");
+        }
+        else
+        {
+            error_code error;
+            const auto path = fs::path("/sys/class/net") / *nic;
+            if (fs::is_directory("/sys/class/net", error) && !fs::is_directory(path, error))
+            {
+                problems.push_back("CLIENT_NIC: interface '" + *nic + "' does not exist (" + path.string() + " is missing)");
+            }
+        }
+    }
+    if (const auto* subnet = valueOf("CLIENT_SUBNET"); subnet != nullptr)
+    {
+        bool valid = true;
+        int  parts = 0;
+        size_t start = 0;
+        for (const auto& part: [&]()
+             {
+                 vector<string> items;
+                 string item;
+                 istringstream stream(*subnet);
+                 while (getline(stream, item, '.'))
+                 {
+                     while (!item.empty() && item.front() == ' ') item.erase(0, 1);
+                     while (!item.empty() && item.back() == ' ') item.pop_back();
+                     items.push_back(item);
+                 }
+                 return items;
+             }())
+        {
+            long long number = 0;
+            if (!parseInteger(part, number) || number < 0 || number > 255)
+            {
+                valid = false;
+                break;
+            }
+            ++parts;
+        }
+        (void)start;
+        if (!valid || parts != 3)
+        {
+            problems.push_back("CLIENT_SUBNET: value '" + *subnet + "' is not three IPv4 octets (for example 10.1.1)");
+        }
+    }
+    const auto firstValue = valueOf("CLIENT_FIRST");
+    const auto countValue = valueOf("CLIENT_COUNT");
+    long long first = 0;
+    long long count = 0;
+    if (firstValue != nullptr)
+    {
+        if (!parseInteger(*firstValue, first) || first < 1 || first > 254)
+        {
+            problems.push_back("CLIENT_FIRST: value '" + *firstValue + "' is not a host octet in 1..254");
+            first = 0;
+        }
+    }
+    if (countValue != nullptr)
+    {
+        if (!parseInteger(*countValue, count) || count < 1 || count > 254)
+        {
+            problems.push_back("CLIENT_COUNT: value '" + *countValue + "' is not a count in 1..254");
+            count = 0;
+        }
+    }
+    if (first != 0 && count != 0 && first + count - 1 > 254)
+    {
+        problems.push_back("CLIENT_COUNT: addresses " + *firstValue + ".." + to_string(first + count - 1) +
+                           " run past .254");
+    }
+    return problems;
 }
 
 fs::path seedServerSettings()
@@ -205,12 +353,15 @@ private:
             return lines;
         };
         const auto introText =
-            "Scenario server variables: NAME/value pairs substituted for ${NAME} in scenario files "
-            "run by xmq_scn and xmq_runner. Environment variables with the same name take precedence. "
-            "Values are edited in place; F2 saves them to this file as JSON (mode 600) for the next run.";
+            "Scenario server variables: NAME/value substituted for ${NAME}; environment values "
+            "take precedence. F2 checks and saves them as JSON (mode 600).";
         const auto introLines = wrapText(introText, max(10, innerWidth - 4));
         const auto introTop = 3;
-        const auto contentTop = introTop + static_cast<int>(introLines.size()) + 1;
+        const bool nicPicker = !m_rows.empty() && m_cursor < m_rows.size() &&
+                                m_rows[m_cursor].name == "CLIENT_NIC" && !m_editingName;
+        const auto activeInterfaces = clientInterfaces();
+        const auto introExtra = 1;
+        const auto contentTop = introTop + static_cast<int>(introLines.size()) + introExtra + 1;
         const auto rows = static_cast<int>(m_rows.size());
         const auto problemRow = contentTop + rows;
         const auto bottom = min(height - 1, max(problemRow + static_cast<int>(m_problems.size()) + 1, height - 1));
@@ -280,6 +431,24 @@ private:
             put(introTop + static_cast<int>(index), contentLeft, theme::desktop,
                 clip(introLines[index], innerWidth - 4));
         }
+        {
+            string choices;
+            for (size_t index = 0; index < activeInterfaces.size(); ++index)
+            {
+                if (index > 0)
+                {
+                    choices += ", ";
+                }
+                choices += activeInterfaces[index];
+            }
+            if (choices.empty())
+            {
+                choices = "(none; plug a cable in or connect an interface)";
+            }
+            put(introTop + static_cast<int>(introLines.size()), contentLeft,
+                nicPicker ? theme::dialogAccent : theme::desktop,
+                clip("interfaces: " + choices, innerWidth - 4));
+        }
 
         // One row per variable, laid out like the ordinary form: the name column is padded to
         // the longest variable name and stays on the form's desktop background; the value has
@@ -318,6 +487,7 @@ private:
                                                        : 0));
         int caretRow = contentTop;
         int caretColumn = rowLeft;
+        bool caretVisible = true;
         for (int index = 0; index < listRoom && first + static_cast<size_t>(index) < m_rows.size(); ++index)
         {
             const auto row = contentTop + index;
@@ -347,7 +517,13 @@ private:
             put(row, rowLeft + labelWidth, theme::desktop, " ");
 
             string shownValue;
-            if (active && !m_editingName)
+            const bool settingNickPicker = active && !m_editingName && setting.name == "CLIENT_NIC";
+            if (settingNickPicker)
+            {
+                shownValue = setting.value.empty() ? "(none)" : "< " + setting.value + " >";
+                caretVisible = false;
+            }
+            else if (active && !m_editingName)
             {
                 const auto caretPos = tui::Terminal::displayWidth(setting.value.substr(0, m_valueCursor));
                 const auto start = max(0, caretPos - max(0, valueWidth - 1));
@@ -372,12 +548,20 @@ private:
         }
 
         fill(height, 1, width, theme::status);
-        tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                       "~↑↓/Tab/Shift+Tab~ move  ~F4~ name  ~F3~ add  ~F8~ del  ~F2~ save  ~F10~ leave");
+        if (nicPicker)
+        {
+            tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
+                           "~←/→~ choose   ~↑↓/Tab/Shift+Tab~ rows  ~F2~ save  ~Esc~ leave");
+        }
+        else
+        {
+            tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
+                           "~↑↓/Tab/Shift+Tab~ move  ~F4~ name  ~F3~ add  ~F8~ del  ~F2~ save  ~F10~ leave");
+        }
 
         m_frame.flush();
 
-        if (!m_rows.empty() && listRoom > 0)
+        if (!m_rows.empty() && listRoom > 0 && caretVisible)
         {
             m_terminal.moveTo(caretRow, caretColumn);
             m_terminal.write("\033[?25h");
@@ -452,6 +636,32 @@ private:
         m_rows.erase(m_rows.begin() + static_cast<long>(m_cursor));
         m_editingName = false;
         focusRow(m_cursor);
+    }
+
+    void cycleInterface(string& value, tui::Key direction)
+    {
+        const auto interfaces = clientInterfaces();
+        if (interfaces.empty())
+        {
+            m_problems.assign(1, "CLIENT_NIC: no active interface to choose");
+            return;
+        }
+        const auto found = find(interfaces.begin(), interfaces.end(), value);
+        size_t index = found == interfaces.end()
+            ? (direction == tui::Key::Right ? 0 : interfaces.size() - 1)
+            : static_cast<size_t>(found - interfaces.begin());
+        if (direction == tui::Key::Left)
+        {
+            index = index == 0 ? interfaces.size() - 1 : index - 1;
+        }
+        else
+        {
+            index = index + 1 >= interfaces.size() ? 0 : index + 1;
+        }
+        value = interfaces[index];
+        m_editBackup = value;
+        m_valueCursor = value.size();
+        m_problems.clear();
     }
 
     void handle(const tui::KeyPress& press)
@@ -599,6 +809,14 @@ private:
             case tui::Key::Enter:
                 return;
             default:
+                if (row.name == "CLIENT_NIC" && !m_editingName)
+                {
+                    if (press.key == tui::Key::Left || press.key == tui::Key::Right)
+                    {
+                        cycleInterface(row.value, press.key);
+                    }
+                    return;
+                }
                 tui::editText(press, row.value, m_valueCursor);
                 return;
         }
@@ -620,6 +838,17 @@ private:
                 m_problems.push_back("duplicate variable name " + row.name);
                 return;
             }
+        }
+
+        map<string, string> values;
+        for (const auto& row: m_rows)
+        {
+            values[row.name] = row.value;
+        }
+        m_problems = validateServerSettings(values);
+        if (!m_problems.empty())
+        {
+            return;
         }
 
         const auto file = xmq::scn::ServerSettings::settingsFile();

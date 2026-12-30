@@ -16,9 +16,11 @@ import subprocess
 import sys
 import time
 
+import scenario_settings
+
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-SERVER = os.environ.get("XMQ_SERVER") or "thinker11"
+SERVER = os.environ.get("XMQ_SERVER") or ""
 BASELINE = os.environ.get("BASELINE_VERSION") or "1.1.2"
 
 
@@ -28,7 +30,7 @@ def die(message):
 
 
 def compare(old_version, new_version):
-    root = pathlib.Path(SCRIPT_DIR) / "results" / "Bench"
+    root = pathlib.Path(scenario_settings.results_dir()) / "XMQ"
 
     def read(version):
         out = {}
@@ -83,6 +85,12 @@ def main():
   Checks readiness (persistence off, Release builds) before starting.""".format(
             os.path.basename(sys.argv[0]), BASELINE))
         return 0
+    global SERVER
+    if not SERVER:
+        try:
+            SERVER = scenario_settings.target()["server"]
+        except ValueError as error:
+            die(str(error))
     if len(sys.argv) - 1 > 1:
         die("at most one argument: XMQ_VERSION")
     version = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -121,12 +129,12 @@ def main():
         die("broker on {0} is '{1}', need '{2}'".format(SERVER, server_version, version))
 
     # Persistence and both build types must be right before forty minutes are spent.
-    if subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", SERVER,
-                        "--set", os.path.join(SCRIPT_DIR, "Scenario-Set-Bench.txt")]) != 0:
+    if subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", SERVER]) != 0:
         return 1
 
     stamp = time.strftime("%Y-%m-%d-%H%M")
-    log = os.path.join(SCRIPT_DIR, "results", "raw", "regression-{0}-xmq{1}.log".format(stamp, version))
+    log = os.path.join(scenario_settings.results_dir(), "raw",
+                       "regression-{0}-xmq{1}.log".format(stamp, version))
     log_dir = os.path.dirname(log)
     if log_dir:
         try:

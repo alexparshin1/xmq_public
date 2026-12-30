@@ -82,25 +82,21 @@ From `~/workspace/xmq_public/LoadTest` on thinker10:
 
 `--version` is the XMQ version the run measures, and it is the one input that changes between
 runs: it goes into the record header, and it names both the log directory under `results/raw/` and
-the results directory `--file` files under. The broker itself is the installed systemd service on
-thinker11. Every run gets a directory of its own, named by the environment, the broker, the
-version and the start time:
+the results directory `--file` files under. Broker URI, credentials, client NIC and source-address
+range come from `~/.config/xmq/xmq_runner/xmq_scn.settings` (edited from `xmq_runner` F6); the
+environment name comes only from `XMQ_ENV` (default `Bench`). The broker itself is the installed
+systemd service on thinker11. Every run gets a directory of its own:
 
 ```
-results/raw/<Bench|AWS>/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
+~/xmq_runner/<XMQ_ENV>/results/raw/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
 ```
 
 A run started from `xmq_runner` is named by its run file; one started by hand here answers
 `stand_run`. `record.txt`, `run.log` and the per-scenario logs all sit in that directory, so the
-path on the screen is the path the logs are in. `--env` says which environment the run belongs to:
-it names that first component and it is what `--file` files the record under, because home-stand
-and AWS numbers are different instruments and must never be filed as one series. The broker
-account defaults to `user` with password `Secret#123`; both are overridden with `--user` and
-`--password`. Everything else - systemd unit discovery, restart command, wait for 1883, CPU/RSS
-sampling, client NIC, source subnet and address range, record path - is fixed in the script.
-
-Add `--file` to file the record into `LoadTest/results/Bench/<version>/` after a successful run.
-Filing replaces a version's directory, so compare against the previous version's numbers first.
+path on the screen is the path the logs are in. `XMQ_ENV` names the environment directory, because
+home-stand and AWS numbers are different instruments and must never be filed as one series.
+`--file` files the record under that environment's `results/<broker>/<version>/`; a re-test
+replaces the version's directory, so compare against the previous version's numbers first.
 
 Check the plan without starting anything:
 
@@ -111,12 +107,11 @@ Check the plan without starting anything:
 Prove the wiring in about two minutes, before committing forty:
 
 ```bash
-./stand_run.py --version 1.1.2 --managed-profile --set Scenario-Set-Smoke.txt
+./stand_run.py --version 1.1.2 --managed-profile --set Fan-Out-5-1000-5-250K-5min
 ```
 
-That set is one short scenario and exists only to show that restart, readiness wait, stats
-sampling and record writing all work against the systemd service. Its numbers are not a
-measurement: never file or publish them.
+Name one short scenario for a wiring check: it shows that restart, readiness wait, stats sampling
+and record writing all work against the systemd service.
 
 `--set` also accepts a list of scenario names instead of a set file: names without extensions,
 separated by `|`, each resolved to `<name>.scn` next to the script:
@@ -125,8 +120,8 @@ separated by `|`, each resolved to `<name>.scn` next to the script:
 ./stand_run.py --version 1.1.2 --set 'Fan-Out-5-1000-5-250K-5min|500K-Connections-5000-rate'
 ```
 
-A published set stays a `Scenario-Set-*.txt` file - that is what `regression.py`,
-`stand_readiness.py` and the documentation name - and the list form is for ad-hoc runs.
+Run files list the scenarios directly; `Load Testing.run.sh` is the standard set and
+`regression.py` runs the same default six.
 
 The full set takes about 40 minutes. Scenario by scenario it prints `restarting the broker`,
 `running`, then `p50 Nus over M samples`. The end looks like:
@@ -187,11 +182,10 @@ xmq_runner --edit xmq-1.1.2.run.py
 
 The default home install puts the binary in `~/.local/bin` and its scenario sets,
 .scn scenario files and helper scripts in `~/.local/etc/xmq_runner`.
-Run files live in `~/.local/var/lib/xmq/xmq_runner/` for the default home install, or
-`/var/lib/xmq/xmq_runner/` for a system install. Raw logs and filed benchmarks
-live in its `results/raw/` and `results/Bench/` subdirectories. On a system install,
-the administrator must make the state directory writable by the account running benchmarks.
-Existing results and run files are not migrated automatically.
+Run files and personal scenarios live in `~/.config/xmq/xmq_runner/`, beside
+`xmq_scn.settings`; package scenarios and `Load Testing.run.sh` stay read-only in the installed
+package directory and a user file of the same name shadows the package copy. Raw logs and filed
+benchmarks live under `~/xmq_runner/<XMQ_ENV>/results/` (`raw/` and `<broker>/<version>/`).
 
 A text field is edited in place: focusing it puts the caret in the value and typing changes it
 immediately. `Tab`/`Shift+Tab` and `↑`/`↓` move between fields, `←`/`→` move the caret inside a
@@ -283,12 +277,12 @@ files the result, so a set can be run from one window and watched from another:
 
 The screen takes `<run-dir>` and the broker from the file's own `--out` and `--server`, so nothing
 has to be typed twice and nothing can disagree with the file the run is executed from. Watching a
-bare directory - `--view ../results/raw/Bench/XMQ/1.2.1/<run file>/<time>` - is read-only and contacts nothing outside this
+bare directory - `--view ~/xmq_runner/Bench/results/raw/XMQ/1.2.1/<run file>/<time>` - is read-only and contacts nothing outside this
 machine.
 
 Keys: `s` start, `x` stop, `f` file the result, `q` quit. Each of the three asks for a `y` first,
 because none of them can be undone from the screen - a set is forty minutes, an interrupted set is
-not filed, and filing replaces that version's whole directory under `results/Bench/`.
+not filed, and filing replaces that version's whole directory under `~/xmq_runner/<XMQ_ENV>/results/`.
 
 A start is detached in its own session, with its output in `<run-dir>/run.log`, so it outlives the
 screen and a stop reaches `xmq_scn` and the scripts around it together, not just the first process.
@@ -391,6 +385,6 @@ scenario needs — so record them with `--note` and do not reconfigure the host 
 
 ## Publishing
 
-Per-version directories are `LoadTest/results/Bench/<version>/`, one per version, replaced whole
-on re-test. Home-stand numbers and AWS numbers are different instruments and are never mixed in
+Per-version directories are `~/xmq_runner/Bench/results/<broker>/<version>/`, one per version,
+replaced whole on re-test. Home-stand numbers and AWS numbers are different instruments and are never mixed in
 one series.

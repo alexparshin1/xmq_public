@@ -21,6 +21,10 @@ namespace stand {
 /// a scenario references as ${NAME} or ${NAME:-default}. Adding a variable is a one-line change here.
 [[nodiscard]] std::map<std::string, std::string> defaultServerSettings();
 
+/// Check the values the settings editor is about to save. One problem per entry, each naming the
+/// setting and what is wrong with it; empty when every known value is usable.
+[[nodiscard]] std::vector<std::string> validateServerSettings(const std::map<std::string, std::string>& settings);
+
 /// Create the settings file with the default variable set when it is missing or empty, and seed
 /// it with mode 600. @return the file's path; an empty path when the directory could not be
 /// created.
@@ -39,7 +43,7 @@ enum class SettingsAction
     Saved,
 };
 
-/// The F6 Settings editor over ~/.config/xmq/xmq_scn.settings: a list of NAME value rows,
+/// The F6 Settings editor over ~/.config/xmq/xmq_runner/xmq_scn.settings: a list of NAME value rows,
 /// values edited inline as soon as the row is focused, names with F4 (or right after F3 add),
 /// Tab/Shift+Tab moving between rows. On save the file is written as JSON with mode 600. On a
 /// parse error the editor stays open and shows the message.

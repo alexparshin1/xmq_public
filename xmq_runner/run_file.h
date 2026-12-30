@@ -20,20 +20,19 @@ struct RunSpec
 {
     std::string version;              ///< Broker version under test, e.g. 1.1.2.
     std::string broker {"XMQ"};       ///< Broker product name, e.g. FlashMQ.
-    std::string env {"Bench"};        ///< Bench (home stand) or AWS: they are different instruments.
+    std::string env;                  ///< From XMQ_ENV at load/start time (Bench when unset).
     /// Scenarios to run, without extensions, in run order: the run file's own Python array and
-    /// the --scenario list stand_run.py passes to run_scenario_set.py. Empty means the run file
-    /// names a set file in setFile, or that no scenario has been chosen yet.
+    /// the --scenario list stand_run.py passes to run_scenario_set.py.
     std::vector<std::string> scenarios;
-    std::string setFile;              ///< A Scenario-Set-*.txt name, kept for run files written
-                                      ///< before scenarios were an array; empty when scenarios is set.
-    std::string server {"thinker11"};
-    std::string brokerUser {"user"};
-    std::string brokerPassword {"Secret#123"};
-    std::string nic {"enp86s0"};
-    std::string subnet {"10.1.1"};
-    std::string firstOctet {"150"};
-    std::string count {"29"};
+    std::string server;               ///< Filled from the server settings file at run time.
+    std::string brokerUser;           ///< Filled from the server settings file at run time.
+    std::string brokerPassword;       ///< Filled from the server settings file at run time.
+    int         brokerPort {0};       ///< PRIMARY_BROKER's port.
+    int         brokerTlsPort {0};    ///< PRIMARY_BROKER_TLS's port.
+    std::string nic;                  ///< CLIENT_NIC from the server settings file.
+    std::string subnet;               ///< CLIENT_SUBNET from the server settings file.
+    std::string firstOctet;           ///< CLIENT_FIRST from the server settings file.
+    std::string count;                ///< CLIENT_COUNT from the server settings file.
     std::string out;                  ///< Where the run writes its per-scenario logs.
     std::string note;                 ///< Free-text line for the record.
     bool        restartBroker {false};  ///< Restart the broker before each scenario (--managed-profile).
@@ -48,9 +47,33 @@ struct RunSpec
 /// The directory holding stand_run.py and the scenario sets: constructed once by the caller.
 std::filesystem::path loadTestDirectory();
 
-/// Shared run library, falling back to the checkout until the shared directory is provisioned.
+/// The user's xmq_runner directory: ~/.config/xmq/xmq_runner, where the person keeps their own
+/// scenarios, run files and xmq_scn.settings. Package files are never edited in place.
 std::filesystem::path runDirectory();
-std::filesystem::path resultsDirectory();
+
+/// The values the scripts and the runner take from xmq_scn.settings: server URI, client source
+/// addresses and NIC. Throws sptk::Exception naming the file and the missing or malformed value.
+struct RunTargetSettings
+{
+    std::string server;
+    int         port {0};
+    std::string brokerUser;
+    std::string brokerPassword;
+    int         tlsPort {0};
+    std::string nic;
+    std::string subnet;
+    std::string firstOctet;
+    std::string count;
+};
+[[nodiscard]] RunTargetSettings loadRunTargetSettings();
+void applyRunTargetSettings(RunSpec& spec);
+
+/// Environment name from XMQ_ENV, defaulting to Bench. Results live under
+/// ~/xmq_runner/<env-name>/results; nothing else in the results path is configurable.
+[[nodiscard]] std::string resultEnvironment();
+[[nodiscard]] std::filesystem::path resultsBaseDirectory();
+[[nodiscard]] std::filesystem::path resultsDirectoryForEnv(const std::string& environment);
+[[nodiscard]] std::filesystem::path resultsDirectory();
 
 /// The directory a start writes into: results/raw/<broker>/<version>/<run file>/<stamp>. It carries
 /// the time of the start rather than the time the form was saved, so a run file reused next week
@@ -61,16 +84,21 @@ std::string runOutputDirectory(const RunSpec& spec);
 /// file has never been run. Used to watch a run file that names no --out of its own.
 std::filesystem::path newestRunDirectory(const RunSpec& spec);
 
-/// Scenario set files that exist next to stand_run.py, sorted, for the form's chooser.
-std::vector<std::string> availableScenarioSets();
-
-/// Scenario .scn files that exist next to stand_run.py, without their extension, sorted, for the
-/// form's scenario checklist.
+/// Scenario .scn files in the merged user and package view, without their extension, sorted and
+/// deduplicated for the form's scenario checklist. A user file shadows a package file of the same
+/// name.
 std::vector<std::string> availableScenarios();
 
-/// The scenario names a set file lists, comments and blank lines dropped, exactly as
-/// run_scenario_set.py reads them. Empty when the file cannot be read.
-std::vector<std::string> scenariosOfSet(const std::string& setFile);
+/// True when the scenario has a user copy in ~/.config/xmq/xmq_runner (which shadows the package
+/// copy and is shown with a " (user)" suffix in the checklist).
+[[nodiscard]] bool isUserScenario(const std::string& name);
+
+/// Resolve a scenario name to its file: an absolute path as given, otherwise the user copy first
+/// and the package copy second; the package path when neither exists.
+[[nodiscard]] std::filesystem::path resolveScenarioPath(const std::string& name);
+
+/// Run files from the merged user and package view, user copy winning a same-name package file.
+std::vector<std::filesystem::path> availableRunFiles();
 
 /// One filed result set: the directory file_results.py wrote for a broker and a version.
 struct ResultInfo
@@ -103,7 +131,7 @@ std::string displayPath(const std::filesystem::path& path);
 /// directory, which is where run files live, not to whatever directory the program was started in.
 std::filesystem::path resolveRunPath(const std::filesystem::path& path);
 
-/// <stamp>-xmq<version>.run.py under runDirectory().
+/// <stamp>.run.py under runDirectory().
 std::filesystem::path defaultRunFile(const RunSpec& spec);
 
 /// The whole script, ready to write and to run.

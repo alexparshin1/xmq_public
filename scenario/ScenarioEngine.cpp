@@ -386,7 +386,7 @@ void ScenarioEngine::load(const std::filesystem::path& fpath)
 
     // ${VAR} substitution happens on the parsed document, before the WSDL load: the scenario
     // names the variables it needs, the person supplies the values in the environment, in
-    // ~/.config/xmq/xmq_scn.settings, or as ${VAR:-default} in the file itself. The shipped
+    // ~/.config/xmq/xmq_runner/xmq_scn.settings, or as ${VAR:-default} in the file itself. The shipped
     // scenario files are never edited for one person's broker.
     auto root = doc.root();
     scn::ServerSettings::apply(root, fpath.filename().string());

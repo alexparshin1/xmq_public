@@ -53,7 +53,7 @@ void removeScenarioTestEnvironmentVariable(const string& name)
 
 // The shipped scenarios name broker variables (${BROKER_HOST}, ${PUBLISHER_ID_PREFIX}, ...).
 // Unit tests load them expecting the defaults written in the files, not the developer's
-// environment or ~/.config/xmq/xmq_scn.settings: a BROKER_PORT set for a real broker would
+// environment or ~/.config/xmq/xmq_runner/xmq_scn.settings: a BROKER_PORT set for a real broker would
 // otherwise redirect the test clients away from the test listener.
 class ScenarioEnvironmentIsolation final
 {

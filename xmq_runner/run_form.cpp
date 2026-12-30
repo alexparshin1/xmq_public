@@ -76,10 +76,9 @@ private:
     {
         static const vector<string> yesNo {"no", "yes"};
 
-        // The scenarios are the set: the form shows every *.scn next to stand_run.py as a
-        // checklist, and the chosen names are the run file's scenarios array. A name the file
-        // already selected stays on the list even when its *.scn is gone, so it can be unchecked;
-        // a run file read from disk with an older --set file keeps its set from that file.
+        // The scenarios are the set: the form shows every *.scn in the merged user and package
+        // view, and the chosen names are the run file's scenarios array. A name the file already
+        // selected stays on the list even when its *.scn is gone, so it can be unchecked.
         m_scenarios = availableScenarios();
         for (const auto& name: m_spec.scenarios)
         {
@@ -88,36 +87,11 @@ private:
                 m_scenarios.push_back(name);
             }
         }
-        if (!m_spec.setFile.empty())
-        {
-            const auto names = scenariosOfSet(m_spec.setFile);
-            for (const auto& name: names)
-            {
-                auto bare = name;
-                if (bare.ends_with(".scn"))
-                {
-                    bare.resize(bare.size() - 4);
-                }
-                if (find(m_scenarios.begin(), m_scenarios.end(), bare) == m_scenarios.end())
-                {
-                    m_scenarios.push_back(bare);
-                }
-                m_spec.scenarios.push_back(bare);
-            }
-            m_spec.setFile.clear();
-        }
 
-        m_fields.push_back({"Environment", "Bench (home stand) or AWS: different instruments, never one series", Kind::Choice, &m_spec.env, nullptr, {"Bench", "AWS"}});
+        // Broker, credentials, client NIC and source addresses live in xmq_scn.settings (F6), not
+        // in a run file: one place to edit, one set of values for the runner and the scripts.
         m_fields.push_back({"Scenarios", "The scenarios to run: Space or Enter toggles a name, Up/Down move", Kind::ScenarioList, nullptr, nullptr, {}});
-        m_fields.push_back({"Broker", "Broker host under test", Kind::Text, &m_spec.server, nullptr, {}});
-        m_fields.push_back({"Broker username", "Account used by the broker subscriber and load test", Kind::Text, &m_spec.brokerUser, nullptr, {}});
-        m_fields.push_back({"Broker password", "Password used by the broker subscriber and load test", Kind::Text, &m_spec.brokerPassword, nullptr, {}});
-        m_fields.push_back({"Client NIC", "Client NIC watched for dropped packets", Kind::Text, &m_spec.nic, nullptr, {}});
-        m_fields.push_back({"Subnet", "Client source subnet", Kind::Text, &m_spec.subnet, nullptr, {}});
-        m_fields.push_back({"First IP", "First host octet in that subnet", Kind::Text, &m_spec.firstOctet, nullptr, {}});
-        m_fields.push_back({"IP Count", "Number of source addresses", Kind::Text, &m_spec.count, nullptr, {}});
-        m_fields.push_back({"Runner", "Per-scenario logs; empty means results/raw/<broker>/<version>/<run file>/<YY-MM-DD-HH:MM>", Kind::Text, &m_spec.out, nullptr, {}, "(stamped at start)"});
-        m_fields.push_back({"Run file", "Where to write this run file", Kind::Text, &m_runFilePath, nullptr, {}});
+        m_fields.push_back({"Run file", "Where to write this run file (under ~/.config/xmq/xmq_runner)", Kind::Text, &m_runFilePath, nullptr, {}});
         m_fields.push_back({"File results", "File the record with file_results.py when the set succeeds", Kind::Toggle, nullptr, &m_spec.fileResults, yesNo});
         m_fields.push_back({"Skip preflight", "Do not run preflight.py on either host", Kind::Toggle, nullptr, &m_spec.skipPreflight, yesNo});
         m_fields.push_back({"Note", "Free-text line for the record", Kind::Text, &m_spec.note, nullptr, {}});
@@ -337,6 +311,10 @@ private:
                 fill(row, left + 1, innerWidth, theme::desktop);
                 auto text = checked ? string("[X] ") : string("[ ] ");
                 text += name;
+                if (isUserScenario(name))
+                {
+                    text += " (user)";
+                }
                 const auto shown = clip(text, innerWidth - 4);
                 put(row, contentLeft + 1, selected ? theme::fileListSelected : theme::input,
                     shown + blank(static_cast<size_t>(max(0, innerWidth - 4 - tui::Terminal::displayWidth(shown)))));
@@ -577,6 +555,7 @@ private:
         // The path is taken from the field first: validation has to see the file that would be
         // written, not the one the form started with.
         m_spec.file = m_runFilePath.empty() ? defaultRunFile(m_spec) : resolveRunPath(m_runFilePath);
+        m_spec.env = resultEnvironment();
         // The output directory is deliberately left empty: it is stamped at the start, so a file
         // that is kept and reused names the run it produces, not the run that was saved into it.
         // Both are now part of what the file says, so show them as such if the person stays here.

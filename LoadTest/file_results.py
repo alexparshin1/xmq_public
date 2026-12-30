@@ -2,16 +2,15 @@
 """
 Files a scenario-set record into the results tree, one file per test:
 
-    LoadTest/results/{AWS,Bench}/{broker}/{version}/<test>.txt
+    ~/xmq_runner/<XMQ_ENV>/results/<broker>/<version>/<test>.txt
 
 The broker and the version come from the record's Server: and Version: lines, so FlashMQ 1.27.1
-is filed under Bench/FlashMQ/1.27.1/ and XMQ 1.2.0 under Bench/XMQ/1.2.0/. Each file holds the
-record's header - broker, version, host, client, date and
+is filed under results/FlashMQ/1.27.1/ in the environment's tree and XMQ 1.2.0 under
+results/XMQ/1.2.0/. Each file holds the record's header - broker, version, host, client, date and
 notes - followed by that test's own table, so it can be read and compared on its own.
 
-The tree is what a release is checked against: release.sh refuses a version that has no results
-here for the AWS set and the Bench set. A record written by run_scenario_set.py --record is the
-input; the raw per-run logs stay in results/raw/, which is not kept in git.
+The environment name comes from XMQ_ENV (Bench when unset). A record written by
+run_scenario_set.py --record is the input; the raw per-run logs stay under results/raw/.
 
 Filing a successful campaign replaces its directory whole rather than the files this record
 happens to hold: one directory per version, never two campaigns mixed in one. Review the results
@@ -22,11 +21,11 @@ A campaign of XMQ that says a scenario failed is refused, whether or not a direc
 XMQ results are read for two things - a regression check against the previous version, and the
 baseline the next version is measured against - and a campaign missing a scenario serves neither:
 the missing number would read as "no change" in a comparison and as "not measured" in a baseline.
-Nothing is lost by refusing it: the record and its logs stay in results/raw/<run>/, which is where
+Nothing is lost by refusing it: the record and its logs stay under results/raw/, which is where
 a failure is looked at. A record of another broker is filed as it stands, because there a failed
 scenario is the finding - the broker could not run it - and that is what the comparison needs.
 
-    ./file_results.py --env Bench results/raw/2026-10-04-xmq-0.9.19-bench/record.txt
+    ./file_results.py ~/xmq_runner/Bench/results/raw/XMQ/0.9.19/stand_run/26-10-04-12:00/record.txt
 """
 
 import argparse
@@ -35,7 +34,7 @@ import re
 import shutil
 import sys
 
-RESULTS = pathlib.Path(__file__).resolve().parent / "results"
+import scenario_settings
 
 FAILURE_STATUS = (
     r"(?:setup |restart )?failed\b|broker did not come back\b|cannot create log directory\b"
@@ -111,12 +110,16 @@ def field(header, name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--env", required=True, choices=["AWS", "Bench"], help="Where the set ran.")
-    parser.add_argument("--results-dir", type=pathlib.Path, default=RESULTS, help="Results root.")
+    parser.add_argument("--env", default=None, help="Environment name (default: XMQ_ENV, or Bench).")
+    parser.add_argument("--results-dir", type=pathlib.Path, default=None,
+                        help="Results root for the environment (default: ~/xmq_runner/<env>/results).")
     parser.add_argument("--broker", help="Broker name, when the record's Server: line is wrong - "
                                          "records of other brokers were once written as XMQ.")
     parser.add_argument("record", type=pathlib.Path, help="Record written by run_scenario_set.py --record.")
     args = parser.parse_args()
+    environment = args.env or scenario_settings.environment()
+    results_root = args.results_dir if args.results_dir is not None else pathlib.Path(
+        scenario_settings.results_dir(environment))
 
     header, tests = parse(args.record.read_text())
     if args.broker:
@@ -131,7 +134,7 @@ def main():
     # XMQ (anything) is still XMQ. Every broker has its own directory under the environment,
     # and each version has one directory inside it: Bench/FlashMQ/1.27.1/.
     broker = broker.split("(")[0].strip().replace(" ", "-")
-    directory = args.results_dir / args.env / broker / version
+    directory = results_root / broker / version
 
     # Current records are rewritten after each scenario. An interrupted set may contain only
     # successful tables; the completion marker is what distinguishes it from a complete set.
@@ -167,9 +170,9 @@ def main():
         superseded = not (existing - written)
         if superseded:
             shutil.rmtree(directory)
-            print(f"replaced {directory.relative_to(args.results_dir.parent)}")
+            print(f"replaced {directory.relative_to(results_root.parent)}")
         else:
-            print(f"updated in {directory.relative_to(args.results_dir.parent)}")
+            print(f"updated in {directory.relative_to(results_root.parent)}")
     directory.mkdir(parents=True, exist_ok=True)
 
     targets = [(directory / f"{name}.txt", table) for name, table in tests.items()]
@@ -181,7 +184,7 @@ def main():
         staged = target.with_name(target.name + ".tmp")
         staged.write_text("\n".join(header) + "\n\n" + "\n".join(table) + "\n")
         staged.replace(target)
-        print(target.relative_to(args.results_dir.parent))
+        print(target.relative_to(results_root.parent))
 
 
 if __name__ == "__main__":
