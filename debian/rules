@@ -79,6 +79,13 @@ override_dh_auto_install:
 	mkdir -p debian/xmq-server
 	rm -rf debian/xmq-server/usr debian/xmq-server/etc debian/xmq-server/var
 	DESTDIR="$(CURDIR)/debian/xmq-server" cmake --install "$(XMQ_BUILD)"
+	# daemon/CMakeLists.txt installs these into /etc/systemd/system when the build runs as
+	# root (as it does on buildds and in a container); the package ships the dash-named unit
+	# in /usr/lib/systemd/system/xmq-server.service instead.
+	rm -f debian/xmq-server/etc/systemd/system/xmq_server.service \
+		debian/xmq-server/etc/systemd/system/xmq_test_suite.service
+	rmdir --ignore-fail-on-non-empty debian/xmq-server/etc/systemd/system \
+		debian/xmq-server/etc/systemd 2>/dev/null || true
 
 %:
 	dh $@ --with=single-binary

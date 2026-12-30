@@ -15,7 +15,8 @@ Build-Depends:
     libsqlite3-dev,
     libpq-dev,
     libmariadb-dev,
-    libgtest-dev
+    libgtest-dev,
+    libldap2-dev
 Standards-Version: 4.6.0
 Homepage: https://www.sptk.net
 
