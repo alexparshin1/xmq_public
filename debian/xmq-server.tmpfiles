@@ -1,2 +1,3 @@
-d /var/lib/xmq 0755 xmq xmq - - -
-d /var/log/xmq 0755 xmq xmq - - -
+d /var/lib/xmq 0755 xmq xmq -
+d /var/log/xmq 0755 xmq xmq -
+d /etc/xmq 0755 xmq xmq -

@@ -40,4 +40,6 @@ debian/rules builds SPTK first out-of-tree into .sptk-stage with CMake and
 Ninja, then configures and builds XMQ against that prefix. The only binary
 package is xmq-server; it depends on systemd (or systemd-standalone-sysusers)
 to create the xmq system user through /usr/lib/sysusers.d/xmq-server.conf,
-and on systemd-tmpfiles to create /var/lib/xmq and /var/log/xmq.
+and on systemd-tmpfiles to create /var/lib/xmq and /var/log/xmq and to hand
+/etc/xmq to the xmq account (the broker rewrites xmq_server.conf and keeps its
+accounts database there).
