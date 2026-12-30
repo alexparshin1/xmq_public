@@ -7,6 +7,8 @@
 #include "server/OtlpExporter.h"
 #include "server/OtlpEndpoint.h"
 
+#include "base/xmq-config.h"
+
 #include <gtest/gtest.h>
 #include <sptk5/Base64.h>
 #include <sptk5/LogPriority.h>
@@ -659,7 +661,7 @@ TEST(OtlpExporterTests, MetricsRequestContainsExpectedResourceAttributes)
         }
         else if (key == "service.version")
         {
-            EXPECT_EQ("1.2.4", value) << "version was: " << (value.empty() ? "(empty)" : value.c_str());
+            EXPECT_EQ(XMQ_VERSION_NUMBER, value) << "version was: " << (value.empty() ? "(empty)" : value.c_str());
             foundServiceVersion = true;
         }
         else if (key == "service.instance.id")
