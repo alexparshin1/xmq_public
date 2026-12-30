@@ -43,7 +43,7 @@ std::vector<std::string> clientInterfaces();
 size_t boundAddressCount(const std::string& nic, const std::string& subnet, int first, int count);
 
 /// @brief Whether the broker host answers ssh without a password.
-bool sshReachable(const std::string& server);
+bool sshReachable(const std::string& server, const std::string& sshUser = {});
 
 /// @brief Remove the addresses this process added, if any are still there.
 ///

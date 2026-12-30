@@ -109,6 +109,9 @@ def target(settings=None):
         raise ValueError("{0}: PRIMARY_BROKER_TLS: {1}".format(settings_path(), error))
     return {
         "server": primary["hostname"],
+        # PRIMARY_SSH_USER, when set, is the account ssh logs in as; empty means the current
+        # account, exactly as before the variable existed.
+        "ssh_user": settings.get("PRIMARY_SSH_USER", ""),
         "port": primary["port"],
         "username": primary["username"],
         "password": primary["password"],

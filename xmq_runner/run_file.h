@@ -25,6 +25,7 @@ struct RunSpec
     /// the --scenario list stand_run.py passes to run_scenario_set.py.
     std::vector<std::string> scenarios;
     std::string server;               ///< Filled from the server settings file at run time.
+    std::string sshUser;              ///< PRIMARY_SSH_USER, empty when unset (ssh as the current user).
     std::string brokerUser;           ///< Filled from the server settings file at run time.
     std::string brokerPassword;       ///< Filled from the server settings file at run time.
     int         brokerPort {0};       ///< PRIMARY_BROKER's port.
@@ -56,6 +57,7 @@ std::filesystem::path runDirectory();
 struct RunTargetSettings
 {
     std::string server;
+    std::string sshUser;              ///< PRIMARY_SSH_USER; empty when unset.
     int         port {0};
     std::string brokerUser;
     std::string brokerPassword;
@@ -67,6 +69,10 @@ struct RunTargetSettings
 };
 [[nodiscard]] RunTargetSettings loadRunTargetSettings();
 void applyRunTargetSettings(RunSpec& spec);
+
+/// The ssh target for a run: "user@server" when PRIMARY_SSH_USER is set, the bare server when it
+/// is not - the same account ssh would use today.
+[[nodiscard]] std::string sshTarget(const std::string& server, const std::string& sshUser);
 
 /// Environment name from XMQ_ENV, defaulting to Bench. Results live under
 /// ~/xmq_runner/<env-name>/results; nothing else in the results path is configurable.

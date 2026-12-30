@@ -28,6 +28,7 @@ map<string, string> defaultServerSettings()
     return {
         {"PRIMARY_BROKER", "test_user:test_password@localhost:1883"},
         {"PRIMARY_BROKER_TLS", "test_user:test_password@localhost:8883"},
+        {"PRIMARY_SSH_USER", ""},
         {"PUBLISHER_ID_PREFIX", "publisher-"},
         {"SUBSCRIBER_ID_PREFIX", "subscriber-"},
         {"CLIENT_ID_PREFIX", "client-"},
@@ -99,6 +100,20 @@ vector<string> validateServerSettings(const map<string, string>& settings)
 
     validateUri("PRIMARY_BROKER");
     validateUri("PRIMARY_BROKER_TLS");
+    // PRIMARY_SSH_USER is optional: empty means ssh runs as the current account, exactly as
+    // before it existed. A non-empty value must be a plain account name.
+    if (const auto* sshUser = valueOf("PRIMARY_SSH_USER"); sshUser != nullptr && !sshUser->empty())
+    {
+        const auto valid = all_of(sshUser->begin(), sshUser->end(), [](const unsigned char c)
+        {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                   c == '_' || c == '.' || c == '-';
+        });
+        if (!valid)
+        {
+            problems.push_back("PRIMARY_SSH_USER: value '" + *sshUser + "' is not a valid account name");
+        }
+    }
     validateInteger("PROTOCOL_VERSION", 3, 5);
     validateInteger("CONNECTION_RATE", 1, 2147483647);
     validateInteger("MAX_DURATION_SEC", 1, 2147483647);
