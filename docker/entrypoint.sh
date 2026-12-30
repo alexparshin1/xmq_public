@@ -51,7 +51,7 @@ jq --argjson anon "${XMQ_ALLOW_ANONYMOUS:-true}" \
    '.authentication.allow_anonymous = $anon
     | .persistence.enabled = $persistence
     | .persistence.clean_start = $clean
-    | .persistence.redis_uri = $redis
+    | .persistence.uri = $redis
     | .logging.min_log_level = $level
     | .logging.format = $log_format
     | .prometheus.enabled = $prometheus
