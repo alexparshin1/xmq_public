@@ -284,6 +284,10 @@ public:
             m_problems.push_back(error);
         }
         focusRow(0);
+        // The profile bar is the first widget on the screen: the person sees the active profile
+        // first and can move straight to it.
+        m_barFocused = true;
+        m_pending = m_current;
         m_initial = snapshot();
     }
 
@@ -502,9 +506,11 @@ private:
         put(1, left + 4 + max(0, (innerWidth - 6 - static_cast<int>(titleText.size())) / 2), theme::frameActive,
             clip(titleText, innerWidth - 10));
 
+        const auto labelWidth = labelColumnWidth(innerWidth);
+
         // The profile bar: one line under the title, the active profile highlighted, every
-        // profile's name shown on it. Focused by Up from row 0, or by F5.
-        drawProfileBar(profileBarTop, contentLeft, innerWidth, clip);
+        // profile shown on it. Focused on entry, by Up from row 0, or by F5.
+        drawProfileBar(profileBarTop, contentLeft, innerWidth, labelWidth, clip);
 
         for (size_t index = 0; index < introLines.size(); ++index)
         {
@@ -536,14 +542,8 @@ private:
         // stays on screen.
         const auto rowLeft = contentLeft + 1;
         const auto rowWidth = max(1, innerWidth - 4);
-        int        labelWidth = 1;
-        for (const auto& setting: rows())
-        {
-            labelWidth = max(labelWidth, tui::Terminal::displayWidth(setting.name));
-        }
         const auto gapWidth = 1;
-        // Leave room for the value when a loaded variable name is wider than the terminal.
-        labelWidth = min(labelWidth, max(1, rowWidth - gapWidth - 8));
+        // The label column is shared with the profile bar and computed once, above.
         const auto valueLeft = rowLeft + labelWidth + gapWidth;
         const auto valueWidth = max(1, rowWidth - labelWidth - gapWidth);
         const auto textOffset = [](const string& text, const int columns)
@@ -655,8 +655,8 @@ private:
 
         if (m_addingProfile)
         {
-            const auto labelWidth = tui::Terminal::displayWidth("Profile: ");
-            m_terminal.moveTo(profileBarTop, contentLeft + labelWidth +
+            const auto labelWidth = labelColumnWidth(innerWidth);
+            m_terminal.moveTo(profileBarTop, contentLeft + 1 + labelWidth + 1 +
                               tui::Terminal::displayWidth(m_newName));
             m_terminal.write("\033[?25h");
         }
@@ -671,26 +671,48 @@ private:
         }
     }
 
-    /// The profile bar: "Profile:" plus the shown profile in angle brackets, like the
-    /// Interface field of the Run setup dialog. The pending profile is shown and marked while
-    /// the bar is focused (Left/Right move it, Enter switches); the active profile otherwise.
+    /// The profile bar: "Current Profile:" in the shared label column and the shown profile
+    /// in the same value column the rows use, in the same colors. The pending profile is shown
+    /// while the bar is focused (Left/Right move it, Enter switches); the active profile otherwise.
     void drawProfileBar(const int row, const int contentLeft, const int innerWidth,
+                        const int labelWidth,
                         const function<string(const string&, int)>& clip)
     {
-        const auto label = "Profile: ";
+        const auto rowLeft = contentLeft + 1;
+        const auto rowWidth = max(1, innerWidth - 4);
+        const auto valueLeft = rowLeft + labelWidth + 1;
+        const auto valueWidth = max(1, rowWidth - labelWidth - 1);
+        const auto blank = [](const size_t count)
+        {
+            return string(count, ' ');
+        };
+        const auto label = clip("Current Profile:", labelWidth);
+        m_frame.put(row, rowLeft, theme::desktop,
+                    label + blank(static_cast<size_t>(max(0, labelWidth - tui::Terminal::displayWidth(label)))));
         if (m_addingProfile)
         {
-            m_frame.put(row, contentLeft, theme::inputActive, label);
-            m_frame.put(row, contentLeft + tui::Terminal::displayWidth(label), theme::inputActive,
-                        clip(m_newName + " ", innerWidth - tui::Terminal::displayWidth(label) - 2));
+            const auto shown = clip(m_newName + " ", valueWidth);
+            m_frame.put(row, valueLeft, theme::inputActive,
+                        shown + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(shown)))));
             return;
         }
         const auto& name = m_barFocused ? m_profiles[m_pending].name : m_profiles[m_current].name;
-        const auto content = clip("< " + name + " >",
-                                  innerWidth - tui::Terminal::displayWidth(label) - 2);
-        m_frame.put(row, contentLeft, theme::desktop, label);
-        m_frame.put(row, contentLeft + tui::Terminal::displayWidth(label),
-                    m_barFocused ? theme::selected : theme::inputActive, content);
+        const auto shown = name.empty() ? "(none)" : clip("< " + name + " >", valueWidth);
+        m_frame.put(row, valueLeft, m_barFocused ? theme::inputActive : theme::input,
+                    shown + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(shown)))));
+    }
+
+    /// The label column width shared by the profile bar and the rows: the widest loaded
+    /// variable name and the bar's label, clamped so the value keeps room.
+    int labelColumnWidth(const int innerWidth) const
+    {
+        const auto rowWidth = max(1, innerWidth - 4);
+        int labelWidth = tui::Terminal::displayWidth("Current Profile:");
+        for (const auto& setting: rows())
+        {
+            labelWidth = max(labelWidth, tui::Terminal::displayWidth(setting.name));
+        }
+        return min(labelWidth, max(1, rowWidth - 1 - 8));
     }
 
     void focusRow(const size_t index)
@@ -837,8 +859,8 @@ private:
     /// F10: Save keeps and switches, Discard reverts and switches.
     void switchProfile()
     {
-        const auto target = m_pending;
-        if (target == m_current)
+        const auto targetName = m_profiles[m_pending].name;
+        if (m_pending == m_current)
         {
             m_barFocused = false;
             return;
@@ -847,7 +869,7 @@ private:
         {
             if (askSaveChanges())
             {
-                if (!save())
+                if (!save(targetName))
                 {
                     m_pending = m_current;
                     return; // Refused: stay on the current profile, nothing switched.
@@ -855,14 +877,23 @@ private:
             }
             else
             {
-                revertCurrentProfile();
-                m_initial = snapshot();
+                revertCurrentProfile(); // drops the unsaved edits and may erase this profile
+            }
+        }
+        size_t target = 0;
+        for (size_t index = 0; index < m_profiles.size(); ++index)
+        {
+            if (m_profiles[index].name == targetName)
+            {
+                target = index;
+                break;
             }
         }
         m_current = target;
         m_pending = target;
         m_barFocused = false;
         focusRow(0);
+        m_initial = snapshot();
     }
 
     /// Restore the active profile's rows to the state they were in when the editor opened
@@ -1232,7 +1263,7 @@ private:
         }
     }
 
-    [[nodiscard]] bool save()
+    [[nodiscard]] bool save(const std::string& currentProfileOverride = {})
     {
         m_problems.clear();
         set<string> seenProfiles;
@@ -1294,7 +1325,9 @@ private:
         }
 
         xmq::scn::SettingsFile data;
-        data.currentProfile = m_profiles[m_current].name;
+        data.currentProfile = !currentProfileOverride.empty()
+                                  ? currentProfileOverride
+                                  : m_profiles[m_current].name;
         for (const auto& profile: m_profiles)
         {
             xmq::scn::Profile out;
