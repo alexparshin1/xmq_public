@@ -1,5 +1,6 @@
 xmq-server (1.2.5-4) unstable; urgency=medium
 
+  * Initial Debian packaging (Closes: #1159796).
   * Normalise the vendored jsoncons Unicode license notice in
     debian/vendor-sync.sh instead of a quilt patch, so the orig tarball is
     DFSG-free and lintian does not flag the patch text; drop the lintian
