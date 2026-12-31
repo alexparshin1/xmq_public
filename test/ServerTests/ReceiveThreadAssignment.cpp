@@ -37,7 +37,7 @@ class XMQ_ReceiveThreadAssignmentTests
 TEST_F(XMQ_ReceiveThreadAssignmentTests, AutomaticReceiveThreadsFollowLogicalCores)
 {
     const auto cores = thread::hardware_concurrency();
-    const auto expectedCount = clamp<size_t>(cores == 0 ? 1 : cores, 1, 256);
+    const auto expectedCount = clamp<size_t>(max<size_t>(cores == 0 ? 1 : cores, 8), 1, 256);
     EXPECT_EQ(expectedCount, automaticReceiveThreadCount());
     EXPECT_EQ(max<size_t>(1, expectedCount / 2), unencryptedReceiveThreadCount(expectedCount));
     EXPECT_EQ(4U, unencryptedReceiveThreadCount(8));

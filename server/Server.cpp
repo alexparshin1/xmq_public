@@ -363,10 +363,11 @@ const String Server::Version{XMQ_VERSION_NUMBER};
 mutex        Server::m_instancesMutex;
 set<Server*> Server::m_instancesSet;
 // EdgeTriggered avoids the per-event re-arm epoll_ctl(MOD) on the latency path.
-// Windows stays OneShot: wepoll doesn't implement EPOLLET, and SPTK throws on
-// EdgeTriggered there.
+// wepoll does not implement EPOLLET, so Windows uses LevelTriggered instead: wepoll
+// re-arms each socket itself after delivering an event, without a user-space
+// epoll_ctl(MOD) per event.
 #ifdef _WIN32
-constexpr auto socketEventsMode = SocketPoolTriggerMode::OneShot;
+constexpr auto socketEventsMode = SocketPoolTriggerMode::LevelTriggered;
 #else
 constexpr auto socketEventsMode = SocketPoolTriggerMode::EdgeTriggered;
 #endif

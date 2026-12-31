@@ -55,7 +55,7 @@ namespace xmq {
 }
 
 /**
- * @brief Receive threads for "auto": one per logical CPU core.
+ * @brief Receive threads for "auto": one per logical CPU core, at least eight.
  *
  * All of them are available to encrypted connections; unencrypted connections use only the first
  * half (unencryptedReceiveThreadCount). TLS decryption runs on the receive path, so encrypted
@@ -63,12 +63,27 @@ namespace xmq {
  * Point-To-Point ran best with eight receive threads while plain TCP ran best with four. Running
  * one worker per logical core and restricting plaintext to half of them gives each path its own
  * best count from a single "auto" setting.
+ *
+ * Eight is the minimum because fewer cores - on a VM, or on a small host - must not shrink the
+ * default below the four plaintext receive workers the bench showed to be the best point.
+ * Measured at 20K msg/s with a 1000-pair QoS1 Point-To-Point probe:
+ *
+ *   3/4  original explicit   107.6 us CPU/msg, p50 812 us
+ *   auto 4/6 (3 plaintext)   125.3 us CPU/msg, p50 568 us
+ *   4/8  (4 plaintext)       125.6 us CPU/msg, p50 520 us
+ *   6/12                    136.4 us CPU/msg, p50 548 us
+ *   8/16                    147.7 us CPU/msg, p50 560 us
+ *
+ * Four send / eight receive was the best latency point at the same CPU as auto 4/6; raising
+ * further only added CPU. A floor of eight receive workers gives a smaller machine or VM the
+ * same 4-send / 8-receive default as an eight-core Linux host.
  */
 [[nodiscard]] inline size_t automaticReceiveThreadCount()
 {
     constexpr size_t maxThreads = 256;
+    constexpr size_t minimumThreads = 8;
     const auto cores = std::thread::hardware_concurrency();
-    return std::clamp<size_t>(cores == 0 ? 1 : cores, 1, maxThreads);
+    return std::clamp<size_t>(std::max<size_t>(cores == 0 ? 1 : cores, minimumThreads), 1, maxThreads);
 }
 
 /**
