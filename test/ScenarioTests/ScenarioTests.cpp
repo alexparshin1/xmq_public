@@ -126,6 +126,21 @@ TEST(PublishPairingTests, fanoutSharesTimestampAndRejectsDuplicateDeliveries)
     EXPECT_FALSE(pairing.received(1, 0));
 }
 
+TEST(PublishPairingTests, boundedTableEvictsOldestUnmatched)
+{
+    PublishPairing pairing;
+    constexpr uint32_t stride = 64; // all sequences map to shard 0
+    for (size_t i = 0; i <= PublishPairing::maxEntriesPerShard; ++i)
+    {
+        pairing.sent(static_cast<uint32_t>(i * stride), 1);
+    }
+
+    EXPECT_FALSE(pairing.received(0, 0));
+    EXPECT_TRUE(pairing.received(static_cast<uint32_t>(PublishPairing::maxEntriesPerShard * stride), 0));
+    // The entry is erased from both the map and its eviction order when delivered.
+    EXPECT_FALSE(pairing.received(static_cast<uint32_t>(PublishPairing::maxEntriesPerShard * stride), 0));
+}
+
 TEST(PublishPairingTests, singleDeliveryChecksDestinationAndCancellation)
 {
     PublishPairing pairing;

@@ -32,6 +32,7 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn -r 1000 -C 500000 -d 60
             <ul>
                 <li><code>-A</code>, <code>--bind-address</code>: Local interface IP addresses to bind to, separated with comma.</li>
                 <li><code>-I</code>, <code>--bind-to-interfaces</code>: Bind clients to local interface IP addresses, using round-robin. Either a comma-separated IP address list, e.g. <code>10.1.1.24,10.1.1.100</code>, or a mask selecting matching local interfaces, e.g. <code>10.1.1.1/8</code>. Use it to create more than 64K clients.</li>
+                <li><code>--ack-window</code>: Maximum un-acked QoS 1/2 PUBLISHes across all publishers. Default <code>auto</code> keeps the generator closed-loop (1024 down to 16 during warm-up, then doubles while latency is flat and halves when it rises), so a broker that cannot sustain the offered rate reports its capacity instead of building an unbounded latency queue. A positive number fixes the window; <code>0</code> disables it (open-loop) for controlled experiments only.</li>
                 <li><code>--cafile</code>: Path to CA certificates file.</li>
                 <li><code>--cert</code>: Path to client certificate file.</li>
                 <li><code>-i</code>, <code>--client-id</code>: Client id. (Default: <code>test-client</code>)</li>

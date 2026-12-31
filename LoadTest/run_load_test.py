@@ -81,6 +81,7 @@ def usage(stream=None):
         "  -k, --keep-alive SECONDS  Client keep alive, seconds.\n"
         "  --duration SECONDS        Limit test duration to, seconds.\n"
         "  --max-inflight N          Cap each client's un-acked QoS1/2 messages.\n"
+        "  --ack-window auto|N       xmq_scn --ack-window value (default: auto, closed-loop PUBACK window).\n"
         "\n"
         "  --help                    Show this help.\n"
     ).format(
@@ -139,6 +140,7 @@ def parse_args(argv):
     keep_alive = ""
     duration = ""
     max_inflight = ""
+    ack_window = "auto"
 
     i = 0
     n = len(argv)
@@ -253,6 +255,12 @@ def parse_args(argv):
             if i >= n:
                 _die_unknown(arg)
             max_inflight = argv[i]
+        elif arg == "--ack-window":
+            i += 1
+            if i >= n or (argv[i] != "auto" and not argv[i].isdigit()):
+                sys.stderr.write("run_load_test: --ack-window needs auto or a non-negative number\n")
+                sys.exit(2)
+            ack_window = argv[i]
         elif arg.endswith(".scn"):
             scenario = arg
         else:
@@ -285,6 +293,7 @@ def parse_args(argv):
         "keep_alive": keep_alive,
         "duration": duration,
         "max_inflight": max_inflight,
+        "ack_window": ack_window,
     }
 
 
@@ -483,6 +492,7 @@ def main():
         xmq_scn_args.append("--progress")
     if args["max_inflight"]:
         xmq_scn_args += ["--max-inflight", args["max_inflight"]]
+    xmq_scn_args += ["--ack-window", args["ack_window"]]
     if args["verbose"]:
         xmq_scn_args.append("--verbose")
 

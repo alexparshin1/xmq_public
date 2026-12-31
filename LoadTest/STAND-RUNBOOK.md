@@ -86,7 +86,9 @@ the results directory `--file` files under. Broker URI, credentials, client NIC 
 range come from the selected named profile in `~/.config/xmq/xmq_runner/xmq_scn.settings`
 (edited from `xmq_runner` F6). Pass `--profile NAME` to choose a profile explicitly, or set
 `XMQ_SCN_PROFILE`; otherwise the file's `current_profile` is used. The flat pre-profiles format
-is no longer accepted. The environment name comes only from `XMQ_ENV` (default `Bench`). The broker itself is the installed
+is no longer accepted. The environment name comes only from `XMQ_ENV` (default `Bench`). Every
+measurement runs with `--ack-window auto` (closed-loop PUBACK window); this is the default of
+`xmq_scn` and is passed explicitly by `run_load_test.py`. The broker itself is the installed
 systemd service on thinker11. Every run gets a directory of its own:
 
 ```

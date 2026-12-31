@@ -71,12 +71,12 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
                     "this option is typed, and 0 means the default rather than staying silent. "
                     "Lower this to have each publisher throttle against its own ack round-trip time "
                     "instead of sending at publish-rate regardless of whether the broker keeps up.");
-    defineParameter("ack-window", "", "number", R"(^(auto|\d+)$)", alwaysVisible, "0",
-                    "Maximum un-acked QoS1/2 PUBLISHes across all publishers. 0 (default) keeps "
-                    "open-loop pacing; a positive value skips scheduled turns while that many "
-                    "PUBACKs are outstanding, including during warm-up. 'auto' sweeps from 1024 "
-                    "down to 16 during warm-up, then grows by doubling when slots are skipped with "
-                    "flat latency and halves when latency rises above twice the best interval.");
+    defineParameter("ack-window", "", "number", R"(^(auto|\d+)$)", alwaysVisible, "auto",
+                    "Maximum un-acked QoS1/2 PUBLISHes across all publishers. Default 'auto' keeps "
+                    "the generator closed-loop: it sweeps from 1024 down to 16 during warm-up, then "
+                    "grows by doubling when slots are skipped with flat latency and halves when "
+                    "latency rises above twice the best interval. A positive number sets a fixed "
+                    "window; 0 disables the window (open-loop) for controlled experiments only.");
     defineParameter("subscribe-rate", "", "per second", R"(^\d+$)", alwaysVisible, "0",
                     "Pace subscription setup only; 0 keeps the existing unpaced setup.");
     defineParameter("subscribe-timeout", "", "seconds", R"(^\d+$)", alwaysVisible, "30",
