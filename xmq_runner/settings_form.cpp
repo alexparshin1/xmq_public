@@ -431,7 +431,7 @@ private:
             "switches the active one. Changing a value keeps it in memory until you leave: "
             "leaving with changes asks before saving.";
         const auto introLines = wrapText(introText, max(10, innerWidth - 4));
-        const auto introTop = 3;
+        const auto introTop = 4;
         const auto profileBarTop = 2;
         const bool nicPicker = !rows().empty() && m_cursor < rows().size() &&
                                rows()[m_cursor].name == "CLIENT_NIC" && !m_editingName;
@@ -671,8 +671,9 @@ private:
         }
     }
 
-    /// The profile bar: "Profile:" plus every profile's name on one line. The pending profile
-    /// is black-on-cyan when the bar is focused, the active profile is inverse otherwise.
+    /// The profile bar: "Profile:" plus the shown profile in angle brackets, like the
+    /// Interface field of the Run setup dialog. The pending profile is shown and marked while
+    /// the bar is focused (Left/Right move it, Enter switches); the active profile otherwise.
     void drawProfileBar(const int row, const int contentLeft, const int innerWidth,
                         const function<string(const string&, int)>& clip)
     {
@@ -684,40 +685,12 @@ private:
                         clip(m_newName + " ", innerWidth - tui::Terminal::displayWidth(label) - 2));
             return;
         }
+        const auto& name = m_barFocused ? m_profiles[m_pending].name : m_profiles[m_current].name;
+        const auto content = clip("< " + name + " >",
+                                  innerWidth - tui::Terminal::displayWidth(label) - 2);
         m_frame.put(row, contentLeft, theme::desktop, label);
-        int column = contentLeft + tui::Terminal::displayWidth(label);
-        int used = tui::Terminal::displayWidth(label);
-        for (size_t index = 0; index < m_profiles.size(); ++index)
-        {
-            const auto& name = m_profiles[index].name;
-            const auto  text = (index == 0 ? "" : " | ") + name;
-            const int   width = tui::Terminal::displayWidth(text);
-            if (used + width > innerWidth - 2)
-            {
-                break;
-            }
-            const char* color;
-            if (m_barFocused && index == m_pending)
-            {
-                color = theme::selected;
-            }
-            else if (index == m_current)
-            {
-                color = theme::inputActive;
-            }
-            else
-            {
-                color = theme::desktop;
-            }
-            m_frame.put(row, column, color, text);
-            column += width;
-            used += width;
-        }
-        if (m_barFocused && m_pending != m_current)
-        {
-            // The pending profile is also being displayed as a "hold" - a flashing boundary.
-            m_frame.put(row, min(column, contentLeft + innerWidth - 2), theme::dialogAccent, " ");
-        }
+        m_frame.put(row, contentLeft + tui::Terminal::displayWidth(label),
+                    m_barFocused ? theme::selected : theme::inputActive, content);
     }
 
     void focusRow(const size_t index)
