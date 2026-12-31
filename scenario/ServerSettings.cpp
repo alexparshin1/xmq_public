@@ -18,7 +18,13 @@
 
 #include <charconv>
 #include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <set>
 #include <sstream>
+
+#include <sys/stat.h>
+#include <unistd.h>
 
 using namespace std;
 namespace fs = filesystem;
@@ -344,12 +350,39 @@ fs::path ServerSettings::userScenarioDirectory()
 
 map<string, string> ServerSettings::load(const fs::path& file)
 {
-    map<string, string> settings;
-
     error_code ec;
     if (!fs::exists(file, ec))
     {
-        return settings; // Missing file: the scenario may name no variable at all.
+        return {}; // Missing file: the scenario may name no variable at all.
+    }
+
+    const auto fileData = loadProfiles(file);
+    const auto* profile = fileData.current();
+    return profile != nullptr ? profile->values : map<string, string> {};
+}
+
+const Profile* SettingsFile::current() const
+{
+    for (const auto& profile: profiles)
+    {
+        if (profile.name == currentProfile)
+        {
+            return &profile;
+        }
+    }
+    return nullptr;
+}
+
+SettingsFile ServerSettings::loadProfiles(const fs::path& file)
+{
+    error_code ec;
+    if (!fs::exists(file, ec))
+    {
+        // Missing file: an empty set, kept as a Default profile the editor can fill in.
+        SettingsFile data;
+        data.currentProfile = "Default";
+        data.profiles.push_back({"Default", {}});
+        return data;
     }
 
     sptk::Buffer buffer;
@@ -359,12 +392,18 @@ map<string, string> ServerSettings::load(const fs::path& file)
     // xmq_runner seeds it on first start, while xmq_scn must keep running plain scenarios.
     if (buffer.bytes() == 0)
     {
-        return settings;
+        SettingsFile data;
+        data.currentProfile = "Default";
+        data.profiles.push_back({"Default", {}});
+        return data;
     }
     const string rawText(buffer.c_str(), buffer.bytes());
     if (rawText.find_first_not_of(" \t\r\n\f\v") == string::npos)
     {
-        return settings;
+        SettingsFile data;
+        data.currentProfile = "Default";
+        data.profiles.push_back({"Default", {}});
+        return data;
     }
 
     sptk::xdoc::Document doc;
@@ -382,23 +421,222 @@ map<string, string> ServerSettings::load(const fs::path& file)
     }
 
     const auto& root = doc.root();
-    if (root->type() != sptk::xdoc::Node::Type::Object)
+    if (root == nullptr || root->type() != sptk::xdoc::Node::Type::Object)
     {
-        throw sptk::Exception(file.string() + ": expected a JSON object of variable names to values.");
+        throw sptk::Exception(file.string() + ": expected a JSON object of profiles.");
     }
 
-    for (const auto& node: root->nodes())
+    // A "profiles" child that is not an array is a variable named "profiles" in the flat
+    // format, not a new-format file; only a JSON array selects the profiles format.
+    const auto profilesNode = findChild(root, "profiles");
+    const auto profileListsFlat = profilesNode == nullptr ||
+                                  profilesNode->type() != sptk::xdoc::Node::Type::Array;
+
+    if (profileListsFlat)
     {
-        const auto name = string(node->getName());
-        if (node->type() != sptk::xdoc::Node::Type::Text)
+        // The pre-profiles format: a flat JSON object of variable names. Read it as the
+        // Default profile; the file is not rewritten until the editor saves.
+        SettingsFile data;
+        data.currentProfile = "Default";
+        Profile defaultProfile {"Default", {}};
+        for (const auto& node: root->nodes())
         {
-            throw sptk::Exception(file.string() + ": line " + to_string(findKeyLine(rawText, name)) + ": " +
-                                   name + " is not a string.");
+            const auto name = string(node->getName());
+            if (node->type() != sptk::xdoc::Node::Type::Text)
+            {
+                throw sptk::Exception(file.string() + ": line " + to_string(findKeyLine(rawText, name)) + ": " +
+                                       name + " is not a string.");
+            }
+            defaultProfile.values.insert_or_assign(name, string(node->getString()));
         }
-        settings.insert_or_assign(name, string(node->getString()));
+        data.profiles.push_back(move(defaultProfile));
+        return data;
     }
 
-    return settings;
+    if (profilesNode->type() != sptk::xdoc::Node::Type::Array)
+    {
+        throw sptk::Exception(file.string() + ": \"profiles\" is not an array.");
+    }
+
+    const auto currentName = findChild(root, "current_profile");
+    string current {"Default"};
+    if (currentName != nullptr)
+    {
+        if (currentName->type() != sptk::xdoc::Node::Type::Text)
+        {
+            throw sptk::Exception(file.string() + ": \"current_profile\" is not a string.");
+        }
+        current = string(currentName->getString());
+    }
+
+    SettingsFile data;
+    data.currentProfile = current;
+    set<string> seen;
+    for (size_t index = 0; index < profilesNode->nodes().size(); ++index)
+    {
+        const auto& profileNode = profilesNode->nodes()[index];
+        const auto where = "profile " + to_string(index + 1);
+        if (profileNode->type() != sptk::xdoc::Node::Type::Object)
+        {
+            throw sptk::Exception(file.string() + ": " + where + " is not an object.");
+        }
+        const auto nameNode = findChild(profileNode, "name");
+        if (nameNode == nullptr)
+        {
+            throw sptk::Exception(file.string() + ": " + where + " has no name.");
+        }
+        if (nameNode->type() != sptk::xdoc::Node::Type::Text)
+        {
+            throw sptk::Exception(file.string() + ": " + where + ": name is not a string.");
+        }
+        Profile profile {string(nameNode->getString()), {}};
+        if (profile.name.empty())
+        {
+            throw sptk::Exception(file.string() + ": " + where + ": name is empty.");
+        }
+        if (!seen.insert(profile.name).second)
+        {
+            throw sptk::Exception(file.string() + ": " + where + ": duplicate profile name \"" + profile.name + "\".");
+        }
+        for (const auto& node: profileNode->nodes())
+        {
+            if (string(node->getName()) == "name")
+            {
+                continue;
+            }
+            if (node->type() != sptk::xdoc::Node::Type::Text)
+            {
+                throw sptk::Exception(file.string() + ": " + where + " (" + profile.name + "): " +
+                                       string(node->getName()) + " is not a string.");
+            }
+            profile.values.insert_or_assign(string(node->getName()), string(node->getString()));
+        }
+        data.profiles.push_back(move(profile));
+    }
+
+    if (data.profiles.empty())
+    {
+        throw sptk::Exception(file.string() + ": profiles is an empty array; a Default profile is required.");
+    }
+
+    // The Default profile is the one that can never be removed; it is required.
+    bool hasDefault = false;
+    for (const auto& profile: data.profiles)
+    {
+        if (profile.name == "Default")
+        {
+            hasDefault = true;
+            break;
+        }
+    }
+    if (!hasDefault)
+    {
+        throw sptk::Exception(file.string() + ": Default profile is missing.");
+    }
+
+    bool hasCurrent = false;
+    for (const auto& profile: data.profiles)
+    {
+        if (profile.name == data.currentProfile)
+        {
+            hasCurrent = true;
+            break;
+        }
+    }
+    if (!hasCurrent)
+    {
+        // current_profile names a profile that is gone: fall back to Default, the one that
+        // always exists, the way the filesystem never guesses a path.
+        data.currentProfile = "Default";
+    }
+
+    return data;
+}
+
+namespace {
+
+string jsonEscape(const string& text)
+{
+    string escaped;
+    for (const char ch: text)
+    {
+        switch (ch)
+        {
+            case '"': escaped += "\\\""; break;
+            case '\\': escaped += "\\\\"; break;
+            case '\n': escaped += "\\n"; break;
+            case '\r': escaped += "\\r"; break;
+            case '\t': escaped += "\\t"; break;
+            default: escaped += ch; break;
+        }
+    }
+    return escaped;
+}
+
+} // namespace
+
+void ServerSettings::writeProfiles(const fs::path& file, const SettingsFile& data)
+{
+    if (data.profiles.empty())
+    {
+        throw sptk::Exception(file.string() + ": profiles is empty; a Default profile is required.");
+    }
+    {
+        bool hasDefault = false;
+        for (const auto& profile: data.profiles)
+        {
+            if (profile.name == "Default")
+            {
+                hasDefault = true;
+                break;
+            }
+        }
+        if (!hasDefault)
+        {
+            throw sptk::Exception(file.string() + ": Default profile is missing.");
+        }
+    }
+
+    ostringstream text;
+    text << "{\n";
+    text << "  \"current_profile\": \"" << jsonEscape(data.currentProfile) << "\",\n";
+    text << "  \"profiles\": [";
+    for (size_t index = 0; index < data.profiles.size(); ++index)
+    {
+        const auto& profile = data.profiles[index];
+        text << (index == 0 ? "\n" : ",\n");
+        text << "    {\n";
+        text << "      \"name\": \"" << jsonEscape(profile.name) << "\"";
+        bool first = true;
+        for (const auto& [name, value]: profile.values)
+        {
+            text << (first ? ",\n" : ",\n");
+            first = false;
+            text << "      \"" << jsonEscape(name) << "\": \"" << jsonEscape(value) << "\"";
+        }
+        text << "\n    }";
+    }
+    text << "\n  ]\n}\n";
+
+    error_code parentError;
+    if (!fs::exists(file.parent_path(), parentError))
+    {
+        fs::create_directories(file.parent_path(), parentError);
+    }
+    auto* output = fopen(file.c_str(), "wb");
+    if (output == nullptr)
+    {
+        throw sptk::Exception(file.string() + ": " + string(strerror(errno)));
+    }
+    fchmod(fileno(output), 0600);
+    const auto bytes = text.str();
+    const bool written = fwrite(bytes.data(), 1, bytes.size(), output) == bytes.size();
+    const bool closed = fclose(output) == 0;
+    if (!written || !closed)
+    {
+        throw sptk::Exception(file.string() + ": cannot finish writing (disk full or unwritable?).");
+    }
+    chmod(file.c_str(), 0600);
 }
 
 map<string, string> ServerSettings::loadDefault()

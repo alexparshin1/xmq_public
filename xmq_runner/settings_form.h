@@ -35,6 +35,7 @@ struct SettingRow
 {
     std::string name;
     std::string value;
+    bool operator==(const SettingRow&) const = default;
 };
 
 enum class SettingsAction
@@ -45,8 +46,16 @@ enum class SettingsAction
 
 /// The F6 Settings editor over ~/.config/xmq/xmq_runner/xmq_scn.settings: a list of NAME value rows,
 /// values edited inline as soon as the row is focused, names with F4 (or right after F3 add),
-/// Tab/Shift+Tab moving between rows. On save the file is written as JSON with mode 600. On a
-/// parse error the editor stays open and shows the message.
+/// Tab/Shift+Tab moving between rows. The file holds named profiles - "Default" is always
+/// present and cannot be deleted - with the current one chosen by the profile bar on the first
+/// line: Left/Right switch to the neighbouring profile at once (the rows show that profile's
+/// values; unsaved changes ask first, as leaving does), Enter returns to the rows, F5 adds a
+/// profile (a copy of the active one), F6 deletes the pending one with confirmation. The file
+/// is written as JSON with mode 600 when the person confirms the save in the Confirmation
+/// popup on leave - Esc or F10 asks first when the rows or the profile list changed since the
+/// editor opened; a profile switch alone is saved on leave without asking so the next entry
+/// opens the profile picked. A refused save or a parse error keeps the editor open and shows
+/// the message.
 [[nodiscard]] SettingsAction editServerSettings(bool reportToShell = true);
 
 /// The path the settings editor reports when it writes, for the F6 save message.

@@ -1,5 +1,6 @@
 #include "settings_form.h"
 
+#include "dialog.h"
 #include "frame.h"
 #include "run_setup.h"
 #include "theme.h"
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -207,7 +209,7 @@ fs::path seedServerSettings()
     if (fs::exists(file, error))
     {
         // A populated file (or a broken one the editor must show) is never overwritten; an
-        // empty file - or an empty JSON object - is seeded with the defaults.
+        // empty file - or an empty set of values - is seeded with the defaults.
         try
         {
             if (!xmq::scn::ServerSettings::load(file).empty())
@@ -229,31 +231,18 @@ fs::path seedServerSettings()
         }
     }
 
-    ostringstream json;
-    json << "{";
-    bool first = true;
-    for (const auto& [name, value]: defaultServerSettings())
+    // A missing or empty file is seeded with the defaults in the profiles format.
+    xmq::scn::SettingsFile data;
+    data.currentProfile = "Default";
+    data.profiles.push_back({"Default", defaultServerSettings()});
+    try
     {
-        json << (first ? "\n" : ",\n");
-        first = false;
-        json << "  \"" << name << "\": \"" << value << "\"";
+        xmq::scn::ServerSettings::writeProfiles(file, data);
     }
-    json << "\n}\n";
-
-    auto* output = fopen(file.c_str(), "wb");
-    if (output == nullptr)
+    catch (const sptk::Exception&)
     {
         return {};
     }
-    fchmod(fileno(output), 0600); // Mode 600 before any secret value reaches the file.
-    const auto text = json.str();
-    const bool written = fwrite(text.data(), 1, text.size(), output) == text.size();
-    const bool closed = fclose(output) == 0;
-    if (!written || !closed)
-    {
-        return {};
-    }
-    chmod(file.c_str(), 0600);
     return file;
 }
 
@@ -264,12 +253,30 @@ string settingsPathText()
 
 namespace {
 
+// One profile in the editor: its name and its rows, kept as an ordered list so the file keeps
+// the order the person sees.
+struct ProfileState
+{
+    std::string name;
+    vector<SettingRow> rows;
+    bool operator==(const ProfileState&) const = default;
+};
+
+// The editor states that decide dirty() and what "discard" restores: every profile with its
+// rows, and which profile is active.
+struct EditorSnapshot
+{
+    vector<ProfileState> profiles;
+    size_t current {0};
+    bool operator==(const EditorSnapshot&) const = default;
+};
+
 class SettingsForm final
 {
 public:
     SettingsForm()
     {
-        // A parse error is shown, not fatal: the person can fix the name/value list here and
+        // A parse error is shown, not fatal: the person can fix the profile list here and
         // overwrite the file with the fixed rows.
         const auto error = load();
         if (!error.empty())
@@ -277,10 +284,17 @@ public:
             m_problems.push_back(error);
         }
         focusRow(0);
+        // The profile bar is the first widget on the screen: the person sees the active profile
+        // first and can move straight to it.
+        m_barFocused = true;
+        m_pending = m_current;
+        m_initial = snapshot();
     }
 
     SettingsAction run()
     {
+        // Leaving the editor asks first: a person who changed rows and then pressed Esc or F10
+        // must not lose the change without seeing the question. F10 and Esc both reach tryExit().
         while (!m_done)
         {
             draw();
@@ -295,34 +309,84 @@ public:
             }
             if (press.key == tui::Key::F10)
             {
-                return SettingsAction::Cancelled;
+                m_exitRequested = true;
             }
             handle(press);
+            if (m_exitRequested)
+            {
+                if (tryExit())
+                {
+                    m_done = true;
+                }
+                m_exitRequested = false;
+            }
         }
         return m_saved ? SettingsAction::Saved : SettingsAction::Cancelled;
     }
 
 private:
-    /// Reads the file into m_rows. @return "" on success, the parse error otherwise.
+    /// The current profile: which rows the keyboard moves across.
+    vector<SettingRow>& rows()
+    {
+        return m_profiles[m_current].rows;
+    }
+    const vector<SettingRow>& rows() const
+    {
+        return m_profiles[m_current].rows;
+    }
+
+    EditorSnapshot snapshot() const
+    {
+        EditorSnapshot s;
+        s.profiles = m_profiles;
+        s.current = m_current;
+        return s;
+    }
+
+    /// Reads the file into m_profiles. @return "" on success, the parse error otherwise.
     string load()
     {
-        m_rows.clear();
+        m_profiles.clear();
+        m_current = 0;
+        m_pending = 0;
         const auto file = xmq::scn::ServerSettings::settingsFile();
         error_code error;
         if (!fs::exists(file, error))
         {
+            m_profiles.push_back({"Default", {}});
+            m_savedProfileName = "Default";
             return {}; // A missing file is the empty set, not an error.
         }
         try
         {
-            const auto settings = xmq::scn::ServerSettings::load(file);
-            for (const auto& [name, value]: settings)
+            const auto data = xmq::scn::ServerSettings::loadProfiles(file);
+            for (const auto& profile: data.profiles)
             {
-                m_rows.push_back({name, value});
+                ProfileState state;
+                state.name = profile.name;
+                for (const auto& [name, value]: profile.values)
+                {
+                    state.rows.push_back({name, value});
+                }
+                m_profiles.push_back(move(state));
             }
+            m_current = 0;
+            for (size_t index = 0; index < m_profiles.size(); ++index)
+            {
+                if (m_profiles[index].name == data.currentProfile)
+                {
+                    m_current = index;
+                    break;
+                }
+            }
+            m_savedProfileName = m_profiles[m_current].name;
+            m_pending = m_current;
         }
         catch (const sptk::Exception& e)
         {
+            m_profiles.assign(1, {"Default", {}});
+            m_current = 0;
+            m_pending = 0;
             return e.message();
         }
         return {};
@@ -369,16 +433,19 @@ private:
         };
         const auto introText =
             "Scenario server variables: NAME/value substituted for ${NAME}; environment values "
-            "take precedence. F2 checks and saves them as JSON (mode 600).";
+            "take precedence. Profiles hold separate NAME/value sets; the list under the title "
+            "switches the active one. Changing a value keeps it in memory until you leave: "
+            "leaving with changes asks before saving.";
         const auto introLines = wrapText(introText, max(10, innerWidth - 4));
-        const auto introTop = 3;
-        const bool nicPicker = !m_rows.empty() && m_cursor < m_rows.size() &&
-                                m_rows[m_cursor].name == "CLIENT_NIC" && !m_editingName;
+        const auto introTop = 4;
+        const auto profileBarTop = 2;
+        const bool nicPicker = !rows().empty() && m_cursor < rows().size() &&
+                               rows()[m_cursor].name == "CLIENT_NIC" && !m_editingName;
         const auto activeInterfaces = clientInterfaces();
         const auto introExtra = 1;
         const auto contentTop = introTop + static_cast<int>(introLines.size()) + introExtra + 1;
-        const auto rows = static_cast<int>(m_rows.size());
-        const auto problemRow = contentTop + rows;
+        const auto rowCount = static_cast<int>(rows().size());
+        const auto problemRow = contentTop + rowCount;
         const auto bottom = min(height - 1, max(problemRow + static_cast<int>(m_problems.size()) + 1, height - 1));
         const auto listRoom = max(0, bottom - contentTop - 1);
 
@@ -441,6 +508,12 @@ private:
         put(1, left + 4 + max(0, (innerWidth - 6 - static_cast<int>(titleText.size())) / 2), theme::frameActive,
             clip(titleText, innerWidth - 10));
 
+        const auto labelWidth = labelColumnWidth(innerWidth);
+
+        // The profile bar: one line under the title, the active profile highlighted, every
+        // profile shown on it. Focused on entry, by Up from row 0, or by F5.
+        drawProfileBar(profileBarTop, contentLeft, innerWidth, labelWidth, clip);
+
         for (size_t index = 0; index < introLines.size(); ++index)
         {
             put(introTop + static_cast<int>(index), contentLeft, theme::desktop,
@@ -471,14 +544,8 @@ private:
         // stays on screen.
         const auto rowLeft = contentLeft + 1;
         const auto rowWidth = max(1, innerWidth - 4);
-        int        labelWidth = 1;
-        for (const auto& setting: m_rows)
-        {
-            labelWidth = max(labelWidth, tui::Terminal::displayWidth(setting.name));
-        }
         const auto gapWidth = 1;
-        // Leave room for the value when a loaded variable name is wider than the terminal.
-        labelWidth = min(labelWidth, max(1, rowWidth - gapWidth - 8));
+        // The label column is shared with the profile bar and computed once, above.
         const auto valueLeft = rowLeft + labelWidth + gapWidth;
         const auto valueWidth = max(1, rowWidth - labelWidth - gapWidth);
         const auto textOffset = [](const string& text, const int columns)
@@ -503,10 +570,10 @@ private:
         int caretRow = contentTop;
         int caretColumn = rowLeft;
         bool caretVisible = true;
-        for (int index = 0; index < listRoom && first + static_cast<size_t>(index) < m_rows.size(); ++index)
+        for (int index = 0; index < listRoom && first + static_cast<size_t>(index) < rows().size(); ++index)
         {
             const auto row = contentTop + index;
-            const auto& setting = m_rows[first + static_cast<size_t>(index)];
+            const auto& setting = rows()[first + static_cast<size_t>(index)];
             const bool  selected = first + static_cast<size_t>(index) == m_cursor;
             const bool  active = selected;
             const bool  editingName = active && m_editingName;
@@ -561,22 +628,41 @@ private:
             put(problemRow + static_cast<int>(index), contentLeft, theme::warningDesktop,
                 " ! " + text + blank(static_cast<size_t>(max(0, innerWidth - 6 - tui::Terminal::displayWidth(text)))));
         }
+        if (!m_notice.empty() && problemRow + static_cast<int>(m_problems.size()) < bottom)
+        {
+            const auto text = clip(m_notice, innerWidth - 6);
+            const auto row = problemRow + static_cast<int>(m_problems.size());
+            put(row, contentLeft, theme::desktop,
+                " ~ " + text + blank(static_cast<size_t>(max(0, innerWidth - 6 - tui::Terminal::displayWidth(text)))));
+        }
 
         fill(height, 1, width, theme::status);
-        if (nicPicker)
+        if (m_barFocused)
         {
             tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                           "~←/→~ choose   ~↑↓/Tab/Shift+Tab~ rows  ~F2~ save  ~Esc~ leave");
+                           "~←/→~ Profiles  ~Enter~ Switch  ~Esc~ Rows  ~F5~ Add Profile  ~F6~ Delete Profile  ~F10~ Leave");
+        }
+        else if (nicPicker)
+        {
+            tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
+                           "~←/→~ Choose   ~↑↓/Tab/Shift+Tab~ Rows  ~Esc~ Leave");
         }
         else
         {
             tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                           "~↑↓/Tab/Shift+Tab~ move  ~F4~ name  ~F3~ add  ~F8~ del  ~F2~ save  ~F10~ leave");
+                           "~↑↓/Tab/Shift+Tab~ Rows  ~F3~ Add  ~F4~ Name  ~F5~ Add Profile  ~F6~ Delete Profile  ~F8~ Delete  ~F10~ Leave");
         }
 
         m_frame.flush();
 
-        if (!m_rows.empty() && listRoom > 0 && caretVisible)
+        if (m_addingProfile)
+        {
+            const auto labelWidth = labelColumnWidth(innerWidth);
+            m_terminal.moveTo(profileBarTop, contentLeft + 1 + labelWidth + 1 +
+                              tui::Terminal::displayWidth(m_newName));
+            m_terminal.write("\033[?25h");
+        }
+        else if (!rows().empty() && listRoom > 0 && caretVisible && !m_barFocused)
         {
             m_terminal.moveTo(caretRow, caretColumn);
             m_terminal.write("\033[?25h");
@@ -587,31 +673,75 @@ private:
         }
     }
 
+    /// The profile bar: "Current Profile:" in the shared label column and the shown profile
+    /// in the same value column the rows use, in the same colors. The pending profile is shown
+    /// while the bar is focused (Left/Right move it, Enter switches); the active profile otherwise.
+    void drawProfileBar(const int row, const int contentLeft, const int innerWidth,
+                        const int labelWidth,
+                        const function<string(const string&, int)>& clip)
+    {
+        const auto rowLeft = contentLeft + 1;
+        const auto rowWidth = max(1, innerWidth - 4);
+        const auto valueLeft = rowLeft + labelWidth + 1;
+        const auto valueWidth = max(1, rowWidth - labelWidth - 1);
+        const auto blank = [](const size_t count)
+        {
+            return string(count, ' ');
+        };
+        const auto label = clip("Current Profile:", labelWidth);
+        m_frame.put(row, rowLeft, theme::desktop,
+                    label + blank(static_cast<size_t>(max(0, labelWidth - tui::Terminal::displayWidth(label)))));
+        if (m_addingProfile)
+        {
+            const auto shown = clip(m_newName + " ", valueWidth);
+            m_frame.put(row, valueLeft, theme::inputActive,
+                        shown + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(shown)))));
+            return;
+        }
+        const auto& name = m_barFocused ? m_profiles[m_pending].name : m_profiles[m_current].name;
+        const auto shown = name.empty() ? "(none)" : clip("< " + name + " >", valueWidth);
+        m_frame.put(row, valueLeft, m_barFocused ? theme::inputActive : theme::input,
+                    shown + blank(static_cast<size_t>(max(0, valueWidth - tui::Terminal::displayWidth(shown)))));
+    }
+
+    /// The label column width shared by the profile bar and the rows: the widest loaded
+    /// variable name and the bar's label, clamped so the value keeps room.
+    int labelColumnWidth(const int innerWidth) const
+    {
+        const auto rowWidth = max(1, innerWidth - 4);
+        int labelWidth = tui::Terminal::displayWidth("Current Profile:");
+        for (const auto& setting: rows())
+        {
+            labelWidth = max(labelWidth, tui::Terminal::displayWidth(setting.name));
+        }
+        return min(labelWidth, max(1, rowWidth - 1 - 8));
+    }
+
     void focusRow(const size_t index)
     {
-        if (m_rows.empty())
+        if (rows().empty())
         {
             m_cursor = 0;
             m_valueCursor = 0;
-            m_editBackup.clear();
             m_editingName = false;
+            m_editBackup.clear();
             return;
         }
-        m_cursor = min(index, m_rows.size() - 1);
+        m_cursor = min(index, rows().size() - 1);
         m_editingName = false;
-        m_valueCursor = m_rows[m_cursor].value.size();
-        m_editBackup = m_rows[m_cursor].value;
+        m_valueCursor = rows()[m_cursor].value.size();
+        m_editBackup = rows()[m_cursor].value;
     }
 
     void startNameEdit()
     {
-        if (m_rows.empty())
+        if (rows().empty())
         {
             return;
         }
         m_editingName = true;
-        m_nameCursor = m_rows[m_cursor].name.size();
-        m_nameBackup = m_rows[m_cursor].name;
+        m_nameCursor = rows()[m_cursor].name.size();
+        m_nameBackup = rows()[m_cursor].name;
     }
 
     bool finishNameEdit()
@@ -620,7 +750,7 @@ private:
         {
             return true;
         }
-        if (m_rows[m_cursor].name.empty())
+        if (rows()[m_cursor].name.empty())
         {
             m_problems.assign(1, "a variable name cannot be empty");
             return false;
@@ -632,8 +762,8 @@ private:
 
     void addRow()
     {
-        m_rows.push_back({"", ""});
-        m_cursor = m_rows.size() - 1;
+        rows().push_back({"", ""});
+        m_cursor = rows().size() - 1;
         m_editingName = true;
         m_nameCursor = 0;
         m_nameBackup.clear();
@@ -644,11 +774,11 @@ private:
 
     void deleteRow()
     {
-        if (m_rows.empty())
+        if (rows().empty())
         {
             return;
         }
-        m_rows.erase(m_rows.begin() + static_cast<long>(m_cursor));
+        rows().erase(rows().begin() + static_cast<long>(m_cursor));
         m_editingName = false;
         focusRow(m_cursor);
     }
@@ -679,35 +809,324 @@ private:
         m_problems.clear();
     }
 
-    void handle(const tui::KeyPress& press)
+    /// Start the inline name entry for a new profile: F5, the bar becomes an input.
+    void startAddProfile()
     {
-        if (m_rows.empty())
+        if (m_addingProfile)
         {
-            if (press.key == tui::Key::F3)
+            return;
+        }
+        m_addingProfile = true;
+        m_newName.clear();
+        m_newNameCursor = 0;
+        m_barFocused = true;
+        m_problems.clear();
+    }
+
+    /// Accept the new profile's name, or refuse an empty one.
+    void commitAddProfile()
+    {
+        const auto name = m_newName;
+        if (name.empty())
+        {
+            m_problems.assign(1, "profile name cannot be empty");
+            return;
+        }
+        for (const auto& profile: m_profiles)
+        {
+            if (profile.name == name)
             {
-                addRow();
+                m_problems.assign(1, "profile '" + name + "' already exists");
+                return;
             }
-            else if (press.key == tui::Key::F2)
+        }
+        ProfileState newProfile {name, m_profiles[m_current].rows};
+        m_profiles.push_back(move(newProfile));
+        m_pending = m_profiles.size() - 1;
+        m_current = m_pending;
+        m_addingProfile = false;
+        m_barFocused = false;
+        focusRow(0);
+    }
+
+    /// Cancel the inline name entry.
+    void cancelAddProfile()
+    {
+        m_addingProfile = false;
+        m_newName.clear();
+        m_newNameCursor = 0;
+    }
+
+    /// Switch the active profile to `pending`. Unsaved changes ask first, on the same rule as
+    /// F10: Save keeps and switches, Discard reverts and switches.
+    void switchProfile(const bool keepBarFocus = false)
+    {
+        const auto targetName = m_profiles[m_pending].name;
+        if (m_pending == m_current)
+        {
+            if (!keepBarFocus)
             {
-                save();
-            }
-            else if (press.key == tui::Key::Escape)
-            {
-                m_done = true;
+                m_barFocused = false;
             }
             return;
+        }
+        if (dirty())
+        {
+            if (askSaveChanges())
+            {
+                if (!save(targetName))
+                {
+                    m_pending = m_current;
+                    return; // Refused: stay on the current profile, nothing switched.
+                }
+            }
+            else
+            {
+                revertCurrentProfile(); // drops the unsaved edits and may erase this profile
+            }
+        }
+        size_t target = 0;
+        for (size_t index = 0; index < m_profiles.size(); ++index)
+        {
+            if (m_profiles[index].name == targetName)
+            {
+                target = index;
+                break;
+            }
+        }
+        m_current = target;
+        m_pending = target;
+        m_barFocused = keepBarFocus;
+        if (!keepBarFocus)
+        {
+            focusRow(0);
+        }
+        m_initial = snapshot();
+    }
+
+    /// Restore the active profile's rows to the state they were in when the editor opened
+    /// (or the last save), dropping the unsaved edits of that profile.
+    void revertCurrentProfile()
+    {
+        const auto& current = m_profiles[m_current];
+        for (const auto& initial: m_initial.profiles)
+        {
+            if (initial.name == current.name)
+            {
+                m_profiles[m_current] = initial;
+                return;
+            }
+        }
+        // The active profile was added since the last save: it disappears entirely.
+        m_profiles.erase(m_profiles.begin() + static_cast<long>(m_current));
+        m_current = 0;
+        for (size_t index = 0; index < m_profiles.size(); ++index)
+        {
+            if (m_profiles[index].name == "Default")
+            {
+                m_current = index;
+                break;
+            }
+        }
+        m_pending = m_current;
+    }
+
+    /// Delete the pending profile after confirmation. The Default profile cannot be deleted.
+    void deletePendingProfile()
+    {
+        const auto target = m_pending;
+        const auto& name = m_profiles[target].name;
+        if (name == "Default")
+        {
+            m_problems.assign(1, "the Default profile cannot be deleted");
+            return;
+        }
+        if (!askProfileDelete(name))
+        {
+            return;
+        }
+        m_profiles.erase(m_profiles.begin() + static_cast<long>(target));
+        if (m_current == target)
+        {
+            m_current = 0;
+            for (size_t index = 0; index < m_profiles.size(); ++index)
+            {
+                if (m_profiles[index].name == "Default")
+                {
+                    m_current = index;
+                    break;
+                }
+            }
+        }
+        else if (m_current > target)
+        {
+            --m_current;
+        }
+        if (m_pending > target)
+        {
+            --m_pending;
+        }
+        else
+        {
+            m_pending = m_current;
+        }
+        m_barFocused = false;
+        focusRow(0);
+        m_notice = "profile '" + name + "' deleted";
+    }
+
+    /// The delete-profile confirmation: [Yes] deletes, [No] keeps. Reuses the same popup rule as
+    /// the save confirmation.
+    bool askProfileDelete(const string& name)
+    {
+        const auto width = m_terminal.width();
+        const auto height = m_terminal.height();
+        const auto boxWidth = min(50, max(28, width - 6));
+        const auto boxHeight = 10;
+        int selected = 0;
+        while (tui::Terminal::terminateFlag() == 0)
+        {
+            tui::Dialog dialog(m_frame, width, height, boxWidth, boxHeight, " Delete Profile ",
+                               {"~Y~es", "No"});
+            dialog.line(0, "Delete profile '" + name + "'?");
+            dialog.line(1, "Unsaved changes will be lost.");
+            dialog.drawButtons(selected);
+            m_frame.flush();
+            const auto press = m_terminal.readKey(200);
+            if (press.key == tui::Key::None)
+            {
+                continue;
+            }
+            if (press.key == tui::Key::Left || press.key == tui::Key::Right ||
+                press.key == tui::Key::Tab || press.key == tui::Key::BackTab ||
+                (press.key == tui::Key::Character && (press.text == " " || press.text == "\t")))
+            {
+                selected = 1 - selected;
+                continue;
+            }
+            if (press.key == tui::Key::Enter)
+            {
+                return selected == 0;
+            }
+            if (press.key == tui::Key::Escape)
+            {
+                return false;
+            }
+            if (press.key == tui::Key::Character)
+            {
+                if (press.text == "y" || press.text == "Y")
+                {
+                    return true;
+                }
+                if (press.text == "n" || press.text == "N" || press.text == "c" || press.text == "C")
+                {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
+    void handle(const tui::KeyPress& press)
+    {
+        m_notice.clear();
+
+        // The inline new-profile name entry owns the keyboard until it is accepted or cancelled.
+        if (m_addingProfile)
+        {
+            if (press.key == tui::Key::Escape)
+            {
+                cancelAddProfile();
+                return;
+            }
+            if (press.key == tui::Key::Enter)
+            {
+                commitAddProfile();
+                return;
+            }
+            if (press.key == tui::Key::F10)
+            {
+                cancelAddProfile();
+                m_exitRequested = true;
+                return;
+            }
+            if (press.key == tui::Key::F5)
+            {
+                return; // Already typing a name.
+            }
+            if (press.key == tui::Key::Character)
+            {
+                // A profile name prints as-is; anything non-printable is refused.
+                for (const auto byte: press.text)
+                {
+                    if (static_cast<unsigned char>(byte) < 0x20 || static_cast<unsigned char>(byte) > 0x7e)
+                    {
+                        return;
+                    }
+                }
+            }
+            tui::editText(press, m_newName, m_newNameCursor);
+            return;
+        }
+
+        // The profile bar: Left/Right move the pending profile, Enter switches, Esc returns to rows.
+        if (m_barFocused)
+        {
+            switch (press.key)
+            {
+                case tui::Key::Down:
+                    m_barFocused = false;
+                    focusRow(m_cursor);
+                    return;
+                case tui::Key::Left:
+                    m_pending = m_pending == 0 ? m_profiles.size() - 1 : m_pending - 1;
+                    switchProfile(true);
+                    return;
+                case tui::Key::Right:
+                    m_pending = m_pending + 1 >= m_profiles.size() ? 0 : m_pending + 1;
+                    switchProfile(true);
+                    return;
+                case tui::Key::Enter:
+                case tui::Key::Character:
+                    if (press.key == tui::Key::Enter || (press.text == " "))
+                    {
+                        switchProfile();
+                    }
+                    return;
+                case tui::Key::Escape:
+                    m_barFocused = false;
+                    m_pending = m_current;
+                    return;
+                case tui::Key::F10:
+                    m_exitRequested = true;
+                    return;
+                case tui::Key::F3: addRow(); return;
+                case tui::Key::F4: startNameEdit(); return;
+                case tui::Key::F5: startAddProfile(); return;
+                case tui::Key::F6: deletePendingProfile(); return;
+                case tui::Key::F8: deleteRow(); return;
+                default:
+                    return;
+            }
         }
 
         switch (press.key)
         {
-            case tui::Key::F2:
-                save();
+            case tui::Key::F10:
+                m_exitRequested = true;
                 return;
             case tui::Key::F3:
                 if (finishNameEdit())
                 {
                     addRow();
                 }
+                return;
+            case tui::Key::F5:
+                startAddProfile();
+                return;
+            case tui::Key::F6:
+                m_pending = m_current;
+                deletePendingProfile();
                 return;
             case tui::Key::F8:
                 deleteRow();
@@ -722,7 +1141,17 @@ private:
                 break;
         }
 
-        auto& row = m_rows[m_cursor];
+        if (rows().empty())
+        {
+            // No rows yet: F3 adds one, F10/Esc exits; everything else is ignored.
+            if (press.key == tui::Key::Escape)
+            {
+                m_exitRequested = true;
+            }
+            return;
+        }
+
+        auto& row = rows()[m_cursor];
         if (m_editingName)
         {
             switch (press.key)
@@ -736,7 +1165,7 @@ private:
                 case tui::Key::Down:
                     if (finishNameEdit())
                     {
-                        focusRow(min(m_cursor + 1, m_rows.size() - 1));
+                        focusRow(min(m_cursor + 1, rows().size() - 1));
                     }
                     return;
                 case tui::Key::Tab:
@@ -745,13 +1174,13 @@ private:
                     {
                         return;
                     }
-                    if (press.key == tui::Key::Tab || m_rows.size() <= 1)
+                    if (press.key == tui::Key::Tab || rows().size() <= 1)
                     {
                         m_valueCursor = row.value.size();
                         m_editBackup = row.value;
                         return;
                     }
-                    focusRow(m_cursor == 0 ? m_rows.size() - 1 : m_cursor - 1);
+                    focusRow(m_cursor == 0 ? rows().size() - 1 : m_cursor - 1);
                     return;
                 case tui::Key::Enter:
                     if (!finishNameEdit())
@@ -766,7 +1195,7 @@ private:
                     if (row.name.empty())
                     {
                         // A brand-new row cancelled before it got a name disappears.
-                        m_rows.erase(m_rows.begin() + static_cast<long>(m_cursor));
+                        rows().erase(rows().begin() + static_cast<long>(m_cursor));
                         focusRow(m_cursor);
                     }
                     else
@@ -799,16 +1228,23 @@ private:
         switch (press.key)
         {
             case tui::Key::Up:
-                focusRow(m_cursor == 0 ? 0 : m_cursor - 1);
+                if (m_cursor == 0)
+                {
+                    // Up from the first row leaves the list and focuses the profile bar.
+                    m_barFocused = true;
+                    m_pending = m_current;
+                    return;
+                }
+                focusRow(m_cursor - 1);
                 return;
             case tui::Key::Down:
-                focusRow(min(m_cursor + 1, m_rows.size() - 1));
+                focusRow(min(m_cursor + 1, rows().size() - 1));
                 return;
             case tui::Key::Tab:
-                focusRow((m_cursor + 1) % m_rows.size());
+                focusRow((m_cursor + 1) % rows().size());
                 return;
             case tui::Key::BackTab:
-                focusRow(m_cursor == 0 ? m_rows.size() - 1 : m_cursor - 1);
+                focusRow(m_cursor == 0 ? rows().size() - 1 : m_cursor - 1);
                 return;
             case tui::Key::Escape:
                 if (row.value != m_editBackup)
@@ -818,7 +1254,7 @@ private:
                 }
                 else
                 {
-                    m_done = true;
+                    m_exitRequested = true;
                 }
                 return;
             case tui::Key::Enter:
@@ -837,94 +1273,182 @@ private:
         }
     }
 
-    void save()
+    [[nodiscard]] bool save(const std::string& currentProfileOverride = {})
     {
         m_problems.clear();
-        set<string> seen;
-        for (const auto& row: m_rows)
+        set<string> seenProfiles;
+        for (const auto& profile: m_profiles)
         {
-            if (row.name.empty())
+            if (profile.name.empty())
             {
-                m_problems.push_back("a variable name cannot be empty");
-                return;
+                m_problems.push_back("a profile name cannot be empty");
+                return false;
             }
-            if (!seen.insert(row.name).second)
+            if (!seenProfiles.insert(profile.name).second)
             {
-                m_problems.push_back("duplicate variable name " + row.name);
-                return;
+                m_problems.push_back("duplicate profile name \"" + profile.name + "\"");
+                return false;
+            }
+        }
+        bool hasDefault = false;
+        for (const auto& profile: m_profiles)
+        {
+            if (profile.name == "Default")
+            {
+                hasDefault = true;
+                break;
+            }
+        }
+        if (!hasDefault)
+        {
+            m_problems.push_back("Default profile is missing");
+            return false;
+        }
+
+        for (const auto& profile: m_profiles)
+        {
+            map<string, string> values;
+            set<string> seen;
+            for (const auto& row: profile.rows)
+            {
+                if (row.name.empty())
+                {
+                    m_problems.push_back("a variable name cannot be empty");
+                    return false;
+                }
+                if (!seen.insert(row.name).second)
+                {
+                    m_problems.push_back("duplicate variable name " + row.name + " in profile \"" + profile.name + "\"");
+                    return false;
+                }
+                values[row.name] = row.value;
+            }
+            m_problems = validateServerSettings(values);
+            for (auto& problem: m_problems)
+            {
+                problem = profile.name + ": " + problem;
+            }
+            if (!m_problems.empty())
+            {
+                return false;
             }
         }
 
-        map<string, string> values;
-        for (const auto& row: m_rows)
+        xmq::scn::SettingsFile data;
+        data.currentProfile = !currentProfileOverride.empty()
+                                  ? currentProfileOverride
+                                  : m_profiles[m_current].name;
+        for (const auto& profile: m_profiles)
         {
-            values[row.name] = row.value;
-        }
-        m_problems = validateServerSettings(values);
-        if (!m_problems.empty())
-        {
-            return;
+            xmq::scn::Profile out;
+            out.name = profile.name;
+            for (const auto& row: profile.rows)
+            {
+                out.values[row.name] = row.value;
+            }
+            data.profiles.push_back(move(out));
         }
 
-        const auto file = xmq::scn::ServerSettings::settingsFile();
-        ostringstream json;
-        json << "{";
-        bool first = true;
-        for (const auto& row: m_rows)
+        try
         {
-            json << (first ? "\n" : ",\n");
-            first = false;
-            json << "  \"" << jsonEscape(row.name) << "\": \"" << jsonEscape(row.value) << "\"";
+            xmq::scn::ServerSettings::writeProfiles(
+                xmq::scn::ServerSettings::settingsFile(), data);
         }
-        json << "\n}\n";
+        catch (const sptk::Exception& e)
+        {
+            m_problems.push_back(e.message());
+            return false;
+        }
 
-        error_code error;
-        if (!fs::exists(file.parent_path(), error))
-        {
-            fs::create_directories(file.parent_path(), error);
-        }
-        auto* output = fopen(file.c_str(), "wb");
-        if (output == nullptr)
-        {
-            m_problems.push_back("cannot write " + file.string() + ": " + string(strerror(errno)));
-            return;
-        }
-        fchmod(fileno(output), 0600);
-        const auto text = json.str();
-        const bool written = fwrite(text.data(), 1, text.size(), output) == text.size();
-        const bool closed = fclose(output) == 0;
-        if (!written || !closed)
-        {
-            m_problems.push_back("cannot finish writing " + file.string());
-            return;
-        }
-        chmod(file.c_str(), 0600);
-
+        m_savedProfileName = data.currentProfile;
         m_saved = true;
-        m_done = true;
+        m_initial = snapshot();
+        return true;
     }
 
-    [[nodiscard]] static string jsonEscape(const string& text)
+    /// True when the profiles differ from what was loaded, added, edited or deleted.
+    [[nodiscard]] bool dirty() const
     {
-        string escaped;
-        for (const char ch: text)
+        return snapshot() != m_initial;
+    }
+
+    /// Leaving the editor: unsaved changes ask first. @return true to leave, false to stay.
+    bool tryExit()
+    {
+        if (!dirty())
         {
-            switch (ch)
+            // A profile switch is a change on its own: leaving stores current_profile so the
+            // next entry opens the profile the person picked, without asking about it.
+            if (m_profiles[m_current].name == m_savedProfileName)
             {
-                case '"': escaped += "\\\""; break;
-                case '\\': escaped += "\\\\"; break;
-                case '\n': escaped += "\\n"; break;
-                case '\r': escaped += "\\r"; break;
-                case '\t': escaped += "\\t"; break;
-                default: escaped += ch; break;
+                return true;
+            }
+            return save();
+        }
+        if (askSaveChanges())
+        {
+            // A failed save leaves the screen open with the problems shown, as before.
+            return save();
+        }
+        return true;
+    }
+
+    /// The confirmation popup: [Yes] saves and leaves, [No] leaves without saving.
+    /// @return true when the person chose Save.
+    bool askSaveChanges()
+    {
+        const auto width = m_terminal.width();
+        const auto height = m_terminal.height();
+        const auto boxWidth = min(46, max(26, width - 6));
+        const auto boxHeight = 8;
+        int selected = 0;
+        while (tui::Terminal::terminateFlag() == 0)
+        {
+            tui::Dialog dialog(m_frame, width, height, boxWidth, boxHeight, " Confirmation ",
+                               {"~Y~es", "No"});
+            dialog.line(0, "Save changes?");
+            dialog.drawButtons(selected);
+            m_frame.flush();
+            const auto press = m_terminal.readKey(200);
+            if (press.key == tui::Key::None)
+            {
+                continue;
+            }
+            if (press.key == tui::Key::Left || press.key == tui::Key::Right ||
+                press.key == tui::Key::Tab || press.key == tui::Key::BackTab ||
+                (press.key == tui::Key::Character && (press.text == " " || press.text == "\t")))
+            {
+                selected = 1 - selected;
+                continue;
+            }
+            if (press.key == tui::Key::Enter)
+            {
+                return selected == 0;
+            }
+            if (press.key == tui::Key::Escape)
+            {
+                return false;
+            }
+            if (press.key == tui::Key::Character)
+            {
+                if (press.text == "y" || press.text == "Y")
+                {
+                    return true;
+                }
+                if (press.text == "n" || press.text == "N" || press.text == "c" || press.text == "C")
+                {
+                    return false;
+                }
             }
         }
-        return escaped;
+        return false;
     }
 
     tui::Terminal        m_terminal;
     tui::Frame           m_frame;
-    vector<SettingRow>   m_rows;
+    vector<ProfileState> m_profiles;
+    size_t               m_current {0};
+    size_t               m_pending {0};
     size_t               m_cursor {0};
     size_t               m_valueCursor {0};
     bool                 m_editingName {false};
@@ -932,8 +1456,16 @@ private:
     string               m_nameBackup;
     string               m_editBackup;
     vector<string>       m_problems;
+    string               m_notice;
+    bool                 m_barFocused {false};
+    bool                 m_addingProfile {false};
+    string               m_newName;
+    size_t               m_newNameCursor {0};
+    string               m_savedProfileName;
     bool                 m_saved {false};
     bool                 m_done {false};
+    bool                 m_exitRequested {false};
+    EditorSnapshot       m_initial;
 };
 
 } // namespace
