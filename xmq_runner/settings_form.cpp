@@ -354,6 +354,7 @@ private:
         if (!fs::exists(file, error))
         {
             m_profiles.push_back({"Default", {}});
+            m_savedProfileName = "Default";
             return {}; // A missing file is the empty set, not an error.
         }
         try
@@ -378,6 +379,7 @@ private:
                     break;
                 }
             }
+            m_savedProfileName = m_profiles[m_current].name;
             m_pending = m_current;
         }
         catch (const sptk::Exception& e)
@@ -857,12 +859,15 @@ private:
 
     /// Switch the active profile to `pending`. Unsaved changes ask first, on the same rule as
     /// F10: Save keeps and switches, Discard reverts and switches.
-    void switchProfile()
+    void switchProfile(const bool keepBarFocus = false)
     {
         const auto targetName = m_profiles[m_pending].name;
         if (m_pending == m_current)
         {
-            m_barFocused = false;
+            if (!keepBarFocus)
+            {
+                m_barFocused = false;
+            }
             return;
         }
         if (dirty())
@@ -891,8 +896,11 @@ private:
         }
         m_current = target;
         m_pending = target;
-        m_barFocused = false;
-        focusRow(0);
+        m_barFocused = keepBarFocus;
+        if (!keepBarFocus)
+        {
+            focusRow(0);
+        }
         m_initial = snapshot();
     }
 
@@ -1072,9 +1080,11 @@ private:
                     return;
                 case tui::Key::Left:
                     m_pending = m_pending == 0 ? m_profiles.size() - 1 : m_pending - 1;
+                    switchProfile(true);
                     return;
                 case tui::Key::Right:
                     m_pending = m_pending + 1 >= m_profiles.size() ? 0 : m_pending + 1;
+                    switchProfile(true);
                     return;
                 case tui::Key::Enter:
                 case tui::Key::Character:
@@ -1350,6 +1360,7 @@ private:
             return false;
         }
 
+        m_savedProfileName = data.currentProfile;
         m_saved = true;
         m_initial = snapshot();
         return true;
@@ -1366,7 +1377,13 @@ private:
     {
         if (!dirty())
         {
-            return true;
+            // A profile switch is a change on its own: leaving stores current_profile so the
+            // next entry opens the profile the person picked, without asking about it.
+            if (m_profiles[m_current].name == m_savedProfileName)
+            {
+                return true;
+            }
+            return save();
         }
         if (askSaveChanges())
         {
@@ -1444,6 +1461,7 @@ private:
     bool                 m_addingProfile {false};
     string               m_newName;
     size_t               m_newNameCursor {0};
+    string               m_savedProfileName;
     bool                 m_saved {false};
     bool                 m_done {false};
     bool                 m_exitRequested {false};
