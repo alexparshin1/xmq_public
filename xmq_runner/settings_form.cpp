@@ -1,5 +1,6 @@
 #include "settings_form.h"
 
+#include "dialog.h"
 #include "frame.h"
 #include "run_setup.h"
 #include "theme.h"
@@ -277,10 +278,13 @@ public:
             m_problems.push_back(error);
         }
         focusRow(0);
+        m_initial = m_rows;
     }
 
     SettingsAction run()
     {
+        // Leaving the editor asks first: a person who changed rows and then pressed Esc or F10
+        // must not lose the change without seeing the question. F10 and Esc both reach tryExit().
         while (!m_done)
         {
             draw();
@@ -295,9 +299,17 @@ public:
             }
             if (press.key == tui::Key::F10)
             {
-                return SettingsAction::Cancelled;
+                m_exitRequested = true;
             }
             handle(press);
+            if (m_exitRequested)
+            {
+                if (tryExit())
+                {
+                    m_done = true;
+                }
+                m_exitRequested = false;
+            }
         }
         return m_saved ? SettingsAction::Saved : SettingsAction::Cancelled;
     }
@@ -369,7 +381,8 @@ private:
         };
         const auto introText =
             "Scenario server variables: NAME/value substituted for ${NAME}; environment values "
-            "take precedence. F2 checks and saves them as JSON (mode 600).";
+            "take precedence. Changing a value keeps it in memory until you leave: leaving with "
+            "changes asks before saving.";
         const auto introLines = wrapText(introText, max(10, innerWidth - 4));
         const auto introTop = 3;
         const bool nicPicker = !m_rows.empty() && m_cursor < m_rows.size() &&
@@ -566,12 +579,12 @@ private:
         if (nicPicker)
         {
             tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                           "~←/→~ choose   ~↑↓/Tab/Shift+Tab~ rows  ~F2~ save  ~Esc~ leave");
+                           "~←/→~ Choose   ~↑↓/Tab/Shift+Tab~ Rows  ~Esc~ Leave");
         }
         else
         {
             tui::putMarked(m_frame, height, 2, theme::status, theme::statusKey,
-                           "~↑↓/Tab/Shift+Tab~ move  ~F4~ name  ~F3~ add  ~F8~ del  ~F2~ save  ~F10~ leave");
+                           "~↑↓/Tab/Shift+Tab~ Move  ~F3~ Add  ~F4~ Name  ~F8~ Delete  ~F10~ Leave");
         }
 
         m_frame.flush();
@@ -687,21 +700,17 @@ private:
             {
                 addRow();
             }
-            else if (press.key == tui::Key::F2)
+            else if (press.key == tui::Key::F10 || press.key == tui::Key::Escape)
             {
-                save();
-            }
-            else if (press.key == tui::Key::Escape)
-            {
-                m_done = true;
+                m_exitRequested = true;
             }
             return;
         }
 
         switch (press.key)
         {
-            case tui::Key::F2:
-                save();
+            case tui::Key::F10:
+                m_exitRequested = true;
                 return;
             case tui::Key::F3:
                 if (finishNameEdit())
@@ -818,7 +827,7 @@ private:
                 }
                 else
                 {
-                    m_done = true;
+                    m_exitRequested = true;
                 }
                 return;
             case tui::Key::Enter:
@@ -837,7 +846,7 @@ private:
         }
     }
 
-    void save()
+    [[nodiscard]] bool save()
     {
         m_problems.clear();
         set<string> seen;
@@ -846,12 +855,12 @@ private:
             if (row.name.empty())
             {
                 m_problems.push_back("a variable name cannot be empty");
-                return;
+                return false;
             }
             if (!seen.insert(row.name).second)
             {
                 m_problems.push_back("duplicate variable name " + row.name);
-                return;
+                return false;
             }
         }
 
@@ -863,7 +872,7 @@ private:
         m_problems = validateServerSettings(values);
         if (!m_problems.empty())
         {
-            return;
+            return false;
         }
 
         const auto file = xmq::scn::ServerSettings::settingsFile();
@@ -887,7 +896,7 @@ private:
         if (output == nullptr)
         {
             m_problems.push_back("cannot write " + file.string() + ": " + string(strerror(errno)));
-            return;
+            return false;
         }
         fchmod(fileno(output), 0600);
         const auto text = json.str();
@@ -896,12 +905,85 @@ private:
         if (!written || !closed)
         {
             m_problems.push_back("cannot finish writing " + file.string());
-            return;
+            return false;
         }
         chmod(file.c_str(), 0600);
 
         m_saved = true;
-        m_done = true;
+        m_initial = m_rows;
+        return true;
+    }
+
+    /// True when the rows differ from what was loaded, added, edited or deleted.
+    [[nodiscard]] bool dirty() const
+    {
+        return m_rows != m_initial;
+    }
+
+    /// Leaving the editor: unsaved changes ask first. @return true to leave, false to stay.
+    bool tryExit()
+    {
+        if (!dirty())
+        {
+            return true;
+        }
+        if (askSaveChanges())
+        {
+            // A failed save leaves the screen open with the problems shown, as before.
+            return save();
+        }
+        return true;
+    }
+
+    /// The confirmation popup: [Yes] saves and leaves, [No] leaves without saving.
+    /// @return true when the person chose Save.
+    bool askSaveChanges()
+    {
+        const auto width = m_terminal.width();
+        const auto height = m_terminal.height();
+        const auto boxWidth = min(46, max(26, width - 6));
+        const auto boxHeight = 8;
+        int selected = 0;
+        while (tui::Terminal::terminateFlag() == 0)
+        {
+            tui::Dialog dialog(m_frame, width, height, boxWidth, boxHeight, " Confirmation ",
+                               {"~Y~es", "No"});
+            dialog.line(0, "Save changes?");
+            dialog.drawButtons(selected);
+            m_frame.flush();
+            const auto press = m_terminal.readKey(200);
+            if (press.key == tui::Key::None)
+            {
+                continue;
+            }
+            if (press.key == tui::Key::Left || press.key == tui::Key::Right ||
+                press.key == tui::Key::Tab || press.key == tui::Key::BackTab ||
+                (press.key == tui::Key::Character && (press.text == " " || press.text == "\t")))
+            {
+                selected = 1 - selected;
+                continue;
+            }
+            if (press.key == tui::Key::Enter)
+            {
+                return selected == 0;
+            }
+            if (press.key == tui::Key::Escape)
+            {
+                return false;
+            }
+            if (press.key == tui::Key::Character)
+            {
+                if (press.text == "y" || press.text == "Y")
+                {
+                    return true;
+                }
+                if (press.text == "n" || press.text == "N" || press.text == "c" || press.text == "C")
+                {
+                    return false;
+                }
+            }
+        }
+        return false;
     }
 
     [[nodiscard]] static string jsonEscape(const string& text)
@@ -925,6 +1007,7 @@ private:
     tui::Terminal        m_terminal;
     tui::Frame           m_frame;
     vector<SettingRow>   m_rows;
+    vector<SettingRow>   m_initial;
     size_t               m_cursor {0};
     size_t               m_valueCursor {0};
     bool                 m_editingName {false};
@@ -934,6 +1017,7 @@ private:
     vector<string>       m_problems;
     bool                 m_saved {false};
     bool                 m_done {false};
+    bool                 m_exitRequested {false};
 };
 
 } // namespace
