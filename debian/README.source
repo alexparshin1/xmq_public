@@ -28,6 +28,13 @@ access and cannot run npm ci. Regenerate it with debian/update-prebuilt-gui.sh
 when gui-react/ changes. debian/rules installs the prebuilt bundle into the
 XMQ build tree with fresh timestamps so make does not try to rebuild it.
 
+Repacked upstream tarball
+-------------------------
+The orig tarball is built without msi/, the Windows installer project and its
+prebuilt VC_redist.x64.exe prerequisite, which the Debian package does not
+build or ship. The upstream git repository keeps msi/; debian/source/options
+also lists it in --tar-ignore.
+
 Vendored license fix
 --------------------
 The pinned jsoncons header in SPTK carries the pre-2004 Unicode license

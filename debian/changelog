@@ -1,3 +1,11 @@
+xmq-server (1.2.5-5) unstable; urgency=medium
+
+  * Repack the upstream tarball without msi/ (Windows installer project and
+    its prebuilt VC_redist.x64.exe prerequisite), removing the lintian
+    source-contains-prebuilt-windows-binary warning.
+
+ -- Alexey Parshin <alexeyp@gmail.com>  Thu, 31 Dec 2026 13:50:00 +1100
+
 xmq-server (1.2.5-4) unstable; urgency=medium
 
   * Initial Debian packaging (Closes: #1159796).
