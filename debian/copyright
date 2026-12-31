@@ -1,5 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: XMQ
+Upstream-Contact: Alexey Parshin <alexeyp@gmail.com>
 Source: https://github.com/alexparshin1/xmq_public
 Comment: SPTK 5.6.27 is vendored under vendor/sptk/ from
  https://github.com/alexparshin1/sptk5 (tag 5.6.27), as the binary package
@@ -218,9 +219,8 @@ Copyright: 2013-2025, Daniel Parker
  1991-2026, Unicode, Inc.
 License: BSL-1.0 and Unicode-3.0
 Comment: The ConvertUTF-derived part is under the Unicode License V3; the old
- pre-2004 grant text was updated by
- debian/patches/0001-fix-old-unicode-license-in-jsoncons.patch (Debian bug
- #854209).
+ pre-2004 grant text is replaced in the vendored copy by debian/vendor-sync.sh
+ (Debian bug #854209).
 
 Files: vendor/sptk/googletest/**
 Copyright: 2008, Google Inc.

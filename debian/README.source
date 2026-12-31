@@ -28,11 +28,13 @@ access and cannot run npm ci. Regenerate it with debian/update-prebuilt-gui.sh
 when gui-react/ changes. debian/rules installs the prebuilt bundle into the
 XMQ build tree with fresh timestamps so make does not try to rebuild it.
 
-Patches
--------
-debian/patches/0001-fix-old-unicode-license-in-jsoncons.patch updates the
-pre-2004 Unicode license notice in the vendored jsoncons header to the
-Unicode License V3 (DFSG-free, see Debian bug #854209).
+Vendored license fix
+--------------------
+The pinned jsoncons header in SPTK carries the pre-2004 Unicode license
+notice, which is not DFSG-free. debian/vendor-sync.sh replaces that comment
+block with the Unicode License V3 text (see Debian bug #854209) while copying
+SPTK, so the orig tarball carries the DFSG-free notice and no quilt patch is
+needed. The change is a comment only and does not alter the compiled code.
 
 Build
 -----

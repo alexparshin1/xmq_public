@@ -17,8 +17,10 @@ Build-Depends:
     libmariadb-dev,
     libgtest-dev,
     libldap2-dev
-Standards-Version: 4.6.0
+Standards-Version: 4.7.4
 Homepage: https://www.sptk.net
+Vcs-Git: https://github.com/alexparshin1/xmq_public.git
+Vcs-Browser: https://github.com/alexparshin1/xmq_public
 
 Package: xmq-server
 Architecture: any
