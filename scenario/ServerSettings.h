@@ -19,9 +19,28 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace xmq {
 namespace scn {
+
+/// One named set of settings: the values a scenario names with ${VAR}.
+struct Profile
+{
+    std::string name;
+    std::map<std::string, std::string> values;
+};
+
+/// The settings file: the profile xmq_scn uses plus every profile the file holds.
+/// One profile, "Default", always exists; the editor refuses to delete it.
+struct SettingsFile
+{
+    std::string currentProfile;
+    std::vector<Profile> profiles;
+
+    /// The profile `currentProfile` names, or nullptr when the name is missing.
+    [[nodiscard]] const Profile* current() const;
+};
 
 /**
  * @brief Server settings for scenario files: the variables a scenario names with ${VAR}.
@@ -32,8 +51,10 @@ namespace scn {
  *
  *  1. the process environment (NAME=value),
  *  2. the settings file ~/.config/xmq/xmq_runner/<name> (or $XDG_CONFIG_HOME/xmq/...), a JSON
- *     map of variable name to string value; <name> is $XMQ_SCN_SETTINGS_FILE when it names a
- *     plain file, "xmq_scn.settings" otherwise,
+ *     object with a "current_profile" name and a "profiles" array; <name> is
+ *     $XMQ_SCN_SETTINGS_FILE when it names a plain file, "xmq_scn.settings" otherwise. A file
+ *     in the older flat format - a JSON object of variable names - is read as the Default
+ *     profile,
  *  3. a ${VAR:-default} written in the scenario itself.
  *
  * This unit holds the settings-file reader, the whole-server URI parser and the substitution
@@ -61,12 +82,13 @@ public:
     [[nodiscard]] static std::filesystem::path userScenarioDirectory();
 
     /**
-     * @brief Read the settings file into a map of name to value.
+     * @brief Read the current profile of the settings file into a map of name to value.
      *
      * A missing or empty file yields an empty map - not an error: a scenario that names no
-     * variable runs fine without the file. A file that exists but is not a JSON object of
-     * strings throws an exception naming the file and the problem (house style: object,
-     * variable, why).
+     * variable runs fine without the file. A file that exists but is not the JSON object of
+     * profiles throws an exception naming the file and the problem (house style: object,
+     * variable, why). A flat JSON object of variable names - the pre-profiles format - is
+     * read as the Default profile.
      */
     [[nodiscard]] static std::map<std::string, std::string> load(const std::filesystem::path& file);
 
@@ -74,6 +96,30 @@ public:
      * @brief Read the settings file at settingsFile(), or an empty map when it is missing.
      */
     [[nodiscard]] static std::map<std::string, std::string> loadDefault();
+
+    /**
+     * @brief Read the settings file and resolve it to the whole profiles structure.
+     *
+     * A missing or empty file yields a Default profile with no values, the current one: an
+     * empty set of settings, not an error. A flat JSON object of variable names (the pre-profiles
+     * format) is read as the Default profile. A file whose profiles are broken throws an
+     * exception naming the file and the problem. The file is never rewritten here; migration
+     * happens when the editor saves.
+     *
+     * @throws sptk::Exception naming the file, the profile and the problem.
+     */
+    [[nodiscard]] static SettingsFile loadProfiles(const std::filesystem::path& file);
+
+    /**
+     * @brief Write the settings file in the profiles format, mode 600.
+     *
+     * The file is written atomically enough for a person editing one file: it is created in
+     * place, mode 600 before any secret value reaches it. Existing content is never preserved
+     * beyond the profiles in `data` - callers pass the whole file.
+     *
+     * @throws sptk::Exception naming the file and the problem.
+     */
+    static void writeProfiles(const std::filesystem::path& file, const SettingsFile& data);
 
     /**
      * @brief Resolve one variable the way a scenario file's ${VAR} does.

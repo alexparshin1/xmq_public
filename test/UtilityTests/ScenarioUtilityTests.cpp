@@ -1435,3 +1435,130 @@ TEST(ScenarioUtilityTests, ListScenariosAddsUserGroup)
     filesystem::remove_all(tempDir);
     filesystem::remove_all(emptyCwd);
 }
+
+TEST(ServerSettingsTests, LoadProfilesReadsNewFormatAndResolvesCurrent)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-new");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Second", "profiles": [{"name": "Default", "HOST": "d"}, {"name": "Second", "HOST": "s", "PORT": "1883"}]})";
+    }
+
+    const auto data = ServerSettings::loadProfiles(file);
+
+    ASSERT_EQ(data.currentProfile, "Second");
+    ASSERT_EQ(data.profiles.size(), 2u);
+    const auto* current = data.current();
+    ASSERT_NE(current, nullptr);
+    EXPECT_EQ(current->name, "Second");
+    EXPECT_EQ(current->values.at("HOST"), "s");
+    EXPECT_EQ(current->values.at("PORT"), "1883");
+    EXPECT_EQ(ServerSettings::load(file).at("PORT"), "1883");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadProfilesMigratesFlatFormatAsDefaultProfile)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-migrate");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"HOST": "flat", "PORT": "1883"})";
+    }
+
+    const auto data = ServerSettings::loadProfiles(file);
+
+    ASSERT_EQ(data.currentProfile, "Default");
+    ASSERT_EQ(data.profiles.size(), 1u);
+    EXPECT_EQ(data.profiles.front().name, "Default");
+    EXPECT_EQ(data.profiles.front().values.at("HOST"), "flat");
+    EXPECT_EQ(ServerSettings::load(file).at("PORT"), "1883");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadProfilesRejectsDuplicateNames)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-dup");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Default", "profiles": [{"name": "Default"}, {"name": "Default"}]})";
+    }
+
+    EXPECT_THROW((void)ServerSettings::loadProfiles(file), sptk::Exception);
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadProfilesRejectsMissingDefaultProfile)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-no-default");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Other", "profiles": [{"name": "Other"}]})";
+    }
+
+    EXPECT_THROW((void)ServerSettings::loadProfiles(file), sptk::Exception);
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadProfilesFallsBackToDefaultWhenCurrentIsMissing)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-missing-current");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Gone", "profiles": [{"name": "Default", "HOST": "d"}, {"name": "Other"}]})";
+    }
+
+    const auto data = ServerSettings::loadProfiles(file);
+
+    EXPECT_EQ(data.currentProfile, "Default");
+    EXPECT_EQ(ServerSettings::load(file).at("HOST"), "d");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, WriteProfilesRoundTripsAndHasMode600)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-roundtrip");
+    const auto file = tempDir / "xmq_scn.settings";
+
+    xmq::scn::SettingsFile data;
+    data.currentProfile = "Second";
+    xmq::scn::Profile defaultProfile {"Default", {{"HOST", "d"}}};
+    xmq::scn::Profile second {"Second", {{"HOST", "s"}, {"PORT", "1883"}}};
+    data.profiles.push_back(defaultProfile);
+    data.profiles.push_back(second);
+
+    ServerSettings::writeProfiles(file, data);
+
+    const auto reread = ServerSettings::loadProfiles(file);
+    EXPECT_EQ(reread.currentProfile, "Second");
+    ASSERT_EQ(reread.profiles.size(), 2u);
+    EXPECT_EQ(reread.profiles[1].values.at("PORT"), "1883");
+
+    const auto mode = filesystem::status(file).permissions();
+    EXPECT_EQ(static_cast<int>(mode), 0600); // 600: only the owner may read or write
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, WriteProfilesRefusesWithoutDefault)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-refuses");
+    const auto file = tempDir / "xmq_scn.settings";
+
+    xmq::scn::SettingsFile data;
+    data.currentProfile = "Other";
+    data.profiles.push_back({"Other", {{"HOST", "x"}}});
+
+    EXPECT_THROW(ServerSettings::writeProfiles(file, data), sptk::Exception);
+
+    filesystem::remove_all(tempDir);
+}
