@@ -60,4 +60,3 @@
 --tar-ignore=debian/files
 --tar-ignore=.cmake
 --tar-ignore=LoadTest/results
---tar-ignore=./msi

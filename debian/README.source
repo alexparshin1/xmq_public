@@ -32,8 +32,8 @@ Repacked upstream tarball
 -------------------------
 The orig tarball is built without msi/, the Windows installer project and its
 prebuilt VC_redist.x64.exe prerequisite, which the Debian package does not
-build or ship. The upstream git repository keeps msi/; debian/source/options
-also lists it in --tar-ignore.
+build or ship. The upstream git repository keeps msi/; the repack step removes
+it from the tree before the tarball and source package are built.
 
 Vendored license fix
 --------------------
