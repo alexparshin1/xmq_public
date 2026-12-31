@@ -83,8 +83,10 @@ From `~/workspace/xmq_public/LoadTest` on thinker10:
 `--version` is the XMQ version the run measures, and it is the one input that changes between
 runs: it goes into the record header, and it names both the log directory under `results/raw/` and
 the results directory `--file` files under. Broker URI, credentials, client NIC and source-address
-range come from `~/.config/xmq/xmq_runner/xmq_scn.settings` (edited from `xmq_runner` F6); the
-environment name comes only from `XMQ_ENV` (default `Bench`). The broker itself is the installed
+range come from the selected named profile in `~/.config/xmq/xmq_runner/xmq_scn.settings`
+(edited from `xmq_runner` F6). Pass `--profile NAME` to choose a profile explicitly, or set
+`XMQ_SCN_PROFILE`; otherwise the file's `current_profile` is used. The flat pre-profiles format
+is no longer accepted. The environment name comes only from `XMQ_ENV` (default `Bench`). The broker itself is the installed
 systemd service on thinker11. Every run gets a directory of its own:
 
 ```

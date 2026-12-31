@@ -32,6 +32,9 @@ ScenarioCommandLine::ScenarioCommandLine(const std::vector<std::string>& args)
                     "in the current directory first, then in the user scenario directory "
                     "(~/.config/xmq/xmq_runner), then in the installed scenario directory "
                     "(share/xmq next to this utility's executable), e.g. '1M-Connections-5K-rate.scn'.");
+    defineParameter("profile", "", "name", "", alwaysVisible, "",
+                    "Settings profile name in xmq_scn.settings. Defaults to XMQ_SCN_PROFILE when set, "
+                    "otherwise the file's current_profile.");
     defineParameter("subscriber-host", "", "host", "", alwaysVisible, "",
                     "Broker the subscribers connect to, when it differs from the publishers'. "
                     "Used to test bridging: messages published on the scenario's server must "

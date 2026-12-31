@@ -34,6 +34,8 @@ struct RunSpec
     std::string subnet;               ///< CLIENT_SUBNET from the server settings file.
     std::string firstOctet;           ///< CLIENT_FIRST from the server settings file.
     std::string count;                ///< CLIENT_COUNT from the server settings file.
+    std::string profile;              ///< Settings profile name; empty uses XMQ_SCN_PROFILE or current_profile.
+    std::string settle;               ///< --settle seconds, empty or "0" means no pause between scenarios.
     std::string out;                  ///< Where the run writes its per-scenario logs.
     std::string note;                 ///< Free-text line for the record.
     bool        restartBroker {false};  ///< Restart the broker before each scenario (--managed-profile).
@@ -67,7 +69,7 @@ struct RunTargetSettings
     std::string firstOctet;
     std::string count;
 };
-[[nodiscard]] RunTargetSettings loadRunTargetSettings();
+[[nodiscard]] RunTargetSettings loadRunTargetSettings(const std::string& profile = {});
 void applyRunTargetSettings(RunSpec& spec);
 
 /// The ssh target for a run: "user@server" when PRIMARY_SSH_USER is set, the bare server when it

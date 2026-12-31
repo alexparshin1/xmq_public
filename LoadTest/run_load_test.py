@@ -47,6 +47,7 @@ def usage(stream=None):
         "Client identity / scenario:\n"
         "  --id-prefix PREFIX        xmq_scn --id-prefix (default: {prefix}).\n"
         "  --scenario FILE           Scenario .scn file, relative to this directory or absolute path.\n"
+        "  --profile NAME            Settings profile from xmq_scn.settings (default: XMQ_SCN_PROFILE or current_profile).\n"
         "\n"
         "Secondary-IP setup (passed through to make_ip_addresses.py):\n"
         "  --iface IFACE             Interface to bind to (default: {nic}).\n"
@@ -295,7 +296,12 @@ def main():
     except (AttributeError, ValueError):
         pass
 
-    args = parse_args(sys.argv[1:])
+    try:
+        argv = scenario_settings.take_profile_option(sys.argv[1:])
+    except ValueError as error:
+        sys.stderr.write("run_load_test: {0}\n".format(error))
+        sys.exit(2)
+    args = parse_args(argv)
     script_dir = os.path.dirname(os.path.abspath(__file__))
 
     scenario = args["scenario"]

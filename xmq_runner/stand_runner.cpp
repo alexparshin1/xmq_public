@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
 #include <cstring>
 #include <ctime>
 #include <set>
@@ -2191,6 +2192,9 @@ int showResults(bool once);
 
 int main(int argc, char** argv)
 {
+    // In-process TLS scenarios write from worker threads; a peer closing early must be a write
+    // error in the engine, not a SIGPIPE that takes the runner down.
+    signal(SIGPIPE, SIG_IGN);
     if (argc == 1)
     {
         // A missing or empty settings file is the runner's first start: seed it with the default

@@ -77,10 +77,15 @@ def main():
         sys.stdout.reconfigure(line_buffering=True)
     except (AttributeError, ValueError):
         pass
-    if sys.argv[1:2] == ["-h"] or sys.argv[1:2] == ["--help"]:
+    try:
+        argv = scenario_settings.take_profile_option(sys.argv[1:])
+    except ValueError as error:
+        die(str(error))
+    if argv[:1] == ["-h"] or argv[:1] == ["--help"]:
         print("""Usage: {0} [XMQ_VERSION]
 
   Run the full home-stand bench set for XMQ_VERSION and compare it with {1}.
+  --profile NAME  Settings profile from xmq_scn.settings (default: XMQ_SCN_PROFILE or current_profile).
   With no argument the version is read from ~/workspace/xmq_public/VERSION.txt.
   Checks readiness (persistence off, Release builds) before starting.""".format(
             os.path.basename(sys.argv[0]), BASELINE))
@@ -91,9 +96,9 @@ def main():
             SERVER = scenario_settings.target()["server"]
         except ValueError as error:
             die(str(error))
-    if len(sys.argv) - 1 > 1:
+    if len(argv) > 1:
         die("at most one argument: XMQ_VERSION")
-    version = sys.argv[1] if len(sys.argv) > 1 else ""
+    version = argv[0] if argv else ""
     if not version:
         source_dir = os.environ.get("XMQ_SOURCE_DIR") or os.path.join(
             os.path.expanduser("~"), "workspace", "xmq_public")

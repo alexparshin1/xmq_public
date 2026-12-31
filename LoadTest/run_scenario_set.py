@@ -44,6 +44,7 @@ output_mode = "runner"
 setup_cmd = ""
 wait_host = ""
 wait_port = "1883"
+settle_seconds = 0
 out_dir = ""
 record = ""
 nic = ""
@@ -78,6 +79,7 @@ def usage(stream=None):
         stream = sys.stdout
     text = """Usage: {script} [options] --scenario NAME --scenario NAME [-- <run_load_test.py options>]
 
+  --profile NAME            Settings profile from xmq_scn.settings (default: XMQ_SCN_PROFILE or current_profile).
   --scenario NAME           One scenario, repeatable: names the set and its order. A name carries
                             no extension (run_scenario_set adds .scn) and is resolved in
                             ~/.config/xmq/xmq_runner first, then next to this script; a full file
@@ -101,6 +103,8 @@ Options:
                             2026-09-12 was published: a dash where the rival brokers have numbers.
   --stats-process NAME      Process to sample on that host (default xmq_server). Name it for the
                             broker being measured - mosquitto, emqx, flashmq.
+  --settle SECONDS          Wait this many seconds after each scenario before the next (not after
+                            the last), so client sockets from the previous scenario leave TIME_WAIT.
   --wait-for HOST[:PORT]    After the restart, wait for this TCP port to accept before running
                             (default port 1883). Without it a scenario can start against a broker
                             that has not finished coming up.
@@ -151,7 +155,7 @@ def die(message):
 
 def parse_args(argv):
     global scenario_args, restart_cmd, allow_no_stats, stats_host, stats_process
-    global output_mode, setup_cmd, wait_host, wait_port
+    global output_mode, setup_cmd, wait_host, wait_port, settle_seconds
     global out_dir, record, version, broker, server_note, client_note, notes, passthrough, nic
 
     i = 0
@@ -176,6 +180,14 @@ def parse_args(argv):
             wait_host = value.split(':', 1)[0]
             if ':' in value:
                 wait_port = value.rsplit(':', 1)[1]
+            i += 2
+        elif arg == "--settle":
+            try:
+                settle_seconds = int(argv[i + 1])
+            except (IndexError, ValueError):
+                die("--settle needs a number of seconds")
+            if settle_seconds < 0:
+                die("--settle cannot be negative")
             i += 2
         elif arg == "--nic":
             nic = argv[i + 1]; i += 2
@@ -744,7 +756,11 @@ def main():
     global set_started_epoch, set_started_at, set_finished, set_finished_epoch
     global run_ended_epoch, log
 
-    parse_args(sys.argv[1:])
+    try:
+        argv = scenario_settings.take_profile_option(sys.argv[1:])
+    except ValueError as error:
+        die(str(error))
+    parse_args(argv)
 
     if not scenario_args:
         sys.stderr.write("No scenarios given; pass --scenario NAME for each scenario.\n")
@@ -802,7 +818,11 @@ def main():
     if not restart_cmd:
         sys.stderr.write("WARNING: no --restart-cmd, so every scenario after the first runs against whatever state the one before it left.\n")
 
-    for scenario in scenarios:
+    for scenario_index, scenario in enumerate(scenarios):
+        if scenario_index > 0 and settle_seconds:
+            sys.stdout.write("=== {0}: waiting {1}s after the previous scenario\n".format(
+                time.strftime("%H:%M:%S"), settle_seconds))
+            time.sleep(settle_seconds)
         scenario_started_epoch = int(time.time())
         name = scenario[:-4] if scenario.endswith('.scn') else scenario
         log_dir = os.path.join(out_dir, name)

@@ -52,6 +52,7 @@ def usage():
     lines = [
         "Usage: {0} [--server HOST] [--persistent] [--node NAME]".format(os.path.basename(sys.argv[0])),
         "",
+        "  --profile NAME  settings profile from xmq_scn.settings (default: XMQ_SCN_PROFILE or current_profile)",
         "  --server HOST   broker host (default: PRIMARY_BROKER host from xmq_scn.settings)",
         "  --persistent    persistence campaign: skip the persistence-off check",
         "  --node NAME     xmq_node row whose persist_enabled is read (default: the remote node name)",
@@ -157,7 +158,12 @@ def release_binary(label, path):
     ok("{0}: Release build ({1})".format(label, path))
 
 
-server, persistent, node = parse_args(sys.argv[1:])
+try:
+    _argv = scenario_settings.take_profile_option(sys.argv[1:])
+except ValueError as error:
+    sys.stderr.write("stand_readiness: {0}\n".format(error))
+    sys.exit(1)
+server, persistent, node = parse_args(_argv)
 
 sys.stdout.write("== readiness checks ==\n")
 

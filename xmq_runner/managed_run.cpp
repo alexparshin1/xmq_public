@@ -426,7 +426,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             out << "xmq_runner: " << failureOut << endl;
             return 1;
         }
-        xmq::scn::ScenarioRunner runner(scenarioFile.string());
+        xmq::scn::ScenarioRunner runner(scenarioFile.string(), spec.profile);
         auto persistenceMode = string {"off"};
         bool persistenceModeGiven = false;
         const auto& configuredPersistence = runner.scenario().m_parameters.m_persistence;

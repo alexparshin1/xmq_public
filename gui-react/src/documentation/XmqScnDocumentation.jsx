@@ -52,6 +52,7 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn -r 1000 -C 500000 -d 60
                 <li><code>-P</code>, <code>--password</code>: Password.</li>
                 <li><code>-m</code>, <code>--payload-size</code>: Message size. (Default: 0)</li>
                 <li><code>-p</code>, <code>--port</code>: Server port number. (Default: 1883)</li>
+                <li><code>--profile</code>: Settings profile name in <code>~/.config/xmq/xmq_runner/xmq_scn.settings</code>. Defaults to <code>XMQ_SCN_PROFILE</code> when set, otherwise the file's <code>current_profile</code>.</li>
                 <li><code>--progress</code>: Show a live, in-place progress bar for the connect and publish phases. Off by default; leave off when redirecting output to a file or log.</li>
                 <li><code>-D</code>, <code>--property</code>: Command properties. See <a href="#connect-properties">Connect Properties</a> section below. This parameter can be specified multiple times.</li>
                 <li><code>-V</code>, <code>--protocol-version</code>: Protocol version: {'{3,4,5}'}. (Default: 3)</li>
@@ -107,6 +108,17 @@ xmq_scn -s Enterprise/Point-To-Point-50K-50K-50K-50K.scn -r 1000 -C 500000 -d 60
                 applies through <code>broker_persistent_mode.py --backend-uri</code>. The shipped set
                 covers connection ramps, fan-in, fan-out, and point-to-point, at sizes from 10,000 to
                 1,000,000 connections.
+            </p>
+        </section>
+        <section>
+            <h2>Settings Profiles</h2>
+            <p>
+                Variables referenced by a scenario are resolved from the selected profile in
+                <code>~/.config/xmq/xmq_runner/xmq_scn.settings</code>, a JSON object with
+                <code>current_profile</code> and a <code>profiles</code> array of named objects.
+                Select a profile with <code>--profile NAME</code>, else <code>XMQ_SCN_PROFILE</code>,
+                else the file's <code>current_profile</code>. The old flat JSON object format is
+                rejected with an error naming the file.
             </p>
         </section>
         <section>

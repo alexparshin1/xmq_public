@@ -847,13 +847,13 @@ TEST(ServerSettingsTests, LoadMissingFileIsEmptyMap)
     filesystem::remove_all(tempDir);
 }
 
-TEST(ServerSettingsTests, LoadReadsJsonObjectOfStrings)
+TEST(ServerSettingsTests, LoadReadsProfileOfStrings)
 {
     const auto tempDir = makeEmptyTempDirectory("load-object");
     const auto file = tempDir / "xmq_scn.settings";
     {
         ofstream out(file);
-        out << R"({"SERVER1": "host:1883", "PAYLOAD_SIZE": "32"})";
+        out << R"({"current_profile": "Default", "profiles": [{"name": "Default", "SERVER1": "host:1883", "PAYLOAD_SIZE": "32"}]})";
     }
 
     const auto settings = ServerSettings::load(file);
@@ -885,7 +885,7 @@ TEST(ServerSettingsTests, LoadRejectsNonStringValue)
     const auto file = tempDir / "xmq_scn.settings";
     {
         ofstream out(file);
-        out << R"({"PORT": 1883})";
+        out << R"({"current_profile": "Default", "profiles": [{"name": "Default", "PORT": 1883}]})";
     }
 
     EXPECT_THROW(ServerSettings::load(file), sptk::Exception);
@@ -1459,22 +1459,85 @@ TEST(ServerSettingsTests, LoadProfilesReadsNewFormatAndResolvesCurrent)
     filesystem::remove_all(tempDir);
 }
 
-TEST(ServerSettingsTests, LoadProfilesMigratesFlatFormatAsDefaultProfile)
+TEST(ServerSettingsTests, LoadSelectsNamedProfile)
 {
-    const auto tempDir = makeEmptyTempDirectory("profiles-migrate");
+    const auto tempDir = makeEmptyTempDirectory("load-named-profile");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Default", "profiles": [{"name": "Default", "HOST": "d"}, {"name": "Windows", "HOST": "win", "PORT": "1883"}]})";
+    }
+
+    const auto settings = ServerSettings::load(file, "Windows");
+
+    EXPECT_EQ(settings.at("HOST"), "win");
+    EXPECT_EQ(settings.at("PORT"), "1883");
+    EXPECT_EQ(ServerSettings::load(file).at("HOST"), "d");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadUsesProfileEnvironmentVariable)
+{
+    EnvironmentVariableGuard guard("XMQ_SCN_PROFILE");
+    const auto tempDir = makeEmptyTempDirectory("load-env-profile");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Default", "profiles": [{"name": "Default", "HOST": "d"}, {"name": "Windows", "HOST": "win"}]})";
+    }
+
+    setTestEnvironmentVariable("XMQ_SCN_PROFILE", "Windows");
+    EXPECT_EQ(ServerSettings::load(file).at("HOST"), "win");
+    EXPECT_EQ(ServerSettings::load(file, "Default").at("HOST"), "d");
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, UnknownProfileErrorNamesFileAndProfile)
+{
+    const auto tempDir = makeEmptyTempDirectory("load-unknown-profile");
+    const auto file = tempDir / "xmq_scn.settings";
+    {
+        ofstream out(file);
+        out << R"({"current_profile": "Default", "profiles": [{"name": "Default", "HOST": "d"}]})";
+    }
+
+    try
+    {
+        (void) ServerSettings::load(file, "MissingProfile");
+        FAIL() << "expected an unknown profile to be rejected";
+    }
+    catch (const sptk::Exception& e)
+    {
+        const auto message = e.message();
+        EXPECT_NE(message.find(file.string()), string::npos) << message;
+        EXPECT_NE(message.find("MissingProfile"), string::npos) << message;
+    }
+
+    filesystem::remove_all(tempDir);
+}
+
+TEST(ServerSettingsTests, LoadProfilesRejectsFlatFormat)
+{
+    const auto tempDir = makeEmptyTempDirectory("profiles-flat");
     const auto file = tempDir / "xmq_scn.settings";
     {
         ofstream out(file);
         out << R"({"HOST": "flat", "PORT": "1883"})";
     }
 
-    const auto data = ServerSettings::loadProfiles(file);
-
-    ASSERT_EQ(data.currentProfile, "Default");
-    ASSERT_EQ(data.profiles.size(), 1u);
-    EXPECT_EQ(data.profiles.front().name, "Default");
-    EXPECT_EQ(data.profiles.front().values.at("HOST"), "flat");
-    EXPECT_EQ(ServerSettings::load(file).at("PORT"), "1883");
+    try
+    {
+        (void) ServerSettings::loadProfiles(file);
+        FAIL() << "expected the old flat settings format to be rejected";
+    }
+    catch (const sptk::Exception& e)
+    {
+        const auto message = e.message();
+        EXPECT_NE(message.find(file.string()), string::npos) << message;
+        EXPECT_NE(message.find("profiles"), string::npos) << message;
+    }
 
     filesystem::remove_all(tempDir);
 }

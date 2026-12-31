@@ -22,10 +22,10 @@
 namespace xmq {
 namespace scn {
 
-ScenarioRunner::ScenarioRunner(const std::string& filePath)
+ScenarioRunner::ScenarioRunner(const std::string& filePath, const std::string& profile)
     : m_engine(std::make_unique<ScenarioEngine>())
 {
-    m_engine->load(filePath);
+    m_engine->load(filePath, profile);
 }
 
 ScenarioRunner::ScenarioRunner(CTestScenario scenario)

@@ -13,6 +13,10 @@
 
 #include "Scenario.h"
 
+#ifndef _WIN32
+#include <csignal>
+#endif
+
 using namespace std;
 using namespace sptk;
 using namespace xmq;
@@ -20,6 +24,11 @@ using namespace xmq;
 int main(const int argc, const char* argv[])
 {
     const vector<string> args(argv, argv + argc);
+#ifndef _WIN32
+    // A TLS or TCP peer closing while a worker still writes must surface as a write error in
+    // the scenario, not kill the whole xmq_scn process with SIGPIPE.
+    signal(SIGPIPE, SIG_IGN);
+#endif
     try
     {
         Scenario scenario(args);

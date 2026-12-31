@@ -126,12 +126,19 @@ load-test failure.
   against these brokers for comparison.
 - `Load Testing.run.sh` — the standard run file shipped with `xmq_runner`; its `scenarios`
   array selects the six standard scenarios in order. A run file lists its scenarios directly,
-  and the broker, credentials and client source-address parameters come from
-  `~/.config/xmq/xmq_runner/xmq_scn.settings`. `XMQ_ENV` (default `Bench`) selects the results
-  tree `~/xmq_runner/<env-name>/results/`.
+  and the broker, credentials and client source-address parameters come from a named profile in
+  `~/.config/xmq/xmq_runner/xmq_scn.settings` (format `{"current_profile": "...", "profiles":
+  [{"name": "...", ...}]}`). Every tool accepts `--profile NAME`; without it, `XMQ_SCN_PROFILE`
+  is used, otherwise the file's `current_profile`. `XMQ_ENV` (default `Bench`) selects the
+  results tree `~/xmq_runner/<env-name>/results/`.
 - `results/` — `AWS/<version>/` and `Bench/<version>/`, one file per test; see
   `results/README.md`. Every version needs both before it is released.
 - `file_results.py` — files a scenario-set record into `results/`.
+
+`stand_run.py` and `run_scenario_set.py` accept `--settle SECONDS` to pause after each scenario
+before the next one. Run files carry the same value as `--settle`, edited as "Wait after
+scenario" in `xmq_runner --edit`. A pause is useful after a large connection test when sockets
+are still in `TIME_WAIT`, which otherwise makes the next connection ramp time out.
 
 ## Repeatable comparison runs
 

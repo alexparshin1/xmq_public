@@ -376,7 +376,7 @@ std::string ScenarioEngine::namespaceTopic(const std::string_view topic, const s
     return std::string(topicNamespace) + "/" + std::string(topic);
 }
 
-void ScenarioEngine::load(const std::filesystem::path& fpath)
+void ScenarioEngine::load(const std::filesystem::path& fpath, const std::string& profile)
 {
     Buffer buffer;
     buffer.loadFromFile(fpath);
@@ -389,7 +389,7 @@ void ScenarioEngine::load(const std::filesystem::path& fpath)
     // ~/.config/xmq/xmq_runner/xmq_scn.settings, or as ${VAR:-default} in the file itself. The shipped
     // scenario files are never edited for one person's broker.
     auto root = doc.root();
-    scn::ServerSettings::apply(root, fpath.filename().string());
+    scn::ServerSettings::apply(root, scn::ServerSettings::loadDefault(profile), fpath.filename().string());
 
     m_scenario.load(root);
     applyScenarioEncryption();

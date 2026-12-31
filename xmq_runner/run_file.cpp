@@ -610,10 +610,10 @@ fs::path runDirectory()
     return directory;
 }
 
-RunTargetSettings loadRunTargetSettings()
+RunTargetSettings loadRunTargetSettings(const string& profile)
 {
     const auto file = xmq::scn::ServerSettings::settingsFile();
-    const auto settings = xmq::scn::ServerSettings::load(file);
+    const auto settings = xmq::scn::ServerSettings::load(file, profile);
     auto required = [&settings, &file](const string& name) -> string
     {
         const auto found = settings.find(name);
@@ -648,7 +648,7 @@ RunTargetSettings loadRunTargetSettings()
 
 void applyRunTargetSettings(RunSpec& spec)
 {
-    const auto target = loadRunTargetSettings();
+    const auto target = loadRunTargetSettings(spec.profile);
     spec.server = target.server;
     spec.sshUser = target.sshUser;
     spec.brokerUser = target.brokerUser;
@@ -754,6 +754,14 @@ string toScript(const RunSpec& spec)
          << "os.execv(script, [\n"
          << "    \"stand_run.py\",\n"
          << "    " << (spec.restartBroker ? "\"--managed-profile\"" : "\"--existing-broker\"") << ",\n";
+    if (!spec.profile.empty())
+    {
+        text << "    \"--profile\", " << pyQuote(spec.profile) << ",\n";
+    }
+    if (!spec.settle.empty() && spec.settle != "0")
+    {
+        text << "    \"--settle\", " << pyQuote(spec.settle) << ",\n";
+    }
     if (!spec.scenarios.empty())
     {
         text << "    \"--set\", \"|\".join(scenarios),\n";
@@ -1016,6 +1024,14 @@ bool fromScript(const fs::path& file, RunSpec& spec)
         {
             spec.note = valueAfter(at);
         }
+        else if (argument == "--profile")
+        {
+            spec.profile = valueAfter(at);
+        }
+        else if (argument == "--settle")
+        {
+            spec.settle = valueAfter(at);
+        }
         else if (argument == "--managed-profile")
         {
             spec.restartBroker = true;
@@ -1056,6 +1072,14 @@ vector<string> validate(const RunSpec& spec)
     if (!spec.version.empty() && spec.version.find_first_of(" \t/'\"") != string::npos)
     {
         problems.push_back("--version cannot contain spaces or quotes");
+    }
+
+    if (!spec.settle.empty() && spec.settle != "0")
+    {
+        if (spec.settle.find_first_not_of("0123456789") != string::npos || spec.settle.size() > 9)
+        {
+            problems.push_back("Wait after scenario: '" + spec.settle + "' is not a non-negative number of seconds");
+        }
     }
 
     const auto environment = resultEnvironment();

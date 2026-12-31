@@ -43,8 +43,9 @@ public:
     /**
      * @brief Construct with a scenario file loaded from disk.
      * @param filePath Path to the scenario file.
+     * @param profile  Settings profile name; empty uses XMQ_SCN_PROFILE or current_profile.
      */
-    explicit ScenarioRunner(const std::string& filePath);
+    explicit ScenarioRunner(const std::string& filePath, const std::string& profile = {});
 
     /**
      * @brief Construct with a scenario passed in already built.

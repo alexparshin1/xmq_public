@@ -40,6 +40,9 @@ struct SettingsFile
 
     /// The profile `currentProfile` names, or nullptr when the name is missing.
     [[nodiscard]] const Profile* current() const;
+
+    /// The profile named `name`, or nullptr when there is no such profile.
+    [[nodiscard]] const Profile* find(const std::string& name) const;
 };
 
 /**
@@ -52,9 +55,8 @@ struct SettingsFile
  *  1. the process environment (NAME=value),
  *  2. the settings file ~/.config/xmq/xmq_runner/<name> (or $XDG_CONFIG_HOME/xmq/...), a JSON
  *     object with a "current_profile" name and a "profiles" array; <name> is
- *     $XMQ_SCN_SETTINGS_FILE when it names a plain file, "xmq_scn.settings" otherwise. A file
- *     in the older flat format - a JSON object of variable names - is read as the Default
- *     profile,
+ *     $XMQ_SCN_SETTINGS_FILE when it names a plain file, "xmq_scn.settings" otherwise. The
+ *     profile is --profile NAME, else $XMQ_SCN_PROFILE, else the file's current_profile,
  *  3. a ${VAR:-default} written in the scenario itself.
  *
  * This unit holds the settings-file reader, the whole-server URI parser and the substitution
@@ -84,27 +86,27 @@ public:
     /**
      * @brief Read the current profile of the settings file into a map of name to value.
      *
-     * A missing or empty file yields an empty map - not an error: a scenario that names no
-     * variable runs fine without the file. A file that exists but is not the JSON object of
-     * profiles throws an exception naming the file and the problem (house style: object,
-     * variable, why). A flat JSON object of variable names - the pre-profiles format - is
-     * read as the Default profile.
+     * A missing or empty file yields an empty map for the default selection - not an error: a
+     * scenario that names no variable runs fine without the file. When a profile is requested,
+     * a missing file or an unknown profile is an error naming the file and the profile. A file
+     * that exists but is not the JSON profiles object throws an exception naming the file and
+     * the problem (house style: object, variable, why). The flat pre-profiles format is no
+     * longer accepted.
      */
-    [[nodiscard]] static std::map<std::string, std::string> load(const std::filesystem::path& file);
+    [[nodiscard]] static std::map<std::string, std::string> load(const std::filesystem::path& file,
+                                                                 const std::string& profile = {});
 
     /**
      * @brief Read the settings file at settingsFile(), or an empty map when it is missing.
      */
-    [[nodiscard]] static std::map<std::string, std::string> loadDefault();
+    [[nodiscard]] static std::map<std::string, std::string> loadDefault(const std::string& profile = {});
 
     /**
      * @brief Read the settings file and resolve it to the whole profiles structure.
      *
      * A missing or empty file yields a Default profile with no values, the current one: an
-     * empty set of settings, not an error. A flat JSON object of variable names (the pre-profiles
-     * format) is read as the Default profile. A file whose profiles are broken throws an
-     * exception naming the file and the problem. The file is never rewritten here; migration
-     * happens when the editor saves.
+     * empty set of settings, not an error. A file whose profiles are broken - including a file
+     * still in the old flat format - throws an exception naming the file and the problem.
      *
      * @throws sptk::Exception naming the file, the profile and the problem.
      */

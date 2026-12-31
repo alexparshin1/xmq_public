@@ -110,22 +110,6 @@ string singleLine(string message)
 }
 
 /// The 1-based line on which JSON key `name` appears, for settings-file diagnostics.
-size_t findKeyLine(const string& text, const string& name)
-{
-    const auto needle = "\"" + name + "\"";
-    istringstream stream(text);
-    string line;
-    size_t number = 0;
-    while (getline(stream, line))
-    {
-        ++number;
-        if (line.find(needle) != string::npos)
-        {
-            return number;
-        }
-    }
-    return number == 0 ? 1 : number;
-}
 
 /// The children of the array node `array` (an empty vector when it is not an array).
 const sptk::xdoc::Node::Nodes& arrayItems(const sptk::xdoc::SNode& array)
@@ -348,17 +332,34 @@ fs::path ServerSettings::userScenarioDirectory()
     return fs::path(getenv("HOME") ? getenv("HOME") : "") / ".config" / "xmq" / "xmq_runner";
 }
 
-map<string, string> ServerSettings::load(const fs::path& file)
+map<string, string> ServerSettings::load(const fs::path& file, const string& profile)
 {
+    string selected = profile;
+    if (selected.empty())
+    {
+        if (const char* env = getenv("XMQ_SCN_PROFILE"); env != nullptr && *env != '\0')
+        {
+            selected = env;
+        }
+    }
+
     error_code ec;
     if (!fs::exists(file, ec))
     {
-        return {}; // Missing file: the scenario may name no variable at all.
+        if (selected.empty())
+        {
+            return {}; // Missing file: the scenario may name no variable at all.
+        }
+        throw sptk::Exception(file.string() + ": settings file not found for profile \"" + selected + "\".");
     }
 
     const auto fileData = loadProfiles(file);
-    const auto* profile = fileData.current();
-    return profile != nullptr ? profile->values : map<string, string> {};
+    const auto* chosen = selected.empty() ? fileData.current() : fileData.find(selected);
+    if (chosen == nullptr)
+    {
+        throw sptk::Exception(file.string() + ": profile \"" + selected + "\" is not found.");
+    }
+    return chosen->values;
 }
 
 const Profile* SettingsFile::current() const
@@ -366,6 +367,18 @@ const Profile* SettingsFile::current() const
     for (const auto& profile: profiles)
     {
         if (profile.name == currentProfile)
+        {
+            return &profile;
+        }
+    }
+    return nullptr;
+}
+
+const Profile* SettingsFile::find(const std::string& name) const
+{
+    for (const auto& profile: profiles)
+    {
+        if (profile.name == name)
         {
             return &profile;
         }
@@ -426,31 +439,10 @@ SettingsFile ServerSettings::loadProfiles(const fs::path& file)
         throw sptk::Exception(file.string() + ": expected a JSON object of profiles.");
     }
 
-    // A "profiles" child that is not an array is a variable named "profiles" in the flat
-    // format, not a new-format file; only a JSON array selects the profiles format.
     const auto profilesNode = findChild(root, "profiles");
-    const auto profileListsFlat = profilesNode == nullptr ||
-                                  profilesNode->type() != sptk::xdoc::Node::Type::Array;
-
-    if (profileListsFlat)
+    if (profilesNode == nullptr)
     {
-        // The pre-profiles format: a flat JSON object of variable names. Read it as the
-        // Default profile; the file is not rewritten until the editor saves.
-        SettingsFile data;
-        data.currentProfile = "Default";
-        Profile defaultProfile {"Default", {}};
-        for (const auto& node: root->nodes())
-        {
-            const auto name = string(node->getName());
-            if (node->type() != sptk::xdoc::Node::Type::Text)
-            {
-                throw sptk::Exception(file.string() + ": line " + to_string(findKeyLine(rawText, name)) + ": " +
-                                       name + " is not a string.");
-            }
-            defaultProfile.values.insert_or_assign(name, string(node->getString()));
-        }
-        data.profiles.push_back(move(defaultProfile));
-        return data;
+        throw sptk::Exception(file.string() + ": \"profiles\" is missing; expected the profiles format (save the settings from xmq_runner).");
     }
 
     if (profilesNode->type() != sptk::xdoc::Node::Type::Array)
@@ -639,9 +631,9 @@ void ServerSettings::writeProfiles(const fs::path& file, const SettingsFile& dat
     chmod(file.c_str(), 0600);
 }
 
-map<string, string> ServerSettings::loadDefault()
+map<string, string> ServerSettings::loadDefault(const string& profile)
 {
-    return load(settingsFile());
+    return load(settingsFile(), profile);
 }
 
 optional<string> ServerSettings::resolve(const string& name,

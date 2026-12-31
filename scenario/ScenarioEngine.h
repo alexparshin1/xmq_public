@@ -59,7 +59,9 @@ public:
     const std::string& topicNamespace() const { return m_topicNamespace; }
     static std::string namespaceTopic(std::string_view topic, std::string_view topicNamespace);
 
-    void load(const std::filesystem::path& fpath);
+    /// Load a scenario file. \`profile\` selects the settings profile; empty uses
+    /// XMQ_SCN_PROFILE or the settings file's current_profile.
+    void load(const std::filesystem::path& fpath, const std::string& profile = {});
 
     std::string name() const;
     std::string type() const;

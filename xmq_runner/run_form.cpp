@@ -92,6 +92,8 @@ private:
         // in a run file: one place to edit, one set of values for the runner and the scripts.
         m_fields.push_back({"Scenarios", "The scenarios to run: Space or Enter toggles a name, Up/Down move", Kind::ScenarioList, nullptr, nullptr, {}});
         m_fields.push_back({"Run file", "Where to write this run file (under ~/.config/xmq/xmq_runner)", Kind::Text, &m_runFilePath, nullptr, {}});
+        m_fields.push_back({"Settings profile", "Profile in xmq_scn.settings; empty uses the current profile", Kind::Text, &m_spec.profile, nullptr, {}});
+        m_fields.push_back({"Wait after scenario", "Seconds to wait after each scenario, so TIME_WAIT sockets clear (0 or empty: no wait)", Kind::Text, &m_spec.settle, nullptr, {}, "0"});
         m_fields.push_back({"File results", "File the record with file_results.py when the set succeeds", Kind::Toggle, nullptr, &m_spec.fileResults, yesNo});
         m_fields.push_back({"Skip preflight", "Do not run preflight.py on either host", Kind::Toggle, nullptr, &m_spec.skipPreflight, yesNo});
         m_fields.push_back({"Note", "Free-text line for the record", Kind::Text, &m_spec.note, nullptr, {}});
@@ -138,7 +140,7 @@ private:
         const auto left = 1;
         const auto innerWidth = max(30, width - 2);
         const auto contentLeft = left + 2;
-        const auto labelWidth = 16;
+        const auto labelWidth = 20;
         const auto valueLeft = contentLeft + labelWidth;
         const auto valueWidth = max(8, innerWidth - labelWidth - 2);
 

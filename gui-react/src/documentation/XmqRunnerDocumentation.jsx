@@ -57,6 +57,16 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 scripts name.
             </p>
             <p>
+                Broker endpoint, credentials, client interface and source-address range live in
+                named profiles in <code>~/.config/xmq/xmq_runner/xmq_scn.settings</code>, edited
+                with <code>F6</code> from the main screen. A settings file has the form
+                <code>{"current_profile": "Windows", "profiles": [{"name": "Default", ...},
+                {"name": "Windows", ...}]}</code>. Run files and <code>stand_run.py</code> accept
+                <code>--profile NAME</code>; when omitted, <code>XMQ_SCN_PROFILE</code> is used,
+                otherwise the file's <code>current_profile</code>. The flat pre-profiles format is
+                no longer accepted.
+            </p>
+            <p>
                 A scenario marked <code>"encrypted": true</code> runs over TLS and uses the port
                 named in its own <code>server.port</code> (the bench TLS scenarios use
                 <code>8883</code>); plain scenarios stay on TCP port <code>1883</code>.
@@ -79,7 +89,10 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 the selected flags, so they can be read, edited or executed by hand. The chosen
                 scenarios sit in a <code>scenarios = [...]</code> array at the top of the file;
                 edit that list to change the set. Older run files named <code>*.run.sh</code> or
-                carrying a <code>--set</code> file are still loaded.
+                carrying a <code>--set</code> file are still loaded. The <b>Wait after scenario</b>
+                field (the <code>--settle SECONDS</code> argument in a run file) pauses that many
+                seconds after each scenario before the next one, letting client sockets leave
+                <code>TIME_WAIT</code>; 0 or empty disables it.
             </p>
             <p>
                 Results under the same state directory are kept separately from run files. Each

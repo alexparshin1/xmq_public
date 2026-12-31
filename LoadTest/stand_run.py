@@ -65,6 +65,7 @@ user = None
 password = None
 tls_port = None
 out_dir = ""
+settle_seconds = 0
 results_dir = ""
 # Environment name from XMQ_ENV (Bench when unset): names the results root.
 environment = ""
@@ -97,6 +98,7 @@ def usage(stream=None):
                          XMQ, flashmq for FlashMQ).
 
 Options:
+  --profile NAME         Settings profile from xmq_scn.settings (default: XMQ_SCN_PROFILE or current_profile).
   --existing-broker      Test the running MQTT endpoint without SSH, setup, or broker restarts (default).
   --managed-profile      Restart the broker's systemd unit before each scenario.
   --set SET              Scenarios to run, without extensions and separated by '|', e.g.
@@ -120,6 +122,8 @@ Options:
                          the previous record's Host line to keep a series comparable.
   --client-note TEXT     Record's Client: line. Default: this host, the bound-address count, xmq_scn.
   --setup-cmd CMD        Passed to run_scenario_set.py --setup-cmd, with $XMQ_SCENARIO set.
+  --settle SECONDS       Wait this long after each scenario before the next (not after the last),
+                         so client sockets from the previous scenario leave TIME_WAIT (default: 0).
   --note TEXT            Free-text line for the record; repeatable.
   --file                 File the record under ~/xmq_runner/<XMQ_ENV>/results when the set succeeds.
   --skip-preflight       Do not run preflight.py on either host.
@@ -175,6 +179,7 @@ def parse_args(argv):
             "--server-note": lambda v: _set("server_note", v),
             "--client-note": lambda v: _set("client_note", v),
             "--setup-cmd": lambda v: _set("setup_cmd", v),
+            "--settle": lambda v: _set("settle_seconds", v),
             "--note": lambda v: notes.append(v),
         }
         if arg in value_options:
@@ -310,7 +315,11 @@ def main():
     except (AttributeError, ValueError):
         pass
 
-    parse_args(sys.argv[1:])
+    try:
+        argv = scenario_settings.take_profile_option(sys.argv[1:])
+    except ValueError as error:
+        die(str(error))
+    parse_args(argv)
 
     # The settings file is the single source of truth for the broker endpoint, credentials and
     # client source addresses; XMQ_ENV alone selects the results environment.
@@ -544,6 +553,13 @@ def main():
             cmd += ["--stats-process", stats_process]
     if setup_cmd:
         cmd += ["--setup-cmd", setup_cmd]
+    if str(settle_seconds) not in ("", "0"):
+        try:
+            if int(settle_seconds) < 0:
+                raise ValueError
+        except ValueError:
+            die("--settle needs a non-negative number of seconds")
+        cmd += ["--settle", str(settle_seconds)]
     for note in notes:
         cmd += ["--note", note]
     cmd += ["--", "--skip-ip-setup", "--subnet", subnet, "--first", first_octet, "--count", count,
