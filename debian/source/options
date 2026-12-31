@@ -13,7 +13,7 @@
 --tar-ignore=install_manifest*.txt
 --tar-ignore=CPackConfig.cmake
 --tar-ignore=CPackSourceConfig.cmake
---tar-ignore=xmq_runner
+--tar-ignore=./xmq_runner
 --tar-ignore=xmq_server
 --tar-ignore=xmq_server.conf
 --tar-ignore=nohup.out
