@@ -59,9 +59,9 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
             <p>
                 Broker endpoint, credentials, client interface and source-address range live in
                 named profiles in <code>~/.config/xmq/xmq_runner/xmq_scn.settings</code>, edited
-                with <code>F6</code> from the main screen. A settings file has the form
-                <code>{"current_profile": "Windows", "profiles": [{"name": "Default", ...},
-                {"name": "Windows", ...}]}</code>. Run files and <code>stand_run.py</code> accept
+                with <code>F6</code> from the main screen. A settings file is a JSON object with a
+                <code>current_profile</code> name and a <code>profiles</code> array of named objects,
+                each carrying its variable values. Run files and <code>stand_run.py</code> accept
                 <code>--profile NAME</code>; when omitted, <code>XMQ_SCN_PROFILE</code> is used,
                 otherwise the file's <code>current_profile</code>. The flat pre-profiles format is
                 no longer accepted.
