@@ -6140,20 +6140,46 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
             return "The TLS material named in this configuration cannot be loaded.";
         }
 
-        // The jwt extension's settings live in xmq_extensions.conf beside the configuration, and
-        // --check-config cannot load the extension itself. It checks the one key this build adds
-        // the same way the extension does: an integer from 0 (off) through 86400 (one day). A
-        // malformed extension file is reported the same way, rather than being discovered at
-        // load time by a broker that was told it was fine.
+        // The jwt extension's settings live beside the configuration - in xmq_extensions.conf or
+        // in a fragment under xmq_extensions.d - and --check-config cannot load the extension
+        // itself. It checks the one key this build adds the same way the extension does: an
+        // integer from 0 (off) through 86400 (one day). A malformed extension file is reported
+        // the same way, rather than being discovered at load time by a broker that was told it
+        // was fine. The same file set the extension loader reads is what is checked: an operator
+        // who reads a valid verdict and still gets a refusal at load is exactly who this check
+        // exists for.
+        vector<filesystem::path> extensionFiles;
+        error_code                     extErrorCode;
         const auto extensionsFile = filesystem::path(configurationFile).replace_filename("xmq_extensions.conf");
-        error_code extErrorCode;
         if (filesystem::exists(extensionsFile, extErrorCode))
+        {
+            extensionFiles.push_back(extensionsFile);
+        }
+        const auto fragmentsDirectory = filesystem::path(configurationFile).replace_filename("xmq_extensions.d");
+        if (filesystem::is_directory(fragmentsDirectory, extErrorCode))
+        {
+            vector<filesystem::path> fragments;
+            for (const auto& entry: filesystem::directory_iterator(fragmentsDirectory, extErrorCode))
+            {
+                if (entry.is_regular_file(extErrorCode) && entry.path().extension() == ".conf")
+                {
+                    fragments.push_back(entry.path());
+                }
+            }
+            std::ranges::sort(fragments);
+            for (const auto& fragment: fragments)
+            {
+                extensionFiles.push_back(fragment);
+            }
+        }
+
+        for (const auto& extensionFile: extensionFiles)
         {
             Strings extensionProblems;
             try
             {
                 Buffer extConfig;
-                extConfig.loadFromFile(extensionsFile);
+                extConfig.loadFromFile(extensionFile);
                 xdoc::Document extDoc;
                 extDoc.load(extConfig);
                 for (const auto& node: extDoc.root()->nodes("extensions"))
@@ -6180,14 +6206,14 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
                             value < 0 || value > 86400)
                         {
                             extensionProblems.push_back(
-                                "Extension 'jwt' (" + extensionsFile.string() + "): recheck_seconds must be an integer from 0 to 86400 (0 switches the periodic re-check off), got: '" + text + "'");
+                                "Extension 'jwt' (" + extensionFile.string() + "): recheck_seconds must be an integer from 0 to 86400 (0 switches the periodic re-check off), got: '" + text + "'");
                         }
                     }
                 }
             }
             catch (const std::exception& error)
             {
-                extensionProblems.push_back("Extension settings file cannot be read: " + extensionsFile.string() + ": " + error.what());
+                extensionProblems.push_back("Extension settings file cannot be read: " + extensionFile.string() + ": " + error.what());
             }
 
             if (!extensionProblems.empty())

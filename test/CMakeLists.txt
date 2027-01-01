@@ -103,14 +103,32 @@ XMQ_ADD_EXTENSION(xmq_test_user_database
 XMQ_ADD_EXTENSION(xmq_test_slow_authorizer SOURCES ${CMAKE_CURRENT_LIST_DIR}/ExtensionTests/SlowAuthorizer.cpp)
 XMQ_ADD_EXTENSION(xmq_test_tap_recorder SOURCES ${CMAKE_CURRENT_LIST_DIR}/ExtensionTests/TapRecorder.cpp)
 
+# Not a sample: it answers the first AUTH exchange step with a fixed challenge and admits only
+# the client that answers with the matching data, which is all the broker's AUTH-exchange path
+# needs in order to be driven from a test.
+XMQ_ADD_EXTENSION(xmq_test_challenge SOURCES ${CMAKE_CURRENT_LIST_DIR}/ExtensionTests/ChallengeResponse.cpp)
+
+# The shipped jwt authenticator, built a second time as a test fixture so the recheck tests drive
+# the same source the broker ships. SPTK is opt-in for the JWT verifier; OpenSSL 3 is required for
+# the JWK key import, so the fixture only exists when the main build could build the extension.
+IF (OPENSSL_FOUND)
+    XMQ_ADD_EXTENSION(xmq_test_jwt SOURCES ${CMAKE_CURRENT_LIST_DIR}/../extension/jwt/Jwt.cpp SPTK OPENSSL)
+ENDIF ()
+
 ADD_DEPENDENCIES(xmq_unit_tests xmq_test_extension xmq_test_authenticator xmq_test_authorizer
-        xmq_test_slow_authorizer xmq_test_user_database xmq_test_tap_recorder)
+        xmq_test_slow_authorizer xmq_test_user_database xmq_test_tap_recorder xmq_test_challenge)
+IF (OPENSSL_FOUND)
+    ADD_DEPENDENCIES(xmq_unit_tests xmq_test_jwt)
+ENDIF ()
 
 # Fixtures, not installed extensions: their output goes outside lib/, so the broker's extension
 # discovery - which reads the directory the configured extensions live in - never offers the test
 # suite's copies of the samples as something an operator could switch on.
 SET(XMQ_TEST_EXTENSION_TARGETS xmq_test_extension xmq_test_authenticator xmq_test_authorizer
-        xmq_test_slow_authorizer xmq_test_tap_recorder xmq_test_user_database)
+        xmq_test_slow_authorizer xmq_test_tap_recorder xmq_test_user_database xmq_test_challenge)
+IF (OPENSSL_FOUND)
+    LIST(APPEND XMQ_TEST_EXTENSION_TARGETS xmq_test_jwt)
+ENDIF ()
 FOREACH (testExtension ${XMQ_TEST_EXTENSION_TARGETS})
     SET_TARGET_PROPERTIES(${testExtension} PROPERTIES
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test/extensions"
@@ -127,7 +145,12 @@ TARGET_COMPILE_DEFINITIONS(xmq_unit_tests PRIVATE
         XMQ_TEST_AUTHORIZER_LIBRARY="$<TARGET_FILE:xmq_test_authorizer>"
         XMQ_TEST_SLOW_AUTHORIZER_LIBRARY="$<TARGET_FILE:xmq_test_slow_authorizer>"
         XMQ_TEST_TAP_RECORDER_LIBRARY="$<TARGET_FILE:xmq_test_tap_recorder>"
-        XMQ_TEST_USER_DATABASE_LIBRARY="$<TARGET_FILE:xmq_test_user_database>")
+        XMQ_TEST_USER_DATABASE_LIBRARY="$<TARGET_FILE:xmq_test_user_database>"
+        XMQ_TEST_CHALLENGE_LIBRARY="$<TARGET_FILE:xmq_test_challenge>")
+IF (OPENSSL_FOUND)
+    TARGET_COMPILE_DEFINITIONS(xmq_unit_tests PRIVATE
+            XMQ_TEST_JWT_LIBRARY="$<TARGET_FILE:xmq_test_jwt>")
+ENDIF ()
 
 # The export extensions are built on every platform now, and the webhook tests use their DLLs
 # on Windows as well as their shared objects on Unix. Each build tells the tests where its own
