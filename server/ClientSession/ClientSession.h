@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "common/AuthMessage.h"
 #include "common/ReadBufferSizer.h"
 #include "common/AtomicSharedPtr.h"
 #include "../Subscription/Subscription.h"
@@ -645,6 +646,64 @@ protected:
 
     void ackPublishMessage(const Message* message, ReasonCode reasonCode) override;
     void handleConnectMessage(const SMessage& message) override;
+
+    /**
+     * @brief An in-flight MQTT 5 enhanced-authentication exchange (between CONNECT and CONNACK, or
+     * a re-authentication on a live connection).
+     *
+     * Allocated by the extension-host answer that starts the exchange and cleared when the
+     * exchange ends; every step of it re-reads the instance so a stale answer arriving after the
+     * session closed cannot act on it. Held in an atomic, since the receive thread and the
+     * extension thread both read it.
+     */
+    struct EnhancedExchange
+    {
+        std::string m_method;          ///< The AuthenticationMethod the exchange runs under.
+        bool        m_isReauth {false}; ///< True for an exchange on a live connection.
+    };
+
+    /**
+     * @brief The AuthenticationMethod the CONNECT of this session named, empty when none did.
+     * Read from the CONNECT's properties - the one place a method is recorded for the session.
+     */
+    [[nodiscard]] std::string authenticationMethod() const
+    {
+        const auto properties = getConnectProperties();
+        if (!properties)
+        {
+            return {};
+        }
+        std::string_view method;
+        if (properties->getProperty(Property::AuthenticationMethod, method))
+        {
+            return std::string(method);
+        }
+        return {};
+    }
+
+    void setEnhancedExchange(std::shared_ptr<EnhancedExchange> exchange);
+    std::shared_ptr<EnhancedExchange> enhancedExchange() const;
+    void clearEnhancedExchange();
+
+    /**
+     * @brief The CONNECT whose exchange is in flight (or, once the exchange ends, whose
+     * credentials a re-authentication may reuse).
+     *
+     * Held for the life of the connection: the re-authentication path asks the extension for a
+     * step with the same identity and password the CONNECT carried. Freed when the session dies.
+     */
+    void setEnhancedConnectMessage(const SConnectMessage& message);
+    [[nodiscard]] SConnectMessage enhancedConnectMessage() const;
+
+    void handleAuthPacket(const SMessage& message);
+
+    /**
+     * @brief Send one AUTH packet carrying @p reasonCode and @p data under the exchange's method.
+     *
+     * Written through the session's write buffer, the same buffer every other session message
+     * goes out through, so it goes out in order behind anything already queued.
+     */
+    void sendAuthPacket(ReasonCode reasonCode, const std::string& data);
     void handleDisconnect(const Message* message) override;
     void handlePingReq(const Message* message) override;
     void handlePublishMessage(const SMessage& message) override;
@@ -708,6 +767,8 @@ private:
     std::atomic_bool                        m_isClusterSession {false};   ///< Is this session a cluster control session?
     std::atomic<uint64_t>                   m_reactorReadyTimestamp {0};  ///< When the reactor last saw this session readable; see setReactorReadyTimestamp().
     std::atomic_bool                        m_authenticationPending {false}; ///< CONNECT is waiting on an extension; see authenticationPending().
+    AtomicSharedPtr<EnhancedExchange>       m_enhancedExchange;      ///< The in-flight enhanced exchange, when there is one.
+    AtomicSharedPtr<ConnectMessage>         m_enhancedConnectMessage; ///< The CONNECT the exchange ran under (for a re-auth, and the CONNECT path's own callback).
     std::atomic_bool                        m_awaitingWriteCapacity {false}; ///< Reading paused for Redis; see awaitingWriteCapacity().
     const std::string*                      m_bridgeOrigin {nullptr};     ///< What bridge this session is connected to.
     bool                                    m_logPublishMessages;         ///< Is logging of Publish messages enabled?

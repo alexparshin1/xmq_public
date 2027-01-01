@@ -1881,6 +1881,23 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
         return;
     }
 
+    // A CONNECT-time enhanced exchange is in flight: the client may only say AUTH, never
+    // anything else - the connection is not established, so no other packet can be answered.
+    // A re-authentication exchange on a live connection is not like this: per the spec other
+    // packets keep flowing on the previous authentication, so only the exchange itself is
+    // guarded here.
+    if (sessionState() == SessionState::Authenticating && enhancedExchange() != nullptr &&
+        msg->type() != Message::Type::Auth)
+    {
+        server().logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                            [this, msg]
+                            {
+                                return getClientId() + ": " + msg->toString() +
+                                       " discarded - CONNECT not authenticated yet.";
+                            });
+        return;
+    }
+
     if (auto* trace = serverUnlocked().traceManager(); trace && trace->tracing())
     {
         if (const auto* connect = dynamic_cast<const ConnectMessage*>(msg))
@@ -1898,6 +1915,10 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
             using enum Message::Type;
         case Connect:
             handleConnectMessage(sharedMessage);
+            break;
+
+        case Auth:
+            handleAuthPacket(sharedMessage);
             break;
 
         case Subscribe:
@@ -2590,6 +2611,160 @@ void ClientSession::cancelPendingWillUnlocked()
     // CONNECT: cancel() waits for the timer's own lock while the thread running the event waits
     // for this session's, and the CONNACK was never written.
     m_willDeadline = noDeadline;
+}
+
+void ClientSession::setEnhancedExchange(std::shared_ptr<EnhancedExchange> exchange)
+{
+    // A takeover or a re-CONNECT can replace this session's exchange while an answer from the
+    // previous one is still in flight. The atomic swap makes the stale answer fail its own
+    // check below rather than acting on the new exchange.
+    m_enhancedExchange.store(std::move(exchange));
+}
+
+std::shared_ptr<ClientSession::EnhancedExchange> ClientSession::enhancedExchange() const
+{
+    return m_enhancedExchange.load();
+}
+
+void ClientSession::clearEnhancedExchange()
+{
+    m_enhancedExchange.store(nullptr);
+}
+
+void ClientSession::setEnhancedConnectMessage(const SConnectMessage& message)
+{
+    m_enhancedConnectMessage.store(message);
+}
+
+SConnectMessage ClientSession::enhancedConnectMessage() const
+{
+    return m_enhancedConnectMessage.load();
+}
+
+void ClientSession::sendAuthPacket(const ReasonCode reasonCode, const std::string& data)
+{
+    // Written through the same buffer as every other session message, so the packet goes out in
+    // order behind whatever the session already queued. The writer is the protocol writer, so
+    // the packet goes out as MQTT 5's AUTH - the caller has already established that.
+    const auto exchange = enhancedExchange();
+    if (!exchange)
+    {
+        return;
+    }
+
+    auto message = std::make_shared<AuthMessage>(reasonCode);
+    message->setAuthenticationMethod(exchange->m_method);
+    if (!data.empty())
+    {
+        message->setAuthenticationData(data);
+    }
+
+    const auto writeBuffer = socketWriteBuffer();
+    const bool appended = writeBuffer->appendMessageToBuffer(*message, MessageFlags{}, MessageId{0}, 0, {},
+                                                             getMaximumPacketSize(), false);
+    if (!appended)
+    {
+        return;
+    }
+
+    try
+    {
+        std::unique_ptr<Buffer> sent = std::make_unique<Buffer>();
+        writeBuffer->send(sent);
+    }
+    catch (const Exception&)
+    {
+        // The socket is unusable; the close path, not this send, takes the session down.
+    }
+}
+
+void ClientSession::handleAuthPacket(const SMessage& message)
+{
+    const auto authMessage = dynamic_pointer_cast<AuthMessage>(message);
+    if (!authMessage)
+    {
+        return;
+    }
+
+    auto exchange = enhancedExchange();
+
+    if (!exchange)
+    {
+        // A re-authentication request may start here: AUTH 0x19 on a live connection is the only
+        // way an auth exchange begins outside the CONNECT flow. Everything else with no exchange
+        // in flight - a CONNECT-time exchange answered on a session already past the CONNECT, a
+        // re-auth during the CONNECT window - is a protocol error.
+        if (authMessage->getReasonCode() == ReasonCode::ReAuthenticate)
+        {
+            if (sessionState() != SessionState::Active)
+            {
+                disconnect(ReasonCode::ProtocolError, "AUTH 0x19 on a session that has not completed its CONNECT");
+                return;
+            }
+            const auto method = authMessage->getAuthenticationMethod();
+            if (method.empty())
+            {
+                disconnect(ReasonCode::ProtocolError, "AUTH 0x19 with no AuthenticationMethod");
+                return;
+            }
+            if (method != authenticationMethod())
+            {
+                // Re-authentication must run under the same method it started with - the whole
+                // exchange is keyed on it.
+                disconnect(ReasonCode::ProtocolError, "AUTH 0x19 method does not match the CONNECT method");
+                return;
+            }
+            auto reauthExchange = std::make_shared<EnhancedExchange>();
+            reauthExchange->m_method = method;
+            reauthExchange->m_isReauth = true;
+            setEnhancedExchange(reauthExchange);
+
+            const auto data = authMessage->getAuthenticationData();
+            server().runEnhancedAuthStep(shared(), reauthExchange->m_method, true, data);
+            return;
+        }
+
+        server().logMessage(LogSubject::ServerConnections, LogPriority::Warning,
+                            [prefix = prefix()]
+                            {
+                                return prefix + "AUTH received with no authentication exchange in flight - protocol error.";
+                            });
+        disconnect(ReasonCode::ProtocolError, "AUTH with no authentication exchange in flight");
+        return;
+    }
+
+    // The method must match the exchange it arrived under - an exchange runs under one method
+    // from CONNECT to CONNACK, and the client re-states it in every AUTH it sends.
+    const auto method = authMessage->getAuthenticationMethod();
+    if (method != exchange->m_method)
+    {
+        disconnect(ReasonCode::ProtocolError, "AUTH method does not match the exchange");
+        return;
+    }
+
+    if (exchange->m_isReauth)
+    {
+        // A re-authentication exchange is already running: the client continues it with 0x18, and
+        // says what it has left to say. So is 0x19 (it must not start a second one), so mustn't
+        // arrive. (The trigger path above already handles the first 0x19.)
+        if (authMessage->getReasonCode() != ReasonCode::ContinueAuthentication)
+        {
+            disconnect(ReasonCode::ProtocolError, "unexpected AUTH reason code during re-authentication");
+            return;
+        }
+    }
+    else
+    {
+        // CONNECT-time exchange: the client must continue with 0x18.
+        if (authMessage->getReasonCode() != ReasonCode::ContinueAuthentication)
+        {
+            disconnect(ReasonCode::ProtocolError, "unexpected AUTH reason code during CONNECT");
+            return;
+        }
+    }
+
+    server().runEnhancedAuthStep(shared(), exchange->m_method, exchange->m_isReauth,
+                                 authMessage->getAuthenticationData());
 }
 
 void ClientSession::handleConnectMessage(const SMessage& message)
