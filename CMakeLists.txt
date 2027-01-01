@@ -599,6 +599,7 @@ IF (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 ENDIF ()
 add_subdirectory(test EXCLUDE_FROM_ALL)
 add_subdirectory(utilities)
+add_subdirectory(demo/auth)
 add_subdirectory(daemon)
 
 # CONFIGURE_DEPENDS so that a type added to the WSDL is noticed by a plain build. Without it the
@@ -639,6 +640,9 @@ IF (UNIX AND NOT APPLE)
     ENDIF ()
     SET_TARGET_PROPERTIES(xmq_server xmq_passwd xmq_signal xmq_query xmq_pub xmq_sub xmq_rr xmq_con xmq_scn xmq_scn_cluster xmq_scn_worker xmq_unit_tests ${XMQ_TUNE_TARGETS}
             PROPERTIES INSTALL_RPATH "${XMQ_INSTALL_RPATH}")
+    IF (TARGET xmq_demo_auth_cli)
+        SET_TARGET_PROPERTIES(xmq_demo_auth_cli PROPERTIES INSTALL_RPATH "${XMQ_INSTALL_RPATH}")
+    ENDIF ()
 ENDIF ()
 
 # xmq_unit_tests is deliberately not among them. It is of no use to anyone installing the broker -
@@ -653,6 +657,12 @@ INSTALL(TARGETS xmq_server xmq_passwd xmq_signal xmq_query xmq_pub xmq_sub xmq_r
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib
 )
+IF (TARGET xmq_demo_auth_cli)
+    INSTALL(TARGETS xmq_demo_auth_cli
+            RUNTIME DESTINATION bin
+            LIBRARY DESTINATION lib
+            ARCHIVE DESTINATION lib)
+ENDIF ()
 
 # Keep platform wrappers beside the server; configuration handling is shared C++ code.
 IF (WIN32)

@@ -3194,12 +3194,19 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
                            connection ? std::string(connection->address()) : std::string{});
                 return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
             }
+            // The CONNECT may already carry the first exchange payload (SCRAM's client-first
+            // message, for example); hand it to the extension as step one's method data.
+            std::string initialData;
+            if (std::string_view initial; properties->getProperty(Property::AuthenticationData, initial))
+            {
+                initialData.assign(initial);
+            }
             newClientSession->setEnhancedConnectMessage(connectMessage);
             auto exchange = std::make_shared<ClientSession::EnhancedExchange>();
             exchange->m_method = authMethod;
             exchange->m_isReauth = false;
             newClientSession->setEnhancedExchange(exchange);
-            runEnhancedAuthStep(newClientSession, exchange->m_method, false, std::string{});
+            runEnhancedAuthStep(newClientSession, exchange->m_method, false, initialData);
             return ReasonCode::Success;
         }
     }

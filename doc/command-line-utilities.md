@@ -10,6 +10,7 @@ These four are the MQTT clients; the load-test tools (`xmq_scn`, `xmq_scn_cluste
 - [xmq_signal](#xmq_signal) - Reload and statistics signals, by name
 - [xmq_query](#xmq_query) - Count clients, subscriptions or topics matching a criterion
 - [xmq_tune](#xmq_tune) - Check and apply Linux host tuning
+- [xmq_demo_auth](#xmq_demo_auth) - Demo client for MQTT 5 enhanced authentication
 
 ## Quick Start
 
@@ -269,3 +270,21 @@ interface; without it, every physical up interface with one receive queue is sel
 
 Exit codes for `apply`: `0` when the changes were applied or nothing needed changing, `1` when it
 was refused, cancelled or failed, and `2` for invalid usage.
+
+
+## Demo utilities
+
+### xmq_demo_auth
+
+`xmq_demo_auth` is the demonstration client for the MQTT 5 `AUTH` exchange implemented by the
+`demo-auth` extension. It connects with `SCRAM-SHA-256` or `HMAC-SHA256`, prints every challenge
+and response, and can re-authenticate on the same connection. The secret is never sent in the
+CONNECT packet.
+
+```
+xmq_demo_auth -h broker.example.com -p 1883 -u alice -P secret -m SCRAM-SHA-256 --reauth
+xmq_demo_auth -h broker.example.com -p 1883 -u alice -P secret -m HMAC-SHA256 --reauth
+```
+
+The extension and client live in `demo/auth/`; see `demo/auth/README.md` for the configuration
+fragment, both wire protocols and the complete option list.

@@ -69,6 +69,12 @@ Requires SPTK 5.6.27.
   `recheck_seconds` for any extension in `--check-config`; AUTH, re-authentication and re-check
   decisions are written to the audit log when audit is enabled.
 
+- **Demo authentication utility (function demo).** New `demo/auth/` pair: the `libxmq_demo_auth`
+  extension drives MQTT 5 `AUTH` exchanges for `SCRAM-SHA-256` and `HMAC-SHA256`, and the
+  `xmq_demo_auth` CLI demonstrates both methods (including re-authentication) packet by packet.
+  The broker now forwards CONNECT `AuthenticationData` to the enhanced authenticator as step one's
+  method data, so a client-first SCRAM message can travel in CONNECT.
+
 ### Changed
 
 - Baseline package set refreshed for 1.2.5 (`packages/baseline/*.json` and `expected-dependencies.txt`).
