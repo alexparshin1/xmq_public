@@ -12,6 +12,21 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.27.
 
+### Added
+
+- **Rolling upgrades and mixed-version clusters within a one-minor window.** Cluster joins, link
+  handshakes and remote node actions accept versions in the compatibility window (same major and
+  at most one minor apart; all `1.2.x` releases match) instead of requiring exact equality. The
+  advertised node version is kept in the shared cluster registry (`cluster:node:<guid>`), and
+  incompatible peers are refused with a diagnostic naming both versions. The frozen cluster
+  envelope v1 and JSON control messages, shared session/retained records and coordinator state
+  are the declared compatibility contract in `doc/RollingUpgrades.md`, with a test matrix. The
+  Kubernetes operator now performs an ordered `RollingUpdate` (one pod at a time, gated on
+  Ready) for version changes and rollbacks inside the window instead of scaling the StatefulSet
+  to 0; jumps outside the window keep the safe full-stop path. `XMQ_ClusterTests` covers
+  mixed-version subscription routing and session migration, and `LoadTest/Cluster/rolling-upgrade.json`
+  plus `test_cluster.sh upgrade` exercise a three-node rolling upgrade and rollback.
+
 ### Changed
 
 - Baseline package set refreshed for 1.2.5 (`packages/baseline/*.json` and `expected-dependencies.txt`).

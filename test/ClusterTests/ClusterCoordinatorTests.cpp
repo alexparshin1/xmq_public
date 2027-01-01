@@ -129,7 +129,7 @@ TEST_F(XMQ_ClusterTests, forceRemovalRequiresExpiredLeaseAndPreservesRecovery)
     const auto id = cluster::NodeIdentity::generate();
     const auto uri = URL(TestServers::redisUri());
     const auto storage = make_shared<RedisStorage>(uri, nullptr, 1, false);
-    cluster::Coordinator failed(id, "failed-node", "localhost:13801", storage, 1s, {});
+    cluster::Coordinator failed(id, "failed-node", "localhost:13801", "1.2.5", storage, 1s, {});
     failed.start();
     RedisConnect redis;
     redis.connect(uri);
@@ -153,7 +153,7 @@ TEST_F(XMQ_ClusterTests, forceRemovalRequiresExpiredLeaseAndPreservesRecovery)
     EXPECT_THROW(failed.start(), Exception) << "A revoked identity must not automatically rejoin";
     EXPECT_TRUE(redis.scan("node_failed-node_sessions", 10).size() == 1);
     atomic<int> recovered {0};
-    cluster::Coordinator replacement(cluster::NodeIdentity::generate(), "replacement", "localhost:13802", storage, 1s, {});
+    cluster::Coordinator replacement(cluster::NodeIdentity::generate(), "replacement", "localhost:13802", "1.2.5", storage, 1s, {});
     replacement.onAdoptSessions([&](vector<string> clients) {
         for (const auto& client: clients)
             if (client == "persistent-client" || client == "pending-client") ++recovered;
@@ -491,7 +491,7 @@ TEST_F(XMQ_ClusterTests, coordinatorStartedTwiceAtOnceStartsOnce)
     {
         const auto storage = make_shared<RedisStorage>(URL(TestServers::redisUri()), nullptr, 1, false);
         cluster::Coordinator coordinator(cluster::NodeIdentity::generate(), format("racing-node-{}", attempt), "localhost:1",
-                                         storage, chrono::seconds(TestLeaseSeconds), {});
+                                         "1.2.5", storage, chrono::seconds(TestLeaseSeconds), {});
         atomic_bool go {false};
         const auto  startWhenReleased = [&]
         {

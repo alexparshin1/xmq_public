@@ -734,6 +734,38 @@ command_lb() {
     esac
 }
 
+
+# Replace one node's server binary with another build and restart only that node.
+#
+# This is the step a rolling upgrade timeline executes: the node's launcher points at its own
+# binary under the node directory, so the other nodes keep running the previous build. Running
+# the command again with the original binary is the rollback step.
+command_upgrade() {
+    local node=${1:?node} binary=${2:?server binary} dir host staging
+    dir=$(node_dir "$node")
+    host=$(node_host_of "$node")
+    if [ "$host" = "$LOCAL_HOST" ]; then
+        [ -x "$binary" ] || { echo "upgrade: $binary is not an executable server binary" >&2; return 1; }
+        cp -f "$binary" "$dir/xmq_server.new" && mv -f "$dir/xmq_server.new" "$dir/xmq_server" || return 1
+    else
+        [ -f "$binary" ] || { echo "upgrade: $binary not found" >&2; return 1; }
+        scp -q "$binary" "$host:$dir/xmq_server.new" &&
+            ssh -o BatchMode=yes "$host" "mv -f \"$dir/xmq_server.new\" \"$dir/xmq_server\" && chmod +x \"$dir/xmq_server\"" || return 1
+    fi
+    staging=$(mktemp)
+    cat > "$staging" <<LAUNCHER
+#!/bin/bash
+echo \$\$ > "$dir/xmq_server.pid"
+exec env LD_LIBRARY_PATH="$SERVER_LIBRARY_PATH" "$dir/xmq_server" --configuration-file "$dir/xmq_server.conf"
+LAUNCHER
+    chmod +x "$staging"
+    put_file "$node" "$dir/start.sh" "$staging"
+    rm -f "$staging"
+    on_host "$host" "chmod +x \"$dir/start.sh\""
+    echo "$(node_name "$node"): upgraded from $binary"
+    start_node "$node"
+}
+
 case "${1:-help}" in
     up)      command_up ;;
     down)    command_down ;;
@@ -746,6 +778,7 @@ case "${1:-help}" in
     check-logs) command_check_logs ;;
     lb)      command_lb "${2:-status}" ;;
     deploy)  shift; command_deploy "$@" ;;
+    upgrade) command_upgrade "${@:2}" ;;
     tail)    on_host "$(node_host_of "${2:?node}")" "tail -n 40 \"$(node_dir "${2:?node}")/console.log\"" ;;
     *)       sed -n '/^set -u$/q;2,$p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

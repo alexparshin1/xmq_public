@@ -1349,16 +1349,17 @@ ClusterRegistrySnapshot RedisStorage::readSnapshot(const SRedisLane& lane) const
     const auto results = evalScriptResults(lane, RedisScript::Snapshot,
                                            {redis::clusterMembers()},
                                            {redis::clusterNode({}), redis::clusterAlive({})});
-    if (results.empty() || (results.size() - 1) % 4 != 0)
+    if (results.empty() || (results.size() - 1) % 5 != 0)
     {
         throw Exception("Unexpected cluster snapshot from Redis.");
     }
     ClusterRegistrySnapshot snapshot;
     snapshot.m_coordinatorName = results[0].asString().c_str();
-    for (size_t i = 1; i + 3 < results.size(); i += 4)
+    for (size_t i = 1; i + 4 < results.size(); i += 5)
     {
         snapshot.m_members.push_back({results[i].asString().c_str(), results[i + 1].asString().c_str(),
-                                      results[i + 2].asInt64() == 1, results[i + 3].asString().c_str()});
+                                      results[i + 2].asInt64() == 1, results[i + 3].asString().c_str(),
+                                      results[i + 4].asString().c_str()});
     }
     return snapshot;
 }

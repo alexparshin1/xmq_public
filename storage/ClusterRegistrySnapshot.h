@@ -27,6 +27,7 @@ struct ClusterRegistryMember
     std::string m_hostPort; ///< TLS endpoint, host:port.
     bool        m_alive {}; ///< Holds its lease: it is running.
     std::string m_nodeId;   ///< Identity within this storage, independent of its display name.
+    std::string m_xmqVersion; ///< XMQ version the member reported at join; empty for older nodes.
 };
 
 /// The membership view read by the cluster registry and by administration.

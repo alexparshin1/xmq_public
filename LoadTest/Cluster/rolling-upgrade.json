@@ -1,0 +1,156 @@
+{
+  "name": "three nodes upgrade one at a time to the next compatible version and roll back",
+  "comments": [
+    "Each node is replaced in turn with the binary named by XMQ_UPGRADE_SERVER (default",
+    "~/cluster.run/xmq_server-next on the node's host) while the cluster serves the load.",
+    "Build the next compatible XMQ binary on every host of the test cluster first. The nodes",
+    "join across the one-minor compatibility window, learn subscriptions, route publications and",
+    "move sessions between the old and new builds. After the checks, the timeline returns every",
+    "node to the original binary to prove rollback inside the window."
+  ],
+  "cluster": "node1@client-host node2@server-host node3@farm-host",
+  "server": {
+    "username": "user",
+    "password": "User-Secret1"
+  },
+  "load": {
+    "scenario": "cluster-p2p-small.scn",
+    "groups": [
+      {
+        "name": "publishers",
+        "node": "node1"
+      },
+      {
+        "name": "subscribers",
+        "node": "node3"
+      }
+    ]
+  },
+  "nodes": [
+    {
+      "name": "node1",
+      "host": "client-host",
+      "stop": "~/cluster/test_cluster.sh stop {node}",
+      "start": "~/cluster/test_cluster.sh start {node}"
+    },
+    {
+      "name": "node2",
+      "host": "server-host",
+      "stop": "~/cluster/test_cluster.sh stop {node}",
+      "start": "~/cluster/test_cluster.sh start {node}"
+    },
+    {
+      "name": "node3",
+      "host": "farm-host",
+      "stop": "~/cluster/test_cluster.sh stop {node}",
+      "start": "~/cluster/test_cluster.sh start {node}"
+    }
+  ],
+  "timeline": [
+    {
+      "at": 30,
+      "action": "run",
+      "command": "~/cluster/test_cluster.sh upgrade node1 ~/cluster.run/xmq_server-next"
+    },
+    {
+      "at": 60,
+      "action": "run",
+      "command": "~/cluster/test_cluster.sh upgrade node2 ~/cluster.run/xmq_server-next"
+    },
+    {
+      "at": 90,
+      "action": "run",
+      "command": "~/cluster/test_cluster.sh upgrade node3 ~/cluster.run/xmq_server-next"
+    },
+    {
+      "at": 120,
+      "action": "check",
+      "check": "all three nodes are members"
+    },
+    {
+      "at": 121,
+      "action": "check",
+      "check": "a coordinator is leading"
+    },
+    {
+      "at": 122,
+      "action": "check",
+      "check": "a message crosses the relinked cluster"
+    },
+    {
+      "at": 130,
+      "action": "run",
+      "command": "~/cluster/test_cluster.sh upgrade node3 ~/cluster.run/xmq_server"
+    },
+    {
+      "at": 145,
+      "action": "run",
+      "command": "~/cluster/test_cluster.sh upgrade node2 ~/cluster.run/xmq_server"
+    },
+    {
+      "at": 160,
+      "action": "run",
+      "command": "~/cluster/test_cluster.sh upgrade node1 ~/cluster.run/xmq_server"
+    },
+    {
+      "at": 175,
+      "action": "check",
+      "check": "a message crosses after rollback"
+    }
+  ],
+  "checks": [
+    {
+      "name": "all three nodes are members",
+      "kind": "redis",
+      "uri": "redis://farm-host:6379/4",
+      "command": "ZCARD cluster:members",
+      "expect": "3"
+    },
+    {
+      "name": "a coordinator is leading",
+      "kind": "redis",
+      "uri": "redis://farm-host:6379/4",
+      "command": "GET cluster:coordinator",
+      "nonempty": true
+    },
+    {
+      "name": "a message crosses the relinked cluster",
+      "kind": "mqtt",
+      "action": "deliver",
+      "publish-node": "node1",
+      "subscribe-node": "node3",
+      "topic": "cluster/test/upgrade",
+      "payload": "across-versions",
+      "timeout": 20,
+      "settle": 3
+    },
+    {
+      "name": "a retained message crosses the relinked cluster",
+      "kind": "mqtt",
+      "action": "retained",
+      "publish-node": "node3",
+      "subscribe-node": "node1",
+      "topic": "cluster/test/upgrade-retained",
+      "payload": "retained-across",
+      "timeout": 20,
+      "settle": 3
+    },
+    {
+      "name": "a message crosses after rollback",
+      "kind": "mqtt",
+      "action": "deliver",
+      "publish-node": "node1",
+      "subscribe-node": "node3",
+      "topic": "cluster/test/rollback",
+      "payload": "rolled-back",
+      "timeout": 20,
+      "settle": 3
+    }
+  ],
+  "before": [
+    "~/cluster/test_cluster.sh mark"
+  ],
+  "after": [
+    "~/cluster/test_cluster.sh check-logs"
+  ]
+}

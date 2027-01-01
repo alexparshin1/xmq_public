@@ -542,13 +542,15 @@ kubectl -n xmq-cert get secret xmq-tls-0
 
 **Proof of success:** `xmq-tls-0` exists again, and `before` and `after` differ.
 
-## 10. Optional: full-stop version change
+## 10. Optional: rolling version change and rollback
 
-The broker must be stopped before a different XMQ version starts because it refuses cluster
-links between different versions. The cluster from section 7 already runs the current 1.2.4;
-to exercise the same stop-then-start path, build and load the previous XMQ `1.2.3`
-(SPTK `5.6.25`), then change `spec.version` on the first cluster. A version change in either
-direction uses the same full-stop sequence.
+Versions inside the one-minor compatibility window (all `1.2.x` releases match) can share the
+cluster during a rolling upgrade. The cluster from section 7 already runs the current 1.2.4;
+to exercise the upgrade path, build and load the previous XMQ `1.2.3` (SPTK `5.6.25`), then
+change `spec.version` on the first cluster. The StatefulSet updates the template in place and
+replaces one pod at a time, waiting for each replacement to be Ready. Changing `spec.version`
+back to `1.2.4` inside the window is a rolling rollback on the same path; a jump outside the
+window keeps the safe full-stop sequence.
 
 On `xmq-cp`:
 
@@ -565,25 +567,25 @@ for host in xmq-w1 xmq-w2; do
 done
 ```
 
-Then change the version and watch the stop-and-start:
+Then change the version and watch the ordered rolling replacement:
 
 ```bash
 set -a; . ~/xmq-vm.env; set +a
 kubectl -n "$XMQ_NAMESPACE" patch xmqcluster xmq --type=merge -p '{"spec":{"version":"1.2.3"}}'
 sleep 5
 kubectl -n "$XMQ_NAMESPACE" get sts xmq -o jsonpath='replicas={.spec.replicas} image={.spec.template.spec.containers[0].image}{"\n"}'
-```
-
-Expected during the stop: commands show `replicas=0` with the old image first; once the old pods
-are gone it changes to `replicas=3 image=alexeyparshin/xmq:1.2.3`. Then wait for completion:
-
-```bash
 kubectl -n "$XMQ_NAMESPACE" rollout status statefulset/xmq --timeout=300s
 kubectl -n "$XMQ_NAMESPACE" get xmqcluster xmq -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.message}{"\n"}{end}'
 ```
 
+Expected during the upgrade: `replicas=3` with the new image; `rollout status` reports pods
+replaced one at a time, each replacement Ready before the next, while old and new pods serve
+together. To roll back inside the window, patch `spec.version` back to
+`1.2.4` and run the same commands.
+
 **Proof of success:** `UpgradeComplete=True all brokers run XMQ 1.2.3`, `Ready=True`, all
-three broker pods `Running` with image `alexeyparshin/xmq:1.2.3`.
+three broker pods `Running` with image `alexeyparshin/xmq:1.2.3`; after rollback the same
+conditions hold for `1.2.4`.
 
 ## 11. Cleanup
 

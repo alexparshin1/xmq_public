@@ -128,3 +128,18 @@ TEST(ClusterEnvelopeTests, rejectsUnsupportedOperation)
     ClusterEnvelopeEntry  entry;
     EXPECT_THROW(reader.next(entry), Exception);
 }
+
+TEST(ClusterEnvelopeTests, rejectsFutureEnvelopeVersion)
+{
+    Buffer buffer;
+    buffer.append(static_cast<uint8_t>(ClusterEnvelopeWriter::Magic & 0xFF));
+    buffer.append(static_cast<uint8_t>((ClusterEnvelopeWriter::Magic >> 8) & 0xFF));
+    buffer.append(static_cast<uint8_t>(ClusterEnvelopeWriter::Version + 1));
+    buffer.append(static_cast<uint8_t>(0));
+    const uint8_t zero[4] {0, 0, 0, 0};
+    buffer.append(zero, sizeof(zero));
+    buffer.append(zero, sizeof(zero));
+
+    const string_view wire(buffer.c_str(), buffer.bytes());
+    EXPECT_THROW(ClusterEnvelopeReader reader(wire), Exception);
+}

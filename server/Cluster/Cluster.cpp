@@ -16,6 +16,7 @@
 #include "ClusterEnvelope.h"
 #include "ClusterRegistry.h"
 #include "NodeIdentity.h"
+#include "VersionCompatibility.h"
 #include "server/Settings/UriSecret.h"
 #include "server/Settings/ClusterStore.h"
 #include "server/OSService.h"
@@ -35,6 +36,15 @@ using namespace xmq;
 using namespace cluster;
 
 namespace {
+
+string nodeVersionOf(const CServerNode& node)
+{
+    if (node.m_xmq_version.isNull())
+    {
+        return {};
+    }
+    return string(node.m_xmq_version.asString().c_str());
+}
 
 string clientActionName(const ClientAction action)
 {
@@ -274,7 +284,15 @@ Cluster::Cluster(Server* server)
     , m_subscriptionClient(make_shared<SubscriptionClient>(server))
 {
     auto& thisNodeSettings = m_settings->m_cluster.m_this_node;
-    thisNodeSettings.m_xmq_version = Server::getVersion();
+    if (const char* reported = getenv("XMQ_CLUSTER_VERSION"); reported != nullptr && *reported != '\0')
+    {
+        m_reportedVersion = reported;
+    }
+    else
+    {
+        m_reportedVersion = Server::getVersion().c_str();
+    }
+    thisNodeSettings.m_xmq_version = m_reportedVersion.c_str();
     thisNodeSettings.m_encrypted = true;
     thisNodeSettings.m_node_state = static_cast<int>(ServerNodeState::Standalone);
     m_thisNode = make_shared<ServerNode>(m_server, m_settings->m_cluster.m_this_node, m_clusterTopics);
@@ -1387,6 +1405,9 @@ void Cluster::keepLinks()
             CServerNode nodeSettings;
             nodeSettings.m_node_name = member.m_name;
             nodeSettings.m_host_port = member.m_hostPort;
+            // A member admitted by an older build did not write its version into the registry;
+            // it was already a member, so the rolling-window assumption applies to it.
+            nodeSettings.m_xmq_version = (member.m_xmqVersion.empty() ? m_reportedVersion : member.m_xmqVersion).c_str();
             nodeSettings.m_encrypted = true;
             nodeSettings.m_ssl_keys = m_settings->m_connections.m_ssl_keys;
             try
@@ -1532,7 +1553,7 @@ Coordinator& Cluster::coordinatorForCluster()
                                                                                             : leaseSetting.asInteger();
         m_coordinator = make_unique<Coordinator>(
             m_nodeId, m_server->getNodeName(), m_settings->m_cluster.m_this_node.m_host_port.asString().c_str(),
-            redisStorage, chrono::seconds(leaseSeconds),
+            m_reportedVersion, redisStorage, chrono::seconds(leaseSeconds),
             [this](const bool online)
             {
                 m_server->onClusterStateChanged(online);
@@ -1676,6 +1697,19 @@ SNode Cluster::connectNode(const CServerNode& nodeSettings)
     const string nodeName = nodeSettings.m_node_name.asString().c_str();
     if (nodeName == m_server->getNodeName())
     {
+        return nullptr;
+    }
+
+    const string peerVersion = nodeVersionOf(nodeSettings);
+    if (!versionsCompatible(m_reportedVersion, peerVersion))
+    {
+        logMessage(LogPriority::Error, [&nodeName, &peerVersion, this]
+                   {
+                       return format("Refusing cluster link to node '{}' (XMQ {}): this node runs XMQ {}; "
+                                     "cluster links require {}.",
+                                     nodeName, peerVersion.empty() ? string("unknown") : peerVersion,
+                                     m_reportedVersion, compatibilityWindowDescription());
+                   });
         return nullptr;
     }
 
@@ -1925,6 +1959,20 @@ void Cluster::onAttachNodeRequest(const SPublishMessage& message)
         throw Exception("This node is Standalone. Start or join the cluster before attaching.");
     }
     auto attachNodeRequest = deserializeMessage<CCluster>(message);
+
+    const string peerName = attachNodeRequest.m_this_node.m_node_name.asString().c_str();
+    const string peerVersion = nodeVersionOf(attachNodeRequest.m_this_node);
+    if (!versionsCompatible(m_reportedVersion, peerVersion))
+    {
+        logMessage(LogPriority::Error, [&peerName, &peerVersion, this]
+                   {
+                       return format("Refusing cluster link from node '{}' (XMQ {}): this node runs XMQ {}; "
+                                     "cluster links require {}.",
+                                     peerName, peerVersion.empty() ? string("unknown") : peerVersion,
+                                     m_reportedVersion, compatibilityWindowDescription());
+                   });
+        return;
+    }
 
     const auto redisStorage = m_server->getRedisStorage();
     if (!redisStorage)
@@ -3131,7 +3179,7 @@ void Cluster::answerHello(const shared_ptr<PublishMessage>& message) const
     xdoc::Document document;
     document.root()->set("node_id", m_nodeId);
     document.root()->set("name", m_server->getNodeName());
-    document.root()->set("xmq_version", Server::getVersion());
+    document.root()->set("xmq_version", String(m_reportedVersion));
     document.root()->set("database_uri", m_settings->userDatabaseUri());
     document.root()->set("node_actions", true);
     Buffer payload;
@@ -3156,9 +3204,12 @@ void Cluster::acceptSharedJoin(const shared_ptr<PublishMessage>& message)
         xdoc::Document request;
         request.load(string(message->payload()));
         const auto root = request.root();
-        if (root->getString("node_id") != m_nodeId || root->getString("xmq_version") != Server::getVersion())
+        const auto requestedVersion = root->findFirst("xmq_version") ? root->getString("xmq_version") : String();
+        if (root->getString("node_id") != m_nodeId ||
+            !versionsCompatible(string(requestedVersion.c_str()), m_reportedVersion))
         {
-            throw Exception("The target UUID or server version does not match the node action request.");
+            throw Exception("The target UUID or XMQ version does not match the node action request: this node runs XMQ " +
+                            m_reportedVersion + "; " + compatibilityWindowDescription() + ".");
         }
         const auto database = m_settings->userDatabaseUri();
         if (root->getString("database_uri") != database)
@@ -3390,10 +3441,11 @@ Cluster::NodeActionResult Cluster::sendNodeAction(const String& hostPort, const 
         }
         const String nodeId = nodeIdNode->getValue().asString();
         const String version = versionNode->getValue().asString();
-        if (version != Server::getVersion())
+        if (!versionsCompatible(string(version.c_str()), m_reportedVersion))
         {
-            result.m_error = format("Node '{}' runs XMQ {}, this node {} - a node joins a cluster of its own version.",
-                                    targetNodeName.c_str(), version.c_str(), Server::getVersion().c_str());
+            result.m_error = format("Node '{}' runs XMQ {}, this node {} - a node joins only a cluster within the compatibility window: {}.",
+                                    targetNodeName.c_str(), version.c_str(), m_reportedVersion.c_str(),
+                                    compatibilityWindowDescription().c_str());
             return result;
         }
 
@@ -3413,7 +3465,7 @@ Cluster::NodeActionResult Cluster::sendNodeAction(const String& hostPort, const 
         request.root()->set("action", nodeAction);
         request.root()->set("node_id", nodeId);
         request.root()->set("leader_id", leaderNodeId.empty() ? String(m_nodeId) : leaderNodeId);
-        request.root()->set("xmq_version", Server::getVersion());
+        request.root()->set("xmq_version", String(m_reportedVersion));
         request.root()->set("redis_uri", m_settings->m_persistence.m_redis_uri.asString());
         if (nodeAction == "join")
         {

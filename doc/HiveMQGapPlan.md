@@ -806,6 +806,25 @@ loss beyond normal takeover; the full cluster reaches V+1 with no planned downti
 operator performs the upgrade without scaling to 0; rollback to V works within the declared
 window; a test asserts mixed-version subscription routing and session migration.
 
+**Delivered (2027-01-01, on the 1.2.5 tree), item 11 (rolling upgrades and mixed-version clusters):**
+The compatibility contract and test matrix are in `doc/RollingUpgrades.md`: same major version and
+at most one minor version apart (all `1.2.x` releases are mutually compatible), with cluster
+envelope v1, JSON control messages, shared session/retained records and coordinator keys frozen for
+the window. `server/Cluster/VersionCompatibility.{h,cpp}` implements version parsing and the
+window; cluster attach, link discovery and remote node actions (`acceptSharedJoin`,
+`sendNodeAction`, `connectNode`, `onAttachNodeRequest`, `keepLinks`) check it instead of requiring
+equality, and the advertised version is stored in the shared registry (`cluster:node:<guid>`
+`xmq_version`) so re-linked peers are checked too; incompatible peers are refused with a
+diagnostic naming both versions. `XMQ_ClusterTests` covers mixed-version subscription routing and
+session migration (`mixedVersionNodesRouteSubscriptionsAndMoveSessions`), and
+`LoadTest/Cluster/rolling-upgrade.json` plus `test_cluster.sh upgrade` exercise upgrading and
+rolling back three nodes one at a time. The operator now uses the StatefulSet `OrderedReady`
+`RollingUpdate` path for compatible `spec.version` changes and rollbacks (one pod at a time, gated
+on Ready, no scale to 0), retaining the safe full-stop path only for jumps outside the window or
+unknown applied versions; operator tests cover the rolling upgrade and rollback. Also updated:
+`CHANGELOG.md`, `operator/README.md`, `doc/Kubernetes/OperatorPilot-*.md` and
+`LoadTest/Cluster/README.md`.
+
 ---
 
 #### 12. MQTT 5 enhanced authentication and token lifecycle
