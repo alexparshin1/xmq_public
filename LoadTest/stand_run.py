@@ -17,7 +17,7 @@
 # It runs the scenarios named by the run file (or the standard six when --set is omitted),
 # restarts the broker before every scenario when asked, waits for it to carry a message, samples
 # its CPU and RSS, watches the client NIC, writes a record, and - with --file - files it under
-# ~/xmq_runner/<XMQ_ENV>/results/. Broker URI, credentials, client NIC and source addresses come
+# ~/xmq_runner/results/<XMQ_ENV>, raw logs under ~/xmq_runner/results/raw/<XMQ_ENV>. Broker URI, credentials, client NIC and source addresses come
 # from ~/.config/xmq/xmq_runner/xmq_scn.settings.
 #
 # It does not decide whether the numbers are good. Read the summary it prints at the end and
@@ -117,7 +117,7 @@ Options:
                          xmq_server for XMQ, flashmq, mosquitto, beam.smp for EMQX, java for HiveMQ,
                          and the systemd unit name when one is restarted. Name it for a broker not
                          in that list; without it such a run records no CPU or RSS.
-  --out DIR              Per-scenario log directory (default: ~/xmq_runner/<XMQ_ENV>/results/raw/...).
+  --out DIR              Per-scenario log directory (default: ~/xmq_runner/results/raw/<XMQ_ENV>/...).
   --server-note TEXT     Record's Host: line. Default names the host and the systemd unit; pass
                          the previous record's Host line to keep a series comparable.
   --client-note TEXT     Record's Client: line. Default: this host, the bound-address count, xmq_scn.
@@ -125,7 +125,7 @@ Options:
   --settle SECONDS       Wait this long after each scenario before the next (not after the last),
                          so client sockets from the previous scenario leave TIME_WAIT (default: 0).
   --note TEXT            Free-text line for the record; repeatable.
-  --file                 File the record under ~/xmq_runner/<XMQ_ENV>/results when the set succeeds.
+  --file                 File the record under ~/xmq_runner/results/<XMQ_ENV> when the set succeeds.
   --skip-preflight       Do not run preflight.py on either host.
   --skip-readiness       Do not run stand_readiness.py (persistence off, Release builds). Use only
                          for an intentionally different configuration, never for a published set.
@@ -465,7 +465,7 @@ def main():
     if not out_dir:
         # The same shape the runner uses, with the script standing in for a run file: one directory
         # per run, named by the environment, the broker, the version and the start time.
-        out_dir = os.path.join(results_dir, "raw",
+        out_dir = os.path.join(scenario_settings.raw_dir(environment),
                                re.sub(r"[^A-Za-z0-9.\-]", "-", broker), version, "stand_run",
                                time.strftime("%y-%m-%d-%H:%M"))
     try:

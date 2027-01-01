@@ -77,15 +77,15 @@ void applyRunTargetSettings(RunSpec& spec);
 [[nodiscard]] std::string sshTarget(const std::string& server, const std::string& sshUser);
 
 /// Environment name from XMQ_ENV, defaulting to Bench. Results live under
-/// ~/xmq_runner/<env-name>/results; nothing else in the results path is configurable.
+/// ~/xmq_runner/results/<env-name>; nothing else in the results path is configurable.
 [[nodiscard]] std::string resultEnvironment();
 [[nodiscard]] std::filesystem::path resultsBaseDirectory();
 [[nodiscard]] std::filesystem::path resultsDirectoryForEnv(const std::string& environment);
 [[nodiscard]] std::filesystem::path resultsDirectory();
 
-/// The directory a start writes into: results/raw/<broker>/<version>/<run file>/<stamp>. It carries
-/// the time of the start rather than the time the form was saved, so a run file reused next week
-/// does not name last week's run.
+/// The directory a start writes into: results/raw/<env>/<broker>/<version>/<run file>/<stamp>.
+/// It carries the time of the start rather than the time the form was saved, so a run file reused
+/// next week does not name last week's run.
 std::string runOutputDirectory(const RunSpec& spec);
 
 /// The most recent directory runOutputDirectory() produced for this run file, or empty when the

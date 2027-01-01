@@ -2,7 +2,7 @@
 """
 Files a scenario-set record into the results tree, one file per test:
 
-    ~/xmq_runner/<XMQ_ENV>/results/<broker>/<version>/<test>.txt
+    ~/xmq_runner/results/<XMQ_ENV>/<broker>/<version>/<test>.txt
 
 The broker and the version come from the record's Server: and Version: lines, so FlashMQ 1.27.1
 is filed under results/FlashMQ/1.27.1/ in the environment's tree and XMQ 1.2.0 under
@@ -25,7 +25,7 @@ Nothing is lost by refusing it: the record and its logs stay under results/raw/,
 a failure is looked at. A record of another broker is filed as it stands, because there a failed
 scenario is the finding - the broker could not run it - and that is what the comparison needs.
 
-    ./file_results.py ~/xmq_runner/Bench/results/raw/XMQ/0.9.19/stand_run/26-10-04-12:00/record.txt
+    ./file_results.py ~/xmq_runner/results/raw/Bench/XMQ/0.9.19/stand_run/26-10-04-12:00/record.txt
 """
 
 import argparse
@@ -112,7 +112,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--env", default=None, help="Environment name (default: XMQ_ENV, or Bench).")
     parser.add_argument("--results-dir", type=pathlib.Path, default=None,
-                        help="Results root for the environment (default: ~/xmq_runner/<env>/results).")
+                        help="Results root for the environment (default: ~/xmq_runner/results/<env>).")
     parser.add_argument("--broker", help="Broker name, when the record's Server: line is wrong - "
                                          "records of other brokers were once written as XMQ.")
     parser.add_argument("record", type=pathlib.Path, help="Record written by run_scenario_set.py --record.")

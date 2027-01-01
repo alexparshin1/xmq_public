@@ -130,7 +130,7 @@ load-test failure.
   `~/.config/xmq/xmq_runner/xmq_scn.settings` (format `{"current_profile": "...", "profiles":
   [{"name": "...", ...}]}`). Every tool accepts `--profile NAME`; without it, `XMQ_SCN_PROFILE`
   is used, otherwise the file's `current_profile`. `XMQ_ENV` (default `Bench`) selects the
-  results tree `~/xmq_runner/<env-name>/results/`.
+  results tree `~/xmq_runner/results/<env-name>/`.
 - `results/` — `AWS/<version>/` and `Bench/<version>/`, one file per test; see
   `results/README.md`. Every version needs both before it is released.
 - `file_results.py` — files a scenario-set record into `results/`.

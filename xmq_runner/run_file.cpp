@@ -348,15 +348,11 @@ vector<ResultInfo> availableResults()
                 continue;
             }
             const auto envName = envEntry.path().filename().string();
-            if (envName.empty() || envName == "." || envName == "..")
+            if (envName.empty() || envName == "." || envName == ".." || envName == "raw")
             {
                 continue;
             }
-            const auto root = envEntry.path() / "results";
-            if (!fs::is_directory(root, error))
-            {
-                continue;
-            }
+            const auto root = envEntry.path();
             error_code scanError;
             for (fs::directory_iterator broker(root, scanError), end;
                  !scanError && broker != end; broker.increment(scanError))
@@ -528,7 +524,7 @@ string runOutputDirectory(const RunSpec& spec)
     char buffer[32] {};
     strftime(buffer, sizeof(buffer), "%y-%m-%d-%H:%M", &parts);
 
-    return (resultsDirectoryForEnv(env) / "raw" / broker / version / name / buffer).string();
+    return (resultsBaseDirectory() / "raw" / env / broker / version / name / buffer).string();
 }
 
 fs::path newestRunDirectory(const RunSpec& spec)
@@ -675,12 +671,12 @@ string resultEnvironment()
 fs::path resultsBaseDirectory()
 {
     const char* home = getenv("HOME");
-    return fs::path(home != nullptr ? home : "") / "xmq_runner";
+    return fs::path(home != nullptr ? home : "") / "xmq_runner" / "results";
 }
 
 fs::path resultsDirectoryForEnv(const string& environment)
 {
-    return resultsBaseDirectory() / (environment.empty() ? string("Bench") : environment) / "results";
+    return resultsBaseDirectory() / (environment.empty() ? string("Bench") : environment);
 }
 
 fs::path resultsDirectory()

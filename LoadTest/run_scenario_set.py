@@ -119,7 +119,7 @@ Options:
                             guessed - guessing it from the default route is how 50 bench addresses
                             once ended up on a VPN interface.
   --out DIR                 Where per-scenario logs go (default: a dated directory under
-                            ~/xmq_runner/<XMQ_ENV>/results/raw/).
+                            ~/xmq_runner/results/raw/<XMQ_ENV>/).
 
 Writing the record:
   --record FILE             Also write the run up as a record: a header,
@@ -805,7 +805,7 @@ def main():
         except ValueError:
             nic = ""
     if not out_dir:
-        out_dir = os.path.join(scenario_settings.results_dir(), "raw", time.strftime("%Y-%m-%d-%H%M"))
+        out_dir = os.path.join(scenario_settings.raw_dir(), time.strftime("%Y-%m-%d-%H%M"))
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError:

@@ -9,7 +9,8 @@ flat JSON object format is not accepted.
 The environment name and therefore the results root come only from XMQ_ENV (Bench when it is
 not set):
 
-    ~/xmq_runner/<XMQ_ENV>/results
+    ~/xmq_runner/results/<XMQ_ENV>        filed results for the environment
+    ~/xmq_runner/results/raw/<XMQ_ENV>    raw per-run logs
 
 This module is imported by the Python scripts and can also be run with --shell [--profile NAME]
 to emit the values as shell assignments for the campaign scripts.
@@ -45,9 +46,18 @@ def environment():
     return value if value else "Bench"
 
 
+def results_root():
+    return os.path.join(os.path.expanduser("~"), "xmq_runner", "results")
+
+
 def results_dir(env=None):
     name = env if env is not None else environment()
-    return os.path.join(os.path.expanduser("~"), "xmq_runner", name, "results")
+    return os.path.join(results_root(), name)
+
+
+def raw_dir(env=None):
+    name = env if env is not None else environment()
+    return os.path.join(results_root(), "raw", name)
 
 
 def set_profile(name):
@@ -250,7 +260,8 @@ def shell_values(profile=None):
         "XMQ_FIRST": values["first"],
         "XMQ_COUNT": values["count"],
         "XMQ_ENV_NAME": env_name,
-        "XMQ_RESULTS_DIR": results_dir(env_name),
+        "XMQ_RESULTS_DIR": results_root(),
+        "XMQ_ENV_RESULTS_DIR": results_dir(env_name),
     }
 
 

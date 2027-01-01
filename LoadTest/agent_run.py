@@ -38,7 +38,7 @@ def usage(stream=None):
 Own options:
   --wait                 Run in the foreground instead of detaching. Only for a person watching;
                          an agent that does this holds a tool call open for the whole set.
-  --log FILE             Log file for the run (default: ~/xmq_runner/<XMQ_ENV>/results/raw/agent-<date-time>.log).
+  --log FILE             Log file for the run (default: ~/xmq_runner/results/raw/<XMQ_ENV>/agent-<date-time>.log).
   --skip-readiness       Skip stand_readiness.py (persistence off, Release builds). Use only for
                          an intentionally different configuration, never for a published set.
   -h, --help             This.
@@ -151,9 +151,9 @@ def main():
         forward.append("--skip-readiness")
 
     stamp = time.strftime("%Y-%m-%d-%H%M")
-    results_root = scenario_settings.results_dir()
+    results_root = scenario_settings.raw_dir()
     if not log:
-        log = os.path.join(results_root, "raw",
+        log = os.path.join(results_root,
                            "agent-{0}-xmq{1}.log".format(stamp, version or "unknown"))
     log_dir = os.path.dirname(log)
     if log_dir:
@@ -191,7 +191,7 @@ def main():
     print("log:     {0}".format(log))
     print("status:  {0}   (exit code and duration appear here when the set ends)".format(status_file))
 
-    # The record path stand_run.py will use: ~/xmq_runner/<XMQ_ENV>/results/raw/<broker>/<version>/
+    # The record path stand_run.py will use: ~/xmq_runner/results/raw/<XMQ_ENV>/<broker>/<version>/
     # stand_run/<stamp>. Derived here only to be printed before the run exists; stand_run.py decides
     # the real one and prints it in the log as "record     :", which is the line to trust.
     def forwarded_value(name, default):
@@ -204,7 +204,6 @@ def main():
 
     record_dir = os.path.join(
         results_root,
-        "raw",
         re.sub(r"[^A-Za-z0-9.\-]", "-", forwarded_value("--broker", "XMQ")),
         version or "<version>",
         "stand_run",

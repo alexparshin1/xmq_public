@@ -75,15 +75,18 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
         <section>
             <h2 id="xmq-runner-run-files">Where run files are created</h2>
             <p>
-                Run files and results live in the runner state directory:
-                <code> ~/.local/var/lib/xmq/xmq_runner</code> for the default home installation, or
-                <code> /var/lib/xmq/xmq_runner</code> for a system installation. The account that
-                runs the benchmarks must be able to write there.
+                Run files, user scenarios and settings live in
+                <code> ~/.config/xmq/xmq_runner</code> (<code>~/</code> overlay on the package
+                scenarios and scripts). Results live in the results tree
+                <code> ~/xmq_runner/results</code>, with filed results under
+                <code>results/&lt;XMQ_ENV&gt;/</code> and raw per-run logs under
+                <code> results/raw/&lt;XMQ_ENV&gt;/</code>; the account that runs the
+                benchmarks must be able to write there.
             </p>
             <p>
-                <code>xmq_runner --edit</code> writes a new run file into that state directory by
+                <code>xmq_runner --edit</code> writes a new run file into that user directory by
                 default, named <code>&lt;YYYY-MM-DD-HHMM&gt;.run.py</code> - for example
-                <code> ~/.local/var/lib/xmq/xmq_runner/2026-12-18-1729.run.py</code>. Passing a
+                <code> ~/.config/xmq/xmq_runner/2026-12-18-1729.run.py</code>. Passing a
                 path to <code>--edit</code> writes there instead. Run files are ordinary Python
                 scripts that invoke <code>stand_run.py</code> from the resource directory with
                 the selected flags, so they can be read, edited or executed by hand. The chosen
@@ -95,12 +98,13 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 <code>TIME_WAIT</code>; 0 or empty disables it.
             </p>
             <p>
-                Results under the same state directory are kept separately from run files. Each
-                run writes to
-                <code> results/raw/&lt;Bench|AWS&gt;/&lt;broker&gt;/&lt;version&gt;/&lt;run-file&gt;/&lt;YY-MM-DD-HH:MM&gt;/</code>,
-                holding the record, <code>run.log</code> and per-scenario logs; filing a record
-                places it under <code>results/Bench/&lt;broker&gt;/&lt;version&gt;/</code> or
-                <code>results/AWS/...</code>.
+                Results are kept separately from run files under
+                <code>~/xmq_runner/results</code>. Each run writes to
+                <code> results/raw/&lt;XMQ_ENV&gt;/&lt;broker&gt;/&lt;version&gt;/&lt;run-file&gt;/&lt;YY-MM-DD-HH:MM&gt;/</code>
+                and filing a record places it under
+                <code> results/&lt;XMQ_ENV&gt;/&lt;broker&gt;/&lt;version&gt;/</code> (for example
+                <code>~/xmq_runner/results/Bench/XMQ/1.2.5/</code>). The Results screen and
+                comparisons read that tree only.
             </p>
         </section>
         <section>

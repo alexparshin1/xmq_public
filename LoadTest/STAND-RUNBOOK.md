@@ -92,7 +92,7 @@ measurement runs with `--ack-window auto` (closed-loop PUBACK window); this is t
 systemd service on thinker11. Every run gets a directory of its own:
 
 ```
-~/xmq_runner/<XMQ_ENV>/results/raw/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
+~/xmq_runner/results/raw/<XMQ_ENV>/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
 ```
 
 A run started from `xmq_runner` is named by its run file; one started by hand here answers
@@ -189,7 +189,7 @@ The default home install puts the binary in `~/.local/bin` and its scenario sets
 Run files and personal scenarios live in `~/.config/xmq/xmq_runner/`, beside
 `xmq_scn.settings`; package scenarios and `Load Testing.run.sh` stay read-only in the installed
 package directory and a user file of the same name shadows the package copy. Raw logs and filed
-benchmarks live under `~/xmq_runner/<XMQ_ENV>/results/` (`raw/` and `<broker>/<version>/`).
+benchmarks live under `~/xmq_runner/results/` (`raw/<XMQ_ENV>/<broker>/<version>/` and `<XMQ_ENV>/<broker>/<version>/`).
 
 A text field is edited in place: focusing it puts the caret in the value and typing changes it
 immediately. `Tab`/`Shift+Tab` and `↑`/`↓` move between fields, `←`/`→` move the caret inside a
@@ -281,12 +281,12 @@ files the result, so a set can be run from one window and watched from another:
 
 The screen takes `<run-dir>` and the broker from the file's own `--out` and `--server`, so nothing
 has to be typed twice and nothing can disagree with the file the run is executed from. Watching a
-bare directory - `--view ~/xmq_runner/Bench/results/raw/XMQ/1.2.1/<run file>/<time>` - is read-only and contacts nothing outside this
+bare directory - `--view ~/xmq_runner/results/raw/Bench/XMQ/1.2.1/<run file>/<time>` - is read-only and contacts nothing outside this
 machine.
 
 Keys: `s` start, `x` stop, `f` file the result, `q` quit. Each of the three asks for a `y` first,
 because none of them can be undone from the screen - a set is forty minutes, an interrupted set is
-not filed, and filing replaces that version's whole directory under `~/xmq_runner/<XMQ_ENV>/results/`.
+not filed, and filing replaces that version's whole directory under `~/xmq_runner/results/<XMQ_ENV>/`.
 
 A start is detached in its own session, with its output in `<run-dir>/run.log`, so it outlives the
 screen and a stop reaches `xmq_scn` and the scripts around it together, not just the first process.
@@ -389,6 +389,6 @@ scenario needs — so record them with `--note` and do not reconfigure the host 
 
 ## Publishing
 
-Per-version directories are `~/xmq_runner/Bench/results/<broker>/<version>/`, one per version,
+Per-version directories are `~/xmq_runner/results/Bench/<broker>/<version>/`, one per version,
 replaced whole on re-test. Home-stand numbers and AWS numbers are different instruments and are never mixed in
 one series.

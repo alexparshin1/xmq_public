@@ -138,7 +138,7 @@ def main():
         return 1
 
     stamp = time.strftime("%Y-%m-%d-%H%M")
-    log = os.path.join(scenario_settings.results_dir(), "raw",
+    log = os.path.join(scenario_settings.raw_dir(),
                        "regression-{0}-xmq{1}.log".format(stamp, version))
     log_dir = os.path.dirname(log)
     if log_dir:
