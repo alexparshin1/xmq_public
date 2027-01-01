@@ -1606,8 +1606,11 @@ TEST(ServerSettingsTests, WriteProfilesRoundTripsAndHasMode600)
     ASSERT_EQ(reread.profiles.size(), 2u);
     EXPECT_EQ(reread.profiles[1].values.at("PORT"), "1883");
 
+#ifndef _WIN32
+    // Windows has no owner/group/other bits; std::filesystem::status() reports everything permitted.
     const auto mode = filesystem::status(file).permissions();
     EXPECT_EQ(static_cast<int>(mode), 0600); // 600: only the owner may read or write
+#endif
 
     filesystem::remove_all(tempDir);
 }
