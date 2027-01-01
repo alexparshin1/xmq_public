@@ -215,6 +215,41 @@ public:
         return authenticate(request);
     }
 
+    /// ABI 1.11: periodic re-verification of a connected client's credential. Override to opt in.
+    ///
+    /// Called on an authentication thread when the broker's periodic-recheck timer fires for a
+    /// session this extension authenticated. The request is the CONNECT identity, exactly as
+    /// authenticate() received it; the extension must re-run the whole check against its current
+    /// configuration and keys - and must NOT consult its own decision cache, which exists so a
+    /// repeated CONNECT is cheap and which would hide exactly what the recheck exists to notice.
+    /// XMQ_AUTH_ALLOW means the client may stay connected; XMQ_AUTH_DENY means the broker must
+    /// close the session and publish the last will; XMQ_AUTH_SUBSYSTEM_ERROR is treated the same
+    /// as a refusal; XMQ_AUTH_NOT_HANDLED abstains and the broker keeps the session.
+    ///
+    /// The default abstains, which keeps the session for every extension that does not override
+    /// this.
+    virtual xmq_auth_decision recheck(const xmq_auth_request& /*request*/)
+    {
+        return XMQ_AUTH_NOT_HANDLED;
+    }
+
+    /// ABI 1.10: the enhanced (challenge/response) authenticator. Override to opt in.
+    ///
+    /// Called for every step of the MQTT 5 AUTH exchange, on the thread the broker keeps for
+    /// authentication. On XMQ_ENHANCED_CONTINUE the extension writes the challenge payload that
+    /// the broker puts into the AUTH 0x18 it sends back; on XMQ_ENHANCED_ALLOW the exchange is
+    /// complete and the client is admitted; on XMQ_ENHANCED_DENY the client is refused;
+    /// XMQ_ENHANCED_SUBSYSTEM_ERROR is an outage, and XMQ_ENHANCED_NOT_HANDLED abstains and lets
+    /// the broker fall back to the single-shot authenticate() path.
+    ///
+    /// The default abstains: every extension that does not override this keeps today's behavior.
+    virtual xmq_enhanced_decision authenticateStep(const xmq_enhanced_request& /*request*/,
+                                                  char* /*challenge*/, size_t /*challengeSize*/,
+                                                  size_t* /*challengeLength*/)
+    {
+        return XMQ_ENHANCED_NOT_HANDLED;
+    }
+
     /// Which group does this client belong to? Called once per connection, on the authentication
     /// thread, so a directory lookup here is expected. The name returned is this extension's own -
     /// the broker keeps it on the session and passes it back to authorize(), never reading it.
@@ -630,6 +665,37 @@ inline xmq_event_type eventType(const xmq_event& event)
     constexpr xmq_log_tap       xmqExtensionLogTap {.on_record = xmqExtensionOnLog};                 \
     constexpr xmq_authenticator xmqExtensionAuthenticator {.authenticate = xmqExtensionAuthenticate,     \
                                                             .authenticate_inline = xmqExtensionAuthenticateInline}; \
+    xmq_enhanced_decision xmqExtensionAuthenticateStep(void* instance, const xmq_enhanced_request* request, \
+                                                      char* challenge, size_t challengeSize, \
+                                                      size_t* challengeLength)                            \
+    {                                                                                                     \
+        try                                                                                               \
+        {                                                                                                 \
+            return static_cast<ExtensionClass*>(instance)->authenticateStep(*request, challenge,        \
+                                                                             challengeSize, challengeLength); \
+        }                                                                                                 \
+        catch (...)                                                                                       \
+        {                                                                                                 \
+            /* An enhanced authenticator that threw has not allowed anyone. Denying is the only */    \
+            /* safe reading of it, and the broker logs the refusal. */                                    \
+            return XMQ_ENHANCED_SUBSYSTEM_ERROR;                                                        \
+        }                                                                                               \
+    }                                                                                                     \
+    constexpr xmq_enhanced_authenticator xmqExtensionEnhancedAuthenticator {.authenticate_step = xmqExtensionAuthenticateStep}; \
+    xmq_auth_decision xmqExtensionRecheck(void* instance, const xmq_auth_request* request)                 \
+    {                                                                                                      \
+        try                                                                                               \
+        {                                                                                                 \
+            return static_cast<ExtensionClass*>(instance)->recheck(*request);                            \
+        }                                                                                                 \
+        catch (...)                                                                                       \
+        {                                                                                                 \
+            /* An extension that threw during a recheck has not allowed anyone: the broker            \
+             * refuses the client, which is the safe reading of "could not tell". */                       \
+            return XMQ_AUTH_SUBSYSTEM_ERROR;                                                            \
+        }                                                                                                 \
+    }                                                                                                     \
+    constexpr xmq_recheck_authenticator xmqExtensionRecheckAuthenticator {.recheck = xmqExtensionRecheck}; \
     constexpr xmq_authorizer    xmqExtensionAuthorizer {.resolve_group = xmqExtensionResolveGroup,  \
                                                         .authorize = xmqExtensionAuthorize};        \
     constexpr xmq_extension xmqExtensionTable {                                                     \
@@ -660,7 +726,13 @@ inline xmq_event_type eventType(const xmq_event& event)
         .authenticate_identity = ExtensionClass::NativeGroups ? xmqExtensionIdentity : nullptr,      \
         .presets = (ExtensionPresets),                                                               \
         .preset_count = (ExtensionPresetCount),                                                   \
-        .page = (ExtensionPage)};                                                     \
+        .page = (ExtensionPage),                                                      \
+        .enhanced_authenticator = ((ExtensionCapabilities) &XMQ_CAP_ENHANCED_AUTHENTICATOR) != 0 \
+                                  ? &xmqExtensionEnhancedAuthenticator               \
+                                  : nullptr,                                        \
+        .recheck_authenticator = ((ExtensionCapabilities) &XMQ_CAP_PERIODIC_RECHECK) != 0 \
+                                  ? &xmqExtensionRecheckAuthenticator              \
+                                  : nullptr};                                      \
     extern "C" XMQ_EXTENSION_EXPORT const xmq_extension* xmq_extension_describe(uint32_t abiMajor,   \
                                                                                uint32_t abiMinor)   \
     {                                                                                               \

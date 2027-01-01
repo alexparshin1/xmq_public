@@ -3156,7 +3156,6 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     const auto reasonCode = connectMessage->getReasonCode();
     const auto& parameters = connectMessage->getParameters();
     const auto protocolVersion = parameters->m_protocolVersion;
-    const auto& clientId = parameters->getClientId();
 
     // A listener that takes the pre-shared key identity as the username has already authenticated
     // this client at the TLS layer: the handshake proved it holds the key the file names. Asking an
@@ -3167,71 +3166,51 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     const auto authenticationDecision =
         pskAuthenticated ? ExtensionHost::AuthDecision::Allow : ExtensionHost::AuthDecision::NotHandled;
 
+    // An enhanced authenticator can run an MQTT 5 AUTH exchange for this CONNECT: the client
+    // named an AuthenticationMethod and some loaded extension understands the exchange. This
+    // is not the regular path - the session is not parked on authenticationPending, because the
+    // client's AUTH packets must be read while the exchange runs - so the exchange is created
+    // here and the first step is asked of the extension; the answer continues it (see
+    // runEnhancedAuthStep). The CONNACK still comes from the ordinary completion path once the
+    // exchange decides.
+    if (reasonCode == ReasonCode::Success && !pskAuthenticated && protocolVersion == ProtocolVersion::MqttV5)
+    {
+        std::string_view authMethod;
+        if (const auto properties = connectMessage->getProperties();
+            properties && properties->getProperty(Property::AuthenticationMethod, authMethod) &&
+            !authMethod.empty())
+        {
+            if (!m_extensions.enhancedAuthenticating())
+            {
+                // MQTT 5: a CONNECT naming an Authentication Method the server does not support is
+                // answered with Bad authentication method (0x8C), not with a generic failure.
+                connectMessage->setReasonCode(ReasonCode::BadAuthenticationMethod);
+                logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                           format("Client '{}': refused, AuthenticationMethod '{}' is not supported by any enhanced authenticator.",
+                                  parameters->getClientId(), std::string(authMethod)));
+                const auto connection = newClientSession->getConnection();
+                writeAudit(connectMessage->getUsername(), "auth.connect", parameters->getClientId(), false,
+                           "unsupported AuthenticationMethod '" + std::string(authMethod) + "'",
+                           connection ? std::string(connection->address()) : std::string{});
+                return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
+            }
+            newClientSession->setEnhancedConnectMessage(connectMessage);
+            auto exchange = std::make_shared<ClientSession::EnhancedExchange>();
+            exchange->m_method = authMethod;
+            exchange->m_isReauth = false;
+            newClientSession->setEnhancedExchange(exchange);
+            runEnhancedAuthStep(newClientSession, exchange->m_method, false, std::string{});
+            return ReasonCode::Success;
+        }
+    }
+
     if (reasonCode == ReasonCode::Success && !pskAuthenticated &&
         (m_extensions.authenticating() || m_extensions.authorizing()))
     {
         // The extensions are asked on a thread of their own and the answer arrives later, so this
         // receive worker is released here rather than held for the length of somebody else's
         // directory lookup. Until the answer comes, nothing more is read from this client.
-        newClientSession->setAuthenticationPending(true);
-
-        const auto connection = newClientSession->getConnection();
-        const auto socketAddress = connection ? std::string(connection->address()) : std::string{};
-
-        // Asked of the socket, because that is what knows. A rule of the form "this client may
-        // connect, but only over TLS" is one of the first an authentication extension is asked
-        // for, and it can only be written if this is true when it should be.
-        const auto encrypted = dynamic_pointer_cast<SSLSocket>(newClientSession->getSocket()) != nullptr;
-
-        m_extensions.authenticate(
-            ExtensionHost::AuthRequest{.m_clientId = clientId,
-                                       .m_username = connectMessage->getUsername(),
-                                       .m_password = connectMessage->getPassword(),
-                                       .m_remoteAddress = socketAddress,
-                                       .m_protocolVersion = static_cast<uint8_t>(protocolVersion),
-                                       .m_encrypted = encrypted},
-            [this, newClientSession, connectMessage](const ExtensionHost::AuthDecision decision,
-                                                     std::shared_ptr<AclGroup>         aclGroup)
-            {
-                // Set before the session is let go, so the first PUBLISH it sends is already
-                // checked against the right group; after this the pointer is only ever read.
-                newClientSession->setAclGroup(std::move(aclGroup));
-
-                // The will is a publish the client asked the broker to make later, and it is
-                // checked now, at CONNECT: accepted here and refused at delivery would leave an
-                // unauthorized will in memory for the life of the connection (mosquitto#3552),
-                // and the client would learn nothing.
-                auto effectiveDecision = decision;
-                if (effectiveDecision != ExtensionHost::AuthDecision::Deny && newClientSession->aclGroup())
-                {
-                    if (const auto lastWill = connectMessage->getParameters()->m_lastWill)
-                    {
-                        // The will is a publish the client asked the broker to make on its behalf,
-                        // so it is judged the same way a publish from this client would be: against
-                        // the topic the listener mounts it to. Resolve the accepting listener's
-                        // policy here (the session has no mount yet - it is set only when the
-                        // CONNECT completes) and prefix the will topic with it before the check.
-                        const auto connection = newClientSession->getConnection();
-                        const auto listenerSecurity = connection ? listenerSecurityFor(connection->listenerKey()) : nullptr;
-                        const string mountedTopic = listenerSecurity && !listenerSecurity->mountPoint.empty()
-                                                        ? listenerSecurity->mountPoint + lastWill->m_topic
-                                                        : lastWill->m_topic;
-                        const auto willTopic = getTopicManager()->getTopic(mountedTopic);
-                        if (grantPublish(newClientSession, willTopic) != ReasonCode::Success)
-                        {
-                            logMessage(LogSubject::Connect, LogPriority::Warning,
-                                       [&lastWill, &connectMessage]
-                                       {
-                                           return "Refusing connection '" + connectMessage->getParameters()->getClientId() +
-                                                  "': the last will topic '" + lastWill->m_topic + "' is not permitted.";
-                                       });
-                            effectiveDecision = ExtensionHost::AuthDecision::Deny;
-                        }
-                    }
-                }
-                lookUpSessionThen(newClientSession, connectMessage, effectiveDecision);
-            });
-
+        startRegularExtensionHop(newClientSession, connectMessage);
         return ReasonCode::Success;
     }
 
@@ -3246,6 +3225,398 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     }
 
     return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
+}
+
+void Server::writeAudit(const std::string& user, const std::string& operation, const std::string& target,
+                        const bool success, const std::string& detail, const std::string& sourceAddress)
+{
+    const auto settings = getSettings();
+    if (!settings || !settings->auditEnabled())
+    {
+        return;
+    }
+    try
+    {
+        const auto& node = settings->m_cluster.m_this_node;
+        m_auditLog.write(settings->auditFilePath(), settings->auditKeepDays(), user, operation, target,
+                         success, detail, std::string(node.m_node_name.asString().c_str()),
+                         std::string(node.m_host_port.asString().c_str()), "mqtt", sourceAddress);
+    }
+    catch (const std::exception& error)
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                   format("Audit log write failed: {}.", error.what()));
+    }
+}
+
+void Server::ensurePeriodicRecheckTimer()
+{
+    const auto interval = m_extensions.periodicRecheckIntervalSeconds();
+    if (interval == m_recheckIntervalSeconds.load())
+    {
+        return;
+    }
+    if (m_recheckEvent)
+    {
+        m_recheckTimer.cancel(m_recheckEvent);
+        m_recheckEvent.reset();
+    }
+    m_recheckIntervalSeconds.store(interval);
+    if (interval <= 0)
+    {
+        return;
+    }
+    m_recheckEvent = m_recheckTimer.repeat(std::chrono::seconds(interval), [this]
+    {
+        runPeriodicRecheck();
+    });
+}
+
+void Server::runPeriodicRecheck()
+{
+    const auto manager = getClientSessionManager();
+    if (manager == nullptr)
+    {
+        return;
+    }
+    manager->forEach([this](const SClientSession& session)
+    {
+        const auto credential = session->takeDueRecheckCredential();
+        if (!credential)
+        {
+            return;
+        }
+        m_extensions.recheck(credential->extensionName,
+                             ExtensionHost::AuthRequest{.m_clientId = session->getClientId(),
+                                                        .m_username = credential->username,
+                                                        .m_password = credential->password,
+                                                        .m_remoteAddress = {},
+                                                        .m_protocolVersion = 0,
+                                                        .m_encrypted = false},
+                             [session, credential](const ExtensionHost::AuthDecision decision, std::string)
+                             {
+                                 // A takeover or a re-CONNECT can replace this session's credential
+                                 // (or clear it entirely) while the request was in flight. Answering
+                                 // an answered session for the wrong credential is how a stale DENY
+                                 // disconnects a client that reconnected.
+                                 const auto current = session->recheckCredential();
+                                 if (!current || current->username != credential->username ||
+                                     current->password != credential->password ||
+                                     current->extensionName != credential->extensionName)
+                                 {
+                                     return;
+                                 }
+
+                                 const auto clientId = session->getClientId();
+                                 const auto connection = session->getConnection();
+                                 const auto sourceAddress = connection ? std::string(connection->address()) : std::string{};
+                                 switch (decision)
+                                 {
+                                 case ExtensionHost::AuthDecision::Allow:
+                                 case ExtensionHost::AuthDecision::NotHandled:
+                                     session->server().writeAudit(credential->username, "auth.recheck", clientId,
+                                                                  true, "allowed by " + credential->extensionName,
+                                                                  sourceAddress);
+                                     return;
+                                 default:
+                                     break;
+                                 }
+
+                                 session->server().logMessage(LogSubject::Connect, LogPriority::Error,
+                                                              [clientId, username = credential->username]
+                                                              {
+                                                                  return "Periodic re-check refused token for client '" + clientId +
+                                                                         "' (user '" + username + "'): disconnecting.";
+                                                              });
+                                 session->server().writeAudit(credential->username, "auth.recheck", clientId, false,
+                                                              "refused by " + credential->extensionName, sourceAddress);
+                                 // The broker refuses the client the same way the re-authentication
+                                 // path does: a DISCONNECT the client must close on, followed by the
+                                 // usual will handling when the connection ends. Posted to the
+                                 // receive worker because the authentication thread must not touch
+                                 // the connection or the write buffer.
+                                 session->postReceiveAction([session, credential]
+                                 {
+                                     const auto latest = session->recheckCredential();
+                                     if (!latest || latest->username != credential->username ||
+                                         latest->password != credential->password ||
+                                         latest->extensionName != credential->extensionName)
+                                     {
+                                         return;
+                                     }
+                                     session->disconnect(ReasonCode::AuthenticationFailed, "token recheck failed");
+                                 });
+                             });
+    });
+}
+
+ExtensionHost::AuthDecision Server::applyConnectWillCheck(const SClientSession& newClientSession,
+                                   const SConnectMessage& connectMessage,
+                                   const ExtensionHost::AuthDecision decision)
+{
+    // The will is a publish the client asked the broker to make later, and it is checked now, at
+    // CONNECT: accepted here and refused at delivery would leave an unauthorized will in memory
+    // for the life of the connection (mosquitto#3552), and the client would learn nothing. The
+    // check only runs for a session that holds an acl group: the same condition the single-shot
+    // hop always used.
+    if (decision == ExtensionHost::AuthDecision::Deny || !newClientSession->aclGroup())
+    {
+        return decision;
+    }
+    const auto lastWill = connectMessage->getParameters()->m_lastWill;
+    if (!lastWill)
+    {
+        return decision;
+    }
+    // The will is a publish the client asked the broker to make on its behalf, so it is judged
+    // the same way a publish from this client would be: against the topic the listener mounts it
+    // to. Resolve the accepting listener's policy here (the session has no mount yet - it is set
+    // only when the CONNECT completes) and prefix the will topic with it before the check.
+    const auto connection = newClientSession->getConnection();
+    const auto listenerSecurity = connection ? listenerSecurityFor(connection->listenerKey()) : nullptr;
+    const string mountedTopic = listenerSecurity && !listenerSecurity->mountPoint.empty()
+                                    ? listenerSecurity->mountPoint + lastWill->m_topic
+                                    : lastWill->m_topic;
+    const auto willTopic = getTopicManager()->getTopic(mountedTopic);
+    if (grantPublish(newClientSession, willTopic) != ReasonCode::Success)
+    {
+        logMessage(LogSubject::Connect, LogPriority::Warning,
+                   [&lastWill, &connectMessage]
+                   {
+                       return "Refusing connection '" + connectMessage->getParameters()->getClientId() +
+                              "': the last will topic '" + lastWill->m_topic + "' is not permitted.";
+                   });
+        return ExtensionHost::AuthDecision::Deny;
+    }
+    return decision;
+}
+
+void Server::startRegularExtensionHop(const SClientSession& newClientSession, const SConnectMessage& connectMessage)
+{
+    const auto connection = newClientSession->getConnection();
+    const auto socketAddress = connection ? std::string(connection->address()) : std::string{};
+    const auto& parameters = connectMessage->getParameters();
+
+    // Asked of the socket, because that is what knows. A rule of the form "this client may
+    // connect, but only over TLS" is one of the first an authentication extension is asked
+    // for, and it can only be written if this is true when it should be.
+    const auto encrypted = dynamic_pointer_cast<SSLSocket>(newClientSession->getSocket()) != nullptr;
+
+    newClientSession->setAuthenticationPending(true);
+
+    m_extensions.authenticate(
+        ExtensionHost::AuthRequest{.m_clientId = parameters->getClientId(),
+                                   .m_username = connectMessage->getUsername(),
+                                   .m_password = connectMessage->getPassword(),
+                                   .m_remoteAddress = socketAddress,
+                                   .m_protocolVersion = static_cast<uint8_t>(parameters->m_protocolVersion),
+                                   .m_encrypted = encrypted},
+        [this, newClientSession, connectMessage](const ExtensionHost::AuthDecision decision,
+                                                 std::shared_ptr<AclGroup>         aclGroup,
+                                                 std::string                      answeringExtension)
+        {
+            // Set before the session is let go, so the first PUBLISH it sends is already
+            // checked against the right group; after this the pointer is only ever read.
+            newClientSession->setAclGroup(std::move(aclGroup));
+            const auto effectiveDecision =
+                applyConnectWillCheck(newClientSession, connectMessage, decision);
+            if (effectiveDecision == ExtensionHost::AuthDecision::Allow && !answeringExtension.empty())
+            {
+                // The session keeps the credential only when the extension that answered advertised
+                // the periodic re-check capability AND has it switched on. That is the one exception
+                // to "the session keeps no password": the credential is what the timer re-verifies.
+                const auto interval = m_extensions.periodicRecheckIntervalSeconds(answeringExtension);
+                if (interval > 0)
+                {
+                    newClientSession->setRecheckCredential(connectMessage->getUsername(),
+                                                           connectMessage->getPassword(),
+                                                           answeringExtension,
+                                                           std::chrono::seconds(interval));
+                    ensurePeriodicRecheckTimer();
+                }
+            }
+            lookUpSessionThen(newClientSession, connectMessage, effectiveDecision);
+        });
+}
+
+void Server::runEnhancedAuthStep(const SClientSession& session, const std::string& method, const bool isReauth,
+                                 const std::string& data)
+{
+    const auto exchange = session->enhancedExchange();
+    if (!exchange || exchange->m_method != method || exchange->m_isReauth != isReauth)
+    {
+        return;
+    }
+    const auto connectMessage = session->enhancedConnectMessage();
+    if (!connectMessage)
+    {
+        return;
+    }
+
+    const auto connection = session->getConnection();
+    const auto socketAddress = connection ? std::string(connection->address()) : std::string{};
+    const auto socket = session->getSocket();
+    const auto encrypted = dynamic_pointer_cast<SSLSocket>(socket) != nullptr;
+    const auto username = !session->getUsername().empty() ? std::string(session->getUsername())
+                                                          : connectMessage->getUsername();
+    const auto parameters = connectMessage->getParameters();
+    const auto clientId = parameters->getClientId();
+
+    m_extensions.authenticateEnhanced(
+        ExtensionHost::EnhancedRequest{.m_clientId = clientId,
+                                       .m_username = username,
+                                       .m_password = connectMessage->getPassword(),
+                                       .m_remoteAddress = socketAddress,
+                                       .m_protocolVersion = static_cast<uint8_t>(parameters->m_protocolVersion),
+                                       .m_encrypted = encrypted,
+                                       .m_isReauth = isReauth,
+                                       .m_method = method,
+                                       .m_methodData = data},
+        [this, session, exchange, connectMessage, isReauth, username, method, socketAddress]
+        (const ExtensionHost::EnhancedDecision decision, const std::string& challenge,
+         std::shared_ptr<AclGroup> group)
+        {
+            [[maybe_unused]] const auto clientId = connectMessage->getParameters()->getClientId();
+            // Only the exchange this step ran against may act: a stale answer arriving after the
+            // exchange ended (or after a takeover replaced the session) is dropped.
+            if (session->enhancedExchange() != exchange)
+            {
+                return;
+            }
+
+            using enum ExtensionHost::EnhancedDecision;
+            const auto operation = isReauth ? "auth.reauth" : "auth.enhanced";
+            switch (decision)
+            {
+            case Continue:
+            {
+                // The exchange continues: the next AUTH packet carries the broker's challenge.
+                // Posted to the receive worker: the callback runs on the authentication thread,
+                // which must not write through the session's connection or write buffer.
+                writeAudit(username, operation, clientId, true, "continue", socketAddress);
+                session->postReceiveAction([session, exchange, challenge]
+                {
+                    if (session->enhancedExchange() != exchange)
+                    {
+                        return;
+                    }
+                    session->sendAuthPacket(ReasonCode::ContinueAuthentication, challenge);
+                });
+                break;
+            }
+            case Allow:
+            {
+                if (isReauth)
+                {
+                    // The re-authentication is complete: the broker says so with an AUTH 0x00
+                    // (the server's answer, not a CONNACK) and the connection keeps flowing.
+                    writeAudit(username, operation, clientId, true, "allowed", socketAddress);
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->sendAuthPacket(ReasonCode::Success, std::string{});
+                        session->clearEnhancedExchange();
+                    });
+                }
+                else
+                {
+                    // The CONNECT-time exchange is complete: the ordinary completion path
+                    // finishes it, and the CONNACK follows from there. The group resolved with
+                    // the Allow decision makes the will and the first publish checks use the
+                    // same ACL rules as the regular extension path.
+                    writeAudit(username, operation, clientId, true, "allowed", socketAddress);
+                    session->clearEnhancedExchange();
+                    session->setAclGroup(std::move(group));
+                    const auto effectiveDecision =
+                        applyConnectWillCheck(session, connectMessage, ExtensionHost::AuthDecision::Allow);
+                    lookUpSessionThen(session, connectMessage, effectiveDecision);
+                }
+                break;
+            }
+            case Deny:
+            {
+                writeAudit(username, operation, clientId, false, "denied", socketAddress);
+                if (isReauth)
+                {
+                    // The re-authentication is refused: the spec has the server disconnect the
+                    // client with an appropriate reason code and MUST close the connection -
+                    // closeSession() publishes the last will per the usual rules.
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->clearEnhancedExchange();
+                        session->disconnect(ReasonCode::AuthenticationFailed, "re-authentication refused");
+                    });
+                }
+                else
+                {
+                    session->clearEnhancedExchange();
+                    lookUpSessionThen(session, connectMessage, ExtensionHost::AuthDecision::Deny);
+                }
+                break;
+            }
+            case Unavailable:
+            case SubsystemError:
+            {
+                writeAudit(username, operation, clientId, false,
+                           decision == Unavailable ? "unavailable" : "subsystem_error", socketAddress);
+                if (isReauth)
+                {
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->clearEnhancedExchange();
+                        session->disconnect(ReasonCode::AuthenticationFailed, "re-authentication refused");
+                    });
+                }
+                else
+                {
+                    session->clearEnhancedExchange();
+                    lookUpSessionThen(session, connectMessage,
+                                      decision == Unavailable ? ExtensionHost::AuthDecision::Unavailable
+                                                               : ExtensionHost::AuthDecision::SubsystemError);
+                }
+                break;
+            }
+            case NotHandled:
+            {
+                if (isReauth)
+                {
+                    // Nothing asked the broker to authenticate this session: the re-authentication
+                    // is complete with the broker's own view.
+                    writeAudit(username, operation, clientId, true, "allowed (no enhanced authenticator)", socketAddress);
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->sendAuthPacket(ReasonCode::Success, std::string{});
+                        session->clearEnhancedExchange();
+                    });
+                }
+                else
+                {
+                    // No enhanced authenticator handles the method the CONNECT named.
+                    writeAudit(username, operation, clientId, false,
+                               "unsupported AuthenticationMethod '" + method + "'", socketAddress);
+                    session->clearEnhancedExchange();
+                    connectMessage->setReasonCode(ReasonCode::BadAuthenticationMethod);
+                    lookUpSessionThen(session, connectMessage, ExtensionHost::AuthDecision::Deny);
+                }
+                break;
+            }
+            }
+        });
 }
 
 bool Server::applyPskIdentity(const SClientSession& newClientSession, const SConnectMessage& connectMessage) const

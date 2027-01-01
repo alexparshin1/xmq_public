@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include "common/AuthMessage.h"
 #include "common/ReadBufferSizer.h"
 #include "common/AtomicSharedPtr.h"
 #include "../Subscription/Subscription.h"
@@ -27,6 +28,8 @@
 #include "common/MessageRouter.h"
 #include "common/mqtt/PacketReaderMqtt.h"
 #include "storage/StorageBackend.h"
+#include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -669,6 +672,96 @@ protected:
 
     void ackPublishMessage(const Message* message, ReasonCode reasonCode) override;
     void handleConnectMessage(const SMessage& message) override;
+
+    /**
+     * @brief An in-flight MQTT 5 enhanced-authentication exchange (between CONNECT and CONNACK, or
+     * a re-authentication on a live connection).
+     *
+     * Allocated by the extension-host answer that starts the exchange and cleared when the
+     * exchange ends; every step of it re-reads the instance so a stale answer arriving after the
+     * session closed cannot act on it. Held in an atomic, since the receive thread and the
+     * extension thread both read it.
+     */
+    struct EnhancedExchange
+    {
+        std::string m_method;          ///< The AuthenticationMethod the exchange runs under.
+        bool        m_isReauth {false}; ///< True for an exchange on a live connection.
+    };
+
+    /**
+     * @brief The AuthenticationMethod the CONNECT of this session named, empty when none did.
+     * Read from the CONNECT's properties - the one place a method is recorded for the session.
+     */
+    [[nodiscard]] std::string authenticationMethod() const
+    {
+        const auto properties = getConnectProperties();
+        if (!properties)
+        {
+            return {};
+        }
+        std::string_view method;
+        if (properties->getProperty(Property::AuthenticationMethod, method))
+        {
+            return std::string(method);
+        }
+        return {};
+    }
+
+    void setEnhancedExchange(std::shared_ptr<EnhancedExchange> exchange);
+    std::shared_ptr<EnhancedExchange> enhancedExchange() const;
+    void clearEnhancedExchange();
+
+    /**
+     * @brief The credentials a periodic re-check runs against.
+     *
+     * Held on the session only when the extension that answered at CONNECT advertised the
+     * periodic-recheck capability - the one exception to "the session keeps no password". The
+     * broker re-verifies this credential on a timer so that a token which outlived its key set
+     * is disconnected while the client is still connected; a session whose extension did not
+     * advertise the capability never holds a credential at all.
+     */
+    struct RecheckCredential
+    {
+        std::string username;
+        std::string password;
+        std::string extensionName;
+        std::chrono::seconds interval{0};
+        std::chrono::steady_clock::time_point nextDue{};
+    };
+
+    void setRecheckCredential(std::string username, std::string password, std::string extensionName,
+                              std::chrono::seconds interval);
+    [[nodiscard]] std::optional<RecheckCredential> recheckCredential() const;
+    /// Returns the credential when its re-check interval has elapsed, advancing its next due time.
+    [[nodiscard]] std::optional<RecheckCredential> takeDueRecheckCredential();
+    void clearRecheckCredential();
+
+    /// Queue an action to run on this session's receive worker, in order. Used by the
+    /// authentication threads so they never touch the connection or write buffer directly.
+    void postReceiveAction(std::function<void()> action);
+
+    /// Run and clear the queued receive-thread actions. Called only on the receive worker.
+    void runReceiveActions();
+
+    /**
+     * @brief The CONNECT whose exchange is in flight (or, once the exchange ends, whose
+     * credentials a re-authentication may reuse).
+     *
+     * Held for the life of the connection: the re-authentication path asks the extension for a
+     * step with the same identity and password the CONNECT carried. Freed when the session dies.
+     */
+    void setEnhancedConnectMessage(const SConnectMessage& message);
+    [[nodiscard]] SConnectMessage enhancedConnectMessage() const;
+
+    void handleAuthPacket(const SMessage& message);
+
+    /**
+     * @brief Send one AUTH packet carrying @p reasonCode and @p data under the exchange's method.
+     *
+     * Written through the session's write buffer, the same buffer every other session message
+     * goes out through, so it goes out in order behind anything already queued.
+     */
+    void sendAuthPacket(ReasonCode reasonCode, const std::string& data);
     void handleDisconnect(const Message* message) override;
     void handlePingReq(const Message* message) override;
     void handlePublishMessage(const SMessage& message) override;
@@ -734,6 +827,12 @@ private:
     std::atomic_bool                        m_isClusterSession {false};   ///< Is this session a cluster control session?
     std::atomic<uint64_t>                   m_reactorReadyTimestamp {0};  ///< When the reactor last saw this session readable; see setReactorReadyTimestamp().
     std::atomic_bool                        m_authenticationPending {false}; ///< CONNECT is waiting on an extension; see authenticationPending().
+    AtomicSharedPtr<EnhancedExchange>       m_enhancedExchange;      ///< The in-flight enhanced exchange, when there is one.
+    mutable std::mutex                       m_recheckCredentialLock; ///< Guards m_recheckCredential.
+    std::optional<RecheckCredential>        m_recheckCredential;     ///< Held only for periodic-recheck sessions.
+    mutable std::mutex                       m_receiveActionsMutex;   ///< Guards m_receiveActions.
+    std::vector<std::function<void()>>      m_receiveActions;        ///< Actions queued for the receive worker.
+    AtomicSharedPtr<ConnectMessage>         m_enhancedConnectMessage; ///< The CONNECT the exchange ran under (for a re-auth, and the CONNECT path's own callback).
     std::atomic_bool                        m_awaitingWriteCapacity {false}; ///< Reading paused for Redis; see awaitingWriteCapacity().
     const std::string*                      m_bridgeOrigin {nullptr};     ///< What bridge this session is connected to.
     bool                                    m_logPublishMessages;         ///< Is logging of Publish messages enabled?

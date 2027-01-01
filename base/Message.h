@@ -48,7 +48,8 @@ public:
         PublishRelease = 11,
         PublishComplete = 12,
         UnsubscribeAck = 13,
-        PingResp = 14
+        PingResp = 14,
+        Auth = 15
     };
 
     /**

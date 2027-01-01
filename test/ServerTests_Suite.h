@@ -14,6 +14,10 @@
 #pragma once
 
 #include "server/Server.h"
+
+#include <filesystem>
+#include <functional>
+
 #include <gtest/gtest.h>
 #include <sptk5/cutils>
 
@@ -112,6 +116,17 @@ protected:
                                 const std::function<void(Settings&)>& configure = {});
 
     /**
+     * @brief A function that writes extra extension fragments beside the node's configuration
+     * just before the configuration is loaded. Fragments are written to the same directory the
+     * authenticator fragment goes in, beside the node's configuration.
+     *
+     * Tests that need a broker configured with a specific extension call this before calling
+     * createServer(), and clear it with clearExtraExtensionFragments() once the server exists.
+     */
+    static void setExtraExtensionFragments(const std::function<void(const std::filesystem::path& fragmentsDirectory)>& writer);
+    static void clearExtraExtensionFragments();
+
+    /**
      * @brief Stop and destroy the XMQ server instance.
      */
     static void stopServers();
@@ -134,6 +149,7 @@ protected:
 
 private:
     static std::map<std::string, SServer, std::less<>> m_servers; ///< MQTT server instance.
+    static std::function<void(const std::filesystem::path&)> m_extraExtensionFragments; ///< Extra fragments to write beside the configuration.
     static std::string                                 m_testSuiteName; ///< Test suite name.
     static std::shared_ptr<sptk::FileLogEngine>        m_logEngine; ///< Log engine.
 };

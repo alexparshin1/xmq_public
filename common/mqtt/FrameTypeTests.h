@@ -39,7 +39,8 @@ enum class FrameTypeTests : uint8_t
     UnsubAck = 0xB0,
     PingReq = 0xC0,
     PingResp = 0xD0,
-    Disconnect = 0xE0
+    Disconnect = 0xE0,
+    Auth = 0xF0
 };
 
 std::string frameTypeToString(const FrameTypeTests& frameType);
@@ -113,6 +114,7 @@ constexpr Message::Type MessageTypes[] {
     Message::Type::PingReq,
     Message::Type::PingResp,
     Message::Type::Disconnect,
+    Message::Type::Auth,
 };
 
 /**

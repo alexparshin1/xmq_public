@@ -155,6 +155,7 @@ void writeAuthenticatorConfiguration(const filesystem::path& configurationPath)
 } // namespace
 
 map<string, SServer, std::less<>> ServerTests_Suite::m_servers;
+std::function<void(const std::filesystem::path&)> ServerTests_Suite::m_extraExtensionFragments;
 string                            ServerTests_Suite::m_testSuiteName;
 shared_ptr<FileLogEngine>         ServerTests_Suite::m_logEngine;
 
@@ -481,6 +482,10 @@ SServer ServerTests_Suite::createServer(const uint16_t listenerPortTcp, const ui
         const auto configurationPath = nodeDirectory / "xmq_server.conf";
         Buffer(digestedTestConfig).saveToFile(configurationPath);
         writeAuthenticatorConfiguration(configurationPath);
+        if (m_extraExtensionFragments)
+        {
+            m_extraExtensionFragments(ExtensionHost::configurationDirectoryFor(configurationPath));
+        }
 
         const auto usersPath = nodeDirectory / "xmq_users.conf";
         Buffer(String(testUsers)).saveToFile(usersPath);
@@ -607,6 +612,16 @@ void ServerTests_Suite::stopServer(const std::string& nodeName)
         server->second->stopServer();
         m_servers.erase(server);
     }
+}
+
+void ServerTests_Suite::setExtraExtensionFragments(const std::function<void(const std::filesystem::path& fragmentsDirectory)>& writer)
+{
+    m_extraExtensionFragments = writer;
+}
+
+void ServerTests_Suite::clearExtraExtensionFragments()
+{
+    m_extraExtensionFragments = {};
 }
 
 void ServerTests_Suite::stopServers()

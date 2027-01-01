@@ -34,6 +34,7 @@
 #include <openssl/rand.h>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -6259,6 +6260,97 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
                 }
             }
             return "The TLS material named in this configuration cannot be loaded.";
+        }
+
+        // Extension settings live beside the configuration - in xmq_extensions.conf or in a
+        // fragment under xmq_extensions.d - and --check-config cannot load the extensions
+        // themselves. The periodic re-check interval is a key the broker itself reads (0 off
+        // through 86400, one day) for any extension that opts into the capability, so it is
+        // checked here for every extension rather than for one hard-coded name. A malformed
+        // extension file is reported the same way, rather than being discovered at load time by a
+        // broker that was told it was fine. The same file set the extension loader reads is what
+        // is checked: an operator who reads a valid verdict and still gets a refusal at load is
+        // exactly who this check exists for.
+        vector<filesystem::path> extensionFiles;
+        error_code                     extErrorCode;
+        const auto extensionsFile = filesystem::path(configurationFile).replace_filename("xmq_extensions.conf");
+        if (filesystem::exists(extensionsFile, extErrorCode))
+        {
+            extensionFiles.push_back(extensionsFile);
+        }
+        const auto fragmentsDirectory = filesystem::path(configurationFile).replace_filename("xmq_extensions.d");
+        if (filesystem::is_directory(fragmentsDirectory, extErrorCode))
+        {
+            vector<filesystem::path> fragments;
+            for (const auto& entry: filesystem::directory_iterator(fragmentsDirectory, extErrorCode))
+            {
+                if (entry.is_regular_file(extErrorCode) && entry.path().extension() == ".conf")
+                {
+                    fragments.push_back(entry.path());
+                }
+            }
+            std::ranges::sort(fragments);
+            for (const auto& fragment: fragments)
+            {
+                extensionFiles.push_back(fragment);
+            }
+        }
+
+        for (const auto& extensionFile: extensionFiles)
+        {
+            Strings extensionProblems;
+            try
+            {
+                Buffer extConfig;
+                extConfig.loadFromFile(extensionFile);
+                xdoc::Document extDoc;
+                extDoc.load(extConfig);
+                for (const auto& node: extDoc.root()->nodes("extensions"))
+                {
+                    const auto extensionName = std::string(node->getString("name"));
+                    const auto settingsNode = node->findFirst("settings", xdoc::SearchMode::Recursive);
+                    if (!settingsNode)
+                    {
+                        continue;
+                    }
+                    for (const auto& setting: settingsNode->nodes())
+                    {
+                        if (setting->getName() != "recheck_seconds")
+                        {
+                            continue;
+                        }
+                        const auto text = std::string(String(setting->getString()).trim());
+                        int value = 0;
+                        const auto& [cursor, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+                        if (ec != std::errc {} || cursor != text.data() + text.size() ||
+                            value < 0 || value > 86400)
+                        {
+                            extensionProblems.push_back(
+                                "Extension '" + extensionName + "' (" + extensionFile.string() + "): recheck_seconds must be an integer from 0 to 86400 (0 switches the periodic re-check off), got: '" + text + "'");
+                        }
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                extensionProblems.push_back("Extension settings file cannot be read: " + extensionFile.string() + ": " + error.what());
+            }
+
+            if (!extensionProblems.empty())
+            {
+                for (auto& problem: extensionProblems)
+                {
+                    if (problems)
+                    {
+                        problems->push_back(std::move(problem));
+                    }
+                    else
+                    {
+                        warnings.push_back(std::move(problem));
+                    }
+                }
+                return "Extension settings are not usable.";
+            }
         }
     }
     catch (const std::exception& error)

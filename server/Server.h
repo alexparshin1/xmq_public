@@ -28,6 +28,7 @@
 
 #include <sptk5/net/ProxyProtocol.h>
 #include <sptk5/threads/SynchronizedQueue.h>
+#include "AuditLog.h"
 #include "ClientControl.h"
 #include "ServerData.h"
 #include "common/AtomicSharedPtr.h"
@@ -129,6 +130,7 @@ struct ListenerCertificatePolicy
 class XMQ_EXPORT Server final : public ServerData
 {
     friend class ClientSessionThread;
+    friend class ClientSession;
 
 public:
     /**
@@ -815,6 +817,21 @@ private:
     ClientSession*                       m_connectTimeoutsTail {nullptr};
     sptk::DateTime::time_point           m_connectTimeoutScheduled {};
     sptk::STimerEvent                    m_connectTimeoutEvent;
+
+    /// Periodic re-check of connected clients whose extension opted in (ABI 1.11). The timer
+    /// walks the sessions and re-verifies each stored credential; a session whose credential
+    /// fails is disconnected with its will published, exactly as closeSession does.
+    sptk::Timer                          m_recheckTimer;
+    sptk::STimerEvent                    m_recheckEvent;
+    std::atomic<int>                     m_recheckIntervalSeconds {0};  ///< Interval the timer was armed with.
+    AuditLog                             m_auditLog;                   ///< Shared audit log writer; disabled unless configured.
+
+    void ensurePeriodicRecheckTimer();
+    void runPeriodicRecheck();
+
+    /// Write one security audit record when audit logging is enabled. Never throws.
+    void writeAudit(const std::string& user, const std::string& operation, const std::string& target,
+                    bool success, const std::string& detail, const std::string& sourceAddress);
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 
@@ -954,6 +971,42 @@ private:
 
     void runConnectCompletion(std::function<void()> work);
     void connectCompletionThread();
+
+    /**
+     * @brief Run one step of a broker-side MQTT 5 enhanced authentication exchange, on an
+     * authentication thread.
+     *
+     * The caller has already created the session's exchange and the connect message a step runs
+     * against (CONNECT-time); this runs the extension and, once the answer arrives, either sends
+     * the next AUTH packet (the exchange continues), completes the CONNECT through the ordinary
+     * path, or ends a re-authentication on the live connection.
+     *
+     * @param session           The session carrying the exchange.
+     * @param method            The AuthenticationMethod the exchange runs under.
+     * @param isReauth          True for an exchange on a live connection.
+     * @param data              The AuthenticationData of the last AUTH in the exchange.
+     */
+    void runEnhancedAuthStep(const SClientSession& session, const std::string& method, const bool isReauth,
+                             const std::string& data);
+
+    /**
+     * @brief The single-shot extension hop for a CONNECT (the regular path).
+     *
+     * Extracted so the enhanced exchange can fall back to it when no extension has an opinion
+     * for the exchange it is asked about.
+     */
+    void startRegularExtensionHop(const SClientSession& newClientSession, const SConnectMessage& connectMessage);
+
+    /**
+     * @brief The last-will policy checked once the connect decision is known.
+     *
+     * Returns the decision to finish the CONNECT with: the given one, or Deny when the client's
+     * will is not permitted. The check only runs when the session holds an acl group - the same
+     * condition the regular path has always used.
+     */
+    ExtensionHost::AuthDecision applyConnectWillCheck(const SClientSession& newClientSession,
+                                                      const SConnectMessage& connectMessage,
+                                                      const ExtensionHost::AuthDecision decision);
     void stopConnectCompletions();
     [[nodiscard]] std::shared_ptr<sptk::ServerConnection> createConnectionWithListenerKey(
         sptk::ServerConnection::Type connectionType, SocketType connectionSocket, const sockaddr_in* peer,

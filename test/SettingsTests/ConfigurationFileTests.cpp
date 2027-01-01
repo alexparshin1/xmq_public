@@ -620,6 +620,52 @@ TEST(XMQ_ConfigurationFile, auditSettingsAreDefaultedCheckedAndRoundTripped)
     { error_code ignored; filesystem::remove_all(directory, ignored); }
 }
 
+TEST(XMQ_ConfigurationFile, extensionRecheckSecondsIsCheckedBeforeARestart)
+{
+    const auto directory = testDirectory();
+    const auto path = directory / "xmq_server.conf";
+    const auto fragments = directory / "xmq_extensions.d";
+    filesystem::create_directories(fragments);
+    Strings warnings;
+
+    Buffer(configurationText()).saveToFile(path);
+
+    const auto writeFragment = [&](const std::string& name, const std::string& value)
+    {
+        Buffer(R"({"extensions":[{"name":")" + name +
+               R"(","library":"none","enabled":true,"settings":{"recheck_seconds":")" +
+               value + R"("}}]})")
+            .saveToFile(fragments / "80-jwt.conf");
+    };
+
+    for (const char* value : {"0", "1", "86400"})
+    {
+        writeFragment("jwt", value);
+        EXPECT_TRUE(Settings::checkConfiguration(path, warnings).empty()) << value;
+    }
+
+    // The key belongs to the broker's periodic-recheck contract, not to one hard-coded
+    // extension name: another extension's malformed value is refused the same way.
+    for (const char* value : {"-1", "86401", "not-a-number", ""})
+    {
+        writeFragment("jwt", value);
+        Strings problems;
+        const auto error = Settings::checkConfiguration(path, warnings, &problems);
+        EXPECT_FALSE(error.empty()) << value;
+        EXPECT_NE(problems.join("\n").find("Extension 'jwt'"), String::npos) << value << ": " << problems.join("\n").c_str();
+        EXPECT_NE(problems.join("\n").find("recheck_seconds"), String::npos) << value << ": " << problems.join("\n").c_str();
+
+        writeFragment("custom", value);
+        Strings customProblems;
+        const auto customError = Settings::checkConfiguration(path, warnings, &customProblems);
+        EXPECT_FALSE(customError.empty()) << value;
+        EXPECT_NE(customProblems.join("\n").find("Extension 'custom'"), String::npos)
+            << value << ": " << customProblems.join("\n").c_str();
+    }
+
+    { error_code ignored; filesystem::remove_all(directory, ignored); }
+}
+
 TEST(XMQ_ConfigurationFile, historySettingsAreDefaultedAndRoundTripped)
 {
     const auto directory = testDirectory();

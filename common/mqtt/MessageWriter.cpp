@@ -16,6 +16,7 @@
 
 #include "base/ProtocolException.h"
 #include "common/DisconnectMessage.h"
+#include "common/AuthMessage.h"
 #include "common/PublishMessage.h"
 #include "common/SubscribeAckMessage.h"
 #include "common/SubscribeMessage.h"
@@ -568,11 +569,44 @@ bool MessageWriter::appendMessageToBuffer(Buffer& buffer, const Message& message
                 sent = true;
             }
             break;
+        case Auth:
+            if (const auto* authMessage = dynamic_cast<const AuthMessage*>(&message))
+            {
+                appendAuthToBuffer(buffer, *authMessage);
+                sent = true;
+            }
+            break;
         case Undefined:
         case Connect:
             throw Exception("MessageWriter doesn't support message type " + message.name());
     }
     return sent;
+}
+
+void MessageWriter::appendAuthToBuffer(Buffer& buffer, const AuthMessage& authMessage) const
+{
+    if (getProtocolVersion() != ProtocolVersion::MqttV5)
+    {
+        throw Exception("AUTH packet is only defined in MQTT 5");
+    }
+
+    constexpr auto fixedHeader = static_cast<uint8_t>(FrameTypeTests::Auth);
+    auto [expectedPropertiesSize, extraPacketSize] = computePropertiesMetrics(authMessage.getProperties(), {});
+    const auto packetLength = 1 + extraPacketSize;
+
+    constexpr auto bufferSize(128);
+    const auto     dataOffset = buffer.bytes();
+    buffer.reserve(dataOffset + bufferSize);
+    uint8_t* tail = buffer.data() + dataOffset;
+
+    appendByte(tail, fixedHeader);
+    appendVariableLength(tail, packetLength);
+
+    appendByte(tail, static_cast<uint8_t>(authMessage.getReasonCode()));
+
+    appendProperties(tail, authMessage.getProperties(), expectedPropertiesSize, 0, {});
+
+    buffer.bytes(tail - buffer.data());
 }
 
 void MessageWriter::appendConnectAckToBuffer(Buffer& buffer, const SMessageProperties& connectMessageProperties, ReasonCode reasonCode, const bool sessionPresent) const

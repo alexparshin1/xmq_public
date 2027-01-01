@@ -9,6 +9,8 @@
 
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 
@@ -230,6 +232,15 @@ xmq_auth_decision authWithGroups(JwtAuthenticator& extension, const std::string&
     request.username = {username.data(), username.size()};
     request.password = {password.data(), password.size()};
     return extension.authenticateWithGroups(request, groups);
+}
+
+xmq_auth_decision recheck(JwtAuthenticator& extension, const std::string& username,
+                         const std::string& password)
+{
+    xmq_auth_request request {};
+    request.username = {username.data(), username.size()};
+    request.password = {password.data(), password.size()};
+    return extension.recheck(request);
 }
 
 int64_t epoch(const int offset)
@@ -550,7 +561,188 @@ int main()
                    "without entropy nothing is cached");
         }
 
+        // Periodic re-verification: recheck() re-verifies the token against the current key set
+        // and refuses a stale one, without consulting the decision cache.
+        {
+            settings = {{"algorithm", "HS256"}, {"secret", "test-secret"},
+                        {"issuer", "https://idp.example.org/realms/xmq"},
+                        {"audience", "xmq"}, {"groups_claim", "groups"},
+                        {"recheck_seconds", "60"}};
+            const Signer signer {.algorithm = "HS256", .secret = "test-secret"};
+            const auto   header = R"({"alg":"HS256","typ":"JWT"})";
+            const auto   token = makeToken(header, claimsWith(""), signer);
+            xmq_host host {};
+            host.struct_size = sizeof(host);
+            host.setting = getSetting;
+            host.log = logMessage;
+            JwtAuthenticator extension(host);
+            expect(extension.start(), "recheck settings accepted");
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "precondition: authenticate admits the token");
+            expect(recheck(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "recheck admits a valid token");
+
+            const auto expired = makeToken(
+                header,
+                "{\"iss\":\"https://idp.example.org/realms/xmq\",\"aud\":\"xmq\","
+                "\"preferred_username\":\"alice\",\"exp\":" + std::to_string(epoch(-600)) + "}",
+                signer);
+            expect(recheck(extension, "jwt/alice", expired) == XMQ_AUTH_DENY,
+                   "recheck refuses an expired token");
+
+            expect(recheck(extension, "jwt/alice", "hunter2") == XMQ_AUTH_NOT_HANDLED,
+                   "recheck ignores a password that is not a token");
+
+            xmq_auth_request emptyRequest {};
+            expect(extension.recheck(emptyRequest) == XMQ_AUTH_NOT_HANDLED,
+                   "recheck ignores a request with no password");
+            extension.stop();
+        }
+
+        // recheck_seconds is validated, not silently clamped: --check-config refuses the same
+        // range, and a broker told the setting is usable must not start with a different one.
+        {
+            const Signer signer {.algorithm = "HS256", .secret = "test-secret"};
+            const auto   token = makeToken(R"({"alg":"HS256","typ":"JWT"})", claimsWith(""), signer);
+            for (const char* value : {"-1", "86401", "not-a-number"})
+            {
+                settings = {{"algorithm", "HS256"}, {"secret", "test-secret"},
+                            {"issuer", "https://idp.example.org/realms/xmq"},
+                            {"audience", "xmq"}, {"recheck_seconds", value}};
+                xmq_host host {};
+                host.struct_size = sizeof(host);
+                host.setting = getSetting;
+                host.log = logMessage;
+                JwtAuthenticator extension(host);
+                expect(!extension.start(), "an out-of-range recheck_seconds is refused");
+            }
+            settings = {{"algorithm", "HS256"}, {"secret", "test-secret"},
+                        {"issuer", "https://idp.example.org/realms/xmq"},
+                        {"audience", "xmq"}, {"recheck_seconds", "86400"}};
+            xmq_host host {};
+            host.struct_size = sizeof(host);
+            host.setting = getSetting;
+            host.log = logMessage;
+            JwtAuthenticator extension(host);
+            expect(extension.start(), "the upper bound recheck_seconds is accepted");
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW, "valid token admitted");
+            extension.stop();
+        }
+
+        // Deny list: revocation takes effect on the next check without a reload and bypasses the
+        // decision cache; an unreadable deny-list file fails closed.
+        {
+            const auto path = std::filesystem::temp_directory_path() /
+                              ("xmq_jwt_deny_list_" + std::to_string(std::time(nullptr)) + ".txt");
+            { std::ofstream empty(path); }
+            settings = {{"algorithm", "HS256"}, {"secret", "test-secret"},
+                        {"issuer", "https://idp.example.org/realms/xmq"},
+                        {"audience", "xmq"}, {"cache_ttl_seconds", "60"},
+                        {"deny_list_file", path.string()}};
+            const Signer signer {.algorithm = "HS256", .secret = "test-secret"};
+            const auto   token = makeToken(R"({"alg":"HS256","typ":"JWT"})", claimsWith(""), signer);
+            xmq_host host {};
+            host.struct_size = sizeof(host);
+            host.setting = getSetting;
+            host.log = logMessage;
+            JwtAuthenticator extension(host);
+            expect(extension.start(), "deny list settings accepted");
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "a token not on the deny list is admitted");
+            expect(recheck(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "a token not on the deny list passes recheck");
+            {
+                std::ofstream list(path, std::ios::app);
+                list << "# revoked\n" << token << "\n";
+            }
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_DENY,
+                   "a revoked token is refused at CONNECT even inside the decision cache TTL");
+            expect(recheck(extension, "jwt/alice", token) == XMQ_AUTH_DENY,
+                   "a revoked token fails recheck");
+            { std::ofstream truncate(path); }
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "removing the line restores the token");
+            extension.stop();
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+
+            settings["deny_list_file"] = (path.string() + ".missing");
+            JwtAuthenticator failing(host);
+            expect(failing.start(), "a missing deny list is accepted at load and checked per request");
+            expect(auth(failing, "jwt/alice", token) == XMQ_AUTH_SUBSYSTEM_ERROR,
+                   "an unreadable deny-list file fails closed");
+            failing.stop();
+        }
+
 #ifndef _WIN32
+        // Introspection endpoint on loopback: active at first, then revoked. Neither answer is
+        // cached, so the revocation is visible on the very next CONNECT as well as on recheck.
+        {
+            const Signer signer {.algorithm = "HS256", .secret = "test-secret"};
+            const auto   token = makeToken(R"({"alg":"HS256","typ":"JWT"})", claimsWith(""), signer);
+
+            const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+            expect(listener >= 0, "a loopback listener can be opened");
+            const int reuse = 1;
+            ::setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            sockaddr_in address {};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = 0;
+            expect(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+                   "the loopback listener binds");
+            socklen_t addressSize = sizeof(address);
+            ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &addressSize);
+            expect(::listen(listener, 4) == 0, "the loopback listener listens");
+            const auto port = ntohs(address.sin_port);
+
+            std::string capturedRequest;
+            std::thread server([listener, &capturedRequest]
+            {
+                for (int request = 0; request < 2; ++request)
+                {
+                    const int client = ::accept(listener, nullptr, nullptr);
+                    if (client < 0)
+                    {
+                        return;
+                    }
+                    std::array<char, 4096> requestText {};
+                    const auto received = ::read(client, requestText.data(), requestText.size() - 1);
+                    if (received > 0 && request == 0)
+                    {
+                        capturedRequest.assign(requestText.data(), static_cast<size_t>(received));
+                    }
+                    const std::string body = request == 0 ? R"({"active":true})" : R"({"active":false})";
+                    const std::string answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                               "Content-Length: " + std::to_string(body.size()) +
+                                               "\r\nConnection: close\r\n\r\n" + body;
+                    ::write(client, answer.data(), answer.size());
+                    ::close(client);
+                }
+            });
+
+            settings = {{"algorithm", "HS256"}, {"secret", "test-secret"},
+                        {"issuer", "https://idp.example.org/realms/xmq"},
+                        {"audience", "xmq"}, {"cache_ttl_seconds", "60"},
+                        {"introspection_url", "http://127.0.0.1:" + std::to_string(port) + "/introspect"}};
+            xmq_host host {};
+            host.struct_size = sizeof(host);
+            host.setting = getSetting;
+            host.log = logMessage;
+            JwtAuthenticator extension(host);
+            expect(extension.start(), "introspection settings accepted");
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "an active token is admitted by introspection");
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_DENY,
+                   "a revoked token is refused by introspection on the next CONNECT");
+            extension.stop();
+            server.join();
+            ::close(listener);
+            expect(capturedRequest.find("POST ") == 0, "introspection uses POST");
+            expect(capturedRequest.find("token=" + token) != std::string::npos,
+                   "introspection posts the token");
+        }
+
         // The key set over the network, which is how a provider rotates its keys. A one-shot HTTP
         // server on loopback is the documented exception to the https rule.
         {

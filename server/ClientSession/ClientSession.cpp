@@ -497,6 +497,15 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
 
         if (isConnected())
         {
+            // The exchange is over: a late answer arriving after this point must not send AUTH
+            // packets or finish a connect nobody will read.
+            clearEnhancedExchange();
+            clearRecheckCredential();
+            {
+                const auto lock = std::scoped_lock(m_receiveActionsMutex);
+                m_receiveActions.clear();
+            }
+
             if (m_statisticsRegistered)
             {
                 m_statisticsRegistered = false;
@@ -1567,6 +1576,10 @@ SendReceiveResult ClientSession::receiveMessages()
 {
     SendReceiveResult result{};
 
+    // Actions queued by authentication threads (AUTH replies, re-auth refusals, periodic recheck
+    // disconnects) run here, on the receive worker that owns the connection and write buffer.
+    runReceiveActions();
+
     if (authenticationPending())
     {
         // An extension has not yet said whether this client may connect. Its bytes stay in the
@@ -1929,6 +1942,22 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
         return;
     }
 
+    // A CONNECT-time enhanced exchange is in flight: the client may only say AUTH, never
+    // anything else - the connection is not established, so no other packet can be answered.
+    // A re-authentication exchange on a live connection leaves the state Active, so this guard
+    // never matches it - only the CONNECT-time exchange is guarded here.
+    if (sessionState() == SessionState::Authenticating && enhancedExchange() != nullptr &&
+        msg->type() != Message::Type::Auth)
+    {
+        server().logMessage(LogSubject::ServerConnections, LogPriority::Debug,
+                            [this, msg]
+                            {
+                                return getClientId() + ": " + msg->toString() +
+                                       " discarded - CONNECT not authenticated yet.";
+                            });
+        return;
+    }
+
     if (auto* trace = serverUnlocked().traceManager(); trace && trace->tracing())
     {
         if (const auto* connect = dynamic_cast<const ConnectMessage*>(msg))
@@ -1946,6 +1975,10 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
             using enum Message::Type;
         case Connect:
             handleConnectMessage(sharedMessage);
+            break;
+
+        case Auth:
+            handleAuthPacket(sharedMessage);
             break;
 
         case Subscribe:
@@ -2644,6 +2677,243 @@ void ClientSession::cancelPendingWillUnlocked()
     // CONNECT: cancel() waits for the timer's own lock while the thread running the event waits
     // for this session's, and the CONNACK was never written.
     m_willDeadline = noDeadline;
+}
+
+void ClientSession::setEnhancedExchange(std::shared_ptr<EnhancedExchange> exchange)
+{
+    // A takeover or a re-CONNECT can replace this session's exchange while an answer from the
+    // previous one is still in flight. The atomic swap makes the stale answer fail its own
+    // check below rather than acting on the new exchange.
+    m_enhancedExchange.store(std::move(exchange));
+}
+
+std::shared_ptr<ClientSession::EnhancedExchange> ClientSession::enhancedExchange() const
+{
+    return m_enhancedExchange.load();
+}
+
+void ClientSession::clearEnhancedExchange()
+{
+    m_enhancedExchange.store(nullptr);
+}
+
+void ClientSession::setRecheckCredential(std::string username, std::string password, std::string extensionName,
+                                         const std::chrono::seconds interval)
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    m_recheckCredential = RecheckCredential{.username = std::move(username),
+                                              .password = std::move(password),
+                                              .extensionName = std::move(extensionName),
+                                              .interval = interval,
+                                              .nextDue = std::chrono::steady_clock::now() + interval};
+}
+
+std::optional<ClientSession::RecheckCredential> ClientSession::recheckCredential() const
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    return m_recheckCredential;
+}
+
+std::optional<ClientSession::RecheckCredential> ClientSession::takeDueRecheckCredential()
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    if (!m_recheckCredential)
+    {
+        return std::nullopt;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_recheckCredential->nextDue)
+    {
+        return std::nullopt;
+    }
+    m_recheckCredential->nextDue = now + m_recheckCredential->interval;
+    return m_recheckCredential;
+}
+
+void ClientSession::postReceiveAction(std::function<void()> action)
+{
+    if (!action)
+    {
+        return;
+    }
+    {
+        const auto lock = std::scoped_lock(m_receiveActionsMutex);
+        m_receiveActions.push_back(std::move(action));
+    }
+    enqueueReceive(shared());
+}
+
+void ClientSession::runReceiveActions()
+{
+    for (;;)
+    {
+        vector<std::function<void()>> actions;
+        {
+            const auto lock = std::scoped_lock(m_receiveActionsMutex);
+            actions.swap(m_receiveActions);
+        }
+        if (actions.empty())
+        {
+            return;
+        }
+        for (auto& action: actions)
+        {
+            try
+            {
+                action();
+            }
+            catch (const std::exception& exception)
+            {
+                server().logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                                    [this, message = std::string(exception.what())]
+                                    {
+                                        return prefix() + "deferred receive action failed: " + message;
+                                    });
+            }
+        }
+    }
+}
+
+void ClientSession::clearRecheckCredential()
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    m_recheckCredential.reset();
+}
+
+void ClientSession::setEnhancedConnectMessage(const SConnectMessage& message)
+{
+    m_enhancedConnectMessage.store(message);
+}
+
+SConnectMessage ClientSession::enhancedConnectMessage() const
+{
+    return m_enhancedConnectMessage.load();
+}
+
+void ClientSession::sendAuthPacket(const ReasonCode reasonCode, const std::string& data)
+{
+    // Written through the same buffer as every other session message, so the packet goes out in
+    // order behind whatever the session already queued. The writer is the protocol writer, so
+    // the packet goes out as MQTT 5's AUTH - the caller has already established that.
+    const auto exchange = enhancedExchange();
+    if (!exchange)
+    {
+        return;
+    }
+
+    auto message = std::make_shared<AuthMessage>(reasonCode);
+    message->setAuthenticationMethod(exchange->m_method);
+    if (!data.empty())
+    {
+        message->setAuthenticationData(data);
+    }
+
+    const auto writeBuffer = socketWriteBuffer();
+    const bool appended = writeBuffer->appendMessageToBuffer(*message, MessageFlags{}, MessageId{0}, 0, {},
+                                                             getMaximumPacketSize(), false);
+    if (!appended)
+    {
+        return;
+    }
+
+    try
+    {
+        std::unique_ptr<Buffer> sent = std::make_unique<Buffer>();
+        writeBuffer->send(sent);
+    }
+    catch (const Exception&)
+    {
+        // The socket is unusable; the close path, not this send, takes the session down.
+    }
+}
+
+void ClientSession::handleAuthPacket(const SMessage& message)
+{
+    const auto authMessage = dynamic_pointer_cast<AuthMessage>(message);
+    if (!authMessage)
+    {
+        return;
+    }
+
+    auto exchange = enhancedExchange();
+
+    if (!exchange)
+    {
+        // A re-authentication request may start here: AUTH 0x19 on a live connection is the only
+        // way an auth exchange begins outside the CONNECT flow. Everything else with no exchange
+        // in flight - a CONNECT-time exchange answered on a session already past the CONNECT, a
+        // re-auth during the CONNECT window - is a protocol error.
+        if (authMessage->getReasonCode() == ReasonCode::ReAuthenticate)
+        {
+            if (sessionState() != SessionState::Active)
+            {
+                disconnect(ReasonCode::ProtocolError, "AUTH 0x19 on a session that has not completed its CONNECT");
+                return;
+            }
+            const auto method = authMessage->getAuthenticationMethod();
+            if (method.empty())
+            {
+                disconnect(ReasonCode::ProtocolError, "AUTH 0x19 with no AuthenticationMethod");
+                return;
+            }
+            if (method != authenticationMethod())
+            {
+                // Re-authentication must run under the same method it started with - the whole
+                // exchange is keyed on it.
+                disconnect(ReasonCode::ProtocolError, "AUTH 0x19 method does not match the CONNECT method");
+                return;
+            }
+            auto reauthExchange = std::make_shared<EnhancedExchange>();
+            reauthExchange->m_method = method;
+            reauthExchange->m_isReauth = true;
+            setEnhancedExchange(reauthExchange);
+
+            const auto data = authMessage->getAuthenticationData();
+            server().runEnhancedAuthStep(shared(), reauthExchange->m_method, true, data);
+            return;
+        }
+
+        server().logMessage(LogSubject::ServerConnections, LogPriority::Warning,
+                            [prefix = prefix()]
+                            {
+                                return prefix + "AUTH received with no authentication exchange in flight - protocol error.";
+                            });
+        disconnect(ReasonCode::ProtocolError, "AUTH with no authentication exchange in flight");
+        return;
+    }
+
+    // The method must match the exchange it arrived under - an exchange runs under one method
+    // from CONNECT to CONNACK, and the client re-states it in every AUTH it sends.
+    const auto method = authMessage->getAuthenticationMethod();
+    if (method != exchange->m_method)
+    {
+        disconnect(ReasonCode::ProtocolError, "AUTH method does not match the exchange");
+        return;
+    }
+
+    if (exchange->m_isReauth)
+    {
+        // A re-authentication exchange is already running: the client continues it with 0x18, and
+        // says what it has left to say. So is 0x19 (it must not start a second one), so mustn't
+        // arrive. (The trigger path above already handles the first 0x19.)
+        if (authMessage->getReasonCode() != ReasonCode::ContinueAuthentication)
+        {
+            disconnect(ReasonCode::ProtocolError, "unexpected AUTH reason code during re-authentication");
+            return;
+        }
+    }
+    else
+    {
+        // CONNECT-time exchange: the client must continue with 0x18.
+        if (authMessage->getReasonCode() != ReasonCode::ContinueAuthentication)
+        {
+            disconnect(ReasonCode::ProtocolError, "unexpected AUTH reason code during CONNECT");
+            return;
+        }
+    }
+
+    server().runEnhancedAuthStep(shared(), exchange->m_method, exchange->m_isReauth,
+                                 authMessage->getAuthenticationData());
 }
 
 void ClientSession::handleConnectMessage(const SMessage& message)
