@@ -491,6 +491,10 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
 
         if (isConnected())
         {
+            // The exchange is over: a late answer arriving after this point must not send AUTH
+            // packets or finish a connect nobody will read.
+            clearEnhancedExchange();
+
             if (m_statisticsRegistered)
             {
                 m_statisticsRegistered = false;
@@ -1883,9 +1887,8 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
 
     // A CONNECT-time enhanced exchange is in flight: the client may only say AUTH, never
     // anything else - the connection is not established, so no other packet can be answered.
-    // A re-authentication exchange on a live connection is not like this: per the spec other
-    // packets keep flowing on the previous authentication, so only the exchange itself is
-    // guarded here.
+    // A re-authentication exchange on a live connection leaves the state Active, so this guard
+    // never matches it - only the CONNECT-time exchange is guarded here.
     if (sessionState() == SessionState::Authenticating && enhancedExchange() != nullptr &&
         msg->type() != Message::Type::Auth)
     {
