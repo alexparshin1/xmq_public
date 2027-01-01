@@ -92,7 +92,7 @@ extern "C" {
  * both of which carry their own size - so each side can tell how much of the other's table exists.
  */
 #define XMQ_EXTENSION_ABI_MAJOR 1
-#define XMQ_EXTENSION_ABI_MINOR 9
+#define XMQ_EXTENSION_ABI_MINOR 10
 
 /** @brief Outcome of a call into an extension. */
 typedef enum xmq_status
@@ -510,7 +510,8 @@ typedef enum xmq_capability
     XMQ_CAP_MESSAGE_TAP = 1u << 3,   /**< Receives the messages the broker accepted, body included. */
     XMQ_CAP_LOG_TAP = 1u << 4,       /**< Receives the broker's own log records. */
     XMQ_CAP_SINK = 1u << 5,          /**< A delivery destination selected by an export extension. */
-    XMQ_CAP_SOURCE = 1u << 6         /**< Publishes externally sourced data into MQTT. */
+    XMQ_CAP_SOURCE = 1u << 6,        /**< Publishes externally sourced data into MQTT. */
+    XMQ_CAP_ENHANCED_AUTHENTICATOR = 1u << 7 /**< Answers the MQTT 5 AUTH exchange (challenge/response and re-authentication) step by step. */
 } xmq_capability;
 
 /**
@@ -594,6 +595,58 @@ typedef struct xmq_authenticator
      */
     xmq_auth_decision (*authenticate_inline)(void* instance, const xmq_auth_request* request);
 } xmq_authenticator;
+
+/** @brief Everything an enhanced authenticator is told about one step of an AUTH exchange.
+ *  ABI 1.10, appended after xmq_authenticator. The broker fills it from the CONNECT and from
+ *  the AUTH packets the client sends; method_data is the AuthenticationData the client sent in
+ *  the preceding AUTH packet (empty for the first step). */
+typedef struct xmq_enhanced_request
+{
+    xmq_str client_id;
+    xmq_str username;          /**< Empty when the client sent none. */
+    xmq_str password;          /**< Empty when the client sent none. Not logged by the broker. */
+    xmq_str remote_address;    /**< Peer address, for rules that depend on where a client is. */
+    uint8_t protocol_version;  /**< 3 for MQTT 3.1, 4 for 3.1.1, 5 for MQTT 5. */
+    uint8_t encrypted;         /**< 1 when the connection is TLS. */
+    uint8_t is_reauth;         /**< 1 when this is a re-authentication on an already-connected client. */
+    xmq_str method;            /**< The AuthenticationMethod the client used at CONNECT, or in the previous AUTH. */
+    xmq_str method_data;       /**< The AuthenticationData the client sent in the previous AUTH (empty at the first step). */
+    uint8_t reserved[4];
+} xmq_enhanced_request;
+
+/** @brief An enhanced authenticator's answer for one AUTH step.
+ *  XMQ_ENHANCED_CONTINUE means the exchange is not over: the broker sends AUTH 0x18 with the
+ *  challenge payload the extension writes. XMQ_ENHANCED_ALLOW means the exchange is over and
+ *  the client may connect (or stay connected, for a re-auth). */
+typedef enum xmq_enhanced_decision
+{
+    XMQ_ENHANCED_NOT_HANDLED = 0,
+    XMQ_ENHANCED_CONTINUE = 1,
+    XMQ_ENHANCED_ALLOW = 2,
+    XMQ_ENHANCED_DENY = 3,
+    XMQ_ENHANCED_SUBSYSTEM_ERROR = XMQ_SUBSYSTEM_ERROR
+} xmq_enhanced_decision;
+
+/** @brief ABI 1.10: an enhanced (challenge/response) authenticator.
+ *
+ *  authenticate_step() is called for every step of the AUTH exchange, on the thread the broker
+ *  keeps for authentication - the same threading rule as xmq_authenticator. The broker passes
+ *  the CONNECT identity and the method/data of the previous AUTH; on XMQ_ENHANCED_CONTINUE the
+ *  extension writes the challenge payload that the broker puts into the AUTH 0x18 it sends
+ *  back. The payload is written into the buffer the broker hands it (never longer than
+ *  challenge_size) and the extension fills challenge_length with the number of bytes it wrote,
+ *  which must be <= challenge_size.
+ *
+ *  NULL when the extension does not implement this. The broker treats XMQ_ENHANCED_ALLOW as
+ *  continuing the exchange, XMQ_ENHANCED_DENY as a refusal, XMQ_ENHANCED_SUBSYSTEM_ERROR the
+ *  same way it treats XMQ_AUTH_SUBSYSTEM_ERROR, and XMQ_ENHANCED_NOT_HANDLED as "no opinion",
+ *  which falls back to the single-shot authenticator path. */
+typedef struct xmq_enhanced_authenticator
+{
+    xmq_enhanced_decision (*authenticate_step)(void* instance, const xmq_enhanced_request* request,
+                                              char* challenge, size_t challenge_size,
+                                              size_t* challenge_length);
+} xmq_enhanced_authenticator;
 
 /** ABI 1.4: synchronous sink for authenticated native XMQ group names, not ACL decisions.
  * The broker copies each name before add_group returns. Return XMQ_OK on success.
@@ -789,6 +842,12 @@ typedef struct xmq_extension
      * not edited on either page. A broker older than this field does not read it.
      */
     const char* page;
+
+    /** @brief ABI 1.10: enhanced (challenge/response) authenticator, or NULL. Additive, like
+     *  authenticate_identity/presets/page above: a table built before this field does not have
+     *  it, and the broker reads it only when struct_size covers it.
+     */
+    const xmq_enhanced_authenticator* enhanced_authenticator;
 } xmq_extension;
 
 /**

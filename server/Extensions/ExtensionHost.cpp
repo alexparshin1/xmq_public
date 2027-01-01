@@ -159,6 +159,18 @@ const xmq_message_tap* messageTapOf(const xmq_extension& table)
     return table.message_tap;
 }
 
+/// The enhanced authenticator of an extension, on the same terms as the taps: an extension built
+/// before this field existed simply does not have it.
+const xmq_enhanced_authenticator* enhancedAuthenticatorOfTable(const xmq_extension& table)
+{
+    if (table.struct_size < offsetof(xmq_extension, enhanced_authenticator) +
+                             sizeof(table.enhanced_authenticator))
+    {
+        return nullptr;
+    }
+    return table.enhanced_authenticator;
+}
+
 /// The log tap of an extension, on the same terms: an extension built before the field existed
 /// simply does not have it.
 const xmq_log_tap* logTapOf(const xmq_extension& table)
@@ -1020,7 +1032,8 @@ unique_ptr<ExtensionHost::Loaded> ExtensionHost::load(const Configured& configur
     if (loaded->m_table->struct_size != sizeof(xmq_extension) &&
         loaded->m_table->struct_size != offsetof(xmq_extension, presets) &&
         loaded->m_table->struct_size != offsetof(xmq_extension, authenticate_identity) &&
-        loaded->m_table->struct_size != offsetof(xmq_extension, page))
+        loaded->m_table->struct_size != offsetof(xmq_extension, page) &&
+        loaded->m_table->struct_size != offsetof(xmq_extension, enhanced_authenticator))
     {
         return fail(format("describes itself with {} bytes where this broker knows {} - rebuild "
                               "it against this broker's xmq_extension.h.",
@@ -1759,6 +1772,7 @@ void ExtensionHost::startWorkerThreads()
     // The same pool serves resolveGroup(), which is also allowed to block and also happens once
     // per connection - so an extension that only authorizes still needs it.
     if ((m_authenticating.load(std::memory_order_relaxed) ||
+         m_enhancedAuthenticating.load(std::memory_order_relaxed) ||
          m_authorizing.load(std::memory_order_relaxed)) &&
         m_authenticationThreads.empty())
     {
@@ -1822,6 +1836,15 @@ void ExtensionHost::stop()
         }
     }
 
+    PendingEnhancedAuth pendingEnhanced;
+    while (m_enhancements.pop_front(pendingEnhanced, chrono::milliseconds(0)))
+    {
+        if (pendingEnhanced.m_answer)
+        {
+            pendingEnhanced.m_answer(EnhancedDecision::Unavailable, {});
+        }
+    }
+
     if (const auto refused = m_refusedAuthentications.load(std::memory_order_relaxed); refused > 0)
     {
         m_logger.warning(format("{} connections were refused because no authentication thread was free.",
@@ -1854,6 +1877,7 @@ void ExtensionHost::publishActiveUnlocked()
     auto authorizing = false;
     auto tapping = false;
     auto logTapping = false;
+    auto enhancedAuthenticating = false;
 
     for (const auto& loaded: m_loaded)
     {
@@ -1870,6 +1894,10 @@ void ExtensionHost::publishActiveUnlocked()
         if (authenticatorOfTable(*loaded->m_table) != nullptr)
         {
             authenticating = true;
+        }
+        if (enhancedAuthenticatorOfTable(*loaded->m_table) != nullptr)
+        {
+            enhancedAuthenticating = true;
         }
         if (authorizerOfTable(*loaded->m_table) != nullptr)
         {
@@ -1890,6 +1918,7 @@ void ExtensionHost::publishActiveUnlocked()
     // paying for a capability nobody provides.
     m_watching.store(watching, std::memory_order_relaxed);
     m_authenticating.store(authenticating, std::memory_order_relaxed);
+    m_enhancedAuthenticating.store(enhancedAuthenticating, std::memory_order_relaxed);
     m_authorizing.store(authorizing, std::memory_order_relaxed);
     m_tapping.store(tapping, std::memory_order_relaxed);
     m_logTapping.store(logTapping, std::memory_order_relaxed);
@@ -3328,6 +3357,87 @@ void ExtensionHost::publishError(const LogSubject  subject, const string_view   
     m_events.push_back(std::move(queued));
 }
 
+void ExtensionHost::authenticateEnhanced(EnhancedRequest request,
+                                         std::function<void(EnhancedDecision, std::string)> answer)
+{
+    if (!m_enhancedAuthenticating.load(std::memory_order_relaxed))
+    {
+        answer(EnhancedDecision::NotHandled, {});
+        return;
+    }
+
+    m_enhancements.push_back(PendingEnhancedAuth{.m_request = std::move(request), .m_answer = std::move(answer)});
+}
+
+ExtensionHost::EnhancedDecision ExtensionHost::askEnhancedAuthenticators(const EnhancedRequest& request, std::string& challenge)
+{
+    const xmq_enhanced_request wire{
+        .client_id = {.data = request.m_clientId.c_str(), .length = request.m_clientId.size()},
+        .username = {.data = request.m_username.c_str(), .length = request.m_username.size()},
+        .password = {.data = request.m_password.c_str(), .length = request.m_password.size()},
+        .remote_address = {.data = request.m_remoteAddress.c_str(), .length = request.m_remoteAddress.size()},
+        .protocol_version = request.m_protocolVersion,
+        .encrypted = static_cast<uint8_t>(request.m_encrypted ? 1 : 0),
+        .is_reauth = static_cast<uint8_t>(request.m_isReauth ? 1 : 0),
+        .method = {.data = request.m_method.c_str(), .length = request.m_method.size()},
+        .method_data = {.data = request.m_methodData.c_str(), .length = request.m_methodData.size()},
+        .reserved = {}};
+
+    const auto* active = m_active.load(std::memory_order_acquire);
+    if (active == nullptr)
+    {
+        return EnhancedDecision::NotHandled;
+    }
+
+    for (auto* loaded: *active)
+    {
+        const auto* enhanced = enhancedAuthenticatorOfTable(*loaded->m_table);
+        if (enhanced == nullptr || enhanced->authenticate_step == nullptr)
+        {
+            continue;
+        }
+
+        // Not the step this extension handles: an unmatched method must not be answered here.
+        if (request.m_method.empty())
+        {
+            return EnhancedDecision::NotHandled;
+        }
+
+        const InFlight inFlight(loaded->m_inFlight);
+
+        constexpr auto challengeBufferSize = 4096;
+        char challengeBuffer[challengeBufferSize];
+        size_t challengeLength = 0;
+        const auto decision = enhanced->authenticate_step(loaded->m_instance, &wire,
+                                                        challengeBuffer, challengeBufferSize,
+                                                        &challengeLength);
+        if (decision == XMQ_ENHANCED_NOT_HANDLED)
+        {
+            continue;
+        }
+        if (decision == XMQ_ENHANCED_CONTINUE)
+        {
+            if (challengeLength > challengeBufferSize)
+            {
+                challengeLength = challengeBufferSize;
+            }
+            challenge.assign(challengeBuffer, challengeLength);
+            return EnhancedDecision::Continue;
+        }
+        if (decision == XMQ_ENHANCED_ALLOW)
+        {
+            return EnhancedDecision::Allow;
+        }
+        if (decision == XMQ_ENHANCED_DENY)
+        {
+            return EnhancedDecision::Deny;
+        }
+        return EnhancedDecision::SubsystemError;
+    }
+
+    return EnhancedDecision::NotHandled;
+}
+
 void ExtensionHost::authenticate(AuthRequest                                        request,
                                  function<void(AuthDecision, shared_ptr<AclGroup>)> answer)
 {
@@ -3725,6 +3835,28 @@ void ExtensionHost::authenticationThread()
 
     while (!m_terminated.load(std::memory_order_relaxed))
     {
+        // Enhanced requests take priority: they are on the live AUTH exchange, which blocks a
+        // session, while a queued ordinary authentication is only backlog.
+        PendingEnhancedAuth enhancedPending;
+        if (m_enhancements.pop_front(enhancedPending, chrono::milliseconds(0)))
+        {
+            if (chrono::steady_clock::now() - enhancedPending.m_queuedAt > MaxQueueWait)
+            {
+                if (enhancedPending.m_answer)
+                {
+                    enhancedPending.m_answer(EnhancedDecision::Unavailable, {});
+                }
+                continue;
+            }
+            std::string challenge;
+            const auto decision = askEnhancedAuthenticators(enhancedPending.m_request, challenge);
+            if (enhancedPending.m_answer)
+            {
+                enhancedPending.m_answer(decision, std::move(challenge));
+            }
+            continue;
+        }
+
         PendingAuth pending;
         if (!m_authentications.pop_front(pending, waitTime))
         {

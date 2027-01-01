@@ -696,6 +696,14 @@ public:
         return m_authenticating.load(std::memory_order_relaxed);
     }
 
+    /// True when some loaded extension carries an enhanced (challenge/response) authenticator -
+    /// the MQTT 5 AUTH exchange it answers one step at a time. Separate from authenticating():
+    /// the flag says the CONNECT path must be ready to interleave AUTH packets.
+    [[nodiscard]] bool enhancedAuthenticating() const
+    {
+        return m_enhancedAuthenticating.load(std::memory_order_relaxed);
+    }
+
     /// What the authenticators, taken together, decided.
     enum class AuthDecision : uint8_t
     {
@@ -715,6 +723,33 @@ public:
         std::string m_remoteAddress;
         uint8_t     m_protocolVersion {};
         bool        m_encrypted {};
+    };
+
+    /// Everything an enhanced authenticator is told, owned by the broker for the life of the
+    /// request: the CONNECT identity, the step it is being asked to take, and the method/data the
+    /// client sent in the previous AUTH of the same exchange.
+    struct EnhancedRequest
+    {
+        std::string m_clientId;
+        std::string m_username;
+        std::string m_password;
+        std::string m_remoteAddress;
+        uint8_t     m_protocolVersion {};
+        bool        m_encrypted {};
+        bool        m_isReauth {};
+        std::string m_method;        ///< CONNECT's AuthenticationMethod, or the last AUTH's.
+        std::string m_methodData;    ///< The last AUTH's AuthenticationData (empty at step one).
+    };
+
+    /// What the enhanced authenticators, taken together, decided for one step of the exchange.
+    enum class EnhancedDecision : uint8_t
+    {
+        NotHandled,   ///< No extension had an opinion; the broker falls back to the single-shot path.
+        Continue,     ///< The exchange continues: the broker sends AUTH 0x18 with the challenge.
+        Allow,        ///< The exchange is complete; admit (or keep) the client.
+        Deny,         ///< The client was refused.
+        Unavailable,  ///< No thread was free to ask; treated as a denial.
+        SubsystemError ///< An extension could not answer; treated as a refusal.
     };
 
     /**
@@ -739,6 +774,16 @@ public:
      */
     void authenticate(AuthRequest request,
                       std::function<void(AuthDecision, std::shared_ptr<AclGroup>)> answer);
+
+    /**
+     * @brief Ask the enhanced authenticators for the next step of an AUTH exchange.
+     *
+     * Returns at once, like authenticate(): the request is queued to the same pool and the
+     * callback is called on an authentication thread, exactly once, with the decision and the
+     * challenge payload (empty when there is none).
+     */
+    void authenticateEnhanced(EnhancedRequest request,
+                             std::function<void(EnhancedDecision, std::string challenge)> answer);
 
     /// True when some loaded extension decides what a client may publish and subscribe to. False
     /// for every broker with no such extension, and then the permission checks below are never
@@ -925,6 +970,14 @@ private:
         std::chrono::steady_clock::time_point m_queuedAt {std::chrono::steady_clock::now()};
     };
 
+    /// One enhanced-authenticator step in flight, with the callback owed the answer.
+    struct PendingEnhancedAuth
+    {
+        EnhancedRequest                                                             m_request;
+        std::function<void(EnhancedDecision, std::string challenge)>                 m_answer;
+        std::chrono::steady_clock::time_point                                        m_queuedAt {std::chrono::steady_clock::now()};
+    };
+
     [[nodiscard]] std::unique_ptr<Loaded> load(const Configured& configured, std::string* reason = nullptr);
     void                                  unload(Loaded& loaded);
     void                                  deliveryThread();
@@ -937,6 +990,10 @@ private:
     void                                  startLogTap(Loaded& loaded);
     void                                  stopLogTap(Loaded& loaded);
     [[nodiscard]] AuthDecision askAuthenticators(const AuthRequest& request, std::shared_ptr<AclGroup>& identity);
+
+    /// Asks the enhanced authenticators for one AUTH step. Called on an authentication thread.
+    /// @return The decision and the challenge payload in @p challenge (empty when none is owed).
+    [[nodiscard]] EnhancedDecision askEnhancedAuthenticators(const EnhancedRequest& request, std::string& challenge);
 
     // The three services an extension is given. Static, because they are C function pointers with
     // the Loaded record as their context.
@@ -1099,6 +1156,7 @@ private:
     std::atomic_bool                     m_tapping {false};
     std::atomic_bool                     m_logTapping {false};
     std::atomic_bool                     m_authenticating {false};
+    std::atomic_bool                     m_enhancedAuthenticating {false};
     std::atomic_bool                     m_authorizing {false};
     std::atomic_bool                     m_terminated {false};
     std::thread                          m_deliveryThread;
@@ -1152,6 +1210,7 @@ private:
     static constexpr std::chrono::seconds MaxQueueWait {5};
 
     sptk::SynchronizedQueue<PendingAuth> m_authentications;
+    sptk::SynchronizedQueue<PendingEnhancedAuth> m_enhancements;
     std::atomic_size_t                   m_queuedAuthentications {0};
 
     /// QueuedAuthenticationsPerThread times the number of authentication threads, fixed when they
