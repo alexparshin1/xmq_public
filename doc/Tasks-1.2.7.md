@@ -14,9 +14,12 @@
   - A working three-node 1.2.5 cluster: Kubernetes via the operator (three pods on `1.2.5`), or
     the home test cluster with the `1.2.5` server binary. Redis and the shared accounts database
     are shared as usual.
-  - The 1.2.6 broker image/package available to every node: either a published
-    `alexeyparshin/xmq:1.2.6` image/package, or a locally built 1.2.6 image/package loaded into
-    every worker/containerd before the upgrade. For the test cluster place the 1.2.6 binary at
+  - Before 1.2.7 starts, the 1.2.6 release packages and the broker image
+    `alexeyparshin/xmq:1.2.6` must already be published in Docker Hub (the default image the
+    operator uses for `spec.version: "1.2.6"`). Verify with `docker manifest inspect
+    alexeyparshin/xmq:1.2.6` or `docker pull alexeyparshin/xmq:1.2.6` before touching the
+    cluster; the Kubernetes node images must be reachable from every worker, or pre-pulled from
+    that published tag. For the home test cluster place the published 1.2.6 package binary at
     `~/cluster.run/xmq_server-next` on every node's host.
   - A client load/check that crosses nodes while the upgrade runs: an MQTT subscriber and
     publisher on different nodes, a retained message check, and a persistent session that
@@ -59,16 +62,18 @@
      and check output (or `xmq_scn_cluster` PASS summary).
   5. After rollback within the compatibility window all three nodes report 1.2.5 again and the
      checks pass; evidence is the version/status output and check output.
-  6. The task records which image/package artefacts were used for 1.2.5 and 1.2.6 and where they
-     came from (published packages/images or locally built and loaded); a missing 1.2.6 image is
-     prepared before the run, not during it.
+  6. The task records the published 1.2.5 and 1.2.6 package versions and confirms the operator
+     pulled the published `alexeyparshin/xmq:1.2.6` image from Docker Hub (image ID/digest,
+     `docker manifest inspect` or `kubectl get pod -o jsonpath='{.status.containerStatuses[0].imageID}'`).
+     The 1.2.6 image is a release prerequisite, not something built or patched during 1.2.7.
 
   **What must not happen**
 
   - Do not use `scale` to 0 or stop all brokers for the 1.2.5 → 1.2.6 step; the point is a
     rolling upgrade inside the compatibility window.
-  - Do not reuse the 1.2.5 image under a 1.2.6 tag, or change `VERSION.txt` in the release tree
-    to fake the version; 1.2.6 must come from its own build.
+  - Do not reuse the 1.2.5 image under a 1.2.6 tag, change `VERSION.txt` in the release tree,
+    build a substitute image, or change `spec.image` away from the published
+    `alexeyparshin/xmq:1.2.6` during the test; 1.2.6 must be the Docker Hub release image.
   - Do not upgrade two nodes at the same time on the home test cluster, and do not run two load
     tests at once.
   - Do not delete node PVCs, `xmq_node.id`, or the shared Redis/accounts data between steps;
