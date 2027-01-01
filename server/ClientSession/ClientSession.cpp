@@ -495,6 +495,10 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
             // packets or finish a connect nobody will read.
             clearEnhancedExchange();
             clearRecheckCredential();
+            {
+                const auto lock = std::scoped_lock(m_receiveActionsMutex);
+                m_receiveActions.clear();
+            }
 
             if (m_statisticsRegistered)
             {
@@ -1523,6 +1527,10 @@ void ClientSession::receivedAck(const MessageId& messageId, const Message::Type 
 SendReceiveResult ClientSession::receiveMessages()
 {
     SendReceiveResult result{};
+
+    // Actions queued by authentication threads (AUTH replies, re-auth refusals, periodic recheck
+    // disconnects) run here, on the receive worker that owns the connection and write buffer.
+    runReceiveActions();
 
     if (authenticationPending())
     {
@@ -2635,18 +2643,81 @@ void ClientSession::clearEnhancedExchange()
     m_enhancedExchange.store(nullptr);
 }
 
-void ClientSession::setRecheckCredential(std::string username, std::string password, std::string extensionName)
+void ClientSession::setRecheckCredential(std::string username, std::string password, std::string extensionName,
+                                         const std::chrono::seconds interval)
 {
     const auto lock = std::scoped_lock(m_recheckCredentialLock);
     m_recheckCredential = RecheckCredential{.username = std::move(username),
                                               .password = std::move(password),
-                                              .extensionName = std::move(extensionName)};
+                                              .extensionName = std::move(extensionName),
+                                              .interval = interval,
+                                              .nextDue = std::chrono::steady_clock::now() + interval};
 }
 
 std::optional<ClientSession::RecheckCredential> ClientSession::recheckCredential() const
 {
     const auto lock = std::scoped_lock(m_recheckCredentialLock);
     return m_recheckCredential;
+}
+
+std::optional<ClientSession::RecheckCredential> ClientSession::takeDueRecheckCredential()
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    if (!m_recheckCredential)
+    {
+        return std::nullopt;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_recheckCredential->nextDue)
+    {
+        return std::nullopt;
+    }
+    m_recheckCredential->nextDue = now + m_recheckCredential->interval;
+    return m_recheckCredential;
+}
+
+void ClientSession::postReceiveAction(std::function<void()> action)
+{
+    if (!action)
+    {
+        return;
+    }
+    {
+        const auto lock = std::scoped_lock(m_receiveActionsMutex);
+        m_receiveActions.push_back(std::move(action));
+    }
+    enqueueReceive(shared());
+}
+
+void ClientSession::runReceiveActions()
+{
+    for (;;)
+    {
+        vector<std::function<void()>> actions;
+        {
+            const auto lock = std::scoped_lock(m_receiveActionsMutex);
+            actions.swap(m_receiveActions);
+        }
+        if (actions.empty())
+        {
+            return;
+        }
+        for (auto& action: actions)
+        {
+            try
+            {
+                action();
+            }
+            catch (const std::exception& exception)
+            {
+                server().logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                                    [this, message = std::string(exception.what())]
+                                    {
+                                        return prefix() + "deferred receive action failed: " + message;
+                                    });
+            }
+        }
+    }
 }
 
 void ClientSession::clearRecheckCredential()

@@ -3166,22 +3166,34 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     // here and the first step is asked of the extension; the answer continues it (see
     // runEnhancedAuthStep). The CONNACK still comes from the ordinary completion path once the
     // exchange decides.
-    if (reasonCode == ReasonCode::Success && !pskAuthenticated && protocolVersion == ProtocolVersion::MqttV5 &&
-        m_extensions.enhancedAuthenticating())
+    if (reasonCode == ReasonCode::Success && !pskAuthenticated && protocolVersion == ProtocolVersion::MqttV5)
     {
         std::string_view authMethod;
-        if (const auto properties = connectMessage->getProperties())
+        if (const auto properties = connectMessage->getProperties();
+            properties && properties->getProperty(Property::AuthenticationMethod, authMethod) &&
+            !authMethod.empty())
         {
-            if (properties->getProperty(Property::AuthenticationMethod, authMethod) && !authMethod.empty())
+            if (!m_extensions.enhancedAuthenticating())
             {
-                newClientSession->setEnhancedConnectMessage(connectMessage);
-                auto exchange = std::make_shared<ClientSession::EnhancedExchange>();
-                exchange->m_method = authMethod;
-                exchange->m_isReauth = false;
-                newClientSession->setEnhancedExchange(exchange);
-                runEnhancedAuthStep(newClientSession, exchange->m_method, false, std::string{});
-                return ReasonCode::Success;
+                // MQTT 5: a CONNECT naming an Authentication Method the server does not support is
+                // answered with Bad authentication method (0x8C), not with a generic failure.
+                connectMessage->setReasonCode(ReasonCode::BadAuthenticationMethod);
+                logMessage(LogSubject::ServerConnections, LogPriority::Error,
+                           format("Client '{}': refused, AuthenticationMethod '{}' is not supported by any enhanced authenticator.",
+                                  parameters->getClientId(), std::string(authMethod)));
+                const auto connection = newClientSession->getConnection();
+                writeAudit(connectMessage->getUsername(), "auth.connect", parameters->getClientId(), false,
+                           "unsupported AuthenticationMethod '" + std::string(authMethod) + "'",
+                           connection ? std::string(connection->address()) : std::string{});
+                return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
             }
+            newClientSession->setEnhancedConnectMessage(connectMessage);
+            auto exchange = std::make_shared<ClientSession::EnhancedExchange>();
+            exchange->m_method = authMethod;
+            exchange->m_isReauth = false;
+            newClientSession->setEnhancedExchange(exchange);
+            runEnhancedAuthStep(newClientSession, exchange->m_method, false, std::string{});
+            return ReasonCode::Success;
         }
     }
 
@@ -3206,6 +3218,28 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     }
 
     return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
+}
+
+void Server::writeAudit(const std::string& user, const std::string& operation, const std::string& target,
+                        const bool success, const std::string& detail, const std::string& sourceAddress)
+{
+    const auto settings = getSettings();
+    if (!settings || !settings->auditEnabled())
+    {
+        return;
+    }
+    try
+    {
+        const auto& node = settings->m_cluster.m_this_node;
+        m_auditLog.write(settings->auditFilePath(), settings->auditKeepDays(), user, operation, target,
+                         success, detail, std::string(node.m_node_name.asString().c_str()),
+                         std::string(node.m_host_port.asString().c_str()), "mqtt", sourceAddress);
+    }
+    catch (const std::exception& error)
+    {
+        logMessage(LogSubject::ServerEvents, LogPriority::Error,
+                   format("Audit log write failed: {}.", error.what()));
+    }
 }
 
 void Server::ensurePeriodicRecheckTimer()
@@ -3240,7 +3274,7 @@ void Server::runPeriodicRecheck()
     }
     manager->forEach([this](const SClientSession& session)
     {
-        const auto credential = session->recheckCredential();
+        const auto credential = session->takeDueRecheckCredential();
         if (!credential)
         {
             return;
@@ -3266,25 +3300,45 @@ void Server::runPeriodicRecheck()
                                      return;
                                  }
 
+                                 const auto clientId = session->getClientId();
+                                 const auto connection = session->getConnection();
+                                 const auto sourceAddress = connection ? std::string(connection->address()) : std::string{};
                                  switch (decision)
                                  {
                                  case ExtensionHost::AuthDecision::Allow:
                                  case ExtensionHost::AuthDecision::NotHandled:
+                                     session->server().writeAudit(credential->username, "auth.recheck", clientId,
+                                                                  true, "allowed by " + credential->extensionName,
+                                                                  sourceAddress);
                                      return;
                                  default:
                                      break;
                                  }
 
                                  session->server().logMessage(LogSubject::Connect, LogPriority::Error,
-                                                              [clientId = session->getClientId(), username = credential->username]
+                                                              [clientId, username = credential->username]
                                                               {
                                                                   return "Periodic re-check refused token for client '" + clientId +
                                                                          "' (user '" + username + "'): disconnecting.";
                                                               });
+                                 session->server().writeAudit(credential->username, "auth.recheck", clientId, false,
+                                                              "refused by " + credential->extensionName, sourceAddress);
                                  // The broker refuses the client the same way the re-authentication
                                  // path does: a DISCONNECT the client must close on, followed by the
-                                 // usual will handling when the connection ends.
-                                 session->disconnect(ReasonCode::AuthenticationFailed, "token recheck failed");
+                                 // usual will handling when the connection ends. Posted to the
+                                 // receive worker because the authentication thread must not touch
+                                 // the connection or the write buffer.
+                                 session->postReceiveAction([session, credential]
+                                 {
+                                     const auto latest = session->recheckCredential();
+                                     if (!latest || latest->username != credential->username ||
+                                         latest->password != credential->password ||
+                                         latest->extensionName != credential->extensionName)
+                                     {
+                                         return;
+                                     }
+                                     session->disconnect(ReasonCode::AuthenticationFailed, "token recheck failed");
+                                 });
                              });
     });
 }
@@ -3369,7 +3423,8 @@ void Server::startRegularExtensionHop(const SClientSession& newClientSession, co
                 {
                     newClientSession->setRecheckCredential(connectMessage->getUsername(),
                                                            connectMessage->getPassword(),
-                                                           answeringExtension);
+                                                           answeringExtension,
+                                                           std::chrono::seconds(interval));
                     ensurePeriodicRecheckTimer();
                 }
             }
@@ -3398,9 +3453,10 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
     const auto username = !session->getUsername().empty() ? std::string(session->getUsername())
                                                           : connectMessage->getUsername();
     const auto parameters = connectMessage->getParameters();
+    const auto clientId = parameters->getClientId();
 
     m_extensions.authenticateEnhanced(
-        ExtensionHost::EnhancedRequest{.m_clientId = parameters->getClientId(),
+        ExtensionHost::EnhancedRequest{.m_clientId = clientId,
                                        .m_username = username,
                                        .m_password = connectMessage->getPassword(),
                                        .m_remoteAddress = socketAddress,
@@ -3409,9 +3465,11 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
                                        .m_isReauth = isReauth,
                                        .m_method = method,
                                        .m_methodData = data},
-        [this, session, exchange, connectMessage, isReauth](const ExtensionHost::EnhancedDecision decision,
-                                                            const std::string&                challenge)
+        [this, session, exchange, connectMessage, isReauth, username, method, socketAddress]
+        (const ExtensionHost::EnhancedDecision decision, const std::string& challenge,
+         std::shared_ptr<AclGroup> group)
         {
+            [[maybe_unused]] const auto clientId = connectMessage->getParameters()->getClientId();
             // Only the exchange this step ran against may act: a stale answer arriving after the
             // exchange ended (or after a takeover replaced the session) is dropped.
             if (session->enhancedExchange() != exchange)
@@ -3420,12 +3478,23 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
             }
 
             using enum ExtensionHost::EnhancedDecision;
+            const auto operation = isReauth ? "auth.reauth" : "auth.enhanced";
             switch (decision)
             {
             case Continue:
             {
                 // The exchange continues: the next AUTH packet carries the broker's challenge.
-                session->sendAuthPacket(ReasonCode::ContinueAuthentication, challenge);
+                // Posted to the receive worker: the callback runs on the authentication thread,
+                // which must not write through the session's connection or write buffer.
+                writeAudit(username, operation, clientId, true, "continue", socketAddress);
+                session->postReceiveAction([session, exchange, challenge]
+                {
+                    if (session->enhancedExchange() != exchange)
+                    {
+                        return;
+                    }
+                    session->sendAuthPacket(ReasonCode::ContinueAuthentication, challenge);
+                });
                 break;
             }
             case Allow:
@@ -3434,15 +3503,26 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
                 {
                     // The re-authentication is complete: the broker says so with an AUTH 0x00
                     // (the server's answer, not a CONNACK) and the connection keeps flowing.
-                    session->sendAuthPacket(ReasonCode::Success, std::string{});
-                    session->clearEnhancedExchange();
+                    writeAudit(username, operation, clientId, true, "allowed", socketAddress);
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->sendAuthPacket(ReasonCode::Success, std::string{});
+                        session->clearEnhancedExchange();
+                    });
                 }
                 else
                 {
                     // The CONNECT-time exchange is complete: the ordinary completion path
-                    // finishes it, and the CONNACK follows from there.
+                    // finishes it, and the CONNACK follows from there. The group resolved with
+                    // the Allow decision makes the will and the first publish checks use the
+                    // same ACL rules as the regular extension path.
+                    writeAudit(username, operation, clientId, true, "allowed", socketAddress);
                     session->clearEnhancedExchange();
-                    session->setAclGroup(nullptr);
+                    session->setAclGroup(std::move(group));
                     const auto effectiveDecision =
                         applyConnectWillCheck(session, connectMessage, ExtensionHost::AuthDecision::Allow);
                     lookUpSessionThen(session, connectMessage, effectiveDecision);
@@ -3451,13 +3531,21 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
             }
             case Deny:
             {
+                writeAudit(username, operation, clientId, false, "denied", socketAddress);
                 if (isReauth)
                 {
                     // The re-authentication is refused: the spec has the server disconnect the
                     // client with an appropriate reason code and MUST close the connection -
                     // closeSession() publishes the last will per the usual rules.
-                    session->clearEnhancedExchange();
-                    session->disconnect(ReasonCode::AuthenticationFailed, "re-authentication refused");
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->clearEnhancedExchange();
+                        session->disconnect(ReasonCode::AuthenticationFailed, "re-authentication refused");
+                    });
                 }
                 else
                 {
@@ -3469,10 +3557,19 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
             case Unavailable:
             case SubsystemError:
             {
+                writeAudit(username, operation, clientId, false,
+                           decision == Unavailable ? "unavailable" : "subsystem_error", socketAddress);
                 if (isReauth)
                 {
-                    session->clearEnhancedExchange();
-                    session->disconnect(ReasonCode::AuthenticationFailed, "re-authentication refused");
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->clearEnhancedExchange();
+                        session->disconnect(ReasonCode::AuthenticationFailed, "re-authentication refused");
+                    });
                 }
                 else
                 {
@@ -3485,18 +3582,29 @@ void Server::runEnhancedAuthStep(const SClientSession& session, const std::strin
             }
             case NotHandled:
             {
-                session->clearEnhancedExchange();
                 if (isReauth)
                 {
                     // Nothing asked the broker to authenticate this session: the re-authentication
                     // is complete with the broker's own view.
-                    session->sendAuthPacket(ReasonCode::Success, std::string{});
+                    writeAudit(username, operation, clientId, true, "allowed (no enhanced authenticator)", socketAddress);
+                    session->postReceiveAction([session, exchange]
+                    {
+                        if (session->enhancedExchange() != exchange)
+                        {
+                            return;
+                        }
+                        session->sendAuthPacket(ReasonCode::Success, std::string{});
+                        session->clearEnhancedExchange();
+                    });
                 }
                 else
                 {
-                    // No extension had an opinion for the exchange: fall back to the
-                    // single-shot path, which itself abstains or decides.
-                    startRegularExtensionHop(session, connectMessage);
+                    // No enhanced authenticator handles the method the CONNECT named.
+                    writeAudit(username, operation, clientId, false,
+                               "unsupported AuthenticationMethod '" + method + "'", socketAddress);
+                    session->clearEnhancedExchange();
+                    connectMessage->setReasonCode(ReasonCode::BadAuthenticationMethod);
+                    lookUpSessionThen(session, connectMessage, ExtensionHost::AuthDecision::Deny);
                 }
                 break;
             }

@@ -1854,7 +1854,7 @@ void ExtensionHost::stop()
     {
         if (pendingEnhanced.m_answer)
         {
-            pendingEnhanced.m_answer(EnhancedDecision::Unavailable, {});
+            pendingEnhanced.m_answer(EnhancedDecision::Unavailable, {}, nullptr);
         }
     }
 
@@ -3380,11 +3380,11 @@ void ExtensionHost::publishError(const LogSubject  subject, const string_view   
 }
 
 void ExtensionHost::authenticateEnhanced(EnhancedRequest request,
-                                         std::function<void(EnhancedDecision, std::string)> answer)
+                                         std::function<void(EnhancedDecision, std::string challenge, std::shared_ptr<AclGroup>)> answer)
 {
     if (!m_enhancedAuthenticating.load(std::memory_order_relaxed))
     {
-        answer(EnhancedDecision::NotHandled, {});
+        answer(EnhancedDecision::NotHandled, {}, nullptr);
         return;
     }
 
@@ -3528,7 +3528,6 @@ void ExtensionHost::recheck(const std::string& extensionName, AuthRequest reques
 
     // Only the named extension is asked: a re-check is a named question, not a broadcast, and an
     // extension that does not speak for this session must not hear about it.
-    m_queuedAuthentications.fetch_add(1, std::memory_order_relaxed);
     m_rechecks.push_back(PendingRecheck{.m_extensionName = extensionName, .m_request = std::move(request), .m_answer = std::move(answer)});
 }
 
@@ -3742,7 +3741,7 @@ std::shared_ptr<AclGroup> ExtensionHost::resolveGroup(const AuthRequest& request
 
 int ExtensionHost::periodicRecheckIntervalSeconds() const
 {
-    int maxInterval = 0;
+    int minInterval = 0;
     const auto* active = m_active.load(std::memory_order_acquire);
     if (active == nullptr)
     {
@@ -3755,9 +3754,12 @@ int ExtensionHost::periodicRecheckIntervalSeconds() const
             continue;
         }
         const auto interval = periodicRecheckIntervalSeconds(loaded->m_name);
-        maxInterval = std::max(maxInterval, interval);
+        if (interval > 0 && (minInterval == 0 || interval < minInterval))
+        {
+            minInterval = interval;
+        }
     }
-    return maxInterval;
+    return minInterval;
 }
 
 int ExtensionHost::periodicRecheckIntervalSeconds(const std::string& extensionName) const
@@ -4008,15 +4010,34 @@ void ExtensionHost::authenticationThread()
             {
                 if (enhancedPending.m_answer)
                 {
-                    enhancedPending.m_answer(EnhancedDecision::Unavailable, {});
+                    enhancedPending.m_answer(EnhancedDecision::Unavailable, {}, nullptr);
                 }
                 continue;
             }
             std::string challenge;
-            const auto decision = askEnhancedAuthenticators(enhancedPending.m_request, challenge);
+            auto decision = askEnhancedAuthenticators(enhancedPending.m_request, challenge);
+            shared_ptr<AclGroup> group;
+            if (decision == EnhancedDecision::Allow && !enhancedPending.m_request.m_isReauth &&
+                m_authorizing.load(std::memory_order_relaxed))
+            {
+                const auto& request = enhancedPending.m_request;
+                bool refused = false;
+                group = resolveGroup(AuthRequest{.m_clientId = request.m_clientId,
+                                                 .m_username = request.m_username,
+                                                 .m_password = request.m_password,
+                                                 .m_remoteAddress = request.m_remoteAddress,
+                                                 .m_protocolVersion = request.m_protocolVersion,
+                                                 .m_encrypted = request.m_encrypted},
+                                     refused);
+                if (refused)
+                {
+                    decision = EnhancedDecision::Deny;
+                    group.reset();
+                }
+            }
             if (enhancedPending.m_answer)
             {
-                enhancedPending.m_answer(decision, std::move(challenge));
+                enhancedPending.m_answer(decision, std::move(challenge), std::move(group));
             }
             continue;
         }

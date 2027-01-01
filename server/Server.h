@@ -28,6 +28,7 @@
 
 #include <sptk5/net/ProxyProtocol.h>
 #include <sptk5/threads/SynchronizedQueue.h>
+#include "AuditLog.h"
 #include "ClientControl.h"
 #include "ServerData.h"
 #include "common/AtomicSharedPtr.h"
@@ -792,9 +793,14 @@ private:
     sptk::Timer                          m_recheckTimer;
     sptk::STimerEvent                    m_recheckEvent;
     std::atomic<int>                     m_recheckIntervalSeconds {0};  ///< Interval the timer was armed with.
+    AuditLog                             m_auditLog;                   ///< Shared audit log writer; disabled unless configured.
 
     void ensurePeriodicRecheckTimer();
     void runPeriodicRecheck();
+
+    /// Write one security audit record when audit logging is enabled. Never throws.
+    void writeAudit(const std::string& user, const std::string& operation, const std::string& target,
+                    bool success, const std::string& detail, const std::string& sourceAddress);
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 

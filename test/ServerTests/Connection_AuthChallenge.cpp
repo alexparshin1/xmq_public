@@ -120,12 +120,24 @@ ReasonCode conackReason(const std::string& packet)
     return offset + 2 < packet.size() ? static_cast<ReasonCode>(packet[offset + 2]) : ReasonCode::ProtocolError;
 }
 
+/// The reason code of an MQTT 5 packet whose variable header starts with the reason byte (AUTH,
+/// DISCONNECT): after the fixed header byte and variable-length remaining length.
+ReasonCode packetReason(const std::string& packet)
+{
+    size_t offset = 1;
+    while (offset < packet.size() && (packet[offset] & 0x80))
+    {
+        offset++;
+    }
+    return offset + 1 < packet.size() ? static_cast<ReasonCode>(packet[offset + 1]) : ReasonCode::ProtocolError;
+}
+
 /// Connects over a raw socket and returns it with the packet stream ready. The caller must not
 /// close the socket before the test ends.
 class ChallengeClient
 {
 public:
-    bool connect(const string& clientId)
+    bool connect(const string& clientId, const string& method = "test")
     {
         m_socket.open(Host("localhost", ServerTests_Suite::TestTcpPortNumber), Socket::OpenMode::CONNECT, true, 5000ms);
         m_socket.setOption(IPPROTO_TCP, TCP_NODELAY, 1);
@@ -136,7 +148,7 @@ public:
         ConnectMessage connectMessage(ConnectCredentials(clientId, "user", "secret"), nullptr,
                                       true, ProtocolVersion::MqttV5);
         const auto properties = std::make_shared<MessageProperties>();
-        properties->setProperty(Property::AuthenticationMethod, "test");
+        properties->setProperty(Property::AuthenticationMethod, method);
         connectMessage.setProperties(properties);
 
         Buffer buffer;
@@ -150,12 +162,12 @@ public:
         return waitForPacket(m_socket, maskedType, outPacket, deadline);
     }
 
-    void sendAuth(const string& data)
+    void sendAuth(const string& data, const ReasonCode reasonCode = ReasonCode::ContinueAuthentication)
     {
         const GenericProtocols protocols(ServerTests_Suite::server()->getTopicManager());
         const auto&            messageWriter = protocols.getProtocol(ProtocolVersion::MqttV5).messageWriter();
 
-        auto authMessage = std::make_shared<AuthMessage>(ReasonCode::ContinueAuthentication);
+        auto authMessage = std::make_shared<AuthMessage>(reasonCode);
         authMessage->setAuthenticationMethod("test");
         authMessage->setAuthenticationData(data);
 
@@ -237,6 +249,84 @@ TEST_F(XMQ_ChallengeResponseTests, ChallengeResponse_WrongAnswerIsRefused)
 
     const auto reason = conackReason(packet);
     EXPECT_NE(ReasonCode::Success, reason);
+    client.socket().close();
+}
+
+TEST_F(XMQ_ChallengeResponseTests, ChallengeResponse_ReauthenticationSucceeds)
+{
+    ChallengeClient client;
+    ASSERT_TRUE(client.connect("reauth-success"));
+    string packet;
+    ASSERT_TRUE(client.readPacket(authType, packet, 5000ms));
+    client.sendAuth("correct-answer");
+    ASSERT_TRUE(client.readPacket(connackType, packet, 5000ms));
+    ASSERT_EQ(ReasonCode::Success, conackReason(packet));
+
+    // AUTH 0x19 on the live connection starts a fresh exchange; the broker answers with its
+    // challenge, and the matching AUTH 0x18 completes it with AUTH 0x00 Success.
+    client.sendAuth("", ReasonCode::ReAuthenticate);
+    ASSERT_TRUE(client.readPacket(authType, packet, 5000ms)) << "No challenge AUTH for re-authentication";
+    EXPECT_EQ(ReasonCode::ContinueAuthentication, packetReason(packet));
+    client.sendAuth("correct-answer");
+    ASSERT_TRUE(client.readPacket(authType, packet, 5000ms)) << "No completion AUTH for re-authentication";
+    EXPECT_EQ(ReasonCode::Success, packetReason(packet));
+    client.socket().close();
+}
+
+TEST_F(XMQ_ChallengeResponseTests, ChallengeResponse_ReauthenticationDeniedDisconnects)
+{
+    ChallengeClient client;
+    ASSERT_TRUE(client.connect("reauth-denied"));
+    string packet;
+    ASSERT_TRUE(client.readPacket(authType, packet, 5000ms));
+    client.sendAuth("correct-answer");
+    ASSERT_TRUE(client.readPacket(connackType, packet, 5000ms));
+    ASSERT_EQ(ReasonCode::Success, conackReason(packet));
+
+    client.sendAuth("", ReasonCode::ReAuthenticate);
+    ASSERT_TRUE(client.readPacket(authType, packet, 5000ms)) << "No challenge AUTH for re-authentication";
+    client.sendAuth("wrong-answer");
+    ASSERT_TRUE(client.readPacket(0xE0, packet, 5000ms)) << "No DISCONNECT after a refused re-authentication";
+    EXPECT_EQ(ReasonCode::AuthenticationFailed, packetReason(packet));
+    client.socket().close();
+}
+
+TEST_F(XMQ_ChallengeResponseTests, ChallengeResponse_UnknownMethodIsBadAuthenticationMethod)
+{
+    ChallengeClient client;
+    ASSERT_TRUE(client.connect("unsupported-method", "not-handled"));
+    string packet;
+    ASSERT_TRUE(client.readPacket(connackType, packet, 5000ms)) << "No CONNACK for an unsupported AuthenticationMethod";
+    EXPECT_EQ(ReasonCode::BadAuthenticationMethod, conackReason(packet));
+    client.socket().close();
+}
+#endif
+
+#ifdef XMQ_TEST_CHALLENGE_LIBRARY
+class XMQ_AuthMethodUnsupportedTests : public ServerTests_Suite
+{
+protected:
+    void SetUp() override
+    {
+        ServerTests_Suite::SetUp();
+        stopServers();
+        createServer(TestTcpPortNumber, TestSslPortNumber, 0, true, "no-enhanced", "user", "secret");
+    }
+
+    void TearDown() override
+    {
+        stopServers();
+        ServerTests_Suite::TearDown();
+    }
+};
+
+TEST_F(XMQ_AuthMethodUnsupportedTests, ConnectWithAuthenticationMethodWithoutEnhancedAuthenticatorIsRefused)
+{
+    ChallengeClient client;
+    ASSERT_TRUE(client.connect("no-enhanced-method", "test"));
+    string packet;
+    ASSERT_TRUE(client.readPacket(connackType, packet, 5000ms)) << "No CONNACK for a CONNECT with AuthenticationMethod";
+    EXPECT_EQ(ReasonCode::BadAuthenticationMethod, conackReason(packet));
     client.socket().close();
 }
 #endif

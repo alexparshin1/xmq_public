@@ -794,8 +794,8 @@ public:
     [[nodiscard]] int periodicRecheckIntervalSeconds(const std::string& extensionName) const;
 
     /**
-     * @brief The largest periodic re-check interval across loaded extensions, in seconds.
-     * 0 means periodic re-check is off.
+     * @brief The smallest positive periodic re-check interval across loaded extensions, in
+     * seconds. 0 means periodic re-check is off.
      */
     [[nodiscard]] int periodicRecheckIntervalSeconds() const;
 
@@ -803,11 +803,12 @@ public:
      * @brief Ask the enhanced authenticators for the next step of an AUTH exchange.
      *
      * Returns at once, like authenticate(): the request is queued to the same pool and the
-     * callback is called on an authentication thread, exactly once, with the decision and the
-     * challenge payload (empty when there is none).
+     * callback is called on an authentication thread, exactly once, with the decision, the
+     * challenge payload (empty when there is none) and the client's ACL group (resolved on the
+     * same thread when the CONNECT-time exchange is allowed).
      */
     void authenticateEnhanced(EnhancedRequest request,
-                             std::function<void(EnhancedDecision, std::string challenge)> answer);
+                              std::function<void(EnhancedDecision, std::string challenge, std::shared_ptr<AclGroup>)> answer);
 
     /// True when some loaded extension decides what a client may publish and subscribe to. False
     /// for every broker with no such extension, and then the permission checks below are never
@@ -998,7 +999,7 @@ private:
     struct PendingEnhancedAuth
     {
         EnhancedRequest                                                             m_request;
-        std::function<void(EnhancedDecision, std::string challenge)>                 m_answer;
+        std::function<void(EnhancedDecision, std::string challenge, std::shared_ptr<AclGroup>)> m_answer;
         std::chrono::steady_clock::time_point                                        m_queuedAt {std::chrono::steady_clock::now()};
     };
 

@@ -701,11 +701,23 @@ protected:
         std::string username;
         std::string password;
         std::string extensionName;
+        std::chrono::seconds interval{0};
+        std::chrono::steady_clock::time_point nextDue{};
     };
 
-    void setRecheckCredential(std::string username, std::string password, std::string extensionName);
+    void setRecheckCredential(std::string username, std::string password, std::string extensionName,
+                              std::chrono::seconds interval);
     [[nodiscard]] std::optional<RecheckCredential> recheckCredential() const;
+    /// Returns the credential when its re-check interval has elapsed, advancing its next due time.
+    [[nodiscard]] std::optional<RecheckCredential> takeDueRecheckCredential();
     void clearRecheckCredential();
+
+    /// Queue an action to run on this session's receive worker, in order. Used by the
+    /// authentication threads so they never touch the connection or write buffer directly.
+    void postReceiveAction(std::function<void()> action);
+
+    /// Run and clear the queued receive-thread actions. Called only on the receive worker.
+    void runReceiveActions();
 
     /**
      * @brief The CONNECT whose exchange is in flight (or, once the exchange ends, whose
@@ -792,6 +804,8 @@ private:
     AtomicSharedPtr<EnhancedExchange>       m_enhancedExchange;      ///< The in-flight enhanced exchange, when there is one.
     mutable std::mutex                       m_recheckCredentialLock; ///< Guards m_recheckCredential.
     std::optional<RecheckCredential>        m_recheckCredential;     ///< Held only for periodic-recheck sessions.
+    mutable std::mutex                       m_receiveActionsMutex;   ///< Guards m_receiveActions.
+    std::vector<std::function<void()>>      m_receiveActions;        ///< Actions queued for the receive worker.
     AtomicSharedPtr<ConnectMessage>         m_enhancedConnectMessage; ///< The CONNECT the exchange ran under (for a re-auth, and the CONNECT path's own callback).
     std::atomic_bool                        m_awaitingWriteCapacity {false}; ///< Reading paused for Redis; see awaitingWriteCapacity().
     const std::string*                      m_bridgeOrigin {nullptr};     ///< What bridge this session is connected to.

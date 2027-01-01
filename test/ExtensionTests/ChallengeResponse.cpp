@@ -37,6 +37,10 @@ public:
                                            char* challenge, size_t challengeSize,
                                            size_t* challengeLength) override
     {
+        if (xmq::view(request.method) != "test")
+        {
+            return XMQ_ENHANCED_NOT_HANDLED;
+        }
         const std::string_view data(xmq::view(request.method_data));
         if (data.empty())
         {
