@@ -120,6 +120,33 @@ void Subscription::addSubscriptionClient(const SSessionSubscription& sessionSubs
     }
 }
 
+void Subscription::drainDeclaredQueue(const std::shared_ptr<ISubscriptionClient>& joiningMember)
+{
+    if (!isShared() || !joiningMember || joiningMember->isDeclaredSubscription())
+    {
+        return;
+    }
+    vector<shared_ptr<ISubscriptionClient>> declaredMembers;
+    {
+        const shared_lock lock(m_mutex);
+        m_clients.for_each([&declaredMembers](ISubscriptionClient* client, const SSessionSubscription& subscription)
+                           {
+                               if (client != nullptr && client->isDeclaredSubscription())
+                               {
+                                   // Keep the declared member alive; the callback is made outside
+                                   // the subscription lock.
+                                   if (auto owner = subscription->clientSession())
+                                   {
+                                       declaredMembers.push_back(std::move(owner));
+                                   }
+                               }
+                           });
+    }
+    for (const auto& declaredMember: declaredMembers)
+    {
+        declaredMember->onSharedMemberJoined(*this, joiningMember);
+    }
+}
 void Subscription::removeSubscriptionClient(ISubscriptionClient* subscriptionClient)
 {
     if (subscriptionClient)
@@ -271,6 +298,49 @@ void Subscription::matchSessionsForDelivery(const PublishMessage&               
 
     if (isShared())
     {
+        // A real member, or a cluster link with real members behind it, always gets the message
+        // before a declared subscription's own queue does.
+        const auto offerToNext = [&](const auto& offer, const bool declaredOnly)
+        {
+            bool chosen = false;
+            m_clients.for_next(
+                [&chosen, &offer](const ISubscriptionClient* clientSession, const SSessionSubscription& subscription)
+                {
+                    chosen = true;
+                    offer(clientSession, subscription);
+                },
+                [&eligible, &chosen, declaredOnly](const ISubscriptionClient* clientSession, const SSessionSubscription& subscription)
+                {
+                    if (clientSession->isDeclaredSubscription() != declaredOnly)
+                    {
+                        return false;
+                    }
+                    if (!eligible(clientSession, subscription))
+                    {
+                        return false;
+                    }
+                    // Marked on the first eligible attempt, cleared by the caller through chosen.
+                    return true;
+                });
+            return chosen;
+        };
+        const auto offerLocalOnly = [&](const ISubscriptionClient* clientSession, const SSessionSubscription& subscription)
+        {
+            addToDeliverToSessions(clientSession, subscription);
+        };
+        const auto offerLocalOrCluster = [this, &deliverToSessions, &addToDeliverToSessions]
+            (const ISubscriptionClient* clientSession, const SSessionSubscription& subscription)
+        {
+            if (!clientSession->isClusterLink())
+            {
+                addToDeliverToSessions(clientSession, subscription);
+                return;
+            }
+            const auto* details = subscription.get();
+            deliverToSessions.addClusterShare(subscription->clientSession(), details->qos(), details->subscriptionId(),
+                                              details->options(), fullName(), weak_from_this());
+        };
+
         // One recipient in the whole cluster, chosen by the node the message entered through.
         if (publishMessage.isFromCluster())
         {
@@ -278,26 +348,20 @@ void Subscription::matchSessionsForDelivery(const PublishMessage&               
             // here. Otherwise a member was served on the node that chose, or on another one.
             if (publishMessage.isAssignedClusterShare(fullName()))
             {
-                m_clients.for_next(addToDeliverToSessions, eligible);
+                if (!offerToNext(offerLocalOnly, false))
+                {
+                    (void) offerToNext(offerLocalOnly, true);
+                }
             }
         }
         else
         {
             // Chosen here. A cluster link stands for the members on the node behind it; choosing it
             // assigns the subscription to that node, which is told so with the message.
-            m_clients.for_next(
-                [this, &deliverToSessions, &addToDeliverToSessions](const ISubscriptionClient* clientSession, const SSessionSubscription& subscription)
-                {
-                    if (!clientSession->isClusterLink())
-                    {
-                        addToDeliverToSessions(clientSession, subscription);
-                        return;
-                    }
-                    const auto* details = subscription.get();
-                    deliverToSessions.addClusterShare(subscription->clientSession(), details->qos(), details->subscriptionId(),
-                                                      details->options(), fullName(), weak_from_this());
-                },
-                eligible);
+            if (!offerToNext(offerLocalOrCluster, false))
+            {
+                (void) offerToNext(offerLocalOrCluster, true);
+            }
         }
     }
     else

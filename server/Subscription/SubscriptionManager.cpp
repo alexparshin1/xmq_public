@@ -563,7 +563,7 @@ shared_ptr<Subscription> SubscriptionManager::subscribe(const Topic*            
     return subscription;
 }
 
-void SubscriptionManager::unsubscribe(const Topic* topic, ClientSession* clientSession)
+void SubscriptionManager::unsubscribe(const Topic* topic, ISubscriptionClient* clientSession)
 {
     if (!topic->isWildcard() && !topic->isShared())
     {

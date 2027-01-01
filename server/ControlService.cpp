@@ -1000,7 +1000,7 @@ const std::set<std::string>& permissionCheckedOperations()
         "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
-        "MosquittoImportControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
+        "MosquittoImportControl", "MqttAddonsControl", "OtlpControl", "PermissionsControl", "PersistenceControl",
         "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
         "SparkplugControl", "TransformationPolicyControl",
         "ServiceControl", "SettingsControl", "SSLKeysControl", "TraceControl", "UserControl",
@@ -2424,6 +2424,71 @@ void ControlService::SparkplugControl(const CSparkplugControl& input, CSparkplug
         output.m_settings = applied;
         output.m_result.m_success = true;
         output.m_message = "Sparkplug settings saved";
+    }
+    catch (const sptk::HTTPException&) { throw; }
+    catch (const Exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.message();
+    }
+    catch (const std::exception& e)
+    {
+        output.m_result.m_success = false;
+        output.m_result.m_description = e.what();
+    }
+}
+
+void ControlService::MqttAddonsControl(const CMqttAddonsControl& input, CMqttAddonsControlResponse& output,
+                                       HttpAuthentication* authentication)
+{
+    try
+    {
+        std::set<std::string> permissions;
+        CUser user;
+        authenticate(authentication, user, permissions);
+        requirePermission(user, permissions, "MqttAddonsControl",
+                          admin_permissions::edit_config, authentication);
+
+        const auto settings = getSettings();
+        const auto action = input.m_action.asString();
+        if (action == "get")
+        {
+            output.m_settings = settings->mqttAddonsSettings();
+            output.m_result.m_success = true;
+            return;
+        }
+        if (action != "set")
+        {
+            throw Exception("Unknown MQTT add-ons action: " + action);
+        }
+        if (input.m_settings.isNull())
+        {
+            throw Exception("MQTT add-ons settings are required.");
+        }
+        if (m_controller && m_controller->isMqttPaused())
+        {
+            throw Exception("MQTT is paused; resume MQTT before changing the configuration.");
+        }
+        auditPrepare();
+        settings->setMqttAddonsSettings(input.m_settings);
+        const auto applied = settings->mqttAddonsSettings();
+        if (auto* liveServer = server())
+        {
+            liveServer->reloadMqttAddonsConfig();
+        }
+        const std::string target =
+            std::string("expired=") + ((!applied.m_expired_enabled.isNull() && applied.m_expired_enabled.asBool()) ? "true" : "false") +
+            ",dropped=" + ((!applied.m_dropped_enabled.isNull() && applied.m_dropped_enabled.asBool()) ? "true" : "false") +
+            ",dead=" + ((!applied.m_dead_enabled.isNull() && applied.m_dead_enabled.asBool()) ? "true" : "false") +
+            ",client_lifecycle=" + ((!applied.m_client_lifecycle_enabled.isNull() && applied.m_client_lifecycle_enabled.asBool()) ? "true" : "false") +
+            ",lifecycle_identifier=" + std::string(applied.m_lifecycle_identifier.isNull() ? "client-id" : applied.m_lifecycle_identifier.asString().c_str()) +
+            ",client_groups=" + std::to_string(std::string(applied.m_client_groups.isNull() ? "" : applied.m_client_groups.asString().c_str()).size()) + " bytes" +
+            ",declared_shared_subscriptions=" +
+            std::to_string(std::string(applied.m_declared_shared_subscriptions.isNull() ? "" : applied.m_declared_shared_subscriptions.asString().c_str()).size()) + " bytes";
+        auditEvent(user.m_username, "mqtt_addons.set", target, authentication);
+        output.m_settings = applied;
+        output.m_result.m_success = true;
+        output.m_message = "MQTT add-ons settings saved";
     }
     catch (const sptk::HTTPException&) { throw; }
     catch (const Exception& e)

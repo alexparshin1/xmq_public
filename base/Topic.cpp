@@ -55,6 +55,15 @@ void Topic::analyzeDollarTopic(const char*& elementStart)
         // Sparkplug Aware certificate topics ($sparkplug/certificates/...).
         m_isSystem = true;
     }
+    else if (strncasecmp(elementStart, "$expired/", 9) == 0 ||
+             strncasecmp(elementStart, "$dropped/", 9) == 0 ||
+             strncasecmp(elementStart, "$dead/", 6) == 0 ||
+             strncasecmp(elementStart, "$client-events/", 15) == 0)
+    {
+        // MQTT add-ons: analytical topics and the client lifecycle stream. Broker-only
+        // namespaces, excluded from '#' wildcards like the rest of '$'.
+        m_isSystem = true;
+    }
     else
     {
         throw Exception("Invalid topic name '" + string(m_buffer.c_str()) + "'");

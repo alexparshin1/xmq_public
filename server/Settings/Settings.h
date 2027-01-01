@@ -26,6 +26,7 @@
 #include "service/CInitialSetup.h"
 #include "service/CAudit.h"
 #include "service/CSparkplug.h"
+#include "service/CMqttAddons.h"
 #include "service/CHistorySettings.h"
 #include "service/CAlerts.h"
 #include "service/CPrometheusSettings.h"
@@ -199,6 +200,15 @@ public:
 
     /// Refuses a Sparkplug namespace the broker cannot use; throws invalid_argument naming the key.
     static void validateSparkplugSettings(const CSparkplug& sparkplug);
+
+    /// The MQTT add-ons settings as the interface edits them, with defaults filled in.
+    [[nodiscard]] CMqttAddons mqttAddonsSettings() const;
+
+    /// Stores the MQTT add-ons settings and writes them to the configuration file.
+    void setMqttAddonsSettings(const CMqttAddons& values);
+
+    /// Validates MQTT add-ons settings; throws invalid_argument naming the offending key.
+    static void validateMqttAddonsSettings(const CMqttAddons& values);
 
     /// The metric history settings as the interface edits them, with the defaults filled in.
     [[nodiscard]] CHistorySettings historySettings() const;

@@ -149,7 +149,8 @@ public:
      * @param includeUnacknowledged      Also drop expired messages that are in flight.
      * @return the number of messages dropped.
      */
-    size_t removeExpiredMessages(uint32_t& secondsUntilNextExpiration, bool includeUnacknowledged);
+    size_t removeExpiredMessages(uint32_t& secondsUntilNextExpiration, bool includeUnacknowledged,
+                                 std::vector<SMessageDispatch>* expired = nullptr);
 
     std::vector<SMessageDispatch> enqueuedMessages() const;
 

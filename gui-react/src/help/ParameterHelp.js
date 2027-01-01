@@ -2084,6 +2084,101 @@ const ParameterHelp = {
         ]
     },
 
+    "mqtt_addons.expired_enabled": {
+        title: "Publish $expired events",
+        text: [
+            "When enabled, a queued message removed after its Message Expiry Interval elapsed is " +
+            "republished non-retained on $expired/<original-topic> with the original payload and " +
+            "hmq-exp-* user properties naming the client, topic, QoS and origin.",
+            "The analytical event is a broker publication: it never re-enters client validation " +
+            "or the analytical topics themselves."
+        ],
+        link: {label: "MQTT Add-ons manual", path: "/xmq_doc_mqtt_addons"}
+    },
+
+    "mqtt_addons.dropped_enabled": {
+        title: "Publish $dropped events",
+        text: [
+            "When enabled, a message the broker drops instead of delivering (session or shared " +
+            "subscription queue full, QoS 0 memory exceeded, packet too large, policy prevented, " +
+            "internal error) is republished on $dropped/<original-topic> with hmq-drop-reason, " +
+            "hmq-drop-origin, hmq-drop-client, hmq-drop-topic and hmq-drop-qos user properties."
+        ]
+    },
+
+    "mqtt_addons.dead_enabled": {
+        title: "Publish $dead events",
+        text: [
+            "When enabled, a publication that matches no local or cluster subscriber is " +
+            "republished on $dead/<original-topic> with hmq-dead-origin, hmq-dead-client, " +
+            "hmq-dead-topic and hmq-dead-qos user properties. Lifecycle events with no " +
+            "subscriber are reported with origin broker."
+        ]
+    },
+
+    "mqtt_addons.client_lifecycle_enabled": {
+        title: "Publish client lifecycle events",
+        text: [
+            "When enabled, CONNECT and disconnect events are published at QoS 1 (non-retained) " +
+            "as JSON on $client-events/<group>/<identifier-type>/<identifier-value>: eventType, " +
+            "timestamp, sourceIp, clientId, clientIdBrokerAssigned, listenerPort, tlsConnection, " +
+            "mqttVersion, username and CONNECT userProperties; disconnect events add " +
+            "disconnectInitiator, disconnectReasonCode and timeElapsedSinceConnect.",
+            "Clients with no matching named group receive the reserved 'remaining' group when it " +
+            "is enabled; every client receives 'all' when that is enabled."
+        ]
+    },
+
+    "mqtt_addons.lifecycle_identifier": {
+        title: "Lifecycle identifier",
+        text: [
+            "Which client identity the reserved groups all and remaining use in their topic: " +
+            "client-id (default) or username. Named groups choose their own identifier type.",
+            "Percent characters, '+', '#' and '/' in the value are encoded as %25, %2B, %23 and %2F."
+        ],
+        suggested: "client-id"
+    },
+
+    "mqtt_addons.client_groups": {
+        title: "Lifecycle client groups",
+        text: [
+            "One group per line: name=client-id|username:pattern[,pattern...]. Patterns are " +
+            "regular expressions matched against the whole client id or username.",
+            "Reserved names all and remaining are refused, as are group names containing " +
+            "whitespace, '=', '/', '+' or '#'."
+        ],
+        suggested: "devices=client-id:dev-.*,edge-.*"
+    },
+
+    "mqtt_addons.lifecycle_all_enabled": {
+        title: "Publish lifecycle group 'all'",
+        text: [
+            "Whether every client gets a lifecycle event under the 'all' group. Defaults to on " +
+            "when no client groups are configured and off when groups are."
+        ]
+    },
+
+    "mqtt_addons.lifecycle_remaining_enabled": {
+        title: "Publish lifecycle group 'remaining'",
+        text: [
+            "Whether clients matching no named group get an event under the 'remaining' group. " +
+            "Defaults to on when client groups are configured and off otherwise."
+        ]
+    },
+
+    "mqtt_addons.declared_shared_subscriptions": {
+        title: "Declared shared subscriptions",
+        text: [
+            "One broker-declared shared subscription per line: $share/<group>/<filter> " +
+            "[qos=0|1|2] [expiry=<seconds>] [max_messages=<n>]. Messages are matched and queued " +
+            "before any member subscribes; the first real member receives the queued messages " +
+            "and later messages follow the normal shared-subscription round robin.",
+            "Queued messages are persisted and restored at restart while the declaration stays " +
+            "configured; queue overflow publishes a $dropped event."
+        ],
+        suggested: "$share/workers/jobs/# qos=1 max_messages=1000"
+    },
+
     "transformation_policy.script": {
         title: "Transformation script",
         text: [

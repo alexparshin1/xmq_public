@@ -179,7 +179,7 @@ public:
      */
     void countRetainedChange(RetainedMessages::Change change) const;
 
-    void                          unsubscribe(const Topic* topic, ClientSession* clientSession);
+    void                          unsubscribe(const Topic* topic, ISubscriptionClient* clientSession);
     void                          clear();
 
     std::map<const Topic*, std::weak_ptr<Subscription>, std::less<>> getSubscriptions(const std::string& topicName);

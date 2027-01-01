@@ -14,6 +14,7 @@
 
 #include "MessageDeliveryThreads.h"
 #include "ReliableMessageStore.h"
+#include "Server.h"
 
 #include "base/LatencyTrace.h"
 
@@ -180,6 +181,14 @@ void MessageDeliveryThreads::fanOutMessage(const SPublishMessage& message, const
     if (!m_subscriptionManager.matchMessage(message, MessageDomain::Client, sessions, bridges))
     {
         return;
+    }
+
+    if (sessions.size() == 0 && bridges.empty() && !message->isFromCluster())
+    {
+        if (auto* server = m_subscriptionManager.server())
+        {
+            server->reportDeadMessage(message, "client", message->getSender());
+        }
     }
 
     if (const auto shardCount = m_shardCount;

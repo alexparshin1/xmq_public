@@ -86,6 +86,9 @@ SET (xmq_files
   service/CMetricsSample.cpp service/CMetricsSample.h
   service/CMosquittoImportControl.cpp service/CMosquittoImportControl.h
   service/CMosquittoImportControlResponse.cpp service/CMosquittoImportControlResponse.h
+  service/CMqttAddons.cpp service/CMqttAddons.h
+  service/CMqttAddonsControl.cpp service/CMqttAddonsControl.h
+  service/CMqttAddonsControlResponse.cpp service/CMqttAddonsControlResponse.h
   service/CNodeSettings.cpp service/CNodeSettings.h
   service/COtlp.cpp service/COtlp.h
   service/COtlpControl.cpp service/COtlpControl.h

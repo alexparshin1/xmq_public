@@ -482,6 +482,8 @@
                     <!-- Sparkplug Aware broker behaviour, off unless enabled. -->
                     <xsd:element name="sparkplug"
                                  type="tns:Sparkplug" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="mqtt_addons"
+                                 type="tns:MqttAddons" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="bridges" type="tns:Bridge"
                                  maxOccurs="unbounded" minOccurs="0">
                     </xsd:element>
@@ -523,6 +525,9 @@
                     <xsd:element name="history" type="tns:History" maxOccurs="1" minOccurs="0"/>
                     <!-- Sparkplug aware settings stay with the local file like audit/history. -->
                     <xsd:element name="sparkplug" type="tns:Sparkplug" maxOccurs="1" minOccurs="0"/>
+                    <!-- MQTT add-ons: analytical topics, client lifecycle and declared shared
+                         subscriptions. Kept with the local file like sparkplug settings. -->
+                    <xsd:element name="mqtt_addons" type="tns:MqttAddons" maxOccurs="1" minOccurs="0"/>
                     <xsd:element name="cluster" type="tns:StartupCluster"
                                  maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
@@ -646,6 +651,33 @@
                     <!-- Publish each named scalar metric to
                          $sparkplug/metrics/<group>/<edge>[/<device>]/<metric>. -->
                     <xsd:element name="fanout_metrics" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                </xsd:sequence>
+            </xsd:complexType>
+
+            <xsd:complexType name="MqttAddons">
+                <xsd:sequence>
+                    <!-- Analytical topics: republish expired/dropped/dead messages under
+                         $expired/, $dropped/, $dead/. All off by default. -->
+                    <xsd:element name="expired_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="dropped_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="dead_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Client lifecycle events under $client-events/. Off by default. -->
+                    <xsd:element name="client_lifecycle_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Identifier used for reserved groups and matching: "client-id" (default)
+                         or "username". -->
+                    <xsd:element name="lifecycle_identifier" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Client groups, one per line: name=client-id|username:pattern[,pattern...].
+                         Patterns are regular expressions matching the whole identifier. Group names
+                         are not all or remaining and must not contain '/', '+', '#'. -->
+                    <xsd:element name="client_groups" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                    <!-- Reserved lifecycle groups; when omitted all is enabled without client
+                         groups and remaining with them. -->
+                    <xsd:element name="lifecycle_all_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <xsd:element name="lifecycle_remaining_enabled" type="xsd:boolean" maxOccurs="1" minOccurs="0"/>
+                    <!-- Declared shared subscriptions, one per line:
+                         $share/<group>/<filter> [qos=<0|1|2>] [expiry=<seconds>] [max_messages=<n>].
+                         Messages are queued before any member subscribes. -->
+                    <xsd:element name="declared_shared_subscriptions" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 
@@ -2131,6 +2163,34 @@
                         <xsd:element name="message" type="xsd:string" maxOccurs="1" minOccurs="0"/>
                         <xsd:element name="settings"
                                      type="tns:Sparkplug" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="MqttAddonsControl">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="action">
+                            <xsd:simpleType>
+                                <xsd:restriction base="xsd:string">
+                                    <xsd:enumeration value="get"></xsd:enumeration>
+                                    <xsd:enumeration value="set"></xsd:enumeration>
+                                </xsd:restriction>
+                            </xsd:simpleType>
+                        </xsd:element>
+                        <xsd:element name="settings"
+                                     type="tns:MqttAddons" maxOccurs="1" minOccurs="0">
+                        </xsd:element>
+                    </xsd:sequence>
+                </xsd:complexType>
+            </xsd:element>
+            <xsd:element name="MqttAddonsControlResponse">
+                <xsd:complexType>
+                    <xsd:sequence>
+                        <xsd:element name="result" type="tns:Result"></xsd:element>
+                        <xsd:element name="message" type="xsd:string" maxOccurs="1" minOccurs="0"/>
+                        <xsd:element name="settings"
+                                     type="tns:MqttAddons" maxOccurs="1" minOccurs="0">
                         </xsd:element>
                     </xsd:sequence>
                 </xsd:complexType>
@@ -3738,6 +3798,12 @@
     <wsdl:message name="SparkplugControlResponse">
         <wsdl:part name="parameters" element="tns:SparkplugControlResponse"></wsdl:part>
     </wsdl:message>
+    <wsdl:message name="MqttAddonsControlRequest">
+        <wsdl:part name="parameters" element="tns:MqttAddonsControl"></wsdl:part>
+    </wsdl:message>
+    <wsdl:message name="MqttAddonsControlResponse">
+        <wsdl:part name="parameters" element="tns:MqttAddonsControlResponse"></wsdl:part>
+    </wsdl:message>
     <wsdl:message name="ServiceControlRequest">
         <wsdl:part name="parameters" element="tns:ServiceControl"></wsdl:part>
     </wsdl:message>
@@ -3936,6 +4002,10 @@
         <wsdl:operation name="SparkplugControl">
             <wsdl:input message="tns:SparkplugControlRequest"></wsdl:input>
             <wsdl:output message="tns:SparkplugControlResponse"></wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="MqttAddonsControl">
+            <wsdl:input message="tns:MqttAddonsControlRequest"></wsdl:input>
+            <wsdl:output message="tns:MqttAddonsControlResponse"></wsdl:output>
         </wsdl:operation>
         <wsdl:operation name="ServiceControl">
             <wsdl:input message="tns:ServiceControlRequest"></wsdl:input>
@@ -4228,6 +4298,16 @@
         <wsdl:operation name="SparkplugControl">
             <soap:operation
                     soapAction="http://www.sptk.net/xmq/SparkplugControl"/>
+            <wsdl:input>
+                <soap:body use="literal"/>
+            </wsdl:input>
+            <wsdl:output>
+                <soap:body use="literal"/>
+            </wsdl:output>
+        </wsdl:operation>
+        <wsdl:operation name="MqttAddonsControl">
+            <soap:operation
+                    soapAction="http://www.sptk.net/xmq/MqttAddonsControl"/>
             <wsdl:input>
                 <soap:body use="literal"/>
             </wsdl:input>

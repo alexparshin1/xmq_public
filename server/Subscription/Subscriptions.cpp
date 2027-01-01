@@ -58,7 +58,7 @@ shared_ptr<Subscription> Subscriptions::subscribe(const Topic*                  
     return subscription;
 }
 
-void Subscriptions::unsubscribe(const Topic* topic, ClientSession* clientSession, bool& destroyed)
+void Subscriptions::unsubscribe(const Topic* topic, ISubscriptionClient* clientSession, bool& destroyed)
 {
     const ReadWriteLock lock(m_mutex, ReadWriteLock::Mode::Writer);
 

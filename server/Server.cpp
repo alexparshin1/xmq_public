@@ -550,6 +550,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
       , m_behaviourPolicies(static_cast<std::shared_ptr<const BehaviourPolicies>>(nullptr))
       , m_publishTransformations(static_cast<std::shared_ptr<const PublishTransformations>>(nullptr))
       , m_sparkplugConfig(static_cast<std::shared_ptr<const SparkplugConfig>>(nullptr))
+      , m_mqttAddonsConfig(static_cast<std::shared_ptr<const MqttAddonsConfig>>(nullptr))
       , m_storageBackend(initializeStorageBackend(*settings, logEngine, cleanStart))
       , m_storage(initializeStorage(*settings, cleanStart))
       , m_redisStorage(dynamic_pointer_cast<RedisStorage>(m_storageBackend))
@@ -585,6 +586,7 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     reloadBehaviourPolicies();
     reloadTransformationPolicies();
     reloadSparkplugConfig();
+    reloadMqttAddonsConfig();
 
     // Before anything serves: a node that could not read the cluster's configuration does not know
     // whether it belongs to a cluster, and serving on a guess risks writing over the sessions of a
@@ -986,6 +988,7 @@ void Server::restoreServerState() const
         }
 
         getClientSessionManager()->load(m_storage, getNodeName());
+        restoreDeclaredSubscriptions();
         // Restored persistent sessions start offline. Reconnecting one moves it from
         // "disconnected" to "connected", so seed both counters before listeners open.
         if (auto* statistics = systemStatistics(); statistics != nullptr)
@@ -2770,6 +2773,10 @@ void Server::closeSession(const SClientSession&                  clientSession, 
         // the client in the same breath, so the client believed itself connected and its SUBSCRIBE
         // was never answered. That is the shape a bridge shows when it reconnects and then carries
         // nothing at all.
+        if (takeOver)
+        {
+            clientSession->noteDisconnect(ClientSession::DisconnectInitiator::SessionTakenOver, ReasonCode::Success);
+        }
         const auto closed = clientSession->closeSession(connection);
 
         const auto& clientId = clientSession->getClientId();
@@ -3879,6 +3886,31 @@ ReasonCode Server::completeConnectMessage(const SClientSession&             newC
 
     m_extensions.publishEvent(XMQ_EVENT_CLIENT_CONNECTED, clientId, clientSession->getUsername(), {}, 0, 0,
                               false, {{ExtensionHost::remoteAddressAttribute, remoteAddress}});
+
+    clientSession->noteDisconnect(ClientSession::DisconnectInitiator::Unspecified, ReasonCode::Success);
+    if (!clientSession->isClusterSession())
+    {
+        MqttAddonLifecycleEvent event;
+        event.connected = true;
+        event.clientId = clientId;
+        event.clientIdBrokerAssigned = connectMessageParameters->m_clientIdAssigned;
+        event.username = std::string(clientSession->getUsername());
+        event.mqttVersion = static_cast<int>(protocolVersion);
+        if (const auto connected = clientSession->getConnection())
+        {
+            event.sourceIp = std::string(connected->address());
+            event.listenerPort = listenerPortFromKey(connected->listenerKey());
+            event.tlsConnection = connected->isEncrypted();
+        }
+        if (const auto properties = connectMessage->getProperties())
+        {
+            properties->forEachUserProperty([&event](const std::string_view name, const std::string_view value)
+                                            {
+                                                event.userProperties.emplace_back(std::string(name), std::string(value));
+                                            });
+        }
+        reportClientLifecycleEvent(event);
+    }
 
     // Which session came out of this, for a caller that has more to do with it. A takeover keeps
     // the existing session and discards newClientSession, and the comment above that swap says

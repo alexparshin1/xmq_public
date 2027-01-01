@@ -103,6 +103,9 @@ public:
     void SparkplugControl(const CSparkplugControl& input, CSparkplugControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;
 
+    void MqttAddonsControl(const CMqttAddonsControl& input, CMqttAddonsControlResponse& output,
+                           sptk::HttpAuthentication* authentication) override;
+
     void UserGroupControl(const CUserGroupControl& input, CUserGroupControlResponse& output,
                           sptk::HttpAuthentication* authentication) override;
 

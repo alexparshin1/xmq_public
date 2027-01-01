@@ -119,6 +119,11 @@ public:
     void addSubscriptionClient(const SSessionSubscription& sessionSubscription, const std::shared_ptr<ISubscriptionClient>& subscriptionClient);
 
     /**
+     * @brief Offer a joining member the messages a declared shared subscription queued for it.
+     */
+    void drainDeclaredQueue(const std::shared_ptr<ISubscriptionClient>& joiningMember);
+
+    /**
      * @brief Add bridge subscription.
      * @param clusterNode  Bridge connection.
      */

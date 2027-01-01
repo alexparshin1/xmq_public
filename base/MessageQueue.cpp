@@ -523,7 +523,8 @@ size_t MessageQueue::size() const
     return m_inflightMessages.size() + waitingCount();
 }
 
-size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration, const bool includeUnacknowledged)
+size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration, const bool includeUnacknowledged,
+                                           vector<SMessageDispatch>* expired)
 {
     const scoped_lock lock(m_mutex);
 
@@ -544,6 +545,10 @@ size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration,
             if (isExpired(messageDispatch))
             {
                 removeQueuedMessage(messageBytes(messageDispatch));
+                if (expired)
+                {
+                    expired->push_back(messageDispatch);
+                }
             }
         }
         erase_if(*m_waitingMessages, isExpired);
@@ -555,6 +560,10 @@ size_t MessageQueue::removeExpiredMessages(uint32_t& secondsUntilNextExpiration,
         {
             if (isExpired(it->second))
             {
+                if (expired)
+                {
+                    expired->push_back(it->second);
+                }
                 const auto bytes = messageBytes(it->second);
                 removeQueuedMessage(bytes);
                 m_inflightBytes -= std::min(m_inflightBytes, bytes);

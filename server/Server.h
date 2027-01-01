@@ -43,6 +43,7 @@
 #include "ControlServiceListener.h"
 #include "MessageDeliveryThreads.h"
 #include "Settings/Settings.h"
+#include "MqttAddons.h"
 #include "Settings/AclRules.h"
 #include "Subscription/SubscriptionManager.h"
 #include "Subscription/Subscriptions.h"
@@ -54,6 +55,7 @@ namespace xmq {
 
 class RedisStorage;
 class ReliableMessageStore;
+class DeclaredSharedClient;
 
 class Bridge;
 class Ipv6Listener;
@@ -185,6 +187,35 @@ public:
 
     /// Reloads the Sparkplug Aware settings from the local configuration.
     void reloadSparkplugConfig();
+
+    /// MQTT add-ons settings (analytical topics, client lifecycle, declared shared subscriptions).
+    [[nodiscard]] std::shared_ptr<const MqttAddonsConfig> mqttAddonsConfig() const
+    {
+        return m_mqttAddonsConfig.load();
+    }
+
+    /// Reloads the MQTT add-ons configuration, including declared shared subscriptions.
+    void reloadMqttAddonsConfig();
+
+    /// Restores persisted queues of declared shared subscriptions at startup.
+    void restoreDeclaredSubscriptions() const;
+
+    /// Reports a dropped message on $dropped/<topic> when the add-on is enabled.
+    void reportDroppedMessage(const SMessage& message, Qos qos, std::string_view clientId,
+                              std::string_view reason, std::string_view origin = "client",
+                              std::string_view sharedSubscription = {});
+
+    /// Reports an expired message on $expired/<topic> when the add-on is enabled.
+    void reportExpiredMessage(const SMessage& message, Qos qos, std::string_view clientId,
+                              std::string_view origin = "client",
+                              std::string_view sharedSubscription = {});
+
+    /// Reports a dead message on $dead/<topic> when the add-on is enabled.
+    void reportDeadMessage(const SPublishMessage& message, std::string_view origin,
+                           std::string_view clientId);
+
+    /// Publishes a client lifecycle event on $client-events/ when the add-on is enabled.
+    void reportClientLifecycleEvent(const MqttAddonLifecycleEvent& event);
 
     Server(const Server&) = delete;
     Server(Server&&) = delete;
@@ -791,6 +822,9 @@ private:
     AtomicSharedPtr<const BehaviourPolicies> m_behaviourPolicies;            ///< Read on every publish, replaced on reload.
     AtomicSharedPtr<const PublishTransformations> m_publishTransformations;  ///< Read on every publish, replaced on reload.
     AtomicSharedPtr<const SparkplugConfig>       m_sparkplugConfig;           ///< Read on every publish, replaced on reload.
+    AtomicSharedPtr<const MqttAddonsConfig>      m_mqttAddonsConfig;          ///< MQTT add-ons snapshot; replaced on reload.
+    mutable std::mutex                           m_declaredMutex;
+    std::map<std::string, std::shared_ptr<DeclaredSharedClient>> m_declaredSubscriptions;
     SStorageBackend                   m_storageBackend;                                          ///< Persistent storage backend (Redis or SQL).
     SStorage                          m_storage;                                                 ///< Optionally persistent storage.
     std::shared_ptr<RedisStorage>     m_redisStorage;                                            ///< Redis view of m_storageBackend, when that is the backend.

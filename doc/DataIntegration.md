@@ -96,6 +96,39 @@ node re-reads the shared table. Per-node `evaluated`/`transformed`/`failed` coun
 in the list response and on the screen. A node with no configuration database applies no managed
 transformation policies.
 
+## MQTT add-ons
+
+Configuration → MQTT Add-ons (control operation `MqttAddonsControl`, `edit_config`, audited as
+`mqtt_addons.set`) manages the local `mqtt_addons` section, all off by default:
+
+- **Analytical topics** (`expired_enabled`, `dropped_enabled`, `dead_enabled`): expired, dropped
+  and undeliverable messages are republished non-retained to `$expired/<topic>`,
+  `$dropped/<topic>` and `$dead/<topic>` with the original payload and user properties plus
+  `hmq-exp-*`, `hmq-drop-*` or `hmq-dead-*` user properties (`timestamp`, `origin`, `client`,
+  `shared-subscription`, `topic`, `qos`, and `hmq-drop-reason`). Drop sites include session queue
+  limits, broker memory limit, QoS 0 offline drops, shared and declared subscription queue
+  limits, schema/Sparkplug policy drops and packet-too-large; expiry covers persistent-session
+  and declared-subscription queues; dead detection covers publications with no local or cluster
+  recipient. These publications use the server domain and never re-report events already under
+  the add-on prefixes.
+- **Client lifecycle topic** (`client_lifecycle_enabled`): CONNECT/DISCONNECT JSON events at
+  QoS 1, non-retained, on
+  `$client-events/<group>/<identifier-type>/<identifier-value>`, with `all`, `remaining` and named
+  regex groups from `client_groups` (`name=client-id|username:pattern[,pattern...]`),
+  `lifecycle_identifier` (`client-id`/`username`), percent-encoded identifiers, CONNECT user
+  properties and disconnect initiator/reason/time.
+- **Declared shared subscriptions** (`declared_shared_subscriptions`: lines
+  `$share/<group>/<filter> [qos=0|1|2] [expiry=<seconds>] [max_messages=<n>]`): a synthetic
+  shared-subscription member queues matching messages before any real member subscribes,
+  persists them (`RecordKind::SessionMessage`, synthetic id
+  `$xmq-declared$<filter>`) and restores them at restart, drains them to the first real member
+  after SUBACK, and defers to real/cluster members for later messages. Expiry emits `$expired`
+  and overflow emits `$dropped`.
+
+`$expired`, `$dropped`, `$dead` and `$client-events` are top-level system namespaces: clients
+cannot publish to them, leading wildcards do not match them, and subscribing is subject to topic
+permissions. The manual page is **MQTT Add-ons** (`/xmq_doc_mqtt_addons`).
+
 ## Sparkplug Aware broker
 
 Configuration → Sparkplug (control operation `SparkplugControl`, `edit_config`, audited as

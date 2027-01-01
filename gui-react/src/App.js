@@ -46,6 +46,7 @@ import PoliciesScreen from "./screen/PoliciesScreen";
 import BehaviourPoliciesScreen from "./screen/BehaviourPoliciesScreen";
 import TransformationPoliciesScreen from "./screen/TransformationPoliciesScreen";
 import SparkplugScreen from "./screen/SparkplugScreen";
+import MqttAddonsScreen from "./screen/MqttAddonsScreen";
 import ConfigurationsScreen from "./screen/ConfigurationsScreen";
 import {humanName} from "./extensionGroups";
 
@@ -137,6 +138,7 @@ class App extends React.Component {
                                     <Route path="/behaviour-policies" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><BehaviourPoliciesScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/transformation-policies" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><TransformationPoliciesScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/sparkplug" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><SparkplugScreen/></RequirePermission></RequireAuth>}/>
+                                    <Route path="/mqtt-addons" element={<RequireAuth><RequirePermission permission={EDIT_CONFIG}><MqttAddonsScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/prometheus" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><PrometheusScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/otlp" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><OtlpScreen/></RequirePermission></RequireAuth>}/>
                                     <Route path="/alerts" element={<RequireAuth><RequirePermission permission={MANAGE_EXTENSIONS}><AlertsScreen/></RequirePermission></RequireAuth>}/>

@@ -465,6 +465,12 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
     std::string disconnectedUsername;
     std::string disconnectedAddress;
     std::string disconnectedListenerKey;
+    bool        disconnectedTls = false;
+    int         disconnectedProtocolVersion = 0;
+    bool        disconnectedClusterSession = false;
+    std::time_t disconnectedConnectedAt = 0;
+    uint8_t     disconnectedInitiator = 0;
+    uint8_t     disconnectedReasonCode = 0;
 
     // QoS 1 messages shared subscriptions chose this session for and it did not acknowledge: when
     // the session ends with them, they go to other members - MQTT 5, section 4.8.2. A QoS 2 message
@@ -527,10 +533,16 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
             // DISCONNECT packet, so an observer saw sessions that began and never ended.
             disconnectedClientId = getClientIdUnlocked();
             disconnectedUsername = getUsername();
+            disconnectedProtocolVersion = static_cast<int>(getProtocolVersion());
+            disconnectedClusterSession = isClusterSession();
+            disconnectedConnectedAt = connectedAt();
+            disconnectedInitiator = disconnectInitiator();
+            disconnectedReasonCode = disconnectReasonCode();
             if (const auto& connection = getConnection())
             {
                 disconnectedAddress = std::string(connection->address());
                 disconnectedListenerKey = connection->listenerKey();
+                disconnectedTls = connection->isEncrypted();
             }
 
             m_lastCloseNamedItsConnection.store(expectedConnection != nullptr, std::memory_order_relaxed);
@@ -561,6 +573,22 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
         server().extensions().publishEvent(XMQ_EVENT_CLIENT_DISCONNECTED, disconnectedClientId,
                                            disconnectedUsername, {}, 0, 0, false,
                                            {{ExtensionHost::remoteAddressAttribute, disconnectedAddress}});
+        if (!disconnectedClusterSession)
+        {
+            MqttAddonLifecycleEvent event;
+            event.connected = false;
+            event.clientId = disconnectedClientId;
+            event.username = disconnectedUsername;
+            event.sourceIp = disconnectedAddress;
+            event.listenerPort = listenerPortFromKey(disconnectedListenerKey);
+            event.tlsConnection = disconnectedTls;
+            event.mqttVersion = disconnectedProtocolVersion;
+            event.disconnectInitiator = disconnectInitiatorName(disconnectedInitiator);
+            event.disconnectReasonCode = disconnectReasonName(disconnectedInitiator, disconnectedReasonCode);
+            const auto connectedAtSeconds = disconnectedConnectedAt != 0 ? disconnectedConnectedAt : std::time(nullptr);
+            event.timeElapsedSinceConnectMs = std::max<int64_t>(0, static_cast<int64_t>(std::time(nullptr) - connectedAtSeconds) * 1000);
+            server().reportClientLifecycleEvent(event);
+        }
     }
 
     // handleConnectionHangup() uses the locking accessors (server(), prefix(), getLastWillMessage()),
@@ -1042,7 +1070,8 @@ void ClientSession::scheduleExpiration()
 
 void ClientSession::pruneExpiredMessages(const bool queueIsUnsent)
 {
-    size_t droppedCount = 0;
+    size_t                   droppedCount = 0;
+    vector<SMessageDispatch> expiredMessages;
 
     {
         uint32_t          secondsUntilNextExpiration = 0;
@@ -1061,7 +1090,7 @@ void ClientSession::pruneExpiredMessages(const bool queueIsUnsent)
             return;
         }
 
-        droppedCount = inflightQueue->removeExpiredMessages(secondsUntilNextExpiration, queueIsUnsent);
+        droppedCount = inflightQueue->removeExpiredMessages(secondsUntilNextExpiration, queueIsUnsent, &expiredMessages);
 
         if (secondsUntilNextExpiration != 0)
         {
@@ -1077,6 +1106,11 @@ void ClientSession::pruneExpiredMessages(const bool queueIsUnsent)
                             {
                                 return format("{}: dropped {} expired message(s).", clientId, droppedCount);
                             });
+        const auto clientId = getClientId();
+        for (const auto& dispatch: expiredMessages)
+        {
+            server().reportExpiredMessage(dispatch->m_message, dispatch->m_flags.getQos(), clientId, "client");
+        }
     }
 }
 
@@ -1244,6 +1278,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
         !server().getSettings()->m_server_limits.m_queue_qos0_messages.asBool())
     {
         countDroppedPublish();
+        server().reportDroppedMessage(message, qos, getClientId(), "qos0_memory_exceeded");
         return 0;
     }
 
@@ -1332,6 +1367,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
         if (const auto& queue = inflightQueueUnlocked(); queue && !queue->canAccept(publishedBytes(message)))
         {
             countDroppedPublish();
+            server().reportDroppedMessage(message, qos, getClientId(), "client_queue_full");
             return 0;
         }
 
@@ -1341,6 +1377,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
         if (limit > 0 && m_brokerMemory && m_brokerMemory->bytes() + publishedBytes(message) > static_cast<uint64_t>(limit))
         {
             countDroppedPublish();
+            server().reportDroppedMessage(message, qos, getClientId(), "qos0_memory_exceeded");
             return 0;
         }
     }
@@ -1419,6 +1456,16 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
         if (droppedDelivery)
         {
             countDroppedPublish();
+            string sharedName;
+            if (!sharedSubscriptions.empty())
+            {
+                if (const auto shared = sharedSubscriptions.front().lock())
+                {
+                    sharedName = string(shared->fullName());
+                }
+            }
+            server().reportDroppedMessage(message, qos, getClientId(), "shared_subscription_queue_full",
+                                          "shared subscription", sharedName);
         }
 
         if (gone)
@@ -1478,6 +1525,7 @@ MessageId ClientSession::postMessage(const SMessage&                       messa
         if (queuedId == 0 && qos != Qos::Qos0 && isPublish)
         {
             countDroppedPublish();
+            server().reportDroppedMessage(message, qos, getClientId(), "client_queue_full");
         }
     }
 
@@ -2147,6 +2195,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                 {
                                     disconnectConnection->setHangup(true);
                                 }
+                                noteDisconnect(DisconnectInitiator::Server, ReasonCode::QuotaExceeded);
                                 server().closeSession(shared(), false, disconnectConnection);
                                 throw SessionClosedInHandler{};
                             }
@@ -2201,6 +2250,8 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                                         {
                                                             return "publish to '" + topicName + "' dropped (policy '" + policyName + "').";
                                                         });
+                                    server().reportDroppedMessage(sharedMessage, publishMessage->getQos(), getClientId(),
+                                                                  "policy_prevented");
                                     ackPublishMessage(msg, ReasonCode::Success);
                                     break;
                                 }
@@ -2238,6 +2289,7 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                     {
                                         disconnectConnection->setHangup(true);
                                     }
+                                    noteDisconnect(DisconnectInitiator::Server, ReasonCode::PayloadFormatInvalid);
                                     server().closeSession(shared(), false, disconnectConnection);
                                     throw SessionClosedInHandler{};
                                 }
@@ -2368,6 +2420,8 @@ void ClientSession::handleMessage(const SMessage& sharedMessage)
                                 }
                                 if (invalidAction == SparkplugInvalidAction::Drop)
                                 {
+                                    server().reportDroppedMessage(sharedMessage, publishMessage->getQos(), getClientId(),
+                                                                  "policy_prevented");
                                     ackPublishMessage(msg, ReasonCode::Success);
                                     break;
                                 }
@@ -2843,6 +2897,14 @@ void ClientSession::handleSubscribeMessage(const Message* msg)
         postMessage(subscriptionAck, Qos::Qos0, {}, false);
 
         sendRetainedMessages(subscriptions);
+        for (const auto& [subscription, existed]: subscriptions)
+        {
+            (void) existed;
+            if (subscription && subscription->isShared())
+            {
+                subscription->drainDeclaredQueue(clientSession);
+            }
+        }
     }
 }
 
@@ -3040,6 +3102,8 @@ void ClientSession::handleDisconnect(const Message* message)
     // it is looking at rather than the code alone.
     constexpr auto disconnectWithWill = 0x04;
     const auto     disconnectMessage = dynamic_cast<const DisconnectMessage*>(message);
+    noteDisconnect(DisconnectInitiator::Client,
+                   disconnectMessage != nullptr ? disconnectMessage->getReasonCode() : ReasonCode::Success);
     const auto     publishesWill =
         getProtocolVersion() == ProtocolVersion::MqttV5 && disconnectMessage != nullptr &&
         static_cast<uint8_t>(disconnectMessage->getReasonCode()) == disconnectWithWill;
@@ -3100,6 +3164,7 @@ void ClientSession::disconnectForPause(const ReasonCode reasonCode)
     {
         return;
     }
+    noteDisconnect(DisconnectInitiator::Server, reasonCode);
     discardLastWill();
     clearLastWill();
     if (getProtocolVersion() == ProtocolVersion::MqttV5)
@@ -3126,6 +3191,7 @@ void ClientSession::disconnectForPause(const ReasonCode reasonCode)
 
 void ClientSession::disconnect(ReasonCode reasonCode, const std::string& reasonString)
 {
+    noteDisconnect(DisconnectInitiator::Server, reasonCode);
     const auto protocolVersion = getProtocolVersion();
 
     // The connection this disconnect is being written to. If writing fails, the session must only

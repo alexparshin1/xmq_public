@@ -18,6 +18,7 @@ import HttpAuthDocumentation from "./HttpAuthDocumentation";
 import WebhookDocumentation from "./WebhookDocumentation";
 import IngressPoliciesDocumentation from "./IngressPoliciesDocumentation";
 import MosquittoImportDocumentation from "./MosquittoImportDocumentation";
+import MqttAddonsDocumentation from "./MqttAddonsDocumentation";
 import PrometheusDocumentation from "./PrometheusDocumentation";
 import OtlpDocumentation from "./OtlpDocumentation";
 import AuditDocumentation from "./AuditDocumentation";
@@ -59,6 +60,7 @@ const screens = {
     "http-auth": HttpAuthDocumentation,
     webhook: WebhookDocumentation,
     "ingress-policies": IngressPoliciesDocumentation,
+    "mqtt-addons": MqttAddonsDocumentation,
     "mosquitto-import": MosquittoImportDocumentation,
     prometheus: PrometheusDocumentation,
     otlp: OtlpDocumentation,

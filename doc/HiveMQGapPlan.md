@@ -763,6 +763,31 @@ configured); a declared shared subscription queues a matching message before any
 connects and delivers it to the first member that subscribes, surviving restart as
 configured.
 
+**Delivered (2027-01-01, on the 1.2.5 tree), item 10 (MQTT add-ons):** the local
+`mqtt_addons` settings section, `MqttAddonsControl` (`get`/`set`, `edit_config`, audited as
+`mqtt_addons.set`) and Configuration → MQTT Add-ons screen manage three add-ons, all off by
+default. Analytical topics (`expired_enabled`, `dropped_enabled`, `dead_enabled`) republish
+the original payload and user properties non-retained on `$expired/<topic>`,
+`$dropped/<topic>` and `$dead/<topic>` with `hmq-exp-*`, `hmq-drop-*` and `hmq-dead-*` user
+properties naming client id, topic, QoS and origin/reason; drop sites cover session queue
+limits, broker memory limit, QoS 0 offline drops, shared and declared subscription queue
+limits, schema/Sparkplug policy drops and packet-too-large, expiry covers persistent-session
+and declared-subscription queues, and dead detection covers publications with no matching
+recipient. Client lifecycle (`client_lifecycle_enabled`) publishes QoS 1 non-retained JSON
+CONNECT/DISCONNECT events on `$client-events/<group>/<identifier-type>/<identifier-value>`
+with groups `all`, `remaining` and named regex groups from `client_groups`
+(`name=client-id|username:pattern[,pattern...]`), `lifecycle_identifier` selection, CONNECT
+user properties and disconnect initiator/reason/time. Declared shared subscriptions
+(`declared_shared_subscriptions`: `$share/<group>/<filter> [qos=...] [expiry=...]
+[max_messages=...]`) create a synthetic member that matches and queues messages before any
+real member subscribes, persists queued messages (`RecordKind::SessionMessage`) and restores
+them after restart, drains queued messages to the first real member after SUBACK, and prefers
+real/cluster members thereafter. `$expired`, `$dropped`, `$dead` and `$client-events` are
+top-level system namespaces, broker-only and excluded from leading wildcards.
+`MqttAddonsTests` and `MqttAddonsParsingTests` cover configuration parsing/validation,
+`$dropped`/`$expired`/`$dead`, lifecycle groups and declared-subscription queueing plus
+restart persistence; the manual page and CHANGELOG are updated.
+
 ---
 
 ### Tier 3 — cluster and security hardening

@@ -175,6 +175,18 @@ public:
     }
 
     virtual void setBridgeOrigin(const std::string& bridgeOrigin) = 0;
+
+    /// True for the synthetic member a broker-declared shared subscription queues on.
+    [[nodiscard]] virtual bool isDeclaredSubscription() const
+    {
+        return false;
+    }
+
+    /// Called on existing members when another member joins a shared subscription. A declared
+    /// subscription uses it to hand its queued messages to the first real member.
+    virtual void onSharedMemberJoined(const Subscription&, const std::shared_ptr<ISubscriptionClient>&)
+    {
+    }
 };
 
 } // namespace xmq

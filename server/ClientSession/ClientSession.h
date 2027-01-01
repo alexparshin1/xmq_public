@@ -213,6 +213,30 @@ public:
         return m_connectedAt.load(std::memory_order_relaxed);
     }
 
+    enum class DisconnectInitiator : uint8_t
+    {
+        Unspecified = 0,
+        Client = 1,
+        Server = 2,
+        SessionTakenOver = 3
+    };
+
+    void noteDisconnect(const DisconnectInitiator initiator, const ReasonCode reasonCode)
+    {
+        m_disconnectInitiator.store(static_cast<uint8_t>(initiator), std::memory_order_relaxed);
+        m_disconnectReasonCode.store(static_cast<uint8_t>(reasonCode), std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] uint8_t disconnectInitiator() const
+    {
+        return m_disconnectInitiator.load(std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] uint8_t disconnectReasonCode() const
+    {
+        return m_disconnectReasonCode.load(std::memory_order_relaxed);
+    }
+
     /**
      * @brief Whether the close that last took this session's socket away named a connection.
      *
@@ -659,6 +683,8 @@ private:
     // Protected by m_mutex. Accepted TCP sockets and refused CONNECTs never set this.
     bool m_statisticsRegistered {false};
     std::atomic<std::time_t> m_connectedAt {0};
+    std::atomic<uint8_t>     m_disconnectInitiator {0};
+    std::atomic<uint8_t>     m_disconnectReasonCode {0};
     /// Set on the path that removes the socket: whether that close named the connection it was
     /// closing. Relaxed and never read by the server itself - only the reconnect tests ask.
     std::atomic_bool m_lastCloseNamedItsConnection {true};

@@ -12,6 +12,34 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.27.
 
+### Added
+
+- **MQTT add-ons (HiveMQ gap plan item 10).** New local `mqtt_addons` settings section,
+  `MqttAddonsControl` (`get`/`set`, `edit_config`, audited as `mqtt_addons.set`) and a
+  Configuration → MQTT Add-ons screen. All add-ons are off by default:
+  - **Analytical topics:** `expired_enabled`/`dropped_enabled`/`dead_enabled` republish
+    expired, dropped and undeliverable messages non-retained on `$expired/<topic>`,
+    `$dropped/<topic>` and `$dead/<topic>` preserving payload and user properties, with
+    `hmq-exp-*`, `hmq-drop-*` and `hmq-dead-*` user properties naming client id, topic, QoS
+    and reason/origin. Drop sites include session queue limits, broker memory limit, QoS 0
+    offline queueing, shared-subscription queue limits, declared-subscription overflow,
+    schema/policy drops and packet-too-large; expiry emission covers persistent-session and
+    declared-subscription queues; dead detection covers publications with no matching
+    recipient. Analytical publications use the server domain and never re-report themselves.
+  - **Client lifecycle topic:** `client_lifecycle_enabled` publishes CONNECT/DISCONNECT
+    JSON events at QoS 1 on `$client-events/<group>/<identifier-type>/<identifier-value>`,
+    with reserved groups `all` and `remaining` and named regex groups from `client_groups`
+    (`name=client-id|username:pattern[,pattern...]`), configurable `lifecycle_identifier`,
+    and percent-encoded identifiers.
+  - **Declared shared subscriptions:** `declared_shared_subscriptions` lines
+    `$share/<group>/<filter> [qos=0|1|2] [expiry=<seconds>] [max_messages=<n>]` create a
+    synthetic shared-subscription member that matches and queues messages before any real
+    member subscribes, persists queued messages under `RecordKind::SessionMessage`, restores
+    them at restart, and drains them to the first real member while preferring real/cluster
+    members for later messages. Queue expiry emits `$expired`; overflow emits `$dropped`.
+  - `$expired`, `$dropped`, `$dead` and `$client-events` are top-level system namespaces
+    (broker-only publishes, excluded from leading wildcards, subject to topic permissions).
+
 ### Changed
 
 - Baseline package set refreshed for 1.2.5 (`packages/baseline/*.json` and `expected-dependencies.txt`).
@@ -19,6 +47,7 @@ Requires SPTK 5.6.27.
 ### Documentation
 
 - New pages: client session actions (disconnect, delete session, manage subscriptions) and trace recordings plus the diagnostic archive, with a link between the backup and diagnostic archive pages.
+- New MQTT Add-ons manual page covering analytical topics, client lifecycle events and declared shared subscriptions.
 
 ## 1.2.4 — 2026-12-30
 

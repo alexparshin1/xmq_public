@@ -109,7 +109,7 @@ protected:
      * @param clientSession     Client session.
      * @param destroyed         Subscription destroyed.
      */
-    void unsubscribe(const Topic* topic, ClientSession* clientSession, bool& destroyed);
+    void unsubscribe(const Topic* topic, ISubscriptionClient* clientSession, bool& destroyed);
 
     /**
      * Find one exact match of the topic path among the topic subscriptions

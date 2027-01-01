@@ -14,6 +14,7 @@
 
 #include <regex>
 #include "Settings.h"
+#include "server/MqttAddons.h"
 #include "AccountAdmin.h"
 #include "server/ManagementAuth.h"
 #include "common/RedisCredentials.h"
@@ -783,6 +784,10 @@ void loadEitherShape(CServerConfiguration& target, const xdoc::SNode& root)
     {
         target.m_sparkplug = startup.m_sparkplug;
     }
+    if (!startup.m_mqtt_addons.isNull())
+    {
+        target.m_mqtt_addons = startup.m_mqtt_addons;
+    }
     if (!startup.m_database_uri.isNull())
     {
         target.m_cluster.m_database_uri = startup.m_database_uri;
@@ -1152,6 +1157,7 @@ void Settings::saveConfigurationUnlocked(Buffer& config) const
     startup.m_audit = m_audit;
     startup.m_history = m_history;
     startup.m_sparkplug = m_sparkplug;
+    startup.m_mqtt_addons = m_mqtt_addons;
     // The alert rules are stored only in the node's row in the configuration database; the file
     // never carries them, whether it is a stub or a full configuration.
     // The cluster account's secret is kept in the accounts database; a copy beside it would be
@@ -1586,6 +1592,11 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
     if (!configuration.m_sparkplug.isNull())
     {
         Settings::validateSparkplugSettings(configuration.m_sparkplug);
+    }
+
+    if (!configuration.m_mqtt_addons.isNull())
+    {
+        Settings::validateMqttAddonsSettings(configuration.m_mqtt_addons);
     }
 
     if (!configuration.m_audit.isNull())
@@ -3117,6 +3128,36 @@ void Settings::initialize()
     if (m_sparkplug.m_fanout_metrics.isNull())
     {
         m_sparkplug.m_fanout_metrics = false;
+    }
+
+    // MQTT add-ons are disabled until the operator configures them.
+    if (m_mqtt_addons.m_expired_enabled.isNull())
+    {
+        m_mqtt_addons.m_expired_enabled = false;
+    }
+    if (m_mqtt_addons.m_dropped_enabled.isNull())
+    {
+        m_mqtt_addons.m_dropped_enabled = false;
+    }
+    if (m_mqtt_addons.m_dead_enabled.isNull())
+    {
+        m_mqtt_addons.m_dead_enabled = false;
+    }
+    if (m_mqtt_addons.m_client_lifecycle_enabled.isNull())
+    {
+        m_mqtt_addons.m_client_lifecycle_enabled = false;
+    }
+    if (m_mqtt_addons.m_lifecycle_identifier.isNull() || m_mqtt_addons.m_lifecycle_identifier.asString().trim().empty())
+    {
+        m_mqtt_addons.m_lifecycle_identifier = "client-id";
+    }
+    if (m_mqtt_addons.m_client_groups.isNull())
+    {
+        m_mqtt_addons.m_client_groups = "";
+    }
+    if (m_mqtt_addons.m_declared_shared_subscriptions.isNull())
+    {
+        m_mqtt_addons.m_declared_shared_subscriptions = "";
     }
 
     // The alerts are off until the node's row in the configuration database turns them on: a
@@ -5720,6 +5761,87 @@ void Settings::setSparkplugSettings(const CSparkplug& values)
     catch (...)
     {
         m_sparkplug = previous;
+        throw;
+    }
+}
+
+void Settings::validateMqttAddonsSettings(const CMqttAddons& values)
+{
+    (void) parseMqttAddonsConfig(values);
+}
+
+CMqttAddons Settings::mqttAddonsSettings() const
+{
+    const ReadLock lock(m_mutex);
+    CMqttAddons values = m_mqtt_addons;
+    values.m_expired_enabled = !values.m_expired_enabled.isNull() && values.m_expired_enabled.asBool();
+    values.m_dropped_enabled = !values.m_dropped_enabled.isNull() && values.m_dropped_enabled.asBool();
+    values.m_dead_enabled = !values.m_dead_enabled.isNull() && values.m_dead_enabled.asBool();
+    values.m_client_lifecycle_enabled = !values.m_client_lifecycle_enabled.isNull() && values.m_client_lifecycle_enabled.asBool();
+    if (values.m_lifecycle_identifier.isNull() || values.m_lifecycle_identifier.asString().trim().empty())
+    {
+        values.m_lifecycle_identifier = "client-id";
+    }
+    if (values.m_client_groups.isNull())
+    {
+        values.m_client_groups = "";
+    }
+    if (values.m_declared_shared_subscriptions.isNull())
+    {
+        values.m_declared_shared_subscriptions = "";
+    }
+    const bool hasGroups = !std::string(values.m_client_groups.asString().c_str()).empty();
+    if (values.m_lifecycle_all_enabled.isNull())
+    {
+        values.m_lifecycle_all_enabled = !hasGroups;
+    }
+    if (values.m_lifecycle_remaining_enabled.isNull())
+    {
+        values.m_lifecycle_remaining_enabled = hasGroups;
+    }
+    return values;
+}
+
+void Settings::setMqttAddonsSettings(const CMqttAddons& values)
+{
+    const WriteLock lock(m_mutex);
+    CMqttAddons normalized = values;
+    normalized.m_expired_enabled = !values.m_expired_enabled.isNull() && values.m_expired_enabled.asBool();
+    normalized.m_dropped_enabled = !values.m_dropped_enabled.isNull() && values.m_dropped_enabled.asBool();
+    normalized.m_dead_enabled = !values.m_dead_enabled.isNull() && values.m_dead_enabled.asBool();
+    normalized.m_client_lifecycle_enabled = !values.m_client_lifecycle_enabled.isNull() && values.m_client_lifecycle_enabled.asBool();
+    if (values.m_lifecycle_identifier.isNull() || values.m_lifecycle_identifier.asString().trim().empty())
+    {
+        normalized.m_lifecycle_identifier = "client-id";
+    }
+    if (values.m_client_groups.isNull())
+    {
+        normalized.m_client_groups = "";
+    }
+    if (values.m_declared_shared_subscriptions.isNull())
+    {
+        normalized.m_declared_shared_subscriptions = "";
+    }
+    const bool hasGroups = !std::string(normalized.m_client_groups.asString().c_str()).empty();
+    if (normalized.m_lifecycle_all_enabled.isNull())
+    {
+        normalized.m_lifecycle_all_enabled = !hasGroups;
+    }
+    if (normalized.m_lifecycle_remaining_enabled.isNull())
+    {
+        normalized.m_lifecycle_remaining_enabled = hasGroups;
+    }
+    validateMqttAddonsSettings(normalized);
+
+    const CMqttAddons previous = m_mqtt_addons;
+    m_mqtt_addons = normalized;
+    try
+    {
+        saveConfigurationUnlocked();
+    }
+    catch (...)
+    {
+        m_mqtt_addons = previous;
         throw;
     }
 }

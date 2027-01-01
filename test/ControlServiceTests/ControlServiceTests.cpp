@@ -3355,7 +3355,7 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "Login", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
         "BehaviourPolicyControl", "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl",
         "SSLKeysControl", "ServerControl", "ServiceControl", "SettingsControl", "SetupState",
-        "SparkplugControl", "TraceControl", "TransformationPolicyControl", "UserControl", "UserGroupControl"
+        "MqttAddonsControl", "SparkplugControl", "TraceControl", "TransformationPolicyControl", "UserControl", "UserGroupControl"
     };
     const std::set<std::string> permissionChecked {
         "AlertControl", "AuditControl", "BridgeControl", "ClientControl", "ClusterControl",
@@ -3363,13 +3363,13 @@ TEST_F(XMQ_ControlServiceTests, openApiDocumentDescribesTheOperationsTheServiceI
         "GetBackupDefaults", "GetClientSessions", "GetDiagnosticArchive", "GetMetricsHistory",
         "GetStatistics", "GetSubscriptions", "GetTemplateArchive", "HistoryControl",
         "InitialSetupControl", "ListenerControl", "LimitsControl", "LoggingControl",
-        "BehaviourPolicyControl", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
+        "BehaviourPolicyControl", "MqttAddonsControl", "MosquittoImportControl", "OtlpControl", "PermissionsControl",
         "PersistenceControl", "PrometheusControl", "RestoreBackup", "SchemaPolicyControl", "ServerControl",
         "ServiceControl", "SettingsControl", "SSLKeysControl", "SparkplugControl", "TraceControl",
         "TransformationPolicyControl", "UserControl", "UserGroupControl"
     };
-    EXPECT_EQ(41U, implementedOperations.size()) << "the test's list is out of date with the service";
-    EXPECT_EQ(39U, permissionChecked.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(42U, implementedOperations.size()) << "the test's list is out of date with the service";
+    EXPECT_EQ(40U, permissionChecked.size()) << "the test's list is out of date with the service";
 
     xdoc::Document document;
     document.root()->load(xdoc::DataFormat::JSON, m_controlService->openapi());
