@@ -12,6 +12,24 @@ are not upgrading anything, and most releases do not get one.
 
 Requires SPTK 5.6.27.
 
+### Added
+
+- **MQTT 5 enhanced authentication.** `AUTH` packets (0x18 Continue authentication, 0x19
+  Re-authenticate) and an additive `XMQ_CAP_ENHANCED_AUTHENTICATOR` extension ABI let a
+  challenge/response authenticator run between CONNECT and CONNACK, and re-authentication on a
+  live connection; a refused re-authentication disconnects with `AuthenticationFailed` and
+  publishes the last will. A CONNECT naming an `AuthenticationMethod` no enhanced authenticator
+  handles is refused with `Bad authentication method` (0x8C). Enhanced exchanges resolve the
+  client's ACL group on the authentication thread before the will and publish checks.
+
+- **Token lifecycle for `xmq_jwt`.** `recheck_seconds` periodically re-verifies a connected
+  client's token and disconnects it (with last will) when it is no longer valid; the next CONNECT
+  is refused. New optional revocation hooks: `deny_list_file` (revoked tokens, one per line, read
+  on every check) and `introspection_url` (RFC 7662, optional Basic credentials). Both bypass the
+  decision cache while configured and fail closed when unavailable. The broker checks
+  `recheck_seconds` for any extension in `--check-config`; AUTH, re-authentication and re-check
+  decisions are written to the audit log when audit is enabled.
+
 ### Changed
 
 - Baseline package set refreshed for 1.2.5 (`packages/baseline/*.json` and `expected-dependencies.txt`).

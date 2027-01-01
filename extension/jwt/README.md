@@ -61,6 +61,12 @@ key is looked at — accepting whatever `alg` the token names is how an attacker
 | `cache_ttl_seconds` | 60 | How long a verified token and its groups are remembered; 0 disables the cache. |
 | `negative_cache_ttl_seconds` | 10 | How long a refused token is remembered; 0 disables it. |
 | `cache_max_entries` | 4096 | Bound on remembered tokens, least recently used evicted first. |
+| `recheck_seconds` | 0 | How often a connected client's token is re-verified; 0 switches it off. One re-verification per client per interval. |
+| `deny_list_file` | — | File of revoked tokens, one per line; comments start with `#`. Read on every CONNECT and re-check. |
+| `introspection_url` | — | Optional RFC 7662 token introspection endpoint (POST `application/x-www-form-urlencoded`). HTTPS outside loopback. |
+| `introspection_ca_file` | — | CA for the introspection endpoint. Empty uses `jwks_ca_file`, then the system store. |
+| `introspection_client_id` | — | Optional HTTP Basic user name for the introspection endpoint. |
+| `introspection_client_secret` | — | Optional HTTP Basic password for the introspection endpoint. Secret; never shown again. |
 
 ## Claims
 
@@ -90,10 +96,30 @@ The ALLOW cache is consulted **before signature and claim checks**, and its TTL 
 that decision's TTL elapses. Set `cache_ttl_seconds=0` when every CONNECT must recheck expiry.
 Already connected sessions are not disconnected when their token expires.
 
-There is **no token introspection or revocation-list check**. Revoking a token or disabling its
-account at the provider does not invalidate an already issued, locally verifiable token — even
-with the decision cache disabled. New groups/roles require a new token and reconnect. Reload
-clears both the decision cache and the signing-key cache.
+## Revocation and periodic re-check
+
+By default no network revocation check is made: a locally verifiable token stays valid until it
+expires. Two optional mechanisms change that, and both are consulted on every CONNECT and every
+periodic re-check, for the lifetime of the connection as well as at admission:
+
+- `deny_list_file` names revoked tokens, one per line. The file is re-read on every check, so an
+  operator can revoke a token by appending a line without reloading the extension. An unreadable
+  file refuses the token (`SUBSYSTEM_ERROR`) rather than admitting it.
+- `introspection_url` asks an RFC 7662 endpoint whether the token is active. Transport failures,
+  non-200 answers, malformed JSON and a missing `active` field are refused (`SUBSYSTEM_ERROR`);
+  `active: false` is a refusal (`DENY`). Optional HTTP Basic credentials are sent when
+  `introspection_client_id` is set.
+
+While either mechanism is configured the decision cache is bypassed and not written: a cached
+ALLOW must not hide a freshly revoked token. `recheck_seconds` (0 = off, up to 86400) starts a
+periodic re-verification of connected clients whose token verified locally; a refused re-check
+closes the session with `AuthenticationFailed`, which publishes the last will under the usual
+rules, and the next CONNECT is refused. Each interval costs one verification per connected
+client. A re-check never consults the decision cache, and a refusal is logged with the client id
+and user. New groups/roles require a new token and reconnect. Reload clears both the decision
+cache and the signing-key cache. When the broker's audit log is enabled, AUTH challenge steps,
+re-authentication decisions and periodic re-check refusals are recorded with operations
+`auth.enhanced`, `auth.reauth` and `auth.recheck`.
 
 ## Key set over TLS
 
@@ -125,7 +151,9 @@ library, with keys generated in the test, and covers
   secret, expired, not yet valid, missing expiry, wrong issuer, wrong audience, wrong algorithm,
 - a JWKS document turned into a usable key and a token verified against it,
 - the decision cache (lifetimes both ways, outage never stored, least-recently-used eviction),
-- the cache key (identity and token, never the token itself, no key without entropy).
+- the cache key (identity and token, never the token itself, no key without entropy),
+- `recheck_seconds` bounds, deny-list revocation (including bypassing the decision cache and a
+  missing file failing closed), and an introspection endpoint that goes inactive between calls.
 
 ```sh
 cmake --build build --target xmq_jwt_tests
