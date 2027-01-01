@@ -24,7 +24,11 @@
 #include <sstream>
 
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 using namespace std;
 namespace fs = filesystem;
@@ -620,7 +624,9 @@ void ServerSettings::writeProfiles(const fs::path& file, const SettingsFile& dat
     {
         throw sptk::Exception(file.string() + ": " + string(strerror(errno)));
     }
+#ifndef _WIN32
     fchmod(fileno(output), 0600);
+#endif
     const auto bytes = text.str();
     const bool written = fwrite(bytes.data(), 1, bytes.size(), output) == bytes.size();
     const bool closed = fclose(output) == 0;
@@ -628,7 +634,9 @@ void ServerSettings::writeProfiles(const fs::path& file, const SettingsFile& dat
     {
         throw sptk::Exception(file.string() + ": cannot finish writing (disk full or unwritable?).");
     }
+#ifndef _WIN32
     chmod(file.c_str(), 0600);
+#endif
 }
 
 map<string, string> ServerSettings::loadDefault(const string& profile)
