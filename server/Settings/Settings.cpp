@@ -6140,14 +6140,15 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
             return "The TLS material named in this configuration cannot be loaded.";
         }
 
-        // The jwt extension's settings live beside the configuration - in xmq_extensions.conf or
-        // in a fragment under xmq_extensions.d - and --check-config cannot load the extension
-        // itself. It checks the one key this build adds the same way the extension does: an
-        // integer from 0 (off) through 86400 (one day). A malformed extension file is reported
-        // the same way, rather than being discovered at load time by a broker that was told it
-        // was fine. The same file set the extension loader reads is what is checked: an operator
-        // who reads a valid verdict and still gets a refusal at load is exactly who this check
-        // exists for.
+        // Extension settings live beside the configuration - in xmq_extensions.conf or in a
+        // fragment under xmq_extensions.d - and --check-config cannot load the extensions
+        // themselves. The periodic re-check interval is a key the broker itself reads (0 off
+        // through 86400, one day) for any extension that opts into the capability, so it is
+        // checked here for every extension rather than for one hard-coded name. A malformed
+        // extension file is reported the same way, rather than being discovered at load time by a
+        // broker that was told it was fine. The same file set the extension loader reads is what
+        // is checked: an operator who reads a valid verdict and still gets a refusal at load is
+        // exactly who this check exists for.
         vector<filesystem::path> extensionFiles;
         error_code                     extErrorCode;
         const auto extensionsFile = filesystem::path(configurationFile).replace_filename("xmq_extensions.conf");
@@ -6184,10 +6185,7 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
                 extDoc.load(extConfig);
                 for (const auto& node: extDoc.root()->nodes("extensions"))
                 {
-                    if (node->getString("name") != "jwt")
-                    {
-                        continue;
-                    }
+                    const auto extensionName = std::string(node->getString("name"));
                     const auto settingsNode = node->findFirst("settings", xdoc::SearchMode::Recursive);
                     if (!settingsNode)
                     {
@@ -6206,7 +6204,7 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
                             value < 0 || value > 86400)
                         {
                             extensionProblems.push_back(
-                                "Extension 'jwt' (" + extensionFile.string() + "): recheck_seconds must be an integer from 0 to 86400 (0 switches the periodic re-check off), got: '" + text + "'");
+                                "Extension '" + extensionName + "' (" + extensionFile.string() + "): recheck_seconds must be an integer from 0 to 86400 (0 switches the periodic re-check off), got: '" + text + "'");
                         }
                     }
                 }

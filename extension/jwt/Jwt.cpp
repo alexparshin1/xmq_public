@@ -56,6 +56,7 @@
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <fstream>
 #include <list>
 #include <map>
 #include <memory>
@@ -105,6 +106,11 @@ struct Config
     int                  negativeCacheSeconds{10};
     size_t               cacheEntries{4096};
     int                  recheckSeconds{0};
+    std::string          introspectionUrl;
+    std::string          introspectionCaFile;
+    std::string          introspectionClientId;
+    std::string          introspectionClientSecret;
+    std::string          denyListFile;
 };
 
 /// "claim value => XMQ group" per line, the same shape the LDAP extension uses for directory
@@ -158,6 +164,12 @@ void validate(const Config& config)
             (!config.jwksUrl.starts_with("https://") && !config.jwksUrl.starts_with("http://")))
             throw std::runtime_error("JWT jwks_url must be an https:// URL");
     }
+    if (!config.introspectionUrl.empty() &&
+        (!config.introspectionUrl.starts_with("https://") &&
+         !config.introspectionUrl.starts_with("http://")))
+        throw std::runtime_error("JWT introspection_url must be an https:// URL");
+    if (config.recheckSeconds < 0 || config.recheckSeconds > 86400)
+        throw std::runtime_error("JWT recheck_seconds must be an integer from 0 to 86400");
 }
 
 /// Plain HTTP is refused except on loopback, where it cannot be intercepted from another machine
@@ -202,27 +214,30 @@ struct KeySet
 
 /// SPTK owns HTTP framing, bounded reads and verified TLS. Name resolution is synchronous in SPTK:
 /// time spent there counts against the budget, but cannot itself be interrupted by this deadline.
-std::optional<std::string> httpsGet(const std::string& url, const std::string&      caFile,
-                                    const int          timeoutSeconds, std::string& error)
+std::optional<std::string> httpRequest(const std::string& url, const std::string& caFile,
+                                       const int timeoutSeconds, const std::string& method,
+                                       const std::string& contentType, const std::string& requestBody,
+                                       const sptk::HttpConnect::Authorization* authorization,
+                                       std::string& error)
 {
     error.clear();
     try
     {
         if (timeoutSeconds <= 0)
-            throw std::runtime_error("invalid JWKS timeout");
+            throw std::runtime_error("invalid HTTP timeout");
         const sptk::URL parsed(url);
         const auto scheme = parsed.protocol();
         if (scheme != "https" && scheme != "http")
-            throw std::runtime_error("JWKS URL must use HTTP or HTTPS");
+            throw std::runtime_error("URL must use HTTP or HTTPS");
         auto [host, port] = parsed.hostAndPort();
         if (host.empty() || !parsed.username().empty() || !parsed.password().empty())
-            throw std::runtime_error("JWKS URL requires a host without credentials");
+            throw std::runtime_error("URL requires a host without credentials");
         if (host.find(':') != std::string::npos)
             throw std::runtime_error("IPv6 is not supported by SPTK TCP connect");
         if (port == 0)
             port = scheme == "https" ? 443 : 80;
         if (!plainHttpAllowed(url))
-            throw std::runtime_error("JWKS URL must use HTTPS outside loopback");
+            throw std::runtime_error("URL must use HTTPS outside loopback");
         const auto path = parsed.requestTarget();
 
         const auto deadline = Clock::now() + std::chrono::seconds(timeoutSeconds);
@@ -230,7 +245,7 @@ std::optional<std::string> httpsGet(const std::string& url, const std::string&  
         {
             const auto time = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
             if (time.count() <= 0)
-                throw std::runtime_error("JWKS request deadline exceeded");
+                throw std::runtime_error("HTTP request deadline exceeded");
             return time;
         };
         std::shared_ptr<sptk::TCPSocket> socket;
@@ -249,19 +264,113 @@ std::optional<std::string> httpsGet(const std::string& url, const std::string&  
         request.requestHeaders()["Accept"] = "application/json";
         request.requestHeaders()["Accept-Encoding"] = "identity";
         request.requestHeaders()["Connection"] = "close";
-        sptk::Buffer body;
-        const auto status = request.cmd_get(sptk::String(path), sptk::HttpParams(), body,
-                                           nullptr, remaining());
+        if (!contentType.empty())
+            request.requestHeaders()["Content-Type"] = contentType;
+        sptk::Buffer output;
+        int status = 0;
+        if (method == "POST")
+        {
+            sptk::Buffer body;
+            if (!requestBody.empty())
+                body.append(requestBody.data(), requestBody.size());
+            status = request.cmd_post(sptk::String(path), sptk::HttpParams(), body, output,
+                                      sptk::Strings(), authorization, remaining());
+        }
+        else
+        {
+            status = request.cmd_get(sptk::String(path), sptk::HttpParams(), output,
+                                     authorization, remaining());
+        }
         socket->close();
         if (status != 200)
-            throw std::runtime_error("JWKS endpoint answered HTTP " + std::to_string(status));
-        return body.bytes() ? std::string(body.c_str(), body.bytes()) : std::string{};
+            throw std::runtime_error("HTTP endpoint answered HTTP " + std::to_string(status));
+        return output.bytes() ? std::string(output.c_str(), output.bytes()) : std::string{};
     }
     catch (const std::exception& exception)
     {
         error = exception.what();
         return std::nullopt;
     }
+}
+
+std::optional<std::string> httpsGet(const std::string& url, const std::string& caFile,
+                                    const int timeoutSeconds, std::string& error)
+{
+    return httpRequest(url, caFile, timeoutSeconds, "GET", "", "", nullptr, error);
+}
+
+/// True when the configured deny-list file names this token. The file is read on every check so
+/// an operator can revoke a token by appending a line without reloading the extension.
+bool tokenDenied(const Config& config, const std::string& token, bool& denied, std::string& error)
+{
+    denied = false;
+    if (config.denyListFile.empty())
+        return true;
+    std::ifstream input(config.denyListFile);
+    if (!input)
+    {
+        error = "deny_list_file '" + config.denyListFile + "' could not be read";
+        return false;
+    }
+    std::string line;
+    while (std::getline(input, line))
+    {
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == std::string::npos || line[first] == '#')
+            continue;
+        const auto last = line.find_last_not_of(" \t\r");
+        const auto entry = line.substr(first, last - first + 1);
+        if (entry == token)
+        {
+            denied = true;
+            return true;
+        }
+    }
+    return true;
+}
+
+/// Ask an RFC 7662 introspection endpoint whether the token is still active. A transport or
+/// malformed answer is an error (fail closed), not an inactive verdict: the caller turns an error
+/// into SUBSYSTEM_ERROR the same way a JWKS outage is handled.
+bool introspectToken(const Config& config, const std::string& token, bool& active, std::string& error)
+{
+    active = false;
+    if (config.introspectionUrl.empty())
+        return true;
+    const auto caFile = config.introspectionCaFile.empty() ? config.jwksCaFile : config.introspectionCaFile;
+    std::optional<sptk::HttpConnect::BasicAuthorization> authorization;
+    if (!config.introspectionClientId.empty())
+        authorization.emplace(sptk::String(config.introspectionClientId.c_str()),
+                              sptk::String(config.introspectionClientSecret.c_str()));
+    const auto body = "token=" + token + "&token_type_hint=access_token";
+    const auto answer = httpRequest(config.introspectionUrl, caFile, config.timeoutSeconds, "POST",
+                                    "application/x-www-form-urlencoded", body,
+                                    authorization ? &*authorization : nullptr, error);
+    if (!answer)
+        return false;
+    sptk::xdoc::Document document;
+    try
+    {
+        document.load(sptk::Buffer(*answer));
+    }
+    catch (const std::exception&)
+    {
+        error = "the introspection answer is not valid JSON";
+        return false;
+    }
+    if (document.root()->type() != sptk::xdoc::Node::Type::Object)
+    {
+        error = "the introspection answer is not a JSON object";
+        return false;
+    }
+    const auto activeNode = document.root()->findFirst("active");
+    if (!activeNode)
+    {
+        error = "the introspection answer has no active field";
+        return false;
+    }
+    active = activeNode->getBoolean();
+    return true;
 }
 
 class XmqJwksProvider
@@ -712,10 +821,17 @@ public:
                 std::clamp(number("negative_cache_ttl_seconds", "10"), 0, 3600);
             config->cacheEntries = static_cast<size_t>(
                 std::clamp(number("cache_max_entries", "4096"), 1, 1000000));
-            config->recheckSeconds = std::clamp(number("recheck_seconds", "0"), 0, 86400);
+            config->recheckSeconds = number("recheck_seconds", "0");
+            config->introspectionUrl = setting("introspection_url");
+            config->introspectionCaFile = setting("introspection_ca_file");
+            config->introspectionClientId = setting("introspection_client_id");
+            config->introspectionClientSecret = setting("introspection_client_secret");
+            config->denyListFile = setting("deny_list_file");
             validate(*config);
             if (!config->jwksUrl.empty() && !plainHttpAllowed(config->jwksUrl))
                 throw std::runtime_error("JWT jwks_url must use https outside loopback");
+            if (!config->introspectionUrl.empty() && !plainHttpAllowed(config->introspectionUrl))
+                throw std::runtime_error("JWT introspection_url must use https outside loopback");
             auto jwks = std::make_shared<XmqJwksProvider>();
             jwks->configure(keySetLifetimeSeconds);
             if (!config->jwksUrl.empty() && config->publicKeyPem.empty())
@@ -744,7 +860,13 @@ public:
     xmq_auth_decision authenticate(const xmq_auth_request& request) override
     {
         std::vector<std::string> ignored;
-        return authenticateWithGroups(request, ignored, true);
+        return authenticateInternal(request, ignored, true);
+    }
+
+    xmq_auth_decision authenticateWithGroups(const xmq_auth_request& request,
+                                             std::vector<std::string>& groups) override
+    {
+        return authenticateInternal(request, groups, true);
     }
 
     xmq_auth_decision recheck(const xmq_auth_request& request) override
@@ -753,12 +875,13 @@ public:
         // CONNECT is cheap, and it would hide exactly what a recheck exists to notice - a token
         // that was once allowed going stale inside the cached lifetime.
         std::vector<std::string> ignored;
-        return authenticateWithGroups(request, ignored, false);
+        return authenticateInternal(request, ignored, false);
     }
 
-    xmq_auth_decision authenticateWithGroups(const xmq_auth_request&   request,
-                                             std::vector<std::string>& groups,
-                                             bool                       useCache = true) override
+private:
+    xmq_auth_decision authenticateInternal(const xmq_auth_request&   request,
+                                           std::vector<std::string>& groups,
+                                           bool                       useCache)
     {
         groups.clear();
         std::shared_ptr<const Config> config;
@@ -786,7 +909,11 @@ public:
         const std::string_view presentedName(request.username.data ? request.username.data : "",
                                              request.username.length);
         const auto key = XmqCredentialKey::make(m_salt, presentedName, tokenText);
-        if (useCache && !key.empty())
+        // A configured deny list or introspection endpoint must be consulted on every admission,
+        // so the decision cache is bypassed and not written while either is enabled.
+        const bool dynamicRevocation = !config->denyListFile.empty() || !config->introspectionUrl.empty();
+        const bool caching = useCache && !dynamicRevocation;
+        if (caching && !key.empty())
         {
             xmq_auth_decision        cached{};
             std::vector<std::string> cachedGroups;
@@ -806,7 +933,7 @@ public:
         }
         catch (const std::exception&)
         {
-            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (caching && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
         const auto algorithm = decodedToken.algorithm();
@@ -816,7 +943,7 @@ public:
         {
             log(XMQ_LOG_WARNING, "rejected a token that asks for " + algorithm + ", not " +
                                  config->algorithm);
-            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (caching && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -853,13 +980,13 @@ public:
         }
         catch (const std::exception&)
         {
-            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (caching && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
         if (!decodedToken.accepts(*config))
         {
-            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (caching && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -867,7 +994,7 @@ public:
         if (identity.empty())
         {
             log(XMQ_LOG_WARNING, "rejected a token with no " + config->usernameClaim + " claim");
-            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (caching && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -878,8 +1005,34 @@ public:
         {
             log(XMQ_LOG_WARNING, "rejected a token for " + identity + " presented as " +
                                  std::string(presentedName));
-            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (caching && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
+        }
+
+        {
+            std::string revocationError;
+            bool        denied = false;
+            if (!tokenDenied(*config, tokenText, denied, revocationError))
+            {
+                log(XMQ_LOG_ERROR, "JWT deny list: " + revocationError);
+                return XMQ_AUTH_SUBSYSTEM_ERROR;
+            }
+            if (denied)
+            {
+                log(XMQ_LOG_WARNING, "rejected a token for " + identity + " that is on the deny list");
+                return XMQ_AUTH_DENY;
+            }
+            bool active = false;
+            if (!introspectToken(*config, tokenText, active, revocationError))
+            {
+                log(XMQ_LOG_ERROR, "JWT introspection: " + revocationError);
+                return XMQ_AUTH_SUBSYSTEM_ERROR;
+            }
+            if (!config->introspectionUrl.empty() && !active)
+            {
+                log(XMQ_LOG_WARNING, "rejected a token for " + identity + " that the introspection endpoint reports inactive");
+                return XMQ_AUTH_DENY;
+            }
         }
 
         const auto claimedGroups = decodedToken.groups(*config);
@@ -907,7 +1060,7 @@ public:
                     "token for " + identity + " names no group that is mapped, so it gets no access");
             }
         }
-        if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_ALLOW, groups, decodedToken.expiry(), config->skewSeconds);
+        if (caching && !key.empty()) cache->store(key, XMQ_AUTH_ALLOW, groups, decodedToken.expiry(), config->skewSeconds);
         return XMQ_AUTH_ALLOW;
     }
 
@@ -947,7 +1100,12 @@ const xmq_setting jwtSettings[]{
     {.name = "cache_ttl_seconds", .label = "Cache verified tokens (seconds)", .description = "How long a verified token and its groups are remembered. 0 disables the cache", .type = XMQ_SETTING_INTEGER, .default_value = "60", .choices = nullptr, .required = 0},
     {.name = "negative_cache_ttl_seconds", .label = "Cache refused tokens (seconds)", .description = "How long a refused token is remembered; 0 disables it", .type = XMQ_SETTING_INTEGER, .default_value = "10", .choices = nullptr, .required = 0},
     {.name = "cache_max_entries", .label = "Cached tokens", .description = "Upper bound on remembered tokens, least recently used evicted first", .type = XMQ_SETTING_INTEGER, .default_value = "4096", .choices = nullptr, .required = 0},
-    {.name = "recheck_seconds", .label = "Re-check interval", .description = "How often connected clients are re-verified against the current key set (0 switches it off). Each interval costs one re-verification per client", .type = XMQ_SETTING_INTEGER, .default_value = "0", .choices = nullptr, .required = 0}
+    {.name = "recheck_seconds", .label = "Re-check interval", .description = "How often connected clients are re-verified against the current key set (0 switches it off). Each interval costs one re-verification per client", .type = XMQ_SETTING_INTEGER, .default_value = "0", .choices = nullptr, .required = 0},
+    {.name = "introspection_url", .label = "Introspection URL", .description = "Optional RFC 7662 token introspection endpoint. When set, every CONNECT and periodic re-check asks it whether the token is still active; an inactive or unreachable endpoint refuses the client", .type = XMQ_SETTING_STRING, .default_value = nullptr, .choices = nullptr, .required = 0},
+    {.name = "introspection_ca_file", .label = "Introspection CA certificate", .description = "The CA that signed the introspection endpoint's certificate. Empty uses jwks_ca_file, then the system store", .type = XMQ_SETTING_STRING, .default_value = nullptr, .choices = nullptr, .required = 0},
+    {.name = "introspection_client_id", .label = "Introspection client id", .description = "Optional HTTP Basic user name for the introspection endpoint", .type = XMQ_SETTING_STRING, .default_value = nullptr, .choices = nullptr, .required = 0},
+    {.name = "introspection_client_secret", .label = "Introspection client secret", .description = "Optional HTTP Basic password for the introspection endpoint. Secret; never shown again", .type = XMQ_SETTING_SECRET, .default_value = nullptr, .choices = nullptr, .required = 0},
+    {.name = "deny_list_file", .label = "Deny list file", .description = "Optional file of revoked tokens, one token per line; read on every CONNECT and re-check so a line appended revokes the token without a reload", .type = XMQ_SETTING_STRING, .default_value = nullptr, .choices = nullptr, .required = 0}
 };
 
 XMQ_DEFINE_EXTENSION_DESCRIBED(JwtAuthenticator, "jwt", "0.1", XMQ_CAP_AUTHENTICATOR | XMQ_CAP_PERIODIC_RECHECK,

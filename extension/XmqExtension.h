@@ -210,8 +210,7 @@ public:
     /// ABI 1.4: opt in with static constexpr bool NativeGroups = true in the extension class.
     /// Group names are native broker subjects, not extension-owned policy/cache keys.
     virtual xmq_auth_decision authenticateWithGroups(const xmq_auth_request& request,
-                                                      std::vector<std::string>& /*groups*/,
-                                                      bool /*useCache*/ = true)
+                                                      std::vector<std::string>& /*groups*/)
     {
         return authenticate(request);
     }
