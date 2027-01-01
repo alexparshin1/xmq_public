@@ -619,7 +619,7 @@ void ServerSettings::writeProfiles(const fs::path& file, const SettingsFile& dat
     {
         fs::create_directories(file.parent_path(), parentError);
     }
-    auto* output = fopen(file.c_str(), "wb");
+    auto* output = fopen(file.string().c_str(), "wb");
     if (output == nullptr)
     {
         throw sptk::Exception(file.string() + ": " + string(strerror(errno)));
