@@ -66,6 +66,9 @@ std::string frameTypeToString(const FrameTypeTests& frameType)
         case Disconnect:
             output = "Disconnect";
             break;
+        case Auth:
+            output = "Auth";
+            break;
         case Undefined:
             output = "Undefined";
             break;

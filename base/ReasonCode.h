@@ -57,6 +57,12 @@ enum class ReasonCode : uint8_t
     UseAnotherServer = 156,            ///< The Client should temporarily use another server
     ServerMoved = 157,                 ///< The Client should permanently use another server
     ConnectionRateExceeded = 159,      ///< The connection rate limit has been exceeded
+
+    // MQTT 5 AUTH packet reason codes (Authenticate Reason Codes, table 3-11). Only legal in an
+    // AUTH packet, never in a CONNACK: the broker ends an authentication exchange with CONNACK
+    // and a Success reason, or a failure reason, not with 0x18 and not with 0x19.
+    ContinueAuthentication = 0x18, ///< Continue the authentication with another step (client or server)
+    ReAuthenticate = 0x19,        ///< Initiate a re-authentication (client only)
 };
 
 XMQ_EXPORT std::string toString(ReasonCode reasonCode);

@@ -17,6 +17,7 @@
 #include "common/ConnectAckMessage.h"
 #include "common/ConnectMessage.h"
 #include "common/DisconnectMessage.h"
+#include "common/AuthMessage.h"
 #include "common/SubscribeAckMessage.h"
 #include "common/SubscribeMessage.h"
 #include "common/SubscriptionOptions.h"
@@ -88,6 +89,10 @@ SMessage MessageReader::readMessage(Packet&& packet, BaseClientSession& clientSe
 
         case Disconnect:
             message = readDisconnect(packet);
+            break;
+
+        case Auth:
+            message = readAuth(packet);
             break;
 
         default:
@@ -384,6 +389,42 @@ SMessage MessageReader::readUnsubscribe(Packet& packet, const uint32_t remaining
     unsubscribeMessage->setDestinations(std::move(topics));
 
     return unsubscribeMessage;
+}
+
+SMessage MessageReader::readAuth(Packet& packet) const
+{
+    // MQTT 5 AUTH packet (section 3.15): fixed header 0xF0, remaining length,
+    // variable header = one-byte Authenticate Reason Code + properties.
+    if (getProtocolVersion() != ProtocolVersion::MqttV5)
+    {
+        throw ProtocolException(getProtocolVersion(), ReasonCode::MalformedPacket, "AUTH packet is only defined in MQTT 5");
+    }
+
+    auto remainingLength = packet.bytes();
+    if (remainingLength < 1)
+    {
+        throw ProtocolException(getProtocolVersion(), ReasonCode::MalformedPacket, "AUTH packet has no reason code byte");
+    }
+
+    const auto reasonCode = static_cast<ReasonCode>(packet.readByte());
+    if (reasonCode != ReasonCode::Success && reasonCode != ReasonCode::ContinueAuthentication && reasonCode != ReasonCode::ReAuthenticate)
+    {
+        throw ProtocolException(getProtocolVersion(), ReasonCode::MalformedPacket,
+                                "AUTH packet carries unknown reason code " + std::to_string(static_cast<int>(reasonCode)));
+    }
+
+    auto authMessage = make_shared<AuthMessage>(reasonCode);
+
+    if (remainingLength > 1)
+    {
+        auto [properties, size] = readPropertiesMqtt5(packet);
+        if (properties)
+        {
+            authMessage->setProperties(properties);
+        }
+    }
+
+    return authMessage;
 }
 
 SMessage MessageReader::readDisconnect(Packet& packet) const

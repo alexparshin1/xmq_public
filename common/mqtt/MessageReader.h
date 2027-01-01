@@ -79,6 +79,11 @@ private:
      */
     SMessage readDisconnect(Packet& packet) const;
     /**
+     * @brief Read an AUTH message (MQTT 5 only).
+     * @return Message.
+     */
+    SMessage readAuth(Packet& packet) const;
+    /**
      * @brief Read Connect Ack message.
      * @return Message.
      */

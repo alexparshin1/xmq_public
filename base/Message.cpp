@@ -49,6 +49,8 @@ std::string Message::messageTypeName(const Type type)
             return "UnsubscribeAck";
         case PingResp:
             return "PingResp";
+        case Auth:
+            return "Auth";
         default:
             return "Undefined";
     }
@@ -72,6 +74,7 @@ Message::Type Message::messageType(const std::string_view typeName)
         {"PublishComplete", PublishComplete},
         {"UnsubscribeAck", UnsubscribeAck},
         {"PingResp", PingResp},
+        {"Auth", Auth},
     };
 
 

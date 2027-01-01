@@ -107,6 +107,12 @@ constexpr const char* reasonCodeDescription(const ReasonCode reasonCode)
         case ConnectionRateExceeded:
             description = "The Server has exceeded the connection rate limit";
             break;
+        case ContinueAuthentication:
+            description = "Continue authentication";
+            break;
+        case ReAuthenticate:
+            description = "Re-authenticate";
+            break;
     }
     return description;
 }

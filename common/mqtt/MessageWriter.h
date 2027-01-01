@@ -17,6 +17,7 @@
 #include "FrameTypeTests.h"
 #include "SubscriptionIds.h"
 #include "base/Message.h"
+#include "common/AuthMessage.h"
 #include "common/ConnectMessage.h"
 #include "common/MessageWriter.h"
 #include "common/PublishMessage.h"
@@ -136,6 +137,15 @@ public:
      */
     void appendConnectAckToBuffer(sptk::Buffer& buffer, const SMessageProperties& connectMessageProperties,
                                   ReasonCode reasonCode, bool sessionPresent) const override;
+
+    /**
+     * @brief Write the AUTH packet (MQTT 5 only): fixed header, remaining length, one byte of
+     *        Authenticate Reason Code and the properties block (Authentication Method /
+     *        Authentication Data).
+     * @param messageBuffer            Output buffer.
+     * @param authMessage              The AUTH message to write.
+     */
+    void appendAuthToBuffer(sptk::Buffer& messageBuffer, const AuthMessage& authMessage) const;
 
     /**
      * @brief Send ping request.
