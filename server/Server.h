@@ -785,6 +785,16 @@ private:
     ClientSession*                       m_connectTimeoutsTail {nullptr};
     sptk::DateTime::time_point           m_connectTimeoutScheduled {};
     sptk::STimerEvent                    m_connectTimeoutEvent;
+
+    /// Periodic re-check of connected clients whose extension opted in (ABI 1.11). The timer
+    /// walks the sessions and re-verifies each stored credential; a session whose credential
+    /// fails is disconnected with its will published, exactly as closeSession does.
+    sptk::Timer                          m_recheckTimer;
+    sptk::STimerEvent                    m_recheckEvent;
+    std::atomic<int>                     m_recheckIntervalSeconds {0};  ///< Interval the timer was armed with.
+
+    void ensurePeriodicRecheckTimer();
+    void runPeriodicRecheck();
     std::vector<std::shared_ptr<Bridge>> m_bridges;      ///< Outbound bridge connections to other brokers.
     std::atomic<size_t>                  m_bridgeCount {0}; ///< Bridges started and not yet stopped; read without the lock.
 

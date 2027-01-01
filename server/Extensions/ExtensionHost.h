@@ -773,7 +773,31 @@ public:
      *                  nothing authorizes, or when the client was refused.
      */
     void authenticate(AuthRequest request,
-                      std::function<void(AuthDecision, std::shared_ptr<AclGroup>)> answer);
+                      std::function<void(AuthDecision, std::shared_ptr<AclGroup>, std::string answeringExtension)> answer);
+
+    /**
+     * @brief Ask the named extension to re-verify one session's credential.
+     *
+     * Returns at once, like authenticate(): the request is queued to the same pool and the
+     * callback is called on an authentication thread, exactly once. Only the extension whose name
+     * matches is asked - a client re-checked for one reason must not hear from a second one. The
+     * callback carries the answering extension's name, empty when none answered.
+     */
+    void recheck(const std::string& extensionName, AuthRequest request,
+                 std::function<void(AuthDecision, std::string answeringExtension)> answer);
+
+    /**
+     * @brief The periodic re-check interval for the named extension, in seconds. 0 means the
+     * extension has no periodic re-check (or it is switched off).
+     * @param extensionName  The extension to ask, as it appears in the configuration.
+     */
+    [[nodiscard]] int periodicRecheckIntervalSeconds(const std::string& extensionName) const;
+
+    /**
+     * @brief The largest periodic re-check interval across loaded extensions, in seconds.
+     * 0 means periodic re-check is off.
+     */
+    [[nodiscard]] int periodicRecheckIntervalSeconds() const;
 
     /**
      * @brief Ask the enhanced authenticators for the next step of an AUTH exchange.
@@ -964,7 +988,7 @@ private:
     struct PendingAuth
     {
         AuthRequest                                                  m_request;
-        std::function<void(AuthDecision, std::shared_ptr<AclGroup>)> m_answer;
+        std::function<void(AuthDecision, std::shared_ptr<AclGroup>, std::string answeringExtension)> m_answer;
         /// When it was queued, so a request nobody could reach in time is refused instead of being
         /// carried out for a client that has long since given up.
         std::chrono::steady_clock::time_point m_queuedAt {std::chrono::steady_clock::now()};
@@ -975,6 +999,15 @@ private:
     {
         EnhancedRequest                                                             m_request;
         std::function<void(EnhancedDecision, std::string challenge)>                 m_answer;
+        std::chrono::steady_clock::time_point                                        m_queuedAt {std::chrono::steady_clock::now()};
+    };
+
+    /// One periodic recheck in flight, with the callback owed the answer.
+    struct PendingRecheck
+    {
+        std::string                                                                 m_extensionName;
+        AuthRequest                                                                  m_request;
+        std::function<void(AuthDecision, std::string answeringExtension)>              m_answer;
         std::chrono::steady_clock::time_point                                        m_queuedAt {std::chrono::steady_clock::now()};
     };
 
@@ -989,7 +1022,10 @@ private:
     void                                  appendDataIntegrations(std::vector<Configured>& extensions) const;
     void                                  startLogTap(Loaded& loaded);
     void                                  stopLogTap(Loaded& loaded);
-    [[nodiscard]] AuthDecision askAuthenticators(const AuthRequest& request, std::shared_ptr<AclGroup>& identity);
+    [[nodiscard]] AuthDecision askAuthenticators(const AuthRequest& request, std::shared_ptr<AclGroup>& identity, std::string& answeringExtension);
+
+    /// Asks the named extension for one periodic recheck. Called on an authentication thread.
+    [[nodiscard]] AuthDecision askRecheck(const std::string& extensionName, const AuthRequest& request, std::string& answeringExtension);
 
     /// Asks the enhanced authenticators for one AUTH step. Called on an authentication thread.
     /// @return The decision and the challenge payload in @p challenge (empty when none is owed).
@@ -1211,6 +1247,7 @@ private:
 
     sptk::SynchronizedQueue<PendingAuth> m_authentications;
     sptk::SynchronizedQueue<PendingEnhancedAuth> m_enhancements;
+    sptk::SynchronizedQueue<PendingRecheck> m_rechecks;
     std::atomic_size_t                   m_queuedAuthentications {0};
 
     /// QueuedAuthenticationsPerThread times the number of authentication threads, fixed when they

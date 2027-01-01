@@ -232,6 +232,15 @@ xmq_auth_decision authWithGroups(JwtAuthenticator& extension, const std::string&
     return extension.authenticateWithGroups(request, groups);
 }
 
+xmq_auth_decision recheck(JwtAuthenticator& extension, const std::string& username,
+                         const std::string& password)
+{
+    xmq_auth_request request {};
+    request.username = {username.data(), username.size()};
+    request.password = {password.data(), password.size()};
+    return extension.recheck(request);
+}
+
 int64_t epoch(const int offset)
 {
     return static_cast<int64_t>(std::time(nullptr)) + offset;
@@ -548,6 +557,44 @@ int main()
             expect(key.find("payload") == std::string::npos, "the key does not carry the token");
             expect(XmqCredentialKey::make(std::array<unsigned char, 32> {}, "jwt/alice", "token").empty(),
                    "without entropy nothing is cached");
+        }
+
+        // Periodic re-verification: recheck() re-verifies the token against the current key set
+        // and refuses a stale one, without consulting the decision cache.
+        {
+            settings = {{"algorithm", "HS256"}, {"secret", "test-secret"},
+                        {"issuer", "https://idp.example.org/realms/xmq"},
+                        {"audience", "xmq"}, {"groups_claim", "groups"},
+                        {"recheck_seconds", "60"}};
+            const Signer signer {.algorithm = "HS256", .secret = "test-secret"};
+            const auto   header = R"({"alg":"HS256","typ":"JWT"})";
+            const auto   token = makeToken(header, claimsWith(""), signer);
+            xmq_host host {};
+            host.struct_size = sizeof(host);
+            host.setting = getSetting;
+            host.log = logMessage;
+            JwtAuthenticator extension(host);
+            expect(extension.start(), "recheck settings accepted");
+            expect(auth(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "precondition: authenticate admits the token");
+            expect(recheck(extension, "jwt/alice", token) == XMQ_AUTH_ALLOW,
+                   "recheck admits a valid token");
+
+            const auto expired = makeToken(
+                header,
+                "{\"iss\":\"https://idp.example.org/realms/xmq\",\"aud\":\"xmq\","
+                "\"preferred_username\":\"alice\",\"exp\":" + std::to_string(epoch(-600)) + "}",
+                signer);
+            expect(recheck(extension, "jwt/alice", expired) == XMQ_AUTH_DENY,
+                   "recheck refuses an expired token");
+
+            expect(recheck(extension, "jwt/alice", "hunter2") == XMQ_AUTH_NOT_HANDLED,
+                   "recheck ignores a password that is not a token");
+
+            xmq_auth_request emptyRequest {};
+            expect(extension.recheck(emptyRequest) == XMQ_AUTH_NOT_HANDLED,
+                   "recheck ignores a request with no password");
+            extension.stop();
         }
 
 #ifndef _WIN32

@@ -33,6 +33,7 @@
 #include <openssl/rand.h>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -6137,6 +6138,73 @@ String Settings::checkConfiguration(const filesystem::path& configurationFile, S
                 }
             }
             return "The TLS material named in this configuration cannot be loaded.";
+        }
+
+        // The jwt extension's settings live in xmq_extensions.conf beside the configuration, and
+        // --check-config cannot load the extension itself. It checks the one key this build adds
+        // the same way the extension does: an integer from 0 (off) through 86400 (one day). A
+        // malformed extension file is reported the same way, rather than being discovered at
+        // load time by a broker that was told it was fine.
+        const auto extensionsFile = filesystem::path(configurationFile).replace_filename("xmq_extensions.conf");
+        error_code extErrorCode;
+        if (filesystem::exists(extensionsFile, extErrorCode))
+        {
+            Strings extensionProblems;
+            try
+            {
+                Buffer extConfig;
+                extConfig.loadFromFile(extensionsFile);
+                xdoc::Document extDoc;
+                extDoc.load(extConfig);
+                for (const auto& node: extDoc.root()->nodes("extensions"))
+                {
+                    if (node->getString("name") != "jwt")
+                    {
+                        continue;
+                    }
+                    const auto settingsNode = node->findFirst("settings", xdoc::SearchMode::Recursive);
+                    if (!settingsNode)
+                    {
+                        continue;
+                    }
+                    for (const auto& setting: settingsNode->nodes())
+                    {
+                        if (setting->getName() != "recheck_seconds")
+                        {
+                            continue;
+                        }
+                        const auto text = std::string(String(setting->getString()).trim());
+                        int value = 0;
+                        const auto& [cursor, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+                        if (ec != std::errc {} || cursor != text.data() + text.size() ||
+                            value < 0 || value > 86400)
+                        {
+                            extensionProblems.push_back(
+                                "Extension 'jwt' (" + extensionsFile.string() + "): recheck_seconds must be an integer from 0 to 86400 (0 switches the periodic re-check off), got: '" + text + "'");
+                        }
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                extensionProblems.push_back("Extension settings file cannot be read: " + extensionsFile.string() + ": " + error.what());
+            }
+
+            if (!extensionProblems.empty())
+            {
+                for (auto& problem: extensionProblems)
+                {
+                    if (problems)
+                    {
+                        problems->push_back(std::move(problem));
+                    }
+                    else
+                    {
+                        warnings.push_back(std::move(problem));
+                    }
+                }
+                return "Extension settings are not usable.";
+            }
         }
     }
     catch (const std::exception& error)

@@ -494,6 +494,7 @@ bool ClientSession::closeSession(const std::shared_ptr<ServerConnectionExt>& exp
             // The exchange is over: a late answer arriving after this point must not send AUTH
             // packets or finish a connect nobody will read.
             clearEnhancedExchange();
+            clearRecheckCredential();
 
             if (m_statisticsRegistered)
             {
@@ -2632,6 +2633,26 @@ std::shared_ptr<ClientSession::EnhancedExchange> ClientSession::enhancedExchange
 void ClientSession::clearEnhancedExchange()
 {
     m_enhancedExchange.store(nullptr);
+}
+
+void ClientSession::setRecheckCredential(std::string username, std::string password, std::string extensionName)
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    m_recheckCredential = RecheckCredential{.username = std::move(username),
+                                              .password = std::move(password),
+                                              .extensionName = std::move(extensionName)};
+}
+
+std::optional<ClientSession::RecheckCredential> ClientSession::recheckCredential() const
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    return m_recheckCredential;
+}
+
+void ClientSession::clearRecheckCredential()
+{
+    const auto lock = std::scoped_lock(m_recheckCredentialLock);
+    m_recheckCredential.reset();
 }
 
 void ClientSession::setEnhancedConnectMessage(const SConnectMessage& message)

@@ -3208,6 +3208,87 @@ ReasonCode Server::continueConnectAuthentication(const SClientSession& newClient
     return completeConnectMessage(newClientSession, connectMessage, authenticationDecision);
 }
 
+void Server::ensurePeriodicRecheckTimer()
+{
+    const auto interval = m_extensions.periodicRecheckIntervalSeconds();
+    if (interval == m_recheckIntervalSeconds.load())
+    {
+        return;
+    }
+    if (m_recheckEvent)
+    {
+        m_recheckTimer.cancel(m_recheckEvent);
+        m_recheckEvent.reset();
+    }
+    m_recheckIntervalSeconds.store(interval);
+    if (interval <= 0)
+    {
+        return;
+    }
+    m_recheckEvent = m_recheckTimer.repeat(std::chrono::seconds(interval), [this]
+    {
+        runPeriodicRecheck();
+    });
+}
+
+void Server::runPeriodicRecheck()
+{
+    const auto manager = getClientSessionManager();
+    if (manager == nullptr)
+    {
+        return;
+    }
+    manager->forEach([this](const SClientSession& session)
+    {
+        const auto credential = session->recheckCredential();
+        if (!credential)
+        {
+            return;
+        }
+        m_extensions.recheck(credential->extensionName,
+                             ExtensionHost::AuthRequest{.m_clientId = session->getClientId(),
+                                                        .m_username = credential->username,
+                                                        .m_password = credential->password,
+                                                        .m_remoteAddress = {},
+                                                        .m_protocolVersion = 0,
+                                                        .m_encrypted = false},
+                             [session, credential](const ExtensionHost::AuthDecision decision, std::string)
+                             {
+                                 // A takeover or a re-CONNECT can replace this session's credential
+                                 // (or clear it entirely) while the request was in flight. Answering
+                                 // an answered session for the wrong credential is how a stale DENY
+                                 // disconnects a client that reconnected.
+                                 const auto current = session->recheckCredential();
+                                 if (!current || current->username != credential->username ||
+                                     current->password != credential->password ||
+                                     current->extensionName != credential->extensionName)
+                                 {
+                                     return;
+                                 }
+
+                                 switch (decision)
+                                 {
+                                 case ExtensionHost::AuthDecision::Allow:
+                                 case ExtensionHost::AuthDecision::NotHandled:
+                                     return;
+                                 default:
+                                     break;
+                                 }
+
+                                 session->server().logMessage(LogSubject::Connect, LogPriority::Error,
+                                                              [clientId = session->getClientId(), username = credential->username]
+                                                              {
+                                                                  return "Periodic re-check refused token for client '" + clientId +
+                                                                         "' (user '" + username + "'): disconnecting.";
+                                                              });
+                                 // The broker refuses the client the same way the re-authentication
+                                 // path does: a DISCONNECT the client must close on, followed by the
+                                 // usual will handling when the connection ends.
+                                 session->disconnect(ReasonCode::AuthenticationFailed, "token recheck failed");
+                             });
+    });
+}
+
 ExtensionHost::AuthDecision Server::applyConnectWillCheck(const SClientSession& newClientSession,
                                    const SConnectMessage& connectMessage,
                                    const ExtensionHost::AuthDecision decision)
@@ -3270,13 +3351,28 @@ void Server::startRegularExtensionHop(const SClientSession& newClientSession, co
                                    .m_protocolVersion = static_cast<uint8_t>(parameters->m_protocolVersion),
                                    .m_encrypted = encrypted},
         [this, newClientSession, connectMessage](const ExtensionHost::AuthDecision decision,
-                                                 std::shared_ptr<AclGroup>         aclGroup)
+                                                 std::shared_ptr<AclGroup>         aclGroup,
+                                                 std::string                      answeringExtension)
         {
             // Set before the session is let go, so the first PUBLISH it sends is already
             // checked against the right group; after this the pointer is only ever read.
             newClientSession->setAclGroup(std::move(aclGroup));
             const auto effectiveDecision =
                 applyConnectWillCheck(newClientSession, connectMessage, decision);
+            if (effectiveDecision == ExtensionHost::AuthDecision::Allow && !answeringExtension.empty())
+            {
+                // The session keeps the credential only when the extension that answered advertised
+                // the periodic re-check capability AND has it switched on. That is the one exception
+                // to "the session keeps no password": the credential is what the timer re-verifies.
+                const auto interval = m_extensions.periodicRecheckIntervalSeconds(answeringExtension);
+                if (interval > 0)
+                {
+                    newClientSession->setRecheckCredential(connectMessage->getUsername(),
+                                                           connectMessage->getPassword(),
+                                                           answeringExtension);
+                    ensurePeriodicRecheckTimer();
+                }
+            }
             lookUpSessionThen(newClientSession, connectMessage, effectiveDecision);
         });
 }

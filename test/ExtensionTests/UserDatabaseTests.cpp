@@ -134,7 +134,7 @@ protected:
     {
         promise<ExtensionHost::AuthDecision> decided;
         host.authenticate({.m_clientId = "a-client", .m_username = username, .m_password = password},
-                          [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&)
+                          [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&, std::string)
                           { decided.set_value(decision); });
         auto answer = decided.get_future();
         EXPECT_EQ(future_status::ready, answer.wait_for(chrono::seconds(5)));

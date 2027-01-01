@@ -92,7 +92,7 @@ extern "C" {
  * both of which carry their own size - so each side can tell how much of the other's table exists.
  */
 #define XMQ_EXTENSION_ABI_MAJOR 1
-#define XMQ_EXTENSION_ABI_MINOR 10
+#define XMQ_EXTENSION_ABI_MINOR 11
 
 /** @brief Outcome of a call into an extension. */
 typedef enum xmq_status
@@ -511,7 +511,8 @@ typedef enum xmq_capability
     XMQ_CAP_LOG_TAP = 1u << 4,       /**< Receives the broker's own log records. */
     XMQ_CAP_SINK = 1u << 5,          /**< A delivery destination selected by an export extension. */
     XMQ_CAP_SOURCE = 1u << 6,        /**< Publishes externally sourced data into MQTT. */
-    XMQ_CAP_ENHANCED_AUTHENTICATOR = 1u << 7 /**< Answers the MQTT 5 AUTH exchange (challenge/response and re-authentication) step by step. */
+    XMQ_CAP_ENHANCED_AUTHENTICATOR = 1u << 7, /**< Answers the MQTT 5 AUTH exchange (challenge/response and re-authentication) step by step. */
+    XMQ_CAP_PERIODIC_RECHECK = 1u << 8 /**< Re-verifies the token of a connected client on a periodic timer. */
 } xmq_capability;
 
 /**
@@ -647,6 +648,25 @@ typedef struct xmq_enhanced_authenticator
                                               char* challenge, size_t challenge_size,
                                               size_t* challenge_length);
 } xmq_enhanced_authenticator;
+
+/** @brief ABI 1.11: periodic re-verification of a connected client's credential.
+ *
+ *  recheck() is called, on an authentication thread, when the broker's periodic-recheck
+ *  timer fires for a session this extension authenticated. The broker hands the CONNECT
+ *  identity exactly as it did for the original single-shot authentication, and the extension
+ *  re-runs the whole check against its current configuration and keys, without its own
+ *  decision cache: a recheck exists to notice that a token which verified at CONNECT has
+ *  since been revoked, expired or disallowed. XMQ_AUTH_ALLOW means the client may stay
+ *  connected; XMQ_AUTH_DENY means the broker must close the session and publish the last
+ *  will; XMQ_AUTH_SUBSYSTEM_ERROR is treated the same as a refusal, the "could not tell"
+ *  reading, and XMQ_AUTH_NOT_HANDLED means the extension abstained and the broker keeps the
+ *  session.
+ *
+ *  NULL when the extension does not implement this. */
+typedef struct xmq_recheck_authenticator
+{
+    xmq_auth_decision (*recheck)(void* instance, const xmq_auth_request* request);
+} xmq_recheck_authenticator;
 
 /** ABI 1.4: synchronous sink for authenticated native XMQ group names, not ACL decisions.
  * The broker copies each name before add_group returns. Return XMQ_OK on success.
@@ -848,6 +868,11 @@ typedef struct xmq_extension
      *  it, and the broker reads it only when struct_size covers it.
      */
     const xmq_enhanced_authenticator* enhanced_authenticator;
+
+    /** @brief ABI 1.11: periodic re-verification of a connected client's credential, or NULL.
+     *  Additive, like enhanced_authenticator above: a table built before this field does not
+     *  have it, and the broker reads it only when struct_size covers it. */
+    const xmq_recheck_authenticator* recheck_authenticator;
 } xmq_extension;
 
 /**

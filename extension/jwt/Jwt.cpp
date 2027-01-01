@@ -104,6 +104,7 @@ struct Config
     int                  cacheSeconds{60};
     int                  negativeCacheSeconds{10};
     size_t               cacheEntries{4096};
+    int                  recheckSeconds{0};
 };
 
 /// "claim value => XMQ group" per line, the same shape the LDAP extension uses for directory
@@ -711,6 +712,7 @@ public:
                 std::clamp(number("negative_cache_ttl_seconds", "10"), 0, 3600);
             config->cacheEntries = static_cast<size_t>(
                 std::clamp(number("cache_max_entries", "4096"), 1, 1000000));
+            config->recheckSeconds = std::clamp(number("recheck_seconds", "0"), 0, 86400);
             validate(*config);
             if (!config->jwksUrl.empty() && !plainHttpAllowed(config->jwksUrl))
                 throw std::runtime_error("JWT jwks_url must use https outside loopback");
@@ -742,11 +744,21 @@ public:
     xmq_auth_decision authenticate(const xmq_auth_request& request) override
     {
         std::vector<std::string> ignored;
-        return authenticateWithGroups(request, ignored);
+        return authenticateWithGroups(request, ignored, true);
+    }
+
+    xmq_auth_decision recheck(const xmq_auth_request& request) override
+    {
+        // A re-verification must never consult the decision cache: the cache exists so a repeated
+        // CONNECT is cheap, and it would hide exactly what a recheck exists to notice - a token
+        // that was once allowed going stale inside the cached lifetime.
+        std::vector<std::string> ignored;
+        return authenticateWithGroups(request, ignored, false);
     }
 
     xmq_auth_decision authenticateWithGroups(const xmq_auth_request&   request,
-                                             std::vector<std::string>& groups) override
+                                             std::vector<std::string>& groups,
+                                             bool                       useCache = true) override
     {
         groups.clear();
         std::shared_ptr<const Config> config;
@@ -774,7 +786,7 @@ public:
         const std::string_view presentedName(request.username.data ? request.username.data : "",
                                              request.username.length);
         const auto key = XmqCredentialKey::make(m_salt, presentedName, tokenText);
-        if (!key.empty())
+        if (useCache && !key.empty())
         {
             xmq_auth_decision        cached{};
             std::vector<std::string> cachedGroups;
@@ -794,7 +806,7 @@ public:
         }
         catch (const std::exception&)
         {
-            if (!key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
         const auto algorithm = decodedToken.algorithm();
@@ -804,7 +816,7 @@ public:
         {
             log(XMQ_LOG_WARNING, "rejected a token that asks for " + algorithm + ", not " +
                                  config->algorithm);
-            if (!key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -841,13 +853,13 @@ public:
         }
         catch (const std::exception&)
         {
-            if (!key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
         if (!decodedToken.accepts(*config))
         {
-            if (!key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -855,7 +867,7 @@ public:
         if (identity.empty())
         {
             log(XMQ_LOG_WARNING, "rejected a token with no " + config->usernameClaim + " claim");
-            if (!key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -866,7 +878,7 @@ public:
         {
             log(XMQ_LOG_WARNING, "rejected a token for " + identity + " presented as " +
                                  std::string(presentedName));
-            if (!key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
+            if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_DENY, {});
             return XMQ_AUTH_DENY;
         }
 
@@ -895,7 +907,7 @@ public:
                     "token for " + identity + " names no group that is mapped, so it gets no access");
             }
         }
-        if (!key.empty()) cache->store(key, XMQ_AUTH_ALLOW, groups, decodedToken.expiry(), config->skewSeconds);
+        if (useCache && !key.empty()) cache->store(key, XMQ_AUTH_ALLOW, groups, decodedToken.expiry(), config->skewSeconds);
         return XMQ_AUTH_ALLOW;
     }
 
@@ -934,9 +946,10 @@ const xmq_setting jwtSettings[]{
     {.name = "timeout_seconds", .label = "Operation timeout (seconds)", .description = "Timeout for fetching the key set", .type = XMQ_SETTING_INTEGER, .default_value = "5", .choices = nullptr, .required = 0},
     {.name = "cache_ttl_seconds", .label = "Cache verified tokens (seconds)", .description = "How long a verified token and its groups are remembered. 0 disables the cache", .type = XMQ_SETTING_INTEGER, .default_value = "60", .choices = nullptr, .required = 0},
     {.name = "negative_cache_ttl_seconds", .label = "Cache refused tokens (seconds)", .description = "How long a refused token is remembered; 0 disables it", .type = XMQ_SETTING_INTEGER, .default_value = "10", .choices = nullptr, .required = 0},
-    {.name = "cache_max_entries", .label = "Cached tokens", .description = "Upper bound on remembered tokens, least recently used evicted first", .type = XMQ_SETTING_INTEGER, .default_value = "4096", .choices = nullptr, .required = 0}
+    {.name = "cache_max_entries", .label = "Cached tokens", .description = "Upper bound on remembered tokens, least recently used evicted first", .type = XMQ_SETTING_INTEGER, .default_value = "4096", .choices = nullptr, .required = 0},
+    {.name = "recheck_seconds", .label = "Re-check interval", .description = "How often connected clients are re-verified against the current key set (0 switches it off). Each interval costs one re-verification per client", .type = XMQ_SETTING_INTEGER, .default_value = "0", .choices = nullptr, .required = 0}
 };
 
-XMQ_DEFINE_EXTENSION_DESCRIBED(JwtAuthenticator, "jwt", "0.1", XMQ_CAP_AUTHENTICATOR,
+XMQ_DEFINE_EXTENSION_DESCRIBED(JwtAuthenticator, "jwt", "0.1", XMQ_CAP_AUTHENTICATOR | XMQ_CAP_PERIODIC_RECHECK,
                                "JSON Web Token authentication (HS256, RS256, ES256) with claims mapped to XMQ groups",
                                jwtSettings, "authentication")

@@ -171,6 +171,18 @@ const xmq_enhanced_authenticator* enhancedAuthenticatorOfTable(const xmq_extensi
     return table.enhanced_authenticator;
 }
 
+/// The periodic-recheck authenticator of an extension, on the same terms: an extension built
+/// before this field existed simply does not have it.
+const xmq_recheck_authenticator* recheckAuthenticatorOfTable(const xmq_extension& table)
+{
+    if (table.struct_size < offsetof(xmq_extension, recheck_authenticator) +
+                             sizeof(table.recheck_authenticator))
+    {
+        return nullptr;
+    }
+    return table.recheck_authenticator;
+}
+
 /// The log tap of an extension, on the same terms: an extension built before the field existed
 /// simply does not have it.
 const xmq_log_tap* logTapOf(const xmq_extension& table)
@@ -1033,7 +1045,8 @@ unique_ptr<ExtensionHost::Loaded> ExtensionHost::load(const Configured& configur
         loaded->m_table->struct_size != offsetof(xmq_extension, presets) &&
         loaded->m_table->struct_size != offsetof(xmq_extension, authenticate_identity) &&
         loaded->m_table->struct_size != offsetof(xmq_extension, page) &&
-        loaded->m_table->struct_size != offsetof(xmq_extension, enhanced_authenticator))
+        loaded->m_table->struct_size != offsetof(xmq_extension, enhanced_authenticator) &&
+        loaded->m_table->struct_size != offsetof(xmq_extension, recheck_authenticator))
     {
         return fail(format("describes itself with {} bytes where this broker knows {} - rebuild "
                               "it against this broker's xmq_extension.h.",
@@ -1832,7 +1845,7 @@ void ExtensionHost::stop()
         m_queuedAuthentications.fetch_sub(1, std::memory_order_relaxed);
         if (pending.m_answer)
         {
-            pending.m_answer(AuthDecision::Unavailable, nullptr);
+            pending.m_answer(AuthDecision::Unavailable, nullptr, std::string{});
         }
     }
 
@@ -1842,6 +1855,15 @@ void ExtensionHost::stop()
         if (pendingEnhanced.m_answer)
         {
             pendingEnhanced.m_answer(EnhancedDecision::Unavailable, {});
+        }
+    }
+
+    PendingRecheck pendingRecheck;
+    while (m_rechecks.pop_front(pendingRecheck, chrono::milliseconds(0)))
+    {
+        if (pendingRecheck.m_answer)
+        {
+            pendingRecheck.m_answer(AuthDecision::Unavailable, std::string{});
         }
     }
 
@@ -3438,12 +3460,12 @@ ExtensionHost::EnhancedDecision ExtensionHost::askEnhancedAuthenticators(const E
     return EnhancedDecision::NotHandled;
 }
 
-void ExtensionHost::authenticate(AuthRequest                                        request,
-                                 function<void(AuthDecision, shared_ptr<AclGroup>)> answer)
+void ExtensionHost::authenticate(AuthRequest request,
+                                 function<void(AuthDecision, shared_ptr<AclGroup>, std::string)> answer)
 {
     if (!m_authenticating.load(std::memory_order_relaxed) && !m_authorizing.load(std::memory_order_relaxed))
     {
-        answer(AuthDecision::NotHandled, nullptr);
+        answer(AuthDecision::NotHandled, nullptr, std::string{});
         return;
     }
 
@@ -3474,7 +3496,7 @@ void ExtensionHost::authenticate(AuthRequest                                    
             if (decision != XMQ_AUTH_NOT_HANDLED)
             {
                 m_inlineAuthentications.fetch_add(1, std::memory_order_relaxed);
-                answer(decision == XMQ_AUTH_ALLOW ? AuthDecision::Allow : AuthDecision::Deny, nullptr);
+                answer(decision == XMQ_AUTH_ALLOW ? AuthDecision::Allow : AuthDecision::Deny, nullptr, loaded->m_name);
                 return;
             }
         }
@@ -3487,7 +3509,7 @@ void ExtensionHost::authenticate(AuthRequest                                    
         // is full. There is no answer to be had, and "we could not check" has exactly one safe
         // reading.
         m_refusedAuthentications.fetch_add(1, std::memory_order_relaxed);
-        answer(AuthDecision::Unavailable, nullptr);
+        answer(AuthDecision::Unavailable, nullptr, std::string{});
         return;
     }
 
@@ -3495,8 +3517,76 @@ void ExtensionHost::authenticate(AuthRequest                                    
     m_authentications.push_back(PendingAuth{.m_request = std::move(request), .m_answer = std::move(answer)});
 }
 
-ExtensionHost::AuthDecision ExtensionHost::askAuthenticators(const AuthRequest& request, shared_ptr<AclGroup>& identity)
+void ExtensionHost::recheck(const std::string& extensionName, AuthRequest request,
+                           std::function<void(AuthDecision, std::string)> answer)
 {
+    if (!m_authenticating.load(std::memory_order_relaxed))
+    {
+        answer(AuthDecision::NotHandled, std::string{});
+        return;
+    }
+
+    // Only the named extension is asked: a re-check is a named question, not a broadcast, and an
+    // extension that does not speak for this session must not hear about it.
+    m_queuedAuthentications.fetch_add(1, std::memory_order_relaxed);
+    m_rechecks.push_back(PendingRecheck{.m_extensionName = extensionName, .m_request = std::move(request), .m_answer = std::move(answer)});
+}
+
+ExtensionHost::AuthDecision ExtensionHost::askRecheck(const std::string& extensionName, const AuthRequest& request, std::string& answeringExtension)
+{
+    answeringExtension.clear();
+    const xmq_auth_request wire{
+        .client_id = {.data = request.m_clientId.c_str(), .length = request.m_clientId.size()},
+        .username = {.data = request.m_username.c_str(), .length = request.m_username.size()},
+        .password = {.data = request.m_password.c_str(), .length = request.m_password.size()},
+        .remote_address = {.data = request.m_remoteAddress.c_str(), .length = request.m_remoteAddress.size()},
+        .protocol_version = request.m_protocolVersion,
+        .encrypted = static_cast<uint8_t>(request.m_encrypted ? 1 : 0),
+        .reserved = {}};
+
+    const auto* active = m_active.load(std::memory_order_acquire);
+    if (active == nullptr)
+    {
+        return AuthDecision::NotHandled;
+    }
+    for (auto* loaded: *active)
+    {
+        if (loaded->m_name != extensionName)
+        {
+            continue;
+        }
+        const auto* recheckAuthenticator = recheckAuthenticatorOfTable(*loaded->m_table);
+        if (recheckAuthenticator == nullptr || recheckAuthenticator->recheck == nullptr)
+        {
+            return AuthDecision::NotHandled;
+        }
+
+        const InFlight inFlight(loaded->m_inFlight);
+        const xmq_auth_decision decision = recheckAuthenticator->recheck(loaded->m_instance, &wire);
+        switch (decision)
+        {
+            case XMQ_AUTH_ALLOW:
+                loaded->m_admitted.fetch_add(1, std::memory_order_relaxed);
+                answeringExtension = loaded->m_name;
+                return AuthDecision::Allow;
+            case XMQ_AUTH_DENY:
+                loaded->m_refused.fetch_add(1, std::memory_order_relaxed);
+                answeringExtension = loaded->m_name;
+                return AuthDecision::Deny;
+            case XMQ_AUTH_SUBSYSTEM_ERROR:
+                loaded->m_storeErrors.fetch_add(1, std::memory_order_relaxed);
+                answeringExtension = loaded->m_name;
+                return AuthDecision::SubsystemError;
+            default:
+                return AuthDecision::NotHandled;
+        }
+    }
+    return AuthDecision::NotHandled;
+}
+
+ExtensionHost::AuthDecision ExtensionHost::askAuthenticators(const AuthRequest& request, shared_ptr<AclGroup>& identity, std::string& answeringExtension)
+{
+    answeringExtension.clear();
     const xmq_auth_request wire{
         .client_id = {.data = request.m_clientId.c_str(), .length = request.m_clientId.size()},
         .username = {.data = request.m_username.c_str(), .length = request.m_username.size()},
@@ -3554,9 +3644,11 @@ ExtensionHost::AuthDecision ExtensionHost::askAuthenticators(const AuthRequest& 
                     identity->m_nativeGroups = std::move(nativeGroups);
                 }
                 loaded->m_admitted.fetch_add(1, std::memory_order_relaxed);
+                answeringExtension = loaded->m_name;
                 return AuthDecision::Allow;
             case XMQ_AUTH_DENY:
                 loaded->m_refused.fetch_add(1, std::memory_order_relaxed);
+                answeringExtension = loaded->m_name;
                 // The client id alone does not say who was refused: it is the client's own
                 // invented label, and two clients can choose the same one. The username is what
                 // the operator is looking for, and the client sent it.
@@ -3576,6 +3668,7 @@ ExtensionHost::AuthDecision ExtensionHost::askAuthenticators(const AuthRequest& 
                 loaded->m_storeErrors.fetch_add(1, std::memory_order_relaxed);
                 m_logger.error(format("{} could not reach its authentication store; refusing {}.",
                                       loaded->m_name, request.m_clientId));
+                answeringExtension = loaded->m_name;
                 return AuthDecision::SubsystemError;
         }
     }
@@ -3645,6 +3738,77 @@ std::shared_ptr<AclGroup> ExtensionHost::resolveGroup(const AuthRequest& request
         group = make_shared<AclGroup>(this, groupName);
     }
     return group;
+}
+
+int ExtensionHost::periodicRecheckIntervalSeconds() const
+{
+    int maxInterval = 0;
+    const auto* active = m_active.load(std::memory_order_acquire);
+    if (active == nullptr)
+    {
+        return 0;
+    }
+    for (auto* loaded: *active)
+    {
+        if ((loaded->m_table->capabilities & XMQ_CAP_PERIODIC_RECHECK) == 0)
+        {
+            continue;
+        }
+        const auto interval = periodicRecheckIntervalSeconds(loaded->m_name);
+        maxInterval = std::max(maxInterval, interval);
+    }
+    return maxInterval;
+}
+
+int ExtensionHost::periodicRecheckIntervalSeconds(const std::string& extensionName) const
+{
+    const auto* active = m_active.load(std::memory_order_acquire);
+    if (active == nullptr)
+    {
+        return 0;
+    }
+    for (auto* loaded: *active)
+    {
+        if (loaded->m_name != extensionName)
+        {
+            continue;
+        }
+        if ((loaded->m_table->capabilities & XMQ_CAP_PERIODIC_RECHECK) == 0)
+        {
+            return 0;
+        }
+        std::string value;
+        {
+            const std::lock_guard lock(loaded->m_settingsLock);
+            if (const auto found = loaded->m_settings.find("recheck_seconds"); found != loaded->m_settings.end())
+            {
+                value = found->second;
+            }
+        }
+        int parsed = 0;
+        try
+        {
+            if (!value.empty())
+            {
+                std::size_t consumed = 0;
+                parsed = std::stoi(value, &consumed);
+                if (consumed != value.size())
+                {
+                    parsed = 0;
+                }
+            }
+        }
+        catch (...)
+        {
+            parsed = 0;
+        }
+        if (parsed < 0 || parsed > 86400)
+        {
+            return 0;
+        }
+        return parsed;
+    }
+    return 0;
 }
 
 void ExtensionHost::invalidateAcl()
@@ -3857,6 +4021,26 @@ void ExtensionHost::authenticationThread()
             continue;
         }
 
+        PendingRecheck pendingRecheck;
+        if (m_rechecks.pop_front(pendingRecheck, chrono::milliseconds(0)))
+        {
+            if (chrono::steady_clock::now() - pendingRecheck.m_queuedAt > MaxQueueWait)
+            {
+                if (pendingRecheck.m_answer)
+                {
+                    pendingRecheck.m_answer(AuthDecision::Unavailable, std::string{});
+                }
+                continue;
+            }
+            std::string answeringExtension;
+            const auto decision = askRecheck(pendingRecheck.m_extensionName, pendingRecheck.m_request, answeringExtension);
+            if (pendingRecheck.m_answer)
+            {
+                pendingRecheck.m_answer(decision, std::move(answeringExtension));
+            }
+            continue;
+        }
+
         PendingAuth pending;
         if (!m_authentications.pop_front(pending, waitTime))
         {
@@ -3873,14 +4057,15 @@ void ExtensionHost::authenticationThread()
             m_refusedAuthentications.fetch_add(1, std::memory_order_relaxed);
             if (pending.m_answer)
             {
-                pending.m_answer(AuthDecision::Unavailable, nullptr);
+                pending.m_answer(AuthDecision::Unavailable, nullptr, std::string{});
             }
             continue;
         }
 
         shared_ptr<AclGroup> group;
+        std::string answeringExtension;
         auto decision = m_authenticating.load(std::memory_order_relaxed)
-                             ? askAuthenticators(pending.m_request, group)
+                             ? askAuthenticators(pending.m_request, group, answeringExtension)
                             : AuthDecision::NotHandled;
 
         // Only for a client that is getting in. Asking a directory which groups a refused client
@@ -3901,7 +4086,7 @@ void ExtensionHost::authenticationThread()
             // Called on this thread rather than handed back to a receive worker: what follows a
             // decision is session setup and a CONNACK, neither of which is on a message path, and
             // bouncing it would buy a hop and lose the simplicity.
-            pending.m_answer(decision, std::move(group));
+            pending.m_answer(decision, std::move(group), std::move(answeringExtension));
         }
     }
 }

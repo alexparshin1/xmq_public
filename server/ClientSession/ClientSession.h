@@ -28,6 +28,8 @@
 #include "common/MessageRouter.h"
 #include "common/mqtt/PacketReaderMqtt.h"
 #include "storage/StorageBackend.h"
+#include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -686,6 +688,26 @@ protected:
     void clearEnhancedExchange();
 
     /**
+     * @brief The credentials a periodic re-check runs against.
+     *
+     * Held on the session only when the extension that answered at CONNECT advertised the
+     * periodic-recheck capability - the one exception to "the session keeps no password". The
+     * broker re-verifies this credential on a timer so that a token which outlived its key set
+     * is disconnected while the client is still connected; a session whose extension did not
+     * advertise the capability never holds a credential at all.
+     */
+    struct RecheckCredential
+    {
+        std::string username;
+        std::string password;
+        std::string extensionName;
+    };
+
+    void setRecheckCredential(std::string username, std::string password, std::string extensionName);
+    [[nodiscard]] std::optional<RecheckCredential> recheckCredential() const;
+    void clearRecheckCredential();
+
+    /**
      * @brief The CONNECT whose exchange is in flight (or, once the exchange ends, whose
      * credentials a re-authentication may reuse).
      *
@@ -768,6 +790,8 @@ private:
     std::atomic<uint64_t>                   m_reactorReadyTimestamp {0};  ///< When the reactor last saw this session readable; see setReactorReadyTimestamp().
     std::atomic_bool                        m_authenticationPending {false}; ///< CONNECT is waiting on an extension; see authenticationPending().
     AtomicSharedPtr<EnhancedExchange>       m_enhancedExchange;      ///< The in-flight enhanced exchange, when there is one.
+    mutable std::mutex                       m_recheckCredentialLock; ///< Guards m_recheckCredential.
+    std::optional<RecheckCredential>        m_recheckCredential;     ///< Held only for periodic-recheck sessions.
     AtomicSharedPtr<ConnectMessage>         m_enhancedConnectMessage; ///< The CONNECT the exchange ran under (for a re-auth, and the CONNECT path's own callback).
     std::atomic_bool                        m_awaitingWriteCapacity {false}; ///< Reading paused for Redis; see awaitingWriteCapacity().
     const std::string*                      m_bridgeOrigin {nullptr};     ///< What bridge this session is connected to.

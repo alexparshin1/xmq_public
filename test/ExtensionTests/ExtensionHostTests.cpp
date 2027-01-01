@@ -218,7 +218,7 @@ protected:
     {
         promise<shared_ptr<AclGroup>> resolved;
         host.authenticate({.m_clientId = "c", .m_username = username},
-                          [&resolved](ExtensionHost::AuthDecision, shared_ptr<AclGroup> group)
+                          [&resolved](ExtensionHost::AuthDecision, shared_ptr<AclGroup> group, std::string)
                           {
                               resolved.set_value(std::move(group));
                           });
@@ -1084,7 +1084,7 @@ TEST_F(XMQ_ExtensionHostTests, anUnreachableStoreRefusesWithoutFallingBack)
 
     promise<ExtensionHost::AuthDecision> decided;
     host.authenticate({.m_clientId = "wanted-client", .m_username = "u", .m_password = "p"},
-                      [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&)
+                      [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&, const std::string&)
                       {
                           decided.set_value(decision);
                       });
@@ -1105,7 +1105,7 @@ TEST_F(XMQ_ExtensionHostTests, authenticatesThroughTheExtension)
     {
         promise<ExtensionHost::AuthDecision> decided;
         host.authenticate({.m_clientId = clientId, .m_username = "u", .m_password = "p"},
-                          [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&)
+                          [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&, std::string)
                           {
                               decided.set_value(decision);
                           });
@@ -1132,7 +1132,7 @@ TEST_F(XMQ_ExtensionHostTests, answersWhileTheCallerCarriesOn)
     promise<ExtensionHost::AuthDecision> decided;
     const auto                           asked = chrono::steady_clock::now();
     host.authenticate({.m_clientId = "slow-client"},
-                      [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&)
+                      [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&, std::string)
                       {
                           decided.set_value(decision);
                       });
@@ -1158,7 +1158,7 @@ TEST_F(XMQ_ExtensionHostTests, anObserverIsNeverAskedToAuthenticate)
     EXPECT_FALSE(host.authenticating()) << "an observer must not be treated as an authenticator";
 
     ExtensionHost::AuthDecision decision = ExtensionHost::AuthDecision::Deny;
-    host.authenticate({.m_clientId = "anyone"}, [&decision](const auto answer, const shared_ptr<AclGroup>&) { decision = answer; });
+    host.authenticate({.m_clientId = "anyone"}, [&decision](const auto answer, const shared_ptr<AclGroup>&, std::string) { decision = answer; });
     EXPECT_EQ(ExtensionHost::AuthDecision::NotHandled, decision)
         << "with no authenticator loaded the broker's own accounts decide, immediately";
 
@@ -1197,7 +1197,7 @@ TEST_F(XMQ_ExtensionHostTests, twoExtensionsEachGetOnlyTheirOwnWork)
 
     promise<ExtensionHost::AuthDecision> decided;
     host.authenticate({.m_clientId = "admitted-client"},
-                      [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&)
+                      [&decided](const ExtensionHost::AuthDecision decision, const shared_ptr<AclGroup>&, std::string)
                       {
                           decided.set_value(decision);
                       });
@@ -1256,7 +1256,7 @@ TEST_F(XMQ_ExtensionHostTests, aGroupNameTooLongToHoldRefusesTheClient)
 
     promise<pair<ExtensionHost::AuthDecision, shared_ptr<AclGroup>>> answered;
     host.authenticate({.m_clientId = "c", .m_username = string(200, 'g')},
-                      [&answered](const ExtensionHost::AuthDecision decision, shared_ptr<AclGroup> group)
+                      [&answered](const ExtensionHost::AuthDecision decision, shared_ptr<AclGroup> group, std::string)
                       {
                           answered.set_value({decision, std::move(group)});
                       });
