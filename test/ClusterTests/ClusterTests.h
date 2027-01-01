@@ -53,7 +53,7 @@ public:
      */
     static SServer createNode(const std::string& nodeName, uint16_t                         portNumber,
                               bool               cleanStart, const std::vector<LogSubject>& logSubjects = {},
-                              bool               clusterEnabled = false);
+                              bool               clusterEnabled = false, const std::string& xmqVersion = {});
 
     /**
      * @brief Stop one node started with createNode(), leaving the others running.

@@ -439,7 +439,7 @@ TEST_P(CoordinatorRedisRecoveryTests, DiscardsBrokenStreamAndKeepsRenewingLease)
     InterruptedRedis redis(GetParam());
     atomic<int> failures {0};
     const auto storage = make_shared<xmq::RedisStorage>(sptk::URL("redis://127.0.0.1:" + to_string(redis.port) + "/8"), nullptr, 1, false);
-    Coordinator coordinator(NodeIdentity::generate(), "recovery-test", "localhost:13801",
+    Coordinator coordinator(NodeIdentity::generate(), "recovery-test", "localhost:13801", "1.2.5",
                             storage, 1s, {},
                             [&](const string& error) { if (!error.empty()) ++failures; });
     coordinator.start();
@@ -468,7 +468,7 @@ TEST(CoordinatorShardingTests, OwnershipCallsUseShardedLanesAndStayOrderedPerCli
 {
     ShardedRedisPeer peer;
     const auto storage = make_shared<xmq::RedisStorage>(sptk::URL("redis://127.0.0.1:" + to_string(peer.port) + "/8"), nullptr, 1, false);
-    Coordinator coordinator(NodeIdentity::generate(), "shard-test", "localhost:13801", storage, 1s, {});
+    Coordinator coordinator(NodeIdentity::generate(), "shard-test", "localhost:13801", "1.2.5", storage, 1s, {});
     ASSERT_TRUE(CoordinatorWaitFor([&] { return peer.connections.load() >= 1; }));
 
     vector<string> ids;
@@ -518,7 +518,7 @@ TEST(CoordinatorShardingTests, OwnershipShardsDoNotWaitForOneAnother)
 
     ShardedRedisPeer peer("session_" + first + "_owner");
     const auto storage = make_shared<xmq::RedisStorage>(sptk::URL("redis://127.0.0.1:" + to_string(peer.port) + "/8"), nullptr, 1, false);
-    Coordinator coordinator(NodeIdentity::generate(), "shard-test", "localhost:13801", storage, 1s, {});
+    Coordinator coordinator(NodeIdentity::generate(), "shard-test", "localhost:13801", "1.2.5", storage, 1s, {});
     ASSERT_TRUE(CoordinatorWaitFor([&] { return peer.connections.load() >= 1; }));
 
     string ownerA;

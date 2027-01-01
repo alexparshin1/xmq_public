@@ -14,6 +14,7 @@
 
 #include "Coordinator.h"
 #include "NodeIdentity.h"
+#include "server/Server.h"
 #include "storage/RedisKeys.h"
 
 using namespace std;
@@ -34,11 +35,13 @@ int64_t ticks(const chrono::steady_clock::time_point time)
 
 } // namespace
 
-Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, SRedisStorage redisStorage,
-                         const chrono::milliseconds lease, StateChanged stateChanged, ErrorHandler errorHandler)
+Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, string xmqVersion,
+                         SRedisStorage redisStorage, const chrono::milliseconds lease, StateChanged stateChanged,
+                         ErrorHandler errorHandler)
     : m_nodeId(std::move(nodeId))
     , m_nodeName(std::move(nodeName))
     , m_hostPort(std::move(hostPort))
+    , m_xmqVersion(std::move(xmqVersion))
     , m_runId(NodeIdentity::generate())
     , m_redisStorage(std::move(redisStorage))
     , m_lease(lease)
@@ -52,6 +55,13 @@ Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, SRedis
         throw Exception("A coordinator needs the shared Redis storage.");
     }
     ensureLane(m_lane);
+}
+
+Coordinator::Coordinator(string nodeId, string nodeName, string hostPort, SRedisStorage redisStorage,
+                         const chrono::milliseconds lease, StateChanged stateChanged, ErrorHandler errorHandler)
+    : Coordinator(std::move(nodeId), std::move(nodeName), std::move(hostPort), string(Server::getVersion().c_str()),
+                  std::move(redisStorage), lease, std::move(stateChanged), std::move(errorHandler))
+{
 }
 
 Coordinator::~Coordinator()
@@ -171,7 +181,7 @@ void Coordinator::start()
                                      {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
                                       redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                                      {m_nodeId, m_nodeName, m_hostPort, to_string(MaxMembers), m_runId,
-                                      to_string(m_lease.count())});
+                                      to_string(m_lease.count()), m_xmqVersion});
             const auto answer = joined.empty() ? ClusterFull : joined[0].asInt64();
             if (answer == Joined)
             {
@@ -287,10 +297,11 @@ vector<Coordinator::Member> Coordinator::members()
     const auto        results = eval(m_lane, RedisScript::Members, {redis::clusterMembers()},
                                      {redis::clusterNode({}), redis::clusterAlive({})});
     vector<Member>    members;
-    for (size_t i = 0; i + 3 < results.size(); i += 4)
+    for (size_t i = 0; i + 4 < results.size(); i += 5)
     {
         members.push_back({results[i].asString().c_str(), results[i + 1].asString().c_str(),
-                           results[i + 2].asInt64() == 1, results[i + 3].asString().c_str()});
+                           results[i + 2].asInt64() == 1, results[i + 3].asString().c_str(),
+                           results[i + 4].asString().c_str()});
     }
     return members;
 }
@@ -445,7 +456,7 @@ void Coordinator::step()
                                          {redis::clusterMembers(), redis::clusterAdmission(), redis::clusterNames(),
                                           redis::clusterNode(m_nodeId), redis::clusterAlive(m_nodeId)},
                                          {m_nodeId, m_nodeName, m_hostPort, to_string(MaxMembers), m_runId,
-                                          to_string(m_lease.count())});
+                                          to_string(m_lease.count()), m_xmqVersion});
                 if (!joined.empty() && joined[0].asInt64() == Joined)
                 {
                     tie(coordinator, rank, coordinatorRank, coordinatorName, ownLease) = readStatus();

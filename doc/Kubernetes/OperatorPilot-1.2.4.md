@@ -303,9 +303,7 @@ kubectl -n "$XMQ_NAMESPACE" logs xmq-0 -c xmq | grep Rejoined
 ## Scope
 
 This operator automates CRD, workloads, a PodDisruptionBudget, graceful drain, static certificates and initial setup for XMQ 1.2.x from 1.2.1 onward, and ships as a Helm chart. When `spec.certManager` is set, it delegates certificate issuance and renewal to cert-manager: the operator creates a CA Certificate in `caSecret`, a namespace Issuer backed by that CA and one Certificate per broker pod, and the init container waits for cert-manager to write the key pairs.
-The operator also rolls the StatefulSet automatically whenever a certificate Secret changes, including manually replaced Secrets without cert-manager. A change of `spec.version` within the 1.2 line is a full-stop upgrade: the operator scales the StatefulSet to 0, waits for the old pods
-to disappear, then starts the new version, because XMQ refuses cluster links between different
-versions. It can optionally deploy single-instance Redis and PostgreSQL StatefulSets with
+The operator also rolls the StatefulSet automatically whenever a certificate Secret changes, including manually replaced Secrets without cert-manager. A change of `spec.version` within the 1.2 line is an ordered rolling upgrade inside the one-minor compatibility window: one pod is replaced at a time and each new pod must become Ready before the next, without scaling to 0. A rollback inside the window uses the same path; a jump outside the window keeps the safe full-stop sequence. It can optionally deploy single-instance Redis and PostgreSQL StatefulSets with
 persistent storage (`spec.redis`, `spec.postgres`), but it does not provide HA for them: for HA
 point the URIs at external services. It does not issue certificates without cert-manager or
 upgrade across minor XMQ lines. The manual guide `doc/Kubernetes/KubernetesPilot-1.2.4.md` remains the

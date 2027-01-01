@@ -50,6 +50,39 @@ func supportedVersion(version string) bool {
 	return err == nil && patch >= 1
 }
 
+// versionsCompatible reports whether two XMQ versions may share a cluster
+// during a rolling upgrade: the same major version and at most one minor
+// version apart. Patch releases inside a minor line always match. This mirrors
+// the broker's server/Cluster/VersionCompatibility contract.
+func versionsCompatible(first, second string) bool {
+	majorA, minorA, okA := versionMajorMinor(first)
+	majorB, minorB, okB := versionMajorMinor(second)
+	if !okA || !okB || majorA != majorB {
+		return false
+	}
+	diff := minorA - minorB
+	if diff < -1 || diff > 1 {
+		return false
+	}
+	return true
+}
+
+func versionMajorMinor(version string) (int, int, bool) {
+	parts := strings.Split(version, ".")
+	if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+		return 0, 0, false
+	}
+	major, err := strconv.Atoi(parts[0])
+	if err != nil || major < 0 {
+		return 0, 0, false
+	}
+	minor, err := strconv.Atoi(parts[1])
+	if err != nil || minor < 0 {
+		return 0, 0, false
+	}
+	return major, minor, true
+}
+
 // XMQClusterReconciler owns the Kubernetes-side part of an XMQ cluster.
 // Redis and PostgreSQL are external and are never created here.
 type XMQClusterReconciler struct {
@@ -136,9 +169,10 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	setCondition(&cluster, "StatefulSetReady", cluster.Status.ReadyReplicas >= replicas,
 		fmt.Sprintf("%d of %d brokers ready", cluster.Status.ReadyReplicas, replicas))
 
-	// XMQ refuses cluster links between different versions, so a version change
-	// stops every pod first and only then applies the new image to the
-	// StatefulSet. Report the outage instead of starting the setup Job.
+	// A version change outside the one-minor compatibility window stops every
+	// pod first and only then applies the new image to the StatefulSet. Inside
+	// the window the change is an ordinary ordered rolling update: one pod at a
+	// time, each new pod Ready before the next is replaced.
 	if upgrading {
 		from := appliedVersion(&sts, &cluster)
 		if from == "" {
@@ -153,6 +187,7 @@ func (r *XMQClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	upgradeComplete := sts.Annotations[versionAnnotation] == cluster.Spec.Version &&
+		sts.Status.ObservedGeneration >= sts.Generation &&
 		sts.Status.UpdatedReplicas >= replicas
 	if upgradeComplete {
 		setCondition(&cluster, "UpgradeComplete", true,
@@ -818,11 +853,14 @@ func appliedVersion(sts *appsv1.StatefulSet, cluster *xmqv1.XMQCluster) string {
 	return ""
 }
 
-// ensureStatefulSet reconciles the StatefulSet. It returns upgrading=true while
-// a version change has stopped the old pods and is waiting for them to be gone
-// before applying the new image. XMQ refuses cluster links between different
-// versions, so a mixed-version rolling update cannot converge: the old version
-// is scaled to zero first, then the new version starts with one configuration.
+// ensureStatefulSet reconciles the StatefulSet. A version change inside the
+// one-minor compatibility window updates the template in place; Kubernetes
+// rolls the pods in order (highest ordinal first) and waits for each replacement
+// to become Ready before the next. A jump outside the window cannot form a
+// mixed-version cluster, so it keeps the safe path: scale the old version to
+// zero, wait until its pods are gone, then apply the new image.
+// It returns upgrading=true while such a full-stop upgrade is waiting for the
+// old pods to disappear.
 func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *xmqv1.XMQCluster, replicas int32, redisURI string) (bool, error) {
 	image := desiredImage(cluster)
 	certHash, err := r.certificateSecretsHash(ctx, cluster, replicas)
@@ -838,7 +876,7 @@ func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *x
 		if currentVersion == "" {
 			versionChange = statefulSetImage(&current) != image
 		}
-		if versionChange {
+		if versionChange && !versionsCompatible(currentVersion, cluster.Spec.Version) {
 			if current.Spec.Replicas == nil || *current.Spec.Replicas != 0 {
 				zero := int32(0)
 				current.Spec.Replicas = &zero
@@ -867,6 +905,10 @@ func (r *XMQClusterReconciler) ensureStatefulSet(ctx context.Context, cluster *x
 		sts.Spec.Replicas = &replicas
 		// Ordered start avoids several nodes creating the SQL schema at once.
 		sts.Spec.PodManagementPolicy = appsv1.OrderedReadyPodManagement
+		// Ordered rolling replacement: one ordinal at a time, each replacement
+		// Ready before the next pod is removed. A compatible version change and a
+		// rollback inside the compatibility window both take this path.
+		sts.Spec.UpdateStrategy = appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType}
 		sts.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": cluster.Name}}
 		pod := corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{

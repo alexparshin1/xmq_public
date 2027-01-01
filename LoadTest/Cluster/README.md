@@ -59,9 +59,15 @@ test_cluster.sh status        # nodes, ports, and the cluster keys in the shared
 test_cluster.sh stop node3    # stop one node
 test_cluster.sh start node3
 test_cluster.sh crash node3   # kill -9: no handover, no lease released
+test_cluster.sh upgrade node3 ~/cluster.run/xmq_server-next   # replace one node's binary and restart it
 test_cluster.sh down          # stop every node
 test_cluster.sh wipe          # remove the directories; the next up starts fresh
 ```
+
+`rolling-upgrade.json` upgrades three nodes one at a time to a compatible next-version binary
+placed at `~/cluster.run/xmq_server-next` on each node's host, checks mixed-version delivery
+and retained replication, then returns the nodes to `~/cluster.run/xmq_server` to check
+rollback. The compatibility contract and test matrix are in `doc/RollingUpgrades.md`.
 
 Two things are shared and must read identically on every node: `persistence.redis_uri` (the cluster
 compares the string, so proxies and different spellings of the same storage are out) and the accounts

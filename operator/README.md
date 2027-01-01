@@ -138,14 +138,22 @@ PersistentVolumeClaim with the data.
 
 ## Version upgrades
 
-Changing `spec.version` changes the StatefulSet image. XMQ refuses cluster links between nodes of
-different versions, so a mixed-version rolling update could never let the new pod join. The
-operator instead stops the cluster first: it scales the StatefulSet to 0, waits until the old
-pods are gone, then applies the new image and restores the replica count. `UpgradeComplete` is
-False and `Ready` is False while the upgrade runs; traffic stops for the duration of the stop
-and the ordered start of the new version. A direct jump between 1.2.x versions works because the
-new brokers migrate the schema on start. Changing `spec.image` without changing `spec.version`
-is an ordinary rolling StatefulSet update.
+Changing `spec.version` inside the one-minor compatibility window (same major, at most one minor
+apart; all `1.2.x` releases match) updates the StatefulSet template in place. The StatefulSet
+uses `OrderedReady` with `RollingUpdate`: it replaces one pod at a time (highest ordinal first)
+and waits for each replacement to be Ready before the next, while the old and new brokers keep
+serving the cluster together. `UpgradeComplete` stays False until every pod reports the new
+version; `Ready` stays False until all brokers are Ready on that version. Changing
+`spec.version` back inside the window is a rollback on the same rolling path, without scaling
+to 0.
+
+A jump outside the compatibility window (or a StatefulSet whose applied version is unknown,
+such as a custom image with no version annotation) cannot form a mixed-version cluster. The
+operator keeps the safe full-stop path for it: scale the StatefulSet to 0, wait until the old
+pods are gone, then apply the new image and restore the replica count. A direct jump between
+1.2.x versions works because the new brokers migrate the schema on start. Changing `spec.image`
+without changing `spec.version` is an ordinary rolling StatefulSet update. The compatibility
+contract and test matrix are in `doc/RollingUpgrades.md`.
 
 ## Tests
 
@@ -167,9 +175,9 @@ Certificate in `caSecret`, a namespace Issuer backed by that CA and one Certific
 pod, and the init container waits for cert-manager to write the key pairs. cert-manager renews
 the Certificates automatically and the operator rolls the StatefulSet whenever a certificate
 Secret changes; without cert-manager a manually replaced Secret triggers the same rollout, but
-issuing the new certificates stays manual. Version changes inside the 1.2 line upgrade by
-stopping all brokers first, because XMQ refuses cluster links between different versions; a new
-minor line still needs an operator update. The Helm chart is installed with the operator; it
+issuing the new certificates stays manual. Version changes inside the 1.2 line roll pods in order without
+stopping the cluster, within the one-minor compatibility window; a new minor line still needs an
+operator update. The Helm chart is installed with the operator; it
 does not deploy Redis or PostgreSQL itself, the reconciler does when requested. The manual
 runbook remains the specification and the fallback.
 

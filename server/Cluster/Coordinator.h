@@ -80,6 +80,11 @@ public:
      * @param lease             How long a lease lasts without renewal.
      * @param stateChanged      Told when the node goes online or offline.
      */
+    Coordinator(std::string nodeId, std::string nodeName, std::string hostPort, std::string xmqVersion,
+                SRedisStorage redisStorage, std::chrono::milliseconds lease, StateChanged stateChanged,
+                ErrorHandler errorHandler = {});
+
+    /// Shorthand for callers that do not need to override the reported version (tests).
     Coordinator(std::string nodeId, std::string nodeName, std::string hostPort, SRedisStorage redisStorage,
                 std::chrono::milliseconds lease, StateChanged stateChanged, ErrorHandler errorHandler = {});
 
@@ -276,6 +281,7 @@ private:
     const std::string               m_nodeId;
     const std::string               m_nodeName;
     const std::string               m_hostPort;
+    const std::string               m_xmqVersion; ///< XMQ version this node reports to the registry.
     const std::string               m_runId; ///< This process's run of the node.
     const SRedisStorage             m_redisStorage;
     const std::chrono::milliseconds m_lease;

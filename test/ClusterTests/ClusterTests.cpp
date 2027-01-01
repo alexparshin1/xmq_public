@@ -65,9 +65,36 @@ void XMQ_ClusterTests::TearDown()
 
 SServer XMQ_ClusterTests::createNode(const std::string& nodeName, const uint16_t              portNumber,
                                      const bool         cleanStart, const vector<LogSubject>& logSubjects,
-                                     const bool         clusterEnabled)
+                                     const bool         clusterEnabled, const string& xmqVersion)
 {
     using enum LogPriority;
+    struct VersionOverride
+    {
+        string previous;
+        bool   hadPrevious {false};
+        explicit VersionOverride(const string& version)
+        {
+            if (const char* current = getenv("XMQ_CLUSTER_VERSION"); current != nullptr)
+            {
+                previous = current;
+                hadPrevious = true;
+            }
+            apply(version);
+        }
+        static void apply(const string& value)
+        {
+#ifdef _WIN32
+            _putenv_s("XMQ_CLUSTER_VERSION", value.c_str());
+#else
+            if (!value.empty()) setenv("XMQ_CLUSTER_VERSION", value.c_str(), 1);
+            else unsetenv("XMQ_CLUSTER_VERSION");
+#endif
+        }
+        ~VersionOverride()
+        {
+            apply(hadPrevious ? previous : string());
+        }
+    } versionOverride(xmqVersion);
     // Cluster tests exercise cluster links, not the separately configured legacy bridges.
     SServer server = createServer(portNumber, static_cast<uint16_t>(portNumber + 7000), 0, cleanStart, nodeName, "cluster",
                                   "cluster", Debug, true, false,

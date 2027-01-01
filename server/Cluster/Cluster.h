@@ -588,6 +588,7 @@ private:
     std::unique_ptr<RetainedSync>        m_retainedSync;           ///< Created with m_coordinator.
     std::atomic<RetainedSync*>           m_retainedSyncView {nullptr}; ///< m_retainedSync, read without the lock.
     std::string                          m_nodeId;                 ///< This node's GUID.
+    std::string                          m_reportedVersion;        ///< XMQ version this node reports in cluster handshakes.
     std::thread                          m_rejoinThread;           ///< Links to the other members after startup(), then keeps the links.
     std::atomic<bool>                    m_stopping {false};       ///< Set by stop(): rejoining gives up.
     std::atomic<bool>                    m_detaching {false};      ///< Set by detachCluster(): keepLinks() must not open links.

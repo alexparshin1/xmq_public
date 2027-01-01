@@ -37,7 +37,7 @@ end
 local old = redis.call('HGET', KEYS[4], 'name')
 if old and old ~= ARGV[2] and redis.call('HGET', KEYS[3], old) == ARGV[1] then redis.call('HDEL', KEYS[3], old) end
 redis.call('HSET', KEYS[3], ARGV[2], ARGV[1])
-redis.call('HSET', KEYS[4], 'name', ARGV[2], 'host_port', ARGV[3])
+redis.call('HSET', KEYS[4], 'name', ARGV[2], 'host_port', ARGV[3], 'xmq_version', ARGV[7] or '')
 redis.call('SET', KEYS[5], ARGV[5], 'PX', ARGV[6])
 return 1)";
 
@@ -53,11 +53,12 @@ return 1)";
 const char* const MembersBody = R"(
 local out = {}
 for _, id in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
-  local node = redis.call('HMGET', ARGV[1] .. id, 'name', 'host_port')
+  local node = redis.call('HMGET', ARGV[1] .. id, 'name', 'host_port', 'xmq_version')
   table.insert(out, node[1] or '')
   table.insert(out, node[2] or '')
   table.insert(out, redis.call('EXISTS', ARGV[2] .. id))
   table.insert(out, id)
+  table.insert(out, node[3] or '')
 end
 return out)";
 
@@ -67,11 +68,12 @@ const char* const SnapshotBody = R"(local function members()
 
 local out = {}
 for _, id in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
-  local node = redis.call('HMGET', ARGV[1] .. id, 'name', 'host_port')
+  local node = redis.call('HMGET', ARGV[1] .. id, 'name', 'host_port', 'xmq_version')
   table.insert(out, node[1] or '')
   table.insert(out, node[2] or '')
   table.insert(out, redis.call('EXISTS', ARGV[2] .. id))
   table.insert(out, id)
+  table.insert(out, node[3] or '')
 end
 return out
 end

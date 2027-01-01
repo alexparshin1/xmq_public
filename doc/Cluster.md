@@ -522,10 +522,13 @@ administrator sees in the interface. A node's first start on a shared database w
 2. The node starts on that storage. If the storage holds no cluster, it becomes the first member and the coordinator.
    If it holds a cluster, the node joins it by itself. This is the same path `xmq_server --join-cluster` takes for a
    node that already shares the database.
-3. Before it joins, the node checks that the XMQ versions match, that the peers' TLS certificates are trusted, that
-   `storage:id` and `cluster:id` name the cluster the peers name, that `authentication.database_uri` is the cluster's,
-   and that the node is not a member of another cluster. Admission is also refused when the cluster would grow past 50
-   members: an unreachable member still counts until its removal is committed.
+3. Before it joins, the node checks that its XMQ version is inside the one-minor rolling-upgrade compatibility
+   window (same major, at most one minor apart; all `1.2.x` releases match; see `doc/RollingUpgrades.md`), that the
+   peers' TLS certificates are trusted, that `storage:id` and `cluster:id` name the cluster the peers name, that
+   `authentication.database_uri` is the cluster's, and that the node is not a member of another cluster. The
+   advertised version is recorded in `cluster:node:<guid>` so links opened after discovery are checked too.
+   Admission is also refused when the cluster would grow past 50 members: an unreachable member still counts until
+   its removal is committed.
 4. The node writes the configuration and restarts its MQTT service into it; the interface stays up when the switch is
    made on a running node. Its row goes `Standalone` to `Joining`, and Redis then says `Clustered`. Local persistent
    sessions, queues and accounts are not carried over; moving accounts is a separate operation, by its own request

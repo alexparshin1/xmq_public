@@ -20,7 +20,7 @@ What it deliberately does not cover:
 - HA of PostgreSQL and Redis — both run as single instances;
 - automatic certificate rotation — replacing a certificate requires a pod rollout;
 - multi-tenancy, admin RBAC, audit log, OpenTelemetry;
-- multi-architecture images or mixed-version rolling upgrades.
+- multi-architecture images. Mixed-version rolling upgrades inside the one-minor compatibility window are handled by the operator and described in `doc/RollingUpgrades.md`.
 
 These are differences from a commercial Kubernetes operator, not defects of the broker.
 
@@ -283,5 +283,5 @@ per-pod PVC the restarted broker would be refused as a different node.
 After step 10 you have a three-node XMQ 1.2.4 cluster on Kubernetes with one shared CA, stable
 node identities, working inter-node delivery, and known verification commands for each property.
 The remaining differences from a commercial operator are the ones listed under **Scope and
-limits**: automation of these steps, HA of the dependencies, certificate rotation, upgrades and
-enterprise administration.
+limits**: automation of these steps, HA of the dependencies, certificate rotation, upgrades
+outside the one-minor compatibility window and enterprise administration.
