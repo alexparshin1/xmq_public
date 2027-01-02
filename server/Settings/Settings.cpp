@@ -1806,6 +1806,17 @@ void validateConfigurationValues(const CServerConfiguration& configuration, Stri
                                    "\"1.2\", \"1.3\", or empty for the library's default.");
         }
     }
+
+    // The revocation automation: the responder URLs and the CRL source are the same values the
+    // fetch path reads, so the loader checks them with the same words the fetcher applies.
+    validateOcspUrlValue(configuration.m_connections.m_ssl_keys.m_ocsp_responder_url.asString(),
+                         "connections.ssl_keys.ocsp_responder_url");
+    validateOcspUrlValue(configuration.m_connections.m_ssl_keys.m_ocsp_url.asString(),
+                         "connections.ssl_keys.ocsp_url");
+    validateCrlUrlValue(configuration.m_connections.m_ssl_keys.m_crl_url.asString(),
+                        "connections.ssl_keys.crl_url");
+    validateOcspRefreshSecondsValue(configuration.m_connections.m_ssl_keys.m_ocsp_refresh_seconds.asString(),
+                                    "connections.ssl_keys.ocsp_refresh_seconds");
 }
 
 } // namespace
@@ -3707,6 +3718,13 @@ CSSLKeys Settings::sslKeysControl(const string& action, const CSSLKeys& sslKeys)
         {
             throw Exception("Certificate identity and CRL policies require a CA file and positive verify depth");
         }
+        // The revocation automation is fetched at run time: a value that is not a supported URL or
+        // source is refused here, with the same words the loader and --check-config use, so a
+        // value accepted through this page is one the broker will actually attempt.
+        validateOcspUrlValue(sslKeys.m_ocsp_responder_url.asString(), "ssl_keys.ocsp_responder_url");
+        validateOcspUrlValue(sslKeys.m_ocsp_url.asString(), "ssl_keys.ocsp_url");
+        validateCrlUrlValue(sslKeys.m_crl_url.asString(), "ssl_keys.crl_url");
+        validateOcspRefreshSecondsValue(sslKeys.m_ocsp_refresh_seconds.asString(), "ssl_keys.ocsp_refresh_seconds");
         m_connections.m_ssl_keys = sslKeys;
         ++m_sslKeysRevision;
         saveConfigurationUnlocked();

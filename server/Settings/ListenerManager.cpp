@@ -17,6 +17,8 @@
 #include "common/IpWhitelist.h"
 #include "common/ListenerPort.h"
 
+#include <sptk5/net/URL.h>
+
 #include <filesystem>
 
 #ifndef _WIN32
@@ -73,7 +75,92 @@ bool isValidIpv6(const std::string& text)
     return inet_pton(AF_INET6, text.c_str(), &address) == 1;
 }
 
+/// Whether a configured URL is an http:// or https:// URL that sptk::URL accepts: the parser
+/// rejects a bad scheme, a missing host, a bad port and whitespace or control characters, where
+/// the fetch path would fail on the same value. Returns false on anything the parser throws on.
+bool isValidHttpUrl(const std::string& text)
+{
+    try
+    {
+        const sptk::URL url(text);
+        const auto protocol = String(url.protocol()).toLowerCase();
+        return protocol == "http" || protocol == "https";
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
+
+/// A CRL source is a URL or a file path, exactly as the fetch path reads it. Anything carrying a
+/// scheme is a URL and must be http(s); a string with no scheme is a path. A path that names
+/// nothing is left to fail at the fetch, which is the same one line the refresh cycle logs; a
+/// value with whitespace or a backslash is not a path on any platform this runs on.
+bool isValidCrlSource(const std::string& text)
+{
+    if (text.empty())
+    {
+        return true;
+    }
+    if (text.find("://") != std::string::npos)
+    {
+        return isValidHttpUrl(text);
+    }
+    return text.find_first_of(" \t\r\n\\") == std::string::npos;
+}
+
+/// The refresh interval as seconds, or -1 when it is not a non-negative integer. An empty value
+/// is the absent field: 0, the library's default interval.
+int ocspRefreshSecondsOf(const std::string& value)
+{
+    const auto text = String(value).trim();
+    if (text.empty())
+    {
+        return 0;
+    }
+    auto       isNumber = true;
+    for (const auto character: text)
+    {
+        isNumber = isNumber && character >= '0' && character <= '9';
+    }
+    if (!isNumber)
+    {
+        return -1;
+    }
+    return static_cast<int>(text.toInt());
+}
+
 } // namespace
+
+void validateOcspUrlValue(const std::string& value, const std::string& key)
+{
+    if (value.empty() || isValidHttpUrl(value))
+    {
+        return;
+    }
+    throw std::invalid_argument("The configuration key '" + key +
+                                "' should be an http:// or https:// URL.");
+}
+
+void validateCrlUrlValue(const std::string& value, const std::string& key)
+{
+    if (isValidCrlSource(value))
+    {
+        return;
+    }
+    throw std::invalid_argument("The configuration key '" + key +
+                                "' should be an http:// or https:// URL or a file path.");
+}
+
+void validateOcspRefreshSecondsValue(const std::string& value, const std::string& key)
+{
+    if (ocspRefreshSecondsOf(value) != -1)
+    {
+        return;
+    }
+    throw std::invalid_argument("The configuration key '" + key +
+                                "' should be a non-negative integer number of seconds.");
+}
 
 void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix)
 {
@@ -282,6 +369,49 @@ void validateListenerTlsFields(const CListener& listener, const std::string& key
         {
             throw invalid_argument("The configuration key '" + keyPrefix +
                                    ".verify_depth' should be a non-negative integer.");
+        }
+    }
+
+    // The revocation automation overrides. Empty or absent means "use the global ssl_keys
+    // value"; anything else must be a value the fetch path will actually attempt - an http(s)
+    // URL for the responder fields, a URL or a file path for crl_url.
+    const auto responderUrl = listener.m_ocsp_responder_url.asString();
+    if (!responderUrl.empty() && !isValidHttpUrl(responderUrl))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".ocsp_responder_url' should be an http:// or https:// URL.");
+    }
+    const auto ocspUrl = listener.m_ocsp_url.asString();
+    if (!ocspUrl.empty() && !isValidHttpUrl(ocspUrl))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".ocsp_url' should be an http:// or https:// URL.");
+    }
+    const auto crlUrl = listener.m_crl_url.asString();
+    if (!crlUrl.empty() && !isValidCrlSource(crlUrl))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".crl_url' should be an http:// or https:// URL or a file path.");
+    }
+
+    // The revocation automation overrides only apply where TLS material applies: a plain listener
+    // never offers TLS, so a responder URL or a CRL source there is ignored at run time and
+    // nothing would tell the operator. Checked with the same words the per-listener TLS check
+    // uses, so the mistake names the same field list whichever key carries it. An empty value is
+    // the unset field, not a configured one.
+    const auto revocationProtocol = listener.m_protocol.asString().toUpperCase();
+    if (revocationProtocol != "MQTT+SSL" && revocationProtocol != "MQTT+WSS")
+    {
+        const auto hasRevocationField = !responderUrl.empty() || !ocspUrl.empty() || !crlUrl.empty();
+        if (hasRevocationField && !revocationProtocol.empty())
+        {
+            const auto article = std::string("AEIOU").find(revocationProtocol[0]) != std::string::npos
+                                     ? "an "
+                                     : "a ";
+            throw invalid_argument("The configuration key '" + keyPrefix +
+                                   "' sets revocation automation (ocsp_responder_url, ocsp_url or "
+                                   "crl_url) on " + article + revocationProtocol +
+                                   " listener. They apply to MQTT+SSL and MQTT+WSS only.");
         }
     }
 }

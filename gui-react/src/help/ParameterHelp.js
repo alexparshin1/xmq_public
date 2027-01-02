@@ -257,9 +257,70 @@ const ParameterHelp = {
             "the broker verifies the client chain and current CRLs. Missing, expired, untrusted " +
             "or invalid lists refuse the connection; a revoked certificate is never admitted.",
             "Replace the bundle before nextUpdate. Existing connections are not disconnected " +
-            "automatically. There is no OCSP or automatic CRL download. An empty upload keeps " +
-            "the installed file; removing CRL enforcement requires clearing crlfile in configuration."
+            "automatically. A list can also be fetched automatically from a URL - see crl_url " +
+            "below. An empty upload keeps the installed file; removing CRL enforcement requires " +
+            "clearing crlfile in configuration."
         ]
+    },
+
+    "ssl_keys.ocsp_responder_url": {
+        title: "OCSP stapling responder",
+        text: [
+            "The URL the broker fetches the status of its own certificate from, so it can staple " +
+            "the responder's answer into every TLS handshake. A client that supports OCSP stapling " +
+            "then learns the certificate's revocation status from the broker instead of contacting " +
+            "the responder itself.",
+            "The response is checked before it is stapled - a response the broker cannot vouch for " +
+            "is not stapled, and the handshake continues without it rather than failing. Stapling " +
+            "is an optimisation; the checks below decide whether a client is admitted.",
+            "The responder must serve the status of the certificate this listener presents. Leave " +
+            "it empty to staple nothing."
+        ],
+        suggested: "the responder named in the certificate's AIA extension"
+    },
+
+    "ssl_keys.ocsp_url": {
+        title: "Client certificate OCSP check",
+        text: [
+            "The URL the status of a connecting client's certificate is asked of at MQTT CONNECT. " +
+            "The broker asks this configured responder; a distribution point embedded in the client " +
+            "certificate is not consulted.",
+            "A revoked certificate refuses the CONNECT. So does a certificate whose status cannot " +
+            "be determined, and so does a responder that cannot be reached - there is no fail-open " +
+            "mode, because a check that cannot be satisfied is not a check that passed.",
+            "This needs a client CA certificate and a positive verify depth, like the identity and " +
+            "CRL policies. It is separate from the stapling responder above: stapling reports the " +
+            "server's own status to clients, this one checks the client's status before admitting it."
+        ],
+        suggested: "leave empty unless clients authenticate by certificate and you run a responder"
+    },
+
+    "ssl_keys.crl_url": {
+        title: "Automatic CRL fetch",
+        text: [
+            "Where a certificate revocation list is fetched from: a URL, or a file path; the bytes " +
+            "may be PEM or DER. The list is fetched on a timer and checked at each MQTT CONNECT, " +
+            "replacing the need to upload a bundle by hand.",
+            "A fetched list that is missing or expired refuses the CONNECT rather than skipping " +
+            "the check. The fetched list is added to the check beside the configured crlfile; " +
+            "distribution points embedded in client certificates are not read.",
+            "This needs a client CA certificate and a positive verify depth. The refresh interval " +
+            "is ocsp_refresh_seconds below."
+        ],
+        suggested: "a distribution point the certificate's issuer publishes"
+    },
+
+    "ssl_keys.ocsp_refresh_seconds": {
+        title: "Revocation refresh interval",
+        text: [
+            "How often the OCSP staple and the fetched CRLs are refreshed, in seconds.",
+            "Absent or 0 means the default, 3600. A refresh that fails retries sooner - within a " +
+            "minute - so a responder that comes back is noticed without waiting a full interval.",
+            "Lower it only when revocation changes fast enough to matter between the intervals you " +
+            "would otherwise wait."
+        ],
+        range: "seconds, 0 for the default",
+        suggested: "3600"
     },
     "ssl_keys.psk_file": {
         title: "Pre-shared key file",
@@ -750,6 +811,45 @@ const ParameterHelp = {
             "when supplied. Left unset, the listener inherits the global ssl_keys verify_depth."
         ],
         suggested: "0, unless the port must verify client certificates"
+    },
+
+    "listener.ocsp_responder_url": {
+        title: "Listener OCSP stapling responder",
+        text: [
+            "The responder URL this listener staples its own certificate status from. Applies to",
+            "MQTT+SSL and MQTT+WSS listeners only.",
+            "Left unset or empty, the listener inherits the global ssl_keys ocsp_responder_url; a",
+            "value given here replaces it on this port alone. An empty explicit value turns",
+            "stapling off for this listener. The certificate file must carry its issuer chain (or",
+            "the issuer must be in the CA file) for the request to be built."
+        ],
+        suggested: "empty to inherit the global setting"
+    },
+
+    "listener.ocsp_url": {
+        title: "Listener client certificate OCSP check",
+        text: [
+            "The responder URL this listener asks about a connecting client certificate at MQTT",
+            "CONNECT. Applies to MQTT+SSL and MQTT+WSS listeners only.",
+            "Left unset or empty, the listener inherits the global ssl_keys ocsp_url; a value given",
+            "here replaces it on this port alone. A revoked, unknown or undeterminable status",
+            "refuses the connection, and an unreachable responder refuses it too - there is no",
+            "fail-open mode. Needs a client CA and positive verify depth."
+        ],
+        suggested: "empty to inherit the global setting"
+    },
+
+    "listener.crl_url": {
+        title: "Listener automatic CRL fetch",
+        text: [
+            "Where this listener fetches a certificate revocation list from - a URL or a file path.",
+            "Applies to MQTT+SSL and MQTT+WSS listeners only. Left unset or empty, the listener",
+            "inherits the global ssl_keys crl_url; a value given here replaces it on this port",
+            "alone. The list is fetched on the refresh timer and added to the check beside the",
+            "configured CRL file; a missing or expired fetched list refuses the CONNECT. Needs a",
+            "client CA and positive verify depth."
+        ],
+        suggested: "empty to inherit the global setting"
     },
 
     "listener.use_identity_as_username": {
