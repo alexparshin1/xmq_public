@@ -372,29 +372,33 @@ def main():
                 server_host, server_port))
         sys.exit(1)
 
-    if platform.system() == "Linux":
+    if platform.system() in ("Linux", "FreeBSD"):
         import resource
 
         # 3. Sysctl tuning (--apply-sysctl).
         if args["apply_sysctl"]:
-            prefix = [] if os.geteuid() == 0 else ["sudo"]
-            for kv in ("net.ipv4.ip_local_port_range=1024 65535",
-                       "net.ipv4.tcp_tw_reuse=1",
-                       "net.ipv4.tcp_max_tw_buckets=2000000",
-                       "fs.nr_open=2000000"):
-                try:
-                    result = subprocess.run(prefix + ["sysctl", "-w", kv],
-                                            capture_output=True, text=True)
-                except OSError as error:
-                    sys.stderr.write("{0}: command not found\n".format(
-                        getattr(error, "filename", None) or prefix[0] or "sysctl"))
-                    sys.exit(127)
-                if result.stdout:
-                    sys.stdout.write(result.stdout)
-                if result.stderr:
-                    sys.stderr.write(result.stderr)
-                if result.returncode != 0:
-                    sys.exit(result.returncode)
+            if platform.system() != "Linux":
+                sys.stderr.write(
+                    "sysctl tuning is not supported on this platform; skipping.\n")
+            else:
+                prefix = [] if os.geteuid() == 0 else ["sudo"]
+                for kv in ("net.ipv4.ip_local_port_range=1024 65535",
+                           "net.ipv4.tcp_tw_reuse=1",
+                           "net.ipv4.tcp_max_tw_buckets=2000000",
+                           "fs.nr_open=2000000"):
+                    try:
+                        result = subprocess.run(prefix + ["sysctl", "-w", kv],
+                                                capture_output=True, text=True)
+                    except OSError as error:
+                        sys.stderr.write("{0}: command not found\n".format(
+                            getattr(error, "filename", None) or prefix[0] or "sysctl"))
+                        sys.exit(127)
+                    if result.stdout:
+                        sys.stdout.write(result.stdout)
+                    if result.stderr:
+                        sys.stderr.write(result.stderr)
+                    if result.returncode != 0:
+                        sys.exit(result.returncode)
 
         # 4. Raise the open-file limit.
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -431,7 +435,7 @@ def main():
         ip_result = subprocess.run(ip_cmd)
         if ip_result.returncode != 0:
             sys.exit(ip_result.returncode)
-    elif platform.system() == "Linux":
+    elif platform.system() in ("Linux", "FreeBSD"):
         # Skipped, so the addresses had better be there already. Without them
         # xmq_scn binds what is left - one address, about 28,000 ports - and
         # every run past that many connections fails with "Server not available",

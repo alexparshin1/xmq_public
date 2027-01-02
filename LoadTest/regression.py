@@ -125,7 +125,7 @@ def main():
     try:
         result = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SERVER,
-             "~/.local/bin/xmq_server --version 2>/dev/null | head -1"],
+             "PATH=$HOME/.local/bin:/usr/local/bin:$PATH xmq_server --version 2>/dev/null | head -1"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         server_version = result.stdout.decode("utf-8", "replace").rstrip("\n")
     except OSError:

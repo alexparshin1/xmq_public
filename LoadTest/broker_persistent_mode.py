@@ -21,6 +21,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 
+SERVICE = shutil.which("service") or "/usr/sbin/service"
+
+
 class BrokerError(Exception):
     """A runtime failure with a message naming the object and the reason."""
 
@@ -123,22 +126,43 @@ def wipe_storage(path: Path) -> None:
         remove_path(path)
 
 
+def _privileged(command: list[str]) -> list[str]:
+    try:
+        if os.geteuid() == 0:
+            return command
+    except AttributeError:
+        pass
+    return ["sudo", "-n"] + command
+
+
 def service_is_active(unit: str) -> bool:
-    if platform.system() != "Linux":
-        raise BrokerError(f"service control is not implemented on {platform.system()}")
-    result = subprocess.run(["systemctl", "is-active", "--quiet", unit],
-                            capture_output=True)
-    return result.returncode == 0
+    system = platform.system()
+    if system == "Linux":
+        result = subprocess.run(["systemctl", "is-active", "--quiet", unit],
+                                capture_output=True)
+        return result.returncode == 0
+    if system == "FreeBSD":
+        result = subprocess.run(_privileged([SERVICE, unit, "status"]),
+                                capture_output=True)
+        return result.returncode == 0
+    raise BrokerError(f"service control is not implemented on {system}")
 
 
 def service_action(action: str, units: list[str]) -> None:
-    if platform.system() != "Linux":
-        raise BrokerError(f"service control is not implemented on {platform.system()}")
+    system = platform.system()
+    if system not in ("Linux", "FreeBSD"):
+        raise BrokerError(f"service control is not implemented on {system}")
     for unit in units:
-        result = subprocess.run(["sudo", "-n", "systemctl", action, unit],
-                                capture_output=True, text=True)
+        if system == "Linux":
+            result = subprocess.run(_privileged(["systemctl", action, unit]),
+                                    capture_output=True, text=True)
+            failed = f"systemctl {action} failed"
+        else:
+            result = subprocess.run(_privileged([SERVICE, unit, action]),
+                                    capture_output=True, text=True)
+            failed = f"service {unit} {action} failed"
         if result.returncode != 0:
-            raise BrokerError(f"service {unit}: systemctl {action} failed; {_reason(result)}")
+            raise BrokerError(f"service {unit}: {failed}; {_reason(result)}")
 
 
 def wait_for_services(units: list[str], timeout: float = 60.0) -> None:
@@ -147,16 +171,23 @@ def wait_for_services(units: list[str], timeout: float = 60.0) -> None:
     while pending and time.monotonic() < deadline:
         still = []
         for unit in pending:
-            result = subprocess.run(["systemctl", "status", "--no-pager", "--lines=0", unit],
-                                    capture_output=True, text=True)
-            if result.returncode != 0:
+            if platform.system() == "Linux":
+                result = subprocess.run(["systemctl", "status", "--no-pager", "--lines=0", unit],
+                                        capture_output=True, text=True)
+                active = result.returncode == 0
+            elif platform.system() == "FreeBSD":
+                active = service_is_active(unit)
+            else:
+                active = False
+            if not active:
                 still.append(unit)
         pending = still
         if pending:
             time.sleep(0.5)
     if pending:
+        how = "systemctl status" if platform.system() == "Linux" else "service status"
         raise BrokerError(
-            f"service {', '.join(pending)}: systemctl status did not report active within {int(timeout)} seconds")
+            f"service {', '.join(pending)}: {how} did not report active within {int(timeout)} seconds")
 
 
 def wait_for_ready(unit: str, phrases: list[str], timeout: float = 60.0,
@@ -173,6 +204,26 @@ def wait_for_ready(unit: str, phrases: list[str], timeout: float = 60.0,
     """
     if not phrases:
         return
+    if platform.system() == "FreeBSD":
+        # FreeBSD has no systemd journal. The XMQ package keeps its log at the default path;
+        # tail it for the readiness phrase. When the log cannot be read, let the caller proceed
+        # after a short pause rather than refusing a broker that may already be serving.
+        if unit != "xmq_server":
+            return
+        log_path = Path("/var/log/xmq/xmq_server.log")
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            result = subprocess.run(_privileged(["tail", "-n", "200", str(log_path)]),
+                                    capture_output=True, text=True)
+            if result.returncode != 0:
+                time.sleep(1.0)
+                return
+            for phrase in phrases:
+                if phrase in result.stdout:
+                    return
+            time.sleep(0.5)
+        raise BrokerError(
+            f"service {unit}: none of {phrases} appeared in {log_path} within {int(timeout)} seconds")
     deadline = time.monotonic() + timeout
     command = ["journalctl", "-u", unit, "--no-pager"]
     if since is not None:
@@ -307,7 +358,8 @@ def apply_hivemq(ctx: Context, mode: str) -> None:
 
 # --- XMQ ---
 
-XMQ_CONFIG = "/etc/xmq/xmq_server.conf"
+XMQ_CONFIG = ("/usr/local/etc/xmq/xmq_server.conf" if platform.system() == "FreeBSD"
+              else "/etc/xmq/xmq_server.conf")
 XMQ_API = "https://127.0.0.1:18883"
 XMQ_BENCH_CONNECTIONS = 2
 XMQ_BENCH_QUEUED_WRITES = 1000
@@ -654,7 +706,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--force-restart", action="store_true",
                         help="Restart a running broker even when the mode is unchanged")
     parser.add_argument("--config", metavar="PATH", help="Broker configuration file")
-    parser.add_argument("--service", metavar="NAME", help="Systemd unit name")
+    parser.add_argument("--service", metavar="NAME",
+                        help="Service name (systemd unit on Linux, rc script on FreeBSD)")
     parser.add_argument("--status", action="store_true",
                         help="Print the current mode (off, on or durable) and exit")
     return parser
@@ -695,7 +748,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         config = resolve_config(adapter, args.config)
         units = [args.service] if args.service else list(adapter.units)
-        active_units = _active_units(units) if platform.system() == "Linux" else []
+        active_units = _active_units(units) if platform.system() in ("Linux", "FreeBSD") else []
         ctx = Context(adapter.key, adapter.display, config, units, active_units)
         # Readiness is judged on the one unit that was actually restarted; both restart sites
         # below are guarded by active_units, so an empty list never reaches wait_for_ready.

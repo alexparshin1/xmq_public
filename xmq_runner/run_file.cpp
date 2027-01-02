@@ -1,6 +1,7 @@
 #include "run_file.h"
 
 #include "ServerSettings.h"
+#include "platform.h"
 
 #include <algorithm>
 #include <chrono>
@@ -138,8 +139,8 @@ fs::path loadTestDirectory()
     // Resolve relative to the executable first: this supports both a checkout and an install
     // staged under a different prefix. System configuration can also be an absolute path.
     error_code error;
-    const auto self = fs::read_symlink("/proc/self/exe", error);
-    if (!error && !self.empty())
+    const auto self = platform::executablePath();
+    if (!self.empty())
     {
         const auto directory = self.parent_path();
         const auto installed = directory.parent_path() / XMQ_RUNNER_CONF_INSTALL_DESTINATION;
@@ -670,8 +671,7 @@ string resultEnvironment()
 
 fs::path resultsBaseDirectory()
 {
-    const char* home = getenv("HOME");
-    return fs::path(home != nullptr ? home : "") / "xmq_runner" / "results";
+    return platform::homeDirectory() / "xmq_runner" / "results";
 }
 
 fs::path resultsDirectoryForEnv(const string& environment)

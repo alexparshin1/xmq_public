@@ -50,6 +50,7 @@
 #include "dialog.h"
 #include "frame.h"
 #include "managed_run.h"
+#include "platform.h"
 #include "run_control.h"
 #include "theme.h"
 #include "run_file.h"
@@ -64,6 +65,16 @@ using tui::clipTo;
 using tui::padded;
 
 namespace {
+
+/// Convert a filesystem timestamp to system_clock time without std::chrono::clock_cast:
+/// libc++ on FreeBSD does not implement clock_cast yet. The difference between the two clocks
+/// is sampled once per call, which is accurate enough for log freshness comparisons.
+chrono::system_clock::time_point fileTimeToSystem(const filesystem::file_time_type fileTime)
+{
+    const auto systemNow = chrono::system_clock::now();
+    const auto fileNow = filesystem::file_time_type::clock::now();
+    return chrono::time_point_cast<chrono::system_clock::duration>(fileTime - fileNow + systemNow);
+}
 
 /// The runner's own name, with the XMQ release it was built from, as every screen's top line shows
 /// it. The version is the runner's and not the broker under test: a FlashMQ run is still
@@ -282,14 +293,14 @@ vector<Scenario> scanRunDir(const filesystem::path& logDir, const filesystem::pa
         scenario.log = logPath;
         scenario.name = name;
         scenario.block = blockDir / (name + ".block");
-        scenario.lastWrite = chrono::clock_cast<chrono::system_clock>(filesystem::last_write_time(logPath));
+        scenario.lastWrite = fileTimeToSystem(filesystem::last_write_time(logPath));
 
         // A .block left by an earlier attempt in the same directory would otherwise mark this run
         // as finished before it starts: it counts only if it is not older than the log beside it.
         error_code error;
         if (filesystem::exists(scenario.block, error))
         {
-            const auto blockTime = chrono::clock_cast<chrono::system_clock>(filesystem::last_write_time(scenario.block, error));
+            const auto blockTime = fileTimeToSystem(filesystem::last_write_time(scenario.block, error));
             scenario.finished = !error && blockTime >= scenario.lastWrite;
         }
         scenarios.push_back(std::move(scenario));
@@ -333,43 +344,8 @@ struct HostLoad
 
 HostLoad sampleHostLoad()
 {
-    static unsigned long long lastBusy = 0;
-    static unsigned long long lastTotal = 0;
-
-    HostLoad load;
-    if (ifstream stat("/proc/stat"); stat)
-    {
-        string cpu;
-        unsigned long long busy = 0, total = 0;
-        stat >> cpu;
-        unsigned long long fields[10] {};
-        for (auto& value: fields)
-        {
-            stat >> value;
-        }
-        // user, nice, system, idle, iowait, irq, softirq, steal
-        total = fields[0] + fields[1] + fields[2] + fields[3] + fields[4] + fields[5] + fields[6] + fields[7];
-        busy = total - fields[3] - fields[4];
-        if (lastTotal && total > lastTotal)
-        {
-            load.cpuPct = 100.0 * static_cast<double>(busy - lastBusy) / static_cast<double>(total - lastTotal);
-        }
-        lastBusy = busy;
-        lastTotal = total;
-    }
-    if (ifstream status("/proc/self/status"); status)
-    {
-        string line;
-        while (getline(status, line))
-        {
-            if (line.starts_with("VmRSS:"))
-            {
-                load.rssMb = stol(line.substr(6)) / 1024;
-                break;
-            }
-        }
-    }
-    return load;
+    const auto sample = stand::platform::sampleHostLoad();
+    return {sample.cpuPct, sample.rssMb};
 }
 
 string humanDuration(long seconds)
@@ -489,44 +465,37 @@ public:
         // ConnectTimeout and stdin from nowhere: the screen calls this synchronously once per tick,
         // and an unreachable broker host must not freeze the keyboard for ssh's default two minutes.
         const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(stand::sshTarget(m_server, m_sshUser)) +
-                             " 'pid=$(" + brokerPgrep(m_broker) + " | head -1);"
-                             " [ -n \"$pid\" ] || exit 0;"
-                             " echo $pid;"
-                             " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
-                             " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
-                             " getconf CLK_TCK' </dev/null 2>/dev/null";
+                             " " + shellQuote(stand::platform::remoteBrokerStatsScript(brokerPgrep(m_broker))) +
+                             " </dev/null 2>/dev/null";
         int pid = 0;
         long long ticks = 0;
         long rssKb = 0;
         int hz = 0;
-        if (FILE* pipe = popen(command.c_str(), "r"); pipe != nullptr)
+        const auto output = stand::platform::shellOutput(command);
+        if (istringstream fields(output); fields >> pid >> ticks >> rssKb >> hz && hz > 0)
         {
-            if (fscanf(pipe, "%d %lld %ld %d", &pid, &ticks, &rssKb, &hz) == 4 && hz > 0)
+            const auto now = chrono::steady_clock::now();
+            if (m_last.pid != pid)
             {
-                const auto now = chrono::steady_clock::now();
-                if (m_last.pid != pid)
-                {
-                    // A restarted broker has no history yet; the next sample starts the rate.
-                    m_last = {pid, ticks, rssKb};
-                    m_lastAt = now;
-                    m_load.cpuPct = 0;
-                    m_load.rssMb = rssKb / 1024;
-                }
-                else if (now > m_lastAt)
-                {
-                    const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(now - m_lastAt).count();
-                    const auto cpuPct = static_cast<double>(ticks - m_last.ticks) * 100.0 /
-                                        (static_cast<double>(hz) * static_cast<double>(elapsedMs) / 1000.0);
-                    m_load.cpuPct = static_cast<int>(cpuPct + 0.5);
-                    m_load.rssMb = rssKb / 1024;
-                    m_last = {pid, ticks, rssKb};
-                    m_lastAt = now;
-                }
-                m_load.state = "live";
-                m_load.ageSec = 0;
-                return;
+                // A restarted broker has no history yet; the next sample starts the rate.
+                m_last = {pid, ticks, rssKb};
+                m_lastAt = now;
+                m_load.cpuPct = 0;
+                m_load.rssMb = rssKb / 1024;
             }
-            pclose(pipe);
+            else if (now > m_lastAt)
+            {
+                const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(now - m_lastAt).count();
+                const auto cpuPct = static_cast<double>(ticks - m_last.ticks) * 100.0 /
+                                    (static_cast<double>(hz) * static_cast<double>(elapsedMs) / 1000.0);
+                m_load.cpuPct = static_cast<int>(cpuPct + 0.5);
+                m_load.rssMb = rssKb / 1024;
+                m_last = {pid, ticks, rssKb};
+                m_lastAt = now;
+            }
+            m_load.state = "live";
+            m_load.ageSec = 0;
+            return;
         }
         // No process this tick: keep the last figures and let them age.
         if (m_load.state == "live")
@@ -697,7 +666,7 @@ Report buildReport(const filesystem::path& dir,
         error_code error;
         const auto runLogTime = filesystem::last_write_time(dir / "run.log", error);
         report.foreign = report.foreign ||
-                         (!error && chrono::clock_cast<chrono::system_clock>(runLogTime) > recent);
+                         (!error && fileTimeToSystem(runLogTime) > recent);
         report.scenarios.clear();
     }
     // Old logs are not part of a managed run. Clearing their measurements but leaving the entries
@@ -779,7 +748,7 @@ Report buildReport(const filesystem::path& dir,
         {
             error_code error;
             const auto written = filesystem::last_write_time(log, error);
-            if (!error && chrono::clock_cast<chrono::system_clock>(written) >= currentLogSince)
+            if (!error && fileTimeToSystem(written) >= currentLogSince)
             {
                 report.preflight = content.find("== preflight ==") != string::npos;
             }
@@ -2895,7 +2864,7 @@ string modifiedDate(const filesystem::file_time_type modified)
     {
         return {};
     }
-    const auto time = chrono::system_clock::to_time_t(chrono::file_clock::to_sys(modified));
+    const auto time = chrono::system_clock::to_time_t(fileTimeToSystem(modified));
     tm local {};
     char date[17] {};
     if (localtime_r(&time, &local))

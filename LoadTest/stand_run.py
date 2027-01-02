@@ -255,18 +255,13 @@ def ssh_ok(arguments, remote):
 
 
 def xmq_scn_running():
+    # pgrep exists on Linux and FreeBSD; /proc is optional on FreeBSD.
     try:
-        pids = [name for name in os.listdir("/proc") if name.isdigit()]
+        result = subprocess.run(["pgrep", "-x", "xmq_scn"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
     except OSError:
         return False
-    for pid in pids:
-        try:
-            with open("/proc/" + pid + "/comm") as f:
-                if f.read().strip() == "xmq_scn":
-                    return True
-        except OSError:
-            continue
-    return False
 
 
 def resolve_set():
@@ -362,21 +357,31 @@ def main():
     # not about the broker's name: HiveMQ's is called hivemq-bench on this stand and could be called
     # anything on another, and a table of guesses in this script would be wrong the first time
     # somebody renamed one. The server is asked.
+    remote_os = "Linux"
+    if not existing_broker:
+        remote_os = ssh_out(SSH_TIMEOUT_OPTIONS, "uname -s").strip() or "Linux"
     if not systemd_unit and not existing_broker:
         broker_key = re.sub(r"[^a-z0-9-]", "", broker.lower())
-        remote = ("systemctl list-unit-files --type=service --no-legend 2>/dev/null | "
-                  "awk '{{print $1}}' | grep -i -- '{0}' && true").format(broker_key)
-        candidates = [line.strip() for line in ssh_out(SSH_TIMEOUT_OPTIONS, remote).splitlines()
-                      if line.strip()]
-        # Prefer the obvious unit names when the host has unrelated services matching the
-        # broker's short name (for example xmq-bench-cpufreq beside xmq_server).
-        preferred = [broker_key + ".service", broker_key + "_server.service"]
+        if remote_os == "FreeBSD":
+            remote = "service -l 2>/dev/null | grep -i -- '{0}' || true".format(broker_key)
+            candidates = [line.strip() for line in ssh_out(SSH_TIMEOUT_OPTIONS, remote).splitlines()
+                          if line.strip()]
+            preferred = [broker_key, broker_key + "_server", broker_key + "_bench"]
+        else:
+            remote = ("systemctl list-unit-files --type=service --no-legend 2>/dev/null | "
+                      "awk '{{print $1}}' | grep -i -- '{0}' && true").format(broker_key)
+            candidates = [line.strip() for line in ssh_out(SSH_TIMEOUT_OPTIONS, remote).splitlines()
+                          if line.strip()]
+            # Prefer the obvious unit names when the host has unrelated services matching the
+            # broker's short name (for example xmq-bench-cpufreq beside xmq_server).
+            preferred = [broker_key + ".service", broker_key + "_server.service"]
         chosen = next((name for name in preferred if name in candidates), "")
         if not chosen and candidates:
             chosen = candidates[0]
         systemd_unit = chosen[:-8] if chosen.endswith(".service") else chosen
         if not systemd_unit:
-            sys.stderr.write("stand_run: no systemd unit on {0} has '{1}' in its name\n".format(server, broker_key))
+            kind = "service" if remote_os == "FreeBSD" else "systemd unit"
+            sys.stderr.write("stand_run: no {0} on {1} has '{2}' in its name\n".format(kind, server, broker_key))
             sys.stderr.write("stand_run: name the unit with --systemd-unit, or pass --existing-broker for one already running\n")
             sys.exit(1)
     # A unit named explicitly is used as given, xmq_server included: every broker on this stand is
@@ -387,22 +392,31 @@ def main():
     # clients would then be answered by a broker the record does not name. A stray xmq_server left
     # outside systemd is stopped by name as well.
     if not existing_broker:
+        def unit_active(unit):
+            if remote_os == "FreeBSD":
+                return ssh_ok(SSH_TIMEOUT_OPTIONS, "service {0} status >/dev/null 2>&1".format(unit))
+            return ssh_ok(SSH_TIMEOUT_OPTIONS, "systemctl is-active --quiet {0}".format(unit))
+
+        def unit_stop_command(unit):
+            if remote_os == "FreeBSD":
+                return "sudo -n service {0} stop 2>/dev/null || true".format(unit)
+            return "sudo -n systemctl stop {0} 2>/dev/null || true".format(unit)
+
         for unit in ("xmq_server", "mosquitto", "flashmq", "hivemq"):
             if unit == systemd_unit:
                 continue
-            if ssh_ok(SSH_TIMEOUT_OPTIONS, "systemctl is-active --quiet {0}".format(unit)):
+            if unit_active(unit):
                 if dry_run:
                     print("  dry run: would stop {0}".format(unit))
                 else:
-                    if not ssh_ok(SSH_OPTIONS,
-                                  "sudo -n systemctl stop {0} 2>/dev/null || true".format(unit)):
+                    if not ssh_ok(SSH_OPTIONS, unit_stop_command(unit)):
                         die("could not stop {0} on {1}, and it holds the broker port".format(unit, server))
                     notes.append("the {0} broker on {1} was stopped so the unit under test could use the broker port".format(unit, server))
-        # A process outside systemd can still hold the broker port, but the unit's own process must not be killed
-        # by name: systemd would see it die and restart it five seconds later, in the middle of the
-        # scenario. If the unit is active, the systemctl stop above (or the restart before the first
-        # scenario) is what moves it, and nothing here touches it.
-        if (not ssh_ok(SSH_TIMEOUT_OPTIONS, "systemctl is-active --quiet xmq_server")
+        # A process outside the service manager can still hold the broker port, but the unit's own
+        # process must not be killed by name: systemd/daemon would see it die and restart it five
+        # seconds later, in the middle of the scenario. If the unit is active, the stop above (or the
+        # restart before the first scenario) is what moves it, and nothing here touches it.
+        if (not unit_active("xmq_server")
                 and ssh_ok(SSH_TIMEOUT_OPTIONS, "pgrep -x xmq_server")):
             if dry_run:
                 print("  dry run: would stop a stray xmq_server")
@@ -420,13 +434,10 @@ def main():
 
     bound_addresses = 0
     try:
-        ip_result = subprocess.run(["ip", "-o", "addr", "show", "dev", nic],
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        if ip_result.returncode == 0:
-            for line in ip_result.stdout.decode("utf-8", "replace").splitlines():
-                if "inet {0}.".format(subnet) in line:
-                    bound_addresses += 1
-    except OSError:
+        sys.path.insert(0, SCRIPT_DIR)
+        from make_ip_addresses import existing_addresses
+        bound_addresses = len(existing_addresses(iface=nic, subnet=subnet))
+    except (OSError, ImportError):
         pass
     if bound_addresses < int(count):
         sys.stderr.write("stand_run: WARNING: {0} address(es) in {1}.x on {2}, need {3}\n".format(
@@ -503,7 +514,8 @@ def main():
             notes.append("Existing broker; no restart between scenarios and no CPU/RSS sampling.")
     else:
         if not server_note:
-            server_note = "{0}; systemd unit {1}; MQTT{2}".format(server, systemd_unit, broker_port)
+            service_kind = "service" if remote_os == "FreeBSD" else "systemd unit"
+            server_note = "{0}; {1} {2}; MQTT{3}".format(server, service_kind, systemd_unit, broker_port)
     if not client_note:
         # The client has its own version, and for a broker that is not XMQ it is the only version the
         # client half of the record could honestly name: the run's --version is the broker's.
@@ -539,7 +551,10 @@ def main():
         if ssh_stats:
             cmd += ["--stats-host", ssh_host, "--stats-process", stats_process]
     else:
-        restart_cmd = "ssh -o BatchMode=yes {0} sudo -n systemctl restart {1}".format(ssh_host, systemd_unit)
+        if remote_os == "FreeBSD":
+            restart_cmd = "ssh -o BatchMode=yes {0} sudo -n service {1} restart".format(ssh_host, systemd_unit)
+        else:
+            restart_cmd = "ssh -o BatchMode=yes {0} sudo -n systemctl restart {1}".format(ssh_host, systemd_unit)
         # The sampler reads /proc for the broker's CPU and RSS, and the default name is the XMQ
         # binary: without this a Mosquitto run records "no process named xmq_server" instead of the
         # figures the record exists to carry.

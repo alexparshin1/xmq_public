@@ -1,5 +1,6 @@
 #include "run_form.h"
 
+#include "ServerSettings.h"
 #include "frame.h"
 #include "theme.h"
 #include "tui.h"
@@ -88,11 +89,43 @@ private:
             }
         }
 
+        // The profile choices come from xmq_scn.settings, so the field shows the active profile
+        // and can be switched with Left/Right instead of being a blank, free-text name. The empty
+        // value is the "(current: NAME)" choice and omits --profile from the run file.
+        vector<string> profiles;
+        string         currentProfile = "Default";
+        try
+        {
+            const auto data = xmq::scn::ServerSettings::loadProfiles(xmq::scn::ServerSettings::settingsFile());
+            currentProfile = data.currentProfile;
+            for (const auto& profile: data.profiles)
+            {
+                profiles.push_back(profile.name);
+            }
+        }
+        catch (...)
+        {
+            // A broken settings file is reported by Settings itself; the form still opens and
+            // leaves the current profile as the only choice.
+        }
+        if (profiles.empty())
+        {
+            profiles.push_back(currentProfile);
+        }
+        m_currentProfileLabel = currentProfile.empty() ? string("(current)")
+                                                       : "(current: " + currentProfile + ")";
+        if (!m_spec.profile.empty() &&
+            find(profiles.begin(), profiles.end(), m_spec.profile) == profiles.end())
+        {
+            profiles.push_back(m_spec.profile);
+        }
+        profiles.insert(profiles.begin(), "");
+
         // Broker, credentials, client NIC and source addresses live in xmq_scn.settings (F6), not
         // in a run file: one place to edit, one set of values for the runner and the scripts.
         m_fields.push_back({"Scenarios", "The scenarios to run: Space or Enter toggles a name, Up/Down move", Kind::ScenarioList, nullptr, nullptr, {}});
         m_fields.push_back({"Run file", "Where to write this run file (under ~/.config/xmq/xmq_runner)", Kind::Text, &m_runFilePath, nullptr, {}});
-        m_fields.push_back({"Settings profile", "Profile in xmq_scn.settings; empty uses the current profile", Kind::Text, &m_spec.profile, nullptr, {}});
+        m_fields.push_back({"Settings profile", "Profile in xmq_scn.settings; Left/Right switches, (current) uses the current profile", Kind::Choice, &m_spec.profile, nullptr, profiles, m_currentProfileLabel.c_str()});
         m_fields.push_back({"Wait after scenario", "Seconds to wait after each scenario, so TIME_WAIT sockets clear (0 or empty: no wait)", Kind::Text, &m_spec.settle, nullptr, {}, "0"});
         m_fields.push_back({"File results", "File the record with file_results.py when the set succeeds", Kind::Toggle, nullptr, &m_spec.fileResults, yesNo});
         m_fields.push_back({"Skip preflight", "Do not run preflight.py on either host", Kind::Toggle, nullptr, &m_spec.skipPreflight, yesNo});
@@ -600,6 +633,7 @@ private:
     bool           m_createOnly;
     vector<Field>  m_fields;
     string         m_runFilePath;
+    string         m_currentProfileLabel;
     size_t         m_current {0};
     size_t         m_cursor {0};
     vector<string> m_problems;

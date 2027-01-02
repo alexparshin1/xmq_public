@@ -45,6 +45,11 @@
 #include <sys/types.h>
 #endif
 
+#if defined(__FreeBSD__)
+#include <sys/user.h>
+#include <unistd.h>
+#endif
+
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -112,6 +117,34 @@ int64_t processCpuMicros()
     return (static_cast<int64_t>(usage.ru_utime.tv_sec) + static_cast<int64_t>(usage.ru_stime.tv_sec)) * 1'000'000LL +
            static_cast<int64_t>(usage.ru_utime.tv_usec) + static_cast<int64_t>(usage.ru_stime.tv_usec);
 #endif
+}
+
+/// This process's resident set size in KiB, or 0 where the platform cannot say.
+size_t processResidentKb()
+{
+#ifdef __linux__
+    ifstream status("/proc/self/status");
+    for (string line; getline(status, line);)
+    {
+        if (line.starts_with("VmRSS:"))
+        {
+            return static_cast<size_t>(strtoull(line.c_str() + 6, nullptr, 10));
+        }
+    }
+#elif defined(__FreeBSD__)
+    const int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    kinfo_proc process {};
+    size_t     length = sizeof(process);
+    if (sysctl(mib, 4, &process, &length, nullptr, 0) == 0 && length > 0)
+    {
+        const auto pageSize = sysconf(_SC_PAGESIZE);
+        if (pageSize > 0)
+        {
+            return static_cast<size_t>(process.ki_rssize) * static_cast<size_t>(pageSize) / 1024U;
+        }
+    }
+#endif
+    return 0;
 }
 
 /// Set on a warm-up message's sequence: the receive side ignores it, even if it arrives after the
@@ -790,7 +823,7 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
 
     if (m_showProgress)
     {
-        progress.thread = thread([this, &connectedCount, clientCount, &progressBar, &progress]
+        progress.thread = std::thread([this, &connectedCount, clientCount, &progressBar, &progress]
         {
             while (!progress.stop && !m_stopRequested.load() && connectedCount.load() < clientCount)
             {
@@ -847,18 +880,7 @@ vector<client::SMqttClient> ScenarioEngine::connectClientGroup(const Host&      
             const auto average = count ? summaryLatency / static_cast<int64_t>(count) : microseconds(0);
             const auto rate = windowSeconds > 0 ? static_cast<size_t>(count / windowSeconds) : 0;
 
-            size_t residentKb = 0;
-#ifdef __linux__
-            ifstream status("/proc/self/status");
-            for (string line; getline(status, line);)
-            {
-                if (line.starts_with("VmRSS:"))
-                {
-                    residentKb = static_cast<size_t>(strtoull(line.c_str() + 6, nullptr, 10));
-                    break;
-                }
-            }
-#endif
+            const size_t residentKb = processResidentKb();
             // A window with a handful of connections is the tail of the phase, not a second of it:
             // its rate is zero and its percentiles are made of three samples, printed next to rows
             // made of thousands.
@@ -1499,6 +1521,12 @@ void ScenarioEngine::connectClients(vector<RoundTripLatency>& clientPublishLaten
                                       m_sslKeys);
     for (const auto& publisher: m_publishers)
     {
+        // A stop during the connect phase returns a partly filled vector: slots not reached by the
+        // stopped launcher threads are null. Do not touch them; disconnectClients() skips them too.
+        if (!publisher)
+        {
+            continue;
+        }
         publisher->onReconnect([this] { m_publisherReconnects.fetch_add(1, memory_order_relaxed); });
     }
     stopwatch.stop();
@@ -1555,11 +1583,17 @@ void ScenarioEngine::disconnectClients()
     {
         for (const auto& publisher: m_publishers)
         {
-            publisher->hangup();
+            if (publisher)
+            {
+                publisher->hangup();
+            }
         }
         for (const auto& subscriber: m_subscribers)
         {
-            subscriber->hangup();
+            if (subscriber)
+            {
+                subscriber->hangup();
+            }
         }
     }
 
@@ -1569,7 +1603,10 @@ void ScenarioEngine::disconnectClients()
     // the time this loop finishes, no callback can touch that vector after it's destroyed.
     for (const auto& subscriber: m_subscribers)
     {
-        subscriber->onMessage({});
+        if (subscriber)
+        {
+            subscriber->onMessage({});
+        }
     }
 
     m_publishers.clear();
@@ -1836,18 +1873,7 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         const auto   cpuMicros = cpuUsage - lastRunnerUsage;
         lastRunnerUsage = cpuUsage;
         lastRunnerUsageTime = sampledAt;
-        size_t residentKb = 0;
-#ifdef __linux__
-        ifstream status("/proc/self/status");
-        for (string line; getline(status, line);)
-        {
-            if (line.starts_with("VmRSS:"))
-            {
-                residentKb = static_cast<size_t>(strtoull(line.c_str() + 6, nullptr, 10));
-                break;
-            }
-        }
-#endif
+        const size_t residentKb = processResidentKb();
         return {wallMicros > 0 ? static_cast<int>(cpuMicros * 100 / wallMicros) : 0, residentKb};
     };
 
@@ -2010,7 +2036,7 @@ void ScenarioEngine::publish(vector<RoundTripLatency>& clientPublishLatencies, c
         if (m_runnerOutput && liveLatencyCount && groupInterval > 0us)
         {
             const auto firstWindowEnd = publishStartTime + groupInterval;
-            reporter.worker = thread([&, firstWindowEnd]
+            reporter.worker = std::thread([&, firstWindowEnd]
             {
                 try
                 {

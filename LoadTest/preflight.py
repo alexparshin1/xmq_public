@@ -14,7 +14,9 @@
 #   NOTE  this stand's known, tolerated state; the run is expected to proceed with it.
 #         A NOTE is never a reason to reconfigure the host mid-campaign.
 import os
+import platform
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -64,15 +66,80 @@ def parse_args(argv):
     return remote, role, port
 
 
+SHELL = shutil.which("bash") or "/bin/sh"
+
+
 def run(cmd):
     if remote:
         r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
                             remote, cmd],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     else:
-        r = subprocess.run(["bash", "-c", cmd],
+        r = subprocess.run([SHELL, "-c", cmd],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     return r.stdout.decode(errors="replace").rstrip("\n")
+
+
+def freebsd_checks(target_role, target_port):
+    global fails
+    """FreeBSD counterpart of the Linux checks below, using its sysctl/ifconfig/sockstat."""
+    check("kern.maxfiles", run("/sbin/sysctl -n kern.maxfiles"), "2000000")
+    check("kern.maxfilesperproc", run("/sbin/sysctl -n kern.maxfilesperproc"), "2000000")
+    check("kern.ipc.maxsockets", run("/sbin/sysctl -n kern.ipc.maxsockets"), "2000000")
+    check("net.inet.ip.portrange.first", run("/sbin/sysctl -n net.inet.ip.portrange.first"), "10000", "min-note")
+
+    hard = run("sh -c 'ulimit -H -n'")
+    if not remote and _SC_RE.match(hard or "") and int(hard) < 2000000:
+        note("login shell hard nofile",
+             "{0} inherited by this session; re-login to see the host's real limit".format(hard))
+    else:
+        check("login shell hard nofile", hard, "2000000")
+
+    prof = run("grep -hoE 'ulimit -n [0-9]+' ~/.profile ~/.bashrc ~/.shrc 2>/dev/null | "
+               "grep -oE '[0-9]+' | sort -n | head -1")
+    if prof and int(prof) < 2000000:
+        sys.stdout.write("  FAIL  %-34s %s\n" % (
+            "profile ulimit -n",
+            "{0} (caps every run; raise it in the login profile)".format(prof)))
+        fails += 1
+    else:
+        sys.stdout.write("  ok    %-34s %s\n" % ("profile ulimit -n", prof if prof else "not set"))
+
+    if target_role == "server":
+        busy = run("ps -axo pid=,pcpu=,comm= | awk '$2 + 0 > 10 { printf \"%s %.1f%% %s; \", $1, $2, $3 }'")
+        if busy:
+            note("processes over 10% CPU", busy.rstrip("; "))
+        else:
+            sys.stdout.write("  ok    %-34s %s\n" % ("processes over 10% CPU", "none"))
+        if target_port:
+            listening = run("/usr/bin/sockstat -4 -l 2>/dev/null | awk '$6 ~ /:" + target_port + "$/ { print $6; exit }'")
+            info("listen port on :" + target_port, listening if listening else "not listening")
+            if not listening:
+                sys.stdout.write("  FAIL  %-34s %s\n" % ("broker listening on :" + target_port, "no"))
+                fails += 1
+        for svc in ["xmq_server", "emqx", "mosquitto"]:
+            pid = run("pgrep -x " + svc + " | head -1")
+            if pid:
+                info(svc + " pid", pid)
+    else:
+        sec = run("/sbin/ifconfig -a | awk '/inet / && !/127\\.0\\.0\\.1/ { n++ } END { print n + 0 }'")
+        info("local IPv4 addresses", (sec if sec else "?") +
+             " (need >1 for >64K connections to one broker)")
+
+        first = run("/sbin/sysctl -n net.inet.ip.portrange.first")
+        last = run("/sbin/sysctl -n net.inet.ip.portrange.last")
+        ports = 0
+        if _SC_RE.match(first or "") and _SC_RE.match(last or "") and int(last) >= int(first):
+            ports = int(last) - int(first) + 1
+        info("net.inet.ip.portrange", (first + " " + last) if first and last else "<empty>")
+        check("ports per source address", str(ports), "60000", "min-note")
+        if ports > 0 and _SC_RE.match(sec or "") and int(sec) > 0:
+            info("max connections to one broker", str(ports * int(sec)))
+
+    phys = run("/sbin/sysctl -n hw.physmem")
+    if _SC_RE.match(phys or ""):
+        info("MemTotal", "{0} GB".format(round(int(phys) / (1024 ** 3), 1)))
+    info("cores", run("/sbin/sysctl -n hw.ncpu"))
 
 
 SC = "/usr/sbin/sysctl"
@@ -84,6 +151,12 @@ remote, role, port = parse_args(sys.argv)
 
 label = "{0} [{1}]".format(remote if remote else socket.gethostname(), role)
 sys.stdout.write("=== preflight: {0} ===\n".format(label))
+
+target_system = platform.system()
+if remote:
+    remote_uname = run("uname -s")
+    if remote_uname:
+        target_system = remote_uname
 
 
 def check(desc, got, want, mode="min"):
@@ -118,6 +191,12 @@ def note(desc, got):
     sys.stdout.write("  warn  %-34s %s\n" % (desc, got))
     warns += 1
 
+
+if target_system == "FreeBSD":
+    freebsd_checks(role, port)
+    sys.stdout.write("--- {0}: {1} failed, {2} warnings, {3} notes ---\n".format(
+        label, fails, warns, notes))
+    sys.exit(1 if fails > 0 else 0)
 
 check("fs.nr_open", run(SC + " -n fs.nr_open"), "2000000")
 check("fs.file-max", run(SC + " -n fs.file-max"), "2000000")

@@ -15,8 +15,15 @@ import argparse
 import concurrent.futures
 import os
 import platform
+import shutil
 import subprocess
 import sys
+
+
+# FreeBSD keeps these in /sbin, which is not always on a non-root user's PATH.
+IFCONFIG = shutil.which("ifconfig") or "/sbin/ifconfig"
+ROUTE = shutil.which("route") or "/sbin/route"
+PING = shutil.which("ping") or "/sbin/ping"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -190,6 +197,117 @@ def run_linux(args):
                 len(conflicts), " ".join(conflicts)))
 
 
+# --- FreeBSD backend ---------------------------------------------------------
+
+def _autodetect_iface_freebsd(subnet):
+    prefix = subnet + "."
+    rc, out, _ = _run([IFCONFIG, "-l"])
+    if rc == 0:
+        for iface in out.split():
+            rc2, out2, _ = _run([IFCONFIG, iface])
+            if rc2 != 0:
+                continue
+            for line in out2.splitlines():
+                fields = line.split()
+                if len(fields) >= 2 and fields[0] == "inet" and fields[1].startswith(prefix):
+                    return iface
+    rc, out, _ = _run([ROUTE, "-n", "get", "default"])
+    if rc == 0:
+        for line in out.splitlines():
+            text = line.strip()
+            if text.startswith("interface:"):
+                iface = text.split(":", 1)[1].strip()
+                if iface and not iface.startswith(("tun", "tap", "ppp", "wg")):
+                    return iface
+    return ""
+
+
+def _existing_addrs_freebsd(iface):
+    rc, out, _ = _run([IFCONFIG, iface])
+    if rc != 0:
+        return set()
+    addrs = set()
+    for line in out.splitlines():
+        fields = line.split()
+        for index, field in enumerate(fields[:-1]):
+            if field == "inet":
+                addrs.add(fields[index + 1].split("/")[0])
+    return addrs
+
+
+def _ping_freebsd(ip):
+    rc, _, _ = _run([PING, "-c", "1", "-W", "1000", ip])
+    return rc == 0
+
+
+def run_freebsd(args):
+    subnet, prefix = args.subnet, args.prefix_len
+    first, count = args.first, args.count
+    verbose, dry_run = args.verbose, args.dry_run
+
+    iface = args.iface
+    if not iface:
+        iface = _autodetect_iface_freebsd(subnet)
+        if not iface:
+            sys.stderr.write(
+                "Could not autodetect an interface for {0}.0/{1}; "
+                "pass -i <iface>\n".format(subnet, prefix))
+            sys.exit(1)
+
+    last = first + count - 1
+    sys.stdout.write(
+        "Adding or verifying {0} addresses {1}.{2}-{3}/{4} to {5}..\n".format(
+            count, subnet, first, last, prefix, iface))
+
+    existing = _existing_addrs_freebsd(iface)
+    conflicts = []
+
+    ping_results = {}
+    if not dry_run:
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            futures = {
+                i: pool.submit(_ping_freebsd, "{0}.{1}".format(subnet, i))
+                for i in range(first, last + 1)
+                if "{0}.{1}".format(subnet, i) not in existing
+            }
+            for i, fut in futures.items():
+                ping_results[i] = fut.result()
+
+    for i in range(first, last + 1):
+        ip = "{0}.{1}".format(subnet, i)
+        ip_addr = "{0}/{1}".format(ip, prefix)
+        if ip in existing:
+            if verbose:
+                sys.stdout.write(
+                    "  {0} already present on {1}, skipping\n".format(
+                        ip_addr, iface))
+            continue
+        if not dry_run and ping_results.get(i, False):
+            sys.stderr.write(
+                "  WARNING: {0} already answers on the network "
+                "(in use by another host) - skipping\n".format(ip))
+            conflicts.append(ip)
+            continue
+        if dry_run:
+            sys.stdout.write(
+                "would run: ifconfig {0} inet {1} alias\n".format(iface, ip_addr))
+        else:
+            cmd = [IFCONFIG, iface, "inet", ip_addr, "alias"]
+            if not _is_root():
+                cmd = ["sudo"] + cmd
+            rc, _, err = _run(cmd)
+            if rc != 0:
+                sys.stderr.write(err)
+                sys.exit(rc)
+        if verbose:
+            sys.stdout.write("  added {0}\n".format(ip_addr))
+
+    if conflicts:
+        sys.stderr.write(
+            "Skipped {0} address(es) already in use by other hosts: {1}\n".format(
+                len(conflicts), " ".join(conflicts)))
+
+
 # --- Windows backend (requires owner verification on Windows) ----------------
 
 def _prefix_to_mask(prefix):
@@ -334,6 +452,15 @@ def existing_addresses(iface=None, subnet=""):
             addrs = set()
             if rc == 0:
                 addrs = set(line.strip() for line in out.splitlines() if line.strip())
+    elif system == "FreeBSD":
+        if iface:
+            addrs = _existing_addrs_freebsd(iface)
+        else:
+            addrs = set()
+            rc, out, _ = _run([IFCONFIG, "-l"])
+            if rc == 0:
+                for name in out.split():
+                    addrs |= _existing_addrs_freebsd(name)
     else:
         return set()
     if subnet:
@@ -347,6 +474,8 @@ def main():
     system = platform.system()
     if system == "Linux":
         run_linux(args)
+    elif system == "FreeBSD":
+        run_freebsd(args)
     elif system == "Windows":
         run_windows(args)
     else:

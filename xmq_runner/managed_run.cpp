@@ -8,6 +8,7 @@
 
 #include "ScenarioApi.h"
 #include "ScenarioOutput.h"
+#include "platform.h"
 
 #include <sptk5/Exception.h>
 #include <sptk5/StreamLogEngine.h>
@@ -324,53 +325,48 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                        : brokerLower.starts_with("emqx")    ? string("pgrep -x beam.smp")
                        : brokerLower.starts_with("hivemq")  ? string("pgrep -f \"^java .*hivemq.jar\"")
                                                             : string("pgrep -x xmq_server");
-    // hz from the broker's own clock ticks, since the ticks in /proc/pid/stat are in those.
+    // The remote script handles a Linux broker host through /proc and a FreeBSD one through ps.
     const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(sshTarget(spec.server, spec.sshUser)) +
-                              " 'pid=$(" + pgrep + " | head -1); [ -n \"$pid\" ] || exit 0;"
-                              " echo $pid;"
-                              " awk \"{print \\$14 + \\$15}\" /proc/$pid/stat;"
-                              " awk \"/VmRSS/{print \\$2}\" /proc/$pid/status;"
-                              " getconf CLK_TCK'";
+                              " " + shellQuote(platform::remoteBrokerStatsScript(pgrep));
     thread sampler([&]
     {
         while (sampling)
         {
             // stderr is the terminal the TUI draws on: when the broker is between its stop and its
             // start, awk's "cannot open /proc/<pid>/status" lands in the middle of the frame. Only
-            // stdout is the sample.
-            if (FILE* pipe = popen((statsCommand + " 2>/dev/null").c_str(), "r"); pipe != nullptr)
+            // stdout is the sample. A raw fork/exec is used because FreeBSD's stdio fdopen()
+            // rejects descriptors above 32767, which are the only free ones while 50k clients are
+            // connected; popen() then failed for the rest of the measured window.
+            const auto output = platform::shellOutput(statsCommand + " 2>/dev/null");
+            int       pid = 0;
+            int       hz = 0;
+            long long ticks = 0;
+            long      rssKb = 0;
+            if (istringstream fields(output); fields >> pid >> ticks >> rssKb >> hz && hz > 0)
             {
-                int       pid = 0;
-                int       hz = 0;
-                long long ticks = 0;
-                long      rssKb = 0;
-                if (fscanf(pipe, "%d %lld %ld %d", &pid, &ticks, &rssKb, &hz) == 4 && hz > 0)
+                const auto now = steady_clock::now();
+                lock_guard<mutex> lock(statsMutex);
+                if (previous.pid != pid)
                 {
-                    const auto now = steady_clock::now();
-                    lock_guard<mutex> lock(statsMutex);
-                    if (previous.pid != pid)
-                    {
-                        // A restarted broker has its own history; this interval starts from here.
-                        cpuSum = 0;
-                        cpuSamples = 0;
-                        rssPeak = 0;
-                    }
-                    else if (now > previous.at)
-                    {
-                        const auto elapsedMs = duration_cast<milliseconds>(now - previous.at).count();
-                        if (elapsedMs >= 500)
-                        {
-                            const auto rate = static_cast<double>(ticks - previous.ticks) * 100.0 /
-                                              (static_cast<double>(hz) * static_cast<double>(elapsedMs) / 1000.0);
-                            cpuSum += rate;
-                            ++cpuSamples;
-                        }
-                    }
-                    previous = {pid, ticks, now};
-                    rssPeak = max(rssPeak, rssKb / 1024);
-                    stats = {cpuSamples > 0 ? cpuSum / static_cast<double>(cpuSamples) : stats.cpu, rssPeak};
+                    // A restarted broker has its own history; this interval starts from here.
+                    cpuSum = 0;
+                    cpuSamples = 0;
+                    rssPeak = 0;
                 }
-                pclose(pipe);
+                else if (now > previous.at)
+                {
+                    const auto elapsedMs = duration_cast<milliseconds>(now - previous.at).count();
+                    if (elapsedMs >= 500)
+                    {
+                        const auto rate = static_cast<double>(ticks - previous.ticks) * 100.0 /
+                                          (static_cast<double>(hz) * static_cast<double>(elapsedMs) / 1000.0);
+                        cpuSum += rate;
+                        ++cpuSamples;
+                    }
+                }
+                previous = {pid, ticks, now};
+                rssPeak = max(rssPeak, rssKb / 1024);
+                stats = {cpuSamples > 0 ? cpuSum / static_cast<double>(cpuSamples) : stats.cpu, rssPeak};
             }
             this_thread::sleep_for(seconds(2));
         }
@@ -507,7 +503,10 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             persistenceCommand += " --force-restart";
         }
         // Login shell so ~/.profile exports XMQ_ADMIN_PASSWORD on a database-backed XMQ node.
-        const auto persistenceRemote = "bash -lc " + shellQuote(persistenceCommand);
+        // FreeBSD does not necessarily have bash; sh -lc reads the profile there.
+        const auto persistenceRemote = "if command -v bash >/dev/null 2>&1; then bash -lc " +
+                                       shellQuote(persistenceCommand) + "; else sh -lc " +
+                                       shellQuote(persistenceCommand) + "; fi";
         const auto persistence = "ssh -o BatchMode=yes " + shellQuote(sshTarget(spec.server, spec.sshUser)) + " " + shellQuote(persistenceRemote);
         const auto persistenceRc = sshToBroker ? call(persistence, out, logFile) : 0;
         if (persistenceRc != 0)
@@ -532,7 +531,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                     // The echoed command is not the helper's output: "ssh -o ..." or "bash -lc ..."
                     // is the call() log line, and taking it as the refusal would print the whole
                     // command line as the diagnostic.
-                    if (trimmed.starts_with("ssh ") || trimmed.starts_with("bash -lc "))
+                    if (trimmed.starts_with("ssh ") || trimmed.starts_with("bash -lc ") ||
+                        trimmed.starts_with("if command -v bash"))
                     {
                         continue;
                     }
@@ -695,6 +695,17 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             runner.requestStop();
         }
         worker.join();
+        // The worker may have pushed its final interval between the loop's last drain and setting
+        // done; its callback is finished after join(), so this drain is complete and the last
+        // interval (270s of a 300s run) is not lost from the record.
+        {
+            lock_guard<mutex> lock(queueMutex);
+            while (!rows.empty())
+            {
+                results.back().rows.push_back(rows.front());
+                rows.pop();
+            }
+        }
         // The engine's clients are disconnected here, on the thread that owns the run, once its
         // loop has returned. A stopped or failed run must not leave sessions on the broker: the
         // next scenario reuses the process-wide topic namespace and client ids, so a leftover

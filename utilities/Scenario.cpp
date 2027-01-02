@@ -14,9 +14,15 @@
 
 #include <array>
 #include <algorithm>
+#include <system_error>
 #ifndef _WIN32
 #include <sys/socket.h>
 #include <unistd.h>
+#if defined(__FreeBSD__)
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#include <climits>
+#endif
 #endif
 #include "base/ReceiveSteering.h"
 #include "client/Session.h"
@@ -93,8 +99,24 @@ filesystem::path executableDirectory(const filesystem::path& argv0)
     return filesystem::absolute(argv0, errorCode).parent_path();
 #else
     error_code errorCode;
-    auto       executablePath = filesystem::read_symlink("/proc/self/exe", errorCode);
-    if (errorCode)
+    filesystem::path executablePath;
+#if defined(__linux__)
+    executablePath = filesystem::read_symlink("/proc/self/exe", errorCode);
+#elif defined(__FreeBSD__)
+    int    mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1};
+    char   path[PATH_MAX] {};
+    size_t length = sizeof(path);
+    if (sysctl(mib, 4, path, &length, nullptr, 0) == 0 && length > 0)
+    {
+        executablePath = filesystem::path(path);
+        errorCode.clear();
+    }
+    else
+    {
+        errorCode = make_error_code(errc::io_error);
+    }
+#endif
+    if (errorCode || executablePath.empty())
     {
         executablePath = filesystem::absolute(argv0, errorCode);
     }

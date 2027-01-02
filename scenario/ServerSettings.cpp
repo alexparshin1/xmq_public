@@ -27,6 +27,7 @@
 #ifdef _WIN32
 #include <io.h>
 #else
+#include <pwd.h>
 #include <unistd.h>
 #endif
 
@@ -333,7 +334,18 @@ fs::path ServerSettings::userScenarioDirectory()
     {
         return fs::path(xdgConfig) / "xmq" / "xmq_runner";
     }
-    return fs::path(getenv("HOME") ? getenv("HOME") : "") / ".config" / "xmq" / "xmq_runner";
+    string home;
+    if (const char* value = getenv("HOME"); value != nullptr && *value != '\0')
+    {
+        home = value;
+    }
+#ifndef _WIN32
+    else if (const passwd* entry = getpwuid(getuid()); entry != nullptr && entry->pw_dir != nullptr)
+    {
+        home = entry->pw_dir;
+    }
+#endif
+    return fs::path(home) / ".config" / "xmq" / "xmq_runner";
 }
 
 map<string, string> ServerSettings::load(const fs::path& file, const string& profile)

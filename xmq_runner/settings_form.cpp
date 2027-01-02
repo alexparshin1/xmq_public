@@ -18,6 +18,9 @@
 #include <sstream>
 
 #include <sys/stat.h>
+#if defined(__FreeBSD__)
+#include <net/if.h>
+#endif
 
 using namespace std;
 namespace fs = filesystem;
@@ -133,12 +136,19 @@ vector<string> validateServerSettings(const map<string, string>& settings)
         }
         else
         {
+#if defined(__FreeBSD__)
+            if (if_nametoindex(nic->c_str()) == 0)
+            {
+                problems.push_back("CLIENT_NIC: interface '" + *nic + "' does not exist");
+            }
+#else
             error_code error;
             const auto path = fs::path("/sys/class/net") / *nic;
             if (fs::is_directory("/sys/class/net", error) && !fs::is_directory(path, error))
             {
                 problems.push_back("CLIENT_NIC: interface '" + *nic + "' does not exist (" + path.string() + " is missing)");
             }
+#endif
         }
     }
     if (const auto* subnet = valueOf("CLIENT_SUBNET"); subnet != nullptr)
@@ -575,7 +585,10 @@ private:
             const auto row = contentTop + index;
             const auto& setting = rows()[first + static_cast<size_t>(index)];
             const bool  selected = first + static_cast<size_t>(index) == m_cursor;
-            const bool  active = selected;
+            // The profile bar owns the active-input colour while it has focus (including while
+            // naming a new profile); the cursor's row underneath is only the row the keyboard
+            // returns to, not a second active field.
+            const bool  active = selected && !m_barFocused && !m_addingProfile;
             const bool  editingName = active && m_editingName;
 
             if (editingName)

@@ -9,6 +9,7 @@
 #
 # Exit status: 0 when every check passes, 1 otherwise.
 import os
+import shutil
 import subprocess
 import sys
 
@@ -20,19 +21,20 @@ import scenario_settings
 REMOTE_CLIENT = (
     '\n'
     '    path="$HOME/.local/bin/xmq_server"\n'
+    '    [ -x "$path" ] || path=/usr/local/bin/xmq_server\n'
     '    test -x "$path" || exit 1\n'
     '    file -L "$path"\n'
 )
 REMOTE_TYPE = (
     '\n'
     '    flags="$HOME/workspace/xmq/server/CMakeFiles/xmq_server_core.dir/flags.make"\n'
-    '    if [[ -f "$flags" ]] && grep -q -- "-DNDEBUG" "$flags"; then\n'
+    '    if [ -f "$flags" ] && grep -q -- "-DNDEBUG" "$flags"; then\n'
     '        opts=$(grep -oE -- "-O[0-9]" "$flags" | sort -u | tr "\\n" " ")\n'
     '        echo "optimized:${opts:-none}"\n'
     '        exit 0\n'
     '    fi\n'
     '    cache="$HOME/workspace/xmq/CMakeCache.txt"\n'
-    '    if [[ -f "$cache" ]]; then\n'
+    '    if [ -f "$cache" ]; then\n'
     '        type=$(sed -n "s/^CMAKE_BUILD_TYPE:STRING=//p" "$cache" | head -1)\n'
     '        echo "cache:${type:-unset}"\n'
     '    fi\n'
@@ -111,7 +113,7 @@ def capture(argv):
 
 
 def run_local(cmd):
-    return capture(["bash", "-c", cmd])
+    return capture([shutil.which("bash") or "/bin/sh", "-c", cmd])
 
 
 def run_remote(server, cmd):

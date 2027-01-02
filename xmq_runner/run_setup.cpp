@@ -11,6 +11,10 @@
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#if defined(__FreeBSD__)
+#include <net/if.h>
+#include <net/if_types.h>
+#endif
 
 #include <algorithm>
 #include <optional>
@@ -19,6 +23,7 @@
 #include <filesystem>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -28,6 +33,7 @@ namespace stand {
 
 namespace {
 
+#if defined(__linux__)
 /// @brief Trimmed contents of a small file, or empty when it cannot be read.
 string readSmallFile(const string& path)
 {
@@ -48,7 +54,15 @@ bool interfaceHasCarrier(const string& nic)
 {
     return readSmallFile("/sys/class/net/" + nic + "/carrier") == "1";
 }
+#else
+bool interfaceHasCarrier(const string& nic)
+{
+    const auto interfaces = clientInterfaces();
+    return find(interfaces.begin(), interfaces.end(), nic) != interfaces.end();
+}
+#endif
 
+#if defined(__linux__)
 /// @brief Whether the interface is a physical ethernet port, not a bridge, tunnel or wireless one.
 bool isEthernet(const string& nic)
 {
@@ -66,11 +80,33 @@ bool isEthernet(const string& nic)
     }
     return readSmallFile("/sys/class/net/" + nic + "/type") == "1";
 }
+#endif
+
+#if !defined(__linux__)
+/// Names that are bridges, tunnels or wireless devices rather than physical ports.
+bool lookLikeNonEthernet(const string& nic)
+{
+    if (nic == "lo" || nic == "lo0")
+    {
+        return true;
+    }
+    static const char* const others[] {"docker", "virbr", "veth", "br-", "tun", "tap", "wl", "vir", "bridge", "lagg", "pflog", "pfsync", "enc", "gif", "gre", "stf", "wg"};
+    for (const auto* prefix: others)
+    {
+        if (nic.starts_with(prefix))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
 
 } // namespace
 
 vector<string> clientInterfaces()
 {
+#if defined(__linux__)
     error_code error;
     if (!filesystem::is_directory("/sys/class/net", error))
     {
@@ -94,6 +130,45 @@ vector<string> clientInterfaces()
     }
     sort(result.begin(), result.end());
     return result;
+#else
+    // FreeBSD has no /sys: getifaddrs() reports the link layer as AF_LINK, with if_data carrying
+    // the interface type and flags (up, running/carrier).
+    vector<string> result;
+    set<string>    seen;
+    ifaddrs*       list = nullptr;
+    if (getifaddrs(&list) != 0)
+    {
+        return result;
+    }
+    for (auto* item = list; item != nullptr; item = item->ifa_next)
+    {
+        if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_LINK || item->ifa_name == nullptr)
+        {
+            continue;
+        }
+        const auto name = string(item->ifa_name);
+        if (lookLikeNonEthernet(name) || (item->ifa_flags & IFF_UP) == 0 || (item->ifa_flags & IFF_RUNNING) == 0)
+        {
+            continue;
+        }
+        const auto* data = static_cast<const if_data*>(item->ifa_data);
+#if defined(__FreeBSD__)
+        if (data == nullptr || data->ifi_type != IFT_ETHER)
+        {
+            continue;
+        }
+#else
+        (void) data;
+#endif
+        if (seen.insert(name).second)
+        {
+            result.push_back(name);
+        }
+    }
+    freeifaddrs(list);
+    sort(result.begin(), result.end());
+    return result;
+#endif
 }
 
 size_t boundAddressCount(const string& nic, const string& subnet, const int first, const int count)
@@ -199,8 +274,15 @@ void removeCreatedAddresses()
         {
             continue;
         }
-        const auto command = "sudo -n ip addr del " + entry.substr(0, space) + " dev " + entry.substr(space + 1) +
+        const auto addressAndPrefix = entry.substr(0, space);
+        const auto nic = entry.substr(space + 1);
+#if defined(__FreeBSD__)
+        const auto address = addressAndPrefix.substr(0, addressAndPrefix.find('/'));
+        const auto command = "sudo -n /sbin/ifconfig " + nic + " inet " + address + " delete </dev/null >/dev/null 2>&1";
+#else
+        const auto command = "sudo -n ip addr del " + addressAndPrefix + " dev " + nic +
                              " </dev/null >/dev/null 2>&1";
+#endif
         (void)system(command.c_str());
     }
     createdAddresses.clear();

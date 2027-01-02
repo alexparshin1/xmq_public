@@ -254,16 +254,29 @@ def format_elapsed(seconds):
 def nic_counters():
     if not nic:
         return ''
-    if not os.path.isfile('/proc/net/dev'):
+    if os.path.isfile('/proc/net/dev'):
+        want = nic + ':'
+        with open('/proc/net/dev', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                fields = line.split()
+                if fields and fields[0] == want:
+                    rx = fields[5] if len(fields) > 5 else ''
+                    tx = fields[12] if len(fields) > 12 else ''
+                    return rx + ' ' + tx
         return ''
-    want = nic + ':'
-    with open('/proc/net/dev', encoding='utf-8', errors='replace') as f:
-        for line in f:
-            fields = line.split()
-            if fields and fields[0] == want:
-                rx = fields[5] if len(fields) > 5 else ''
-                tx = fields[12] if len(fields) > 12 else ''
-                return rx + ' ' + tx
+    # FreeBSD: netstat -I <nic> -b -n reports Ipkts Ierrs Idrop Ibytes Opkts Oerrs ...
+    # The link row is the one with <Link#N>; Idrop and Oerrs are the drop counters.
+    try:
+        result = subprocess.run(["netstat", "-I", nic, "-b", "-n"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return ''
+    if result.returncode != 0:
+        return ''
+    for line in result.stdout.decode('utf-8', 'replace').splitlines():
+        fields = line.split()
+        if len(fields) >= 10 and fields[0] == nic and fields[2].startswith('<Link#'):
+            return fields[6] + ' ' + fields[9]
     return ''
 
 
@@ -599,30 +612,47 @@ def write_record():
 # The sampler reads /proc directly rather than asking ps for %cpu: ps reports an average over the
 # whole life of the process, and a broker started before the run and left running after it is not
 # the run.
-SAMPLER = """    # Whatever the last scenario left behind goes first, or two samplers write one file.
+SAMPLER = r"""    # Whatever the last scenario left behind goes first, or two samplers write one file.
     [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
     rm -rf "$DIR"; mkdir -p "$DIR"
     case "$PROCESS" in
-      java) pid=$(pgrep -f '^java .*hivemq\\.jar' | head -1) ;;
+      java) pid=$(pgrep -f '^java .*hivemq\.jar' | head -1) ;;
       *)    pid=$(pgrep -x "$PROCESS" | head -1) ;;
     esac
     [ -n "$pid" ] || { echo "no process matching $PROCESS" > "$DIR/error"; exit 0; }
-    hz=$(getconf CLK_TCK)
-    setsid bash -c '
-      pid=$1; hz=$2; dir=$3
-      prev=$(awk "{print \\$14 + \\$15}" "/proc/$pid/stat" 2>/dev/null)
-      while [ -d "/proc/$pid" ]; do
-        sleep 2
-        now=$(awk "{print \\$14 + \\$15}" "/proc/$pid/stat" 2>/dev/null) || break
-        [ -n "$now" ] || break
-        rss=$(awk "/VmRSS/{print \\$2}" "/proc/$pid/status" 2>/dev/null)
-        echo "$(( (now - prev) * 100 / hz / 2 )) ${rss:-0} $(date +%s)" >> "$dir/samples"
-        prev=$now
-      done
-    ' _ "$pid" "$hz" "$DIR" >/dev/null 2>&1 &
+    if [ -r "/proc/$pid/stat" ] && [ -r "/proc/$pid/status" ]; then
+      hz=$(getconf CLK_TCK)
+      nohup sh -c '
+        pid=$1; hz=$2; dir=$3
+        prev=$(awk "{print \$14 + \$15}" "/proc/$pid/stat" 2>/dev/null)
+        while [ -d "/proc/$pid" ]; do
+          sleep 2
+          now=$(awk "{print \$14 + \$15}" "/proc/$pid/stat" 2>/dev/null) || break
+          [ -n "$now" ] || break
+          rss=$(awk "/VmRSS/{print \$2}" "/proc/$pid/status" 2>/dev/null)
+          echo "$(( (now - prev) * 100 / hz / 2 )) ${rss:-0} $(date +%s)" >> "$dir/samples"
+          prev=$now
+        done
+      ' _ "$pid" "$hz" "$DIR" >/dev/null 2>&1 &
+    else
+      nohup sh -c '
+        pid=$1; dir=$2
+        cpu_time() {
+          ps -o time= -p "$pid" 2>/dev/null | awk -F: "{ if (NF==3) print int((\$1*3600+\$2*60+\$3)*1000); else if (NF==2) print int((\$1*60+\$2)*1000); else print int(\$1*1000) }"
+        }
+        prev=$(cpu_time)
+        while kill -0 "$pid" 2>/dev/null; do
+          sleep 2
+          now=$(cpu_time)
+          [ -n "$now" ] || break
+          rss=$(ps -o rss= -p "$pid" 2>/dev/null | tr -d " ")
+          echo "$(( (now - prev) / 20 )) ${rss:-0} $(date +%s)" >> "$dir/samples"
+          prev=$now
+        done
+      ' _ "$pid" "$DIR" >/dev/null 2>&1 &
+    fi
     echo $! > "$DIR/pid"
 """
-
 READER = """    [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
     [ -f "$DIR/samples" ] && cat "$DIR/samples"
     rm -rf "$DIR"
@@ -657,7 +687,7 @@ def _kill_pid(pid_file, group=False):
 
 def start_broker_stats(live_samples):
     if stats_host:
-        command = "PROCESS='{0}' DIR='{1}' bash -s".format(stats_process, stats_dir)
+        command = "PROCESS='{0}' DIR='{1}' sh -s".format(stats_process, stats_dir)
         try:
             subprocess.run(["ssh", stats_host, command], input=SAMPLER.encode('utf-8'),
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -681,7 +711,7 @@ def read_broker_stats(samples_file):
     if stats_host:
         if os.path.isfile(stats_dir + '.follow'):
             _kill_pid(stats_dir + '.follow')
-        command = "DIR='{0}' bash -s".format(stats_dir)
+        command = "DIR='{0}' sh -s".format(stats_dir)
         try:
             with open(samples_file, 'wb') as out:
                 subprocess.run(["ssh", stats_host, command], input=READER.encode('utf-8'),
@@ -724,20 +754,13 @@ def print_log_tail(log):
 
 
 def xmq_scn_running():
+    # pgrep exists on Linux and FreeBSD; /proc is optional on FreeBSD.
     try:
-        pids = [name for name in os.listdir('/proc') if name.isdigit()]
+        result = subprocess.run(["pgrep", "-x", "xmq_scn"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         return []
-    found = []
-    for pid in pids:
-        try:
-            with open('/proc/' + pid + '/comm') as f:
-                comm = f.read().strip()
-        except OSError:
-            continue
-        if comm == 'xmq_scn':
-            found.append(pid)
-    return found
+    return [pid for pid in result.stdout.decode('utf-8', 'replace').split() if pid.isdigit()]
 
 
 def main():

@@ -12,8 +12,15 @@
 import argparse
 import os
 import platform
+import shutil
 import subprocess
 import sys
+
+
+# FreeBSD keeps these in /sbin, which is not always on a non-root user's PATH.
+IFCONFIG = shutil.which("ifconfig") or "/sbin/ifconfig"
+ROUTE = shutil.which("route") or "/sbin/route"
+PING = shutil.which("ping") or "/sbin/ping"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -146,6 +153,85 @@ def run_linux(args):
                 sys.exit(rc)
 
 
+# --- FreeBSD backend ---------------------------------------------------------
+
+def _autodetect_iface_freebsd(subnet):
+    prefix = subnet + "."
+    rc, out, _ = _run([IFCONFIG, "-l"])
+    if rc == 0:
+        for iface in out.split():
+            rc2, out2, _ = _run([IFCONFIG, iface])
+            if rc2 != 0:
+                continue
+            for line in out2.splitlines():
+                fields = line.split()
+                if len(fields) >= 2 and fields[0] == "inet" and fields[1].startswith(prefix):
+                    return iface
+    rc, out, _ = _run([ROUTE, "-n", "get", "default"])
+    if rc == 0:
+        for line in out.splitlines():
+            text = line.strip()
+            if text.startswith("interface:"):
+                iface = text.split(":", 1)[1].strip()
+                if iface and not iface.startswith(("tun", "tap", "ppp", "wg")):
+                    return iface
+    return ""
+
+
+def _existing_addrs_freebsd(iface):
+    rc, out, _ = _run([IFCONFIG, iface])
+    if rc != 0:
+        return set()
+    addrs = set()
+    for line in out.splitlines():
+        fields = line.split()
+        for index, field in enumerate(fields[:-1]):
+            if field == "inet":
+                addrs.add(fields[index + 1].split("/")[0])
+    return addrs
+
+
+def run_freebsd(args):
+    subnet, prefix = args.subnet, args.prefix_len
+    first, count = args.first, args.count
+    dry_run = args.dry_run
+
+    iface = args.iface
+    if not iface:
+        iface = _autodetect_iface_freebsd(subnet)
+        if not iface:
+            sys.stderr.write(
+                "Could not autodetect an interface for {0}.0/{1}; "
+                "pass -i <iface>\n".format(subnet, prefix))
+            sys.exit(1)
+
+    last = first + count - 1
+    sys.stdout.write(
+        "Removing {0} addresses {1}.{2}-{3}/{4} from {5}\n".format(
+            count, subnet, first, last, prefix, iface))
+
+    existing = _existing_addrs_freebsd(iface)
+
+    for i in range(first, last + 1):
+        ip = "{0}.{1}".format(subnet, i)
+        ip_addr = "{0}/{1}".format(ip, prefix)
+        if ip not in existing:
+            sys.stdout.write(
+                "  {0} not present on {1}, skipping\n".format(ip_addr, iface))
+            continue
+        if dry_run:
+            sys.stdout.write(
+                "would run: ifconfig {0} inet {1} delete\n".format(iface, ip))
+        else:
+            cmd = [IFCONFIG, iface, "inet", ip, "delete"]
+            if not _is_root():
+                cmd = ["sudo"] + cmd
+            rc, _, err = _run(cmd)
+            if rc != 0:
+                sys.stderr.write(err)
+                sys.exit(rc)
+
+
 # --- Windows backend (requires owner verification on Windows) ----------------
 
 def _autodetect_iface_windows(subnet):
@@ -223,6 +309,8 @@ def main():
     system = platform.system()
     if system == "Linux":
         run_linux(args)
+    elif system == "FreeBSD":
+        run_freebsd(args)
     elif system == "Windows":
         run_windows(args)
     else:

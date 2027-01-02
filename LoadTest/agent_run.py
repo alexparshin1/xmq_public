@@ -54,18 +54,13 @@ the run ends, printed there.
 
 
 def xmq_scn_running():
+    # pgrep exists on Linux and FreeBSD; /proc is not guaranteed to be mounted on FreeBSD.
     try:
-        pids = [name for name in os.listdir("/proc") if name.isdigit()]
+        result = subprocess.run(["pgrep", "-x", "xmq_scn"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return result.returncode == 0
     except OSError:
         return False
-    for pid in pids:
-        try:
-            with open("/proc/" + pid + "/comm") as f:
-                if f.read().strip() == "xmq_scn":
-                    return True
-        except OSError:
-            continue
-    return False
 
 
 def run_detached_child(log, status_file, runner, forward):
