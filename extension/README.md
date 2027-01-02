@@ -9,6 +9,9 @@ compiler and another standard library, and loaded into the broker's process. A C
 that line breaks silently when any of those differ. You still write C++: `XmqExtension.h` wraps the
 C in a base class, and the boundary stays C underneath.
 
+For a step-by-step walkthrough using the `demo/auth` extension and CLI as the worked example, see
+[`doc/HowToAuthenticationExtension.md`](../doc/HowToAuthenticationExtension.md).
+
 ## Start with the generator
 
 For optional sections, conditional fields and name-to-value presets without JavaScript, see

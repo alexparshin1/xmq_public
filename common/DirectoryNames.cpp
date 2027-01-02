@@ -16,6 +16,7 @@
 
 #include "base/xmq-config.h"
 
+#include <cstdlib>
 #include <filesystem>
 
 #ifdef _WIN32
@@ -40,6 +41,10 @@ std::filesystem::path DirectoryNames::binDirectory()
 
 std::filesystem::path DirectoryNames::dataDirectory()
 {
+    // Under strict snap confinement the compiled-in /var/lib/xmq is not writable; snapd
+    // provides $SNAP_COMMON for state that has to survive across revisions.
+    if (const char* snapCommon = std::getenv("SNAP_COMMON"); snapCommon != nullptr && *snapCommon != '\0')
+        return snapCommon;
     return XMQ_DATA_DIRECTORY;
 }
 

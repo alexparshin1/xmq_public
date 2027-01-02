@@ -58,12 +58,64 @@ export default function SSLKeysDocumentation() {
             <p>
                 A <b>Client CRL bundle</b> enables full-chain revocation checks at every MQTT CONNECT.
                 Upload current, signed PEM CRLs for all issuers in the chain. Missing, invalid or expired
-                CRLs fail closed. Replace the bundle on every node before it expires. There is no
-                automatic download or OCSP, and already connected clients are not evicted.
+                CRLs fail closed. Replace the bundle on every node before it expires.
                 Enabling either policy requires a CA and positive verify depth, and applies to
                 <b> every MQTT connection on this node</b>, including bridges and cluster peers.
                 Plain TCP/WS cannot bypass it. Untouched uploads keep existing files; to disable CRL
                 enforcement, clear <code>connections.ssl_keys.crlfile</code> in configuration and restart.
+            </p>
+
+            <h5 id="revocation-automation">Automatic revocation checking</h5>
+
+            <p>
+                Beyond an uploaded bundle, the broker can check revocation on its own. Four settings
+                on the <b>SSL Keys</b> page drive it; all are off by default, so a configuration
+                written before they existed behaves exactly as before, and every one of them fails
+                closed - a check that cannot be satisfied refuses the connection rather than letting
+                it through.
+            </p>
+
+            <ul>
+                <li>
+                    <b>OCSP stapling responder</b>
+                    (<code>ocsp_responder_url</code>): the URL the broker fetches the status of its
+                    own certificate from, and staples the responder&apos;s answer into every TLS
+                    handshake, so an <code>openssl s_client -status</code> shows a response. The
+                    answer is validated before it is stapled - one the broker cannot vouch for is
+                    not stapled, and the handshake continues without it rather than failing.
+                    Stapling is an optimisation; it never admits or refuses a client on its own.
+                </li>
+                <li>
+                    <b>Client certificate OCSP check</b>
+                    (<code>ocsp_url</code>): the URL the status of a connecting client&apos;s
+                    certificate is asked of at MQTT CONNECT. The broker asks this configured
+                    responder; a distribution point embedded in the client certificate is not
+                    consulted. A revoked certificate refuses the CONNECT; so does a status that
+                    cannot be determined, and so does a responder that cannot be reached. There is
+                    no fail-open mode. Needs a client CA certificate and a positive verify depth.
+                </li>
+                <li>
+                    <b>Automatic CRL fetch</b> (<code>crl_url</code>): where a certificate revocation
+                    list is fetched from - a URL or a file path; the bytes may be PEM or DER. The
+                    list is fetched on a timer and checked at each CONNECT, replacing the need to
+                    upload a bundle by hand. A fetched
+                    list that is missing or expired refuses the CONNECT rather than skipping the check.
+                    The fetched list is added beside the configured CRL bundle; distribution points
+                    embedded in certificates are not read. Needs a client CA and positive verify depth.
+                </li>
+                <li>
+                    <b>Refresh interval</b> (<code>ocsp_refresh_seconds</code>): how often the staple
+                    and the fetched CRLs are refreshed, in seconds. Absent or 0 means the default,
+                    3600. A failed refresh retries within a minute, so a responder that comes back is
+                    noticed without waiting a full interval.
+                </li>
+            </ul>
+
+            <p>
+                Each of these can be overridden on one encrypted listener; the
+                <Link to="/xmq_doc_listeners">Listeners</Link> page describes the per-listener fields.
+                The revocation state is refreshed without a restart, and a CRL fetched from its
+                distribution point replaces the previous list on the next refresh cycle.
             </p>
 
             <p>

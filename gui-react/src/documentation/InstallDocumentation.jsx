@@ -7,8 +7,36 @@ export default function InstallDocumentation() {
             <h4 id="install">Install XMQ</h4>
 
             <p>
-                XMQ can be installed from the Ubuntu PPA, from a binary package for your
-                operating system, or built from source.
+                XMQ can be installed from the Ubuntu PPA, from the Snap Store, from a binary
+                package for your operating system, or built from source.
+            </p>
+
+            <h5 id="install-snap">Linux: Install from Snap Store</h5>
+
+            <p>
+                On Linux systems with snapd, the broker is published in the Snap Store as{" "}
+                <code>xmq-broker</code>. The snap is a strict-confinement service, currently
+                built for amd64, and starts the broker as soon as it is installed.
+            </p>
+
+            <pre className="userManualCode">{`sudo snap install xmq-broker`}</pre>
+
+            <p>
+                Configuration, certificates, accounts, logs and default backup and trace files
+                live under <code>/var/snap/xmq-broker/common</code> rather than under{" "}
+                <code>/etc/xmq</code> and <code>/var/log/xmq</code>. Set the administrator
+                password once and restart the broker:
+            </p>
+
+            <pre className="userManualCode">{`printf '%s' 'choose-a-password' | sudo snap run xmq-broker.xmq-server --set-password admin
+sudo snap restart xmq-broker`}</pre>
+
+            <p>
+                The configuration interface is on <code>https://127.0.0.1:18883</code> until
+                the password is set. Service logs are available with{" "}
+                <code>snap logs xmq-broker</code>, and{" "}
+                <code>sudo snap run xmq-broker.xmq-server --check-config</code> checks the live
+                configuration.
             </p>
 
             <h5 id="install-ppa">Ubuntu, Debian, Linux Mint: Install from PPA</h5>
@@ -156,7 +184,11 @@ cmake --install xmq-build`}</pre>
 
             <p>
                 On Windows the equivalents live under <code>C:\ProgramData\xmq</code>, with the
-                program files in <code>C:\Program Files\xmq</code>.
+                program files in <code>C:\Program Files\xmq</code>. In the snap, configuration,
+                certificates, accounts and logs live under{" "}
+                <code>/var/snap/xmq-broker/common</code>, the web interface is under{" "}
+                <code>/snap/xmq-broker/current/lib/xmq</code>, and the binaries are under{" "}
+                <code>/snap/xmq-broker/current/bin</code>.
             </p>
 
             <h5>Running the server</h5>
@@ -181,6 +213,14 @@ sudo journalctl -u xmq_server -f`}</pre>
                 hand, from an init script, in a container - the broker is unchanged: there is no
                 notification socket, and nothing is sent.
             </p>
+
+            <p>
+                When installed from the snap, the broker is managed by snapd instead of the
+                package&apos;s systemd unit:
+            </p>
+            <pre className="userManualCode">{`sudo snap services xmq-broker
+sudo snap restart xmq-broker
+snap logs xmq-broker`}</pre>
 
             <p>
                 On FreeBSD the package installs an <code>rc.d</code> script instead:

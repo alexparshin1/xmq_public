@@ -1,5 +1,8 @@
 # Demo authentication: SCRAM-SHA-256 and HMAC-SHA256 over MQTT 5 AUTH
 
+For the general guide to writing an authentication extension, with this demo as the worked
+example, see [`doc/HowToAuthenticationExtension.md`](../../doc/HowToAuthenticationExtension.md).
+
 This is a demonstration pair, not a production authenticator:
 
 - `libxmq_demo_auth.so` — a broker extension declaring `XMQ_CAP_ENHANCED_AUTHENTICATOR`. It drives
@@ -144,6 +147,8 @@ exchange; the client checks `v=` to authenticate the broker. Channel binding (`p
 and authorization ids are not supported and are refused.
 
 ### HMAC-SHA256
+
+HMAC messages are carried in the `AuthenticationData` property of the AUTH packets:
 
 1. Server (`AUTH 0x18`): a 16-byte nonce, hex encoded (32 characters).
 2. Client (`AUTH 0x18`): `hex(HMAC-SHA256(secret, nonce + ":" + client_id))`, lowercase.

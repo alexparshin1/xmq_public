@@ -113,12 +113,18 @@ export default function RequirementsDocumentation() {
                     <td>10, 11, Server</td>
                     <td>installer</td>
                 </tr>
+                <tr>
+                    <td>Linux, Snap</td>
+                    <td>systems with snapd</td>
+                    <td><code>snap</code></td>
+                </tr>
                 </tbody>
             </table>
 
             <p>
-                Other Linux distributions of comparable vintage generally work when built from
-                source, but only the versions listed here are tested and packaged.
+                The Snap package (<code>xmq-broker</code>) is an amd64 build. Other Linux
+                distributions of comparable vintage generally work when built from source, but
+                only the versions listed here are tested and packaged.
             </p>
 
             <h4>Dependencies</h4>
