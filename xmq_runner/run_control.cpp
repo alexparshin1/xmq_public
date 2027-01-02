@@ -10,6 +10,7 @@
 #include <sstream>
 #include <vector>
 
+#ifndef _WIN32
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -18,6 +19,9 @@
 #include <unistd.h>
 
 extern char** environ;
+#endif
+
+#include "platform.h"
 
 using namespace std;
 namespace fs = std::filesystem;
@@ -68,16 +72,6 @@ string failureDiagnostic(const string& path)
     return diagnostic.empty() ? last : diagnostic;
 }
 
-string quote(const string& value)
-{
-    string quoted {"'"};
-    for (const auto character: value)
-    {
-        quoted += character == '\'' ? string {"'\\''"} : string {character};
-    }
-    return quoted + '\'';
-}
-
 /// The run directory is created here rather than by stand_run.py so that the log and the pid file
 /// have somewhere to live from the first moment: a start that fails immediately still says why.
 bool ensureDirectory(const fs::path& directory, string& problem)
@@ -103,6 +97,10 @@ fs::path pidFile(const fs::path& out)
 // as a unit: the parenthesized executable name may contain spaces and ')'.
 string processStart(long pid)
 {
+#ifdef _WIN32
+    (void)pid;
+    return {};
+#else
     ifstream stat("/proc/" + to_string(pid) + "/stat");
     string line;
     getline(stat, line);
@@ -125,6 +123,7 @@ string processStart(long pid)
         }
     }
     return value;
+#endif
 }
 
 } // namespace
@@ -199,6 +198,12 @@ void RunControl::writePidFile() const
 
 bool RunControl::alive() const
 {
+#ifdef _WIN32
+    // On Windows runs are owned in-process by ManagedRun; there is no /proc to attach to an
+    // external shell run.
+    (void)m_spec;
+    return false;
+#else
     if (m_state.pid <= 0)
     {
         return false;
@@ -215,6 +220,7 @@ bool RunControl::alive() const
     ifstream cmdline("/proc/" + to_string(m_state.pid) + "/cmdline", ios::binary);
     string   command((istreambuf_iterator<char>(cmdline)), istreambuf_iterator<char>());
     return command.find(m_spec.file.filename().string()) != string::npos;
+#endif
 }
 
 bool RunControl::canStart() const
@@ -348,6 +354,9 @@ void RunControl::stop()
         return;
     }
 
+#ifdef _WIN32
+    m_state.lastAction = "stopping external runs is not supported on Windows";
+#else
     // The process group, so the shell, the scripts and xmq_scn all get it; a broker restart is on
     // the far side of ssh and is left to fail its own way rather than half-done.
     if (kill(-static_cast<pid_t>(m_state.pid), SIGTERM) != 0 && kill(static_cast<pid_t>(m_state.pid), SIGTERM) != 0)
@@ -358,6 +367,7 @@ void RunControl::stop()
     m_stopping = true;
     m_stopDeadline = chrono::steady_clock::now() + killAfter;
     m_state.lastAction = "stopping (SIGTERM)";
+#endif
 }
 
 string RunControl::filingTarget() const
@@ -402,16 +412,14 @@ void RunControl::file()
     }
 
     const auto script = loadTestDirectory() / "file_results.py";
-    const auto command = quote(script.string()) + " " + quote(m_state.record) + " 2>&1";
+    const auto result = platform::captureProcess({platform::pythonExecutable(), script.string(), m_state.record});
 
     vector<string> output;
-    if (FILE* pipe = popen(command.c_str(), "r"); pipe != nullptr)
     {
-        char buffer[512];
-        while (fgets(buffer, sizeof(buffer), pipe) != nullptr)
+        istringstream lines(result.output);
+        for (string line; getline(lines, line);)
         {
-            string line(buffer);
-            while (!line.empty() && (line.back() == '\n' || line.back() == '\r'))
+            while (!line.empty() && (line.back() == '\r'))
             {
                 line.pop_back();
             }
@@ -420,7 +428,6 @@ void RunControl::file()
                 output.push_back(line);
             }
         }
-        pclose(pipe);
     }
 
     if (output.empty())
@@ -474,6 +481,12 @@ void RunControl::poll()
         return;
     }
 
+#ifdef _WIN32
+    m_state.phase = RunPhase::Exited;
+    m_state.exitCode = -1;
+    m_state.lastAction = "external run control is not available on Windows";
+    return;
+#else
     int        status = 0;
     const auto result = waitpid(static_cast<pid_t>(m_state.pid), &status, WNOHANG);
     if (result == static_cast<pid_t>(m_state.pid))
@@ -529,6 +542,7 @@ void RunControl::poll()
         m_state.exitCode = -1;
         m_state.lastAction = "run ended (exit status unknown: not started by this screen)";
     }
+#endif
 }
 
 } // namespace stand

@@ -335,11 +335,20 @@ fs::path ServerSettings::userScenarioDirectory()
         return fs::path(xdgConfig) / "xmq" / "xmq_runner";
     }
     string home;
+#ifdef _WIN32
+    if (const char* value = getenv("USERPROFILE"); value != nullptr && *value != '\0')
+    {
+        home = value;
+    }
+    else if (const char* value = getenv("HOME"); value != nullptr && *value != '\0')
+    {
+        home = value;
+    }
+#else
     if (const char* value = getenv("HOME"); value != nullptr && *value != '\0')
     {
         home = value;
     }
-#ifndef _WIN32
     else if (const passwd* entry = getpwuid(getuid()); entry != nullptr && entry->pw_dir != nullptr)
     {
         home = entry->pw_dir;

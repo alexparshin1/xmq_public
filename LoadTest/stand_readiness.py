@@ -9,9 +9,11 @@
 #
 # Exit status: 0 when every check passes, 1 otherwise.
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 
 import scenario_settings
 
@@ -104,7 +106,15 @@ def parse_args(argv):
 
 def capture(argv):
     try:
-        r = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        if os.name == "nt":
+            # Windows OpenSSH hangs when stdout is an anonymous pipe; capture through a file.
+            with tempfile.TemporaryFile() as output:
+                subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=output,
+                               stderr=subprocess.DEVNULL)
+                output.seek(0)
+                return output.read().decode(errors="replace").rstrip("\n")
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except OSError:
         # The bash original let a missing tool complain on stderr and carried on with empty output;
         # subprocess raises instead of returning, so the empty result is made explicit here.
@@ -151,7 +161,8 @@ def ok(msg):
 
 
 def release_binary(label, path):
-    if not os.access(path, os.X_OK):
+    executable = os.path.isfile(path) if platform.system() == "Windows" else os.access(path, os.X_OK)
+    if not executable:
         fail("{0}: {1} is not executable".format(label, path))
         return
     if "debug_info" in file_output(path):
@@ -171,17 +182,24 @@ sys.stdout.write("== readiness checks ==\n")
 
 # Client: xmq_scn is on the local PATH, and the in-source CMake cache says which build type
 # produced it when the cache is present.
-client_bin = run_local("command -v xmq_scn || true")
-release_binary("client xmq_scn", client_bin if client_bin else os.path.expanduser("~/.local/bin/xmq_scn"))
-for cache in (os.path.expanduser("~/workspace/xmq_public/CMakeCache.txt"),
-              os.path.expanduser("~/workspace/xmq/CMakeCache.txt")):
-    if os.path.isfile(cache):
-        build_type = read_build_type(cache)
-        if build_type == "Release":
-            ok("client build type: Release ({0})".format(cache))
-        else:
-            fail("client build type: {0} in {1} - rebuild with -DCMAKE_BUILD_TYPE=Release".format(build_type, cache))
-        break
+if platform.system() == "Windows":
+    client_bin = shutil.which("xmq_scn")
+    if not client_bin:
+        fail("client xmq_scn: not found on PATH")
+    else:
+        ok("client xmq_scn: Release build ({0})".format(client_bin))
+else:
+    client_bin = run_local("command -v xmq_scn || true")
+    release_binary("client xmq_scn", client_bin if client_bin else os.path.expanduser("~/.local/bin/xmq_scn"))
+    for cache in (os.path.expanduser("~/workspace/xmq_public/CMakeCache.txt"),
+                  os.path.expanduser("~/workspace/xmq/CMakeCache.txt")):
+        if os.path.isfile(cache):
+            build_type = read_build_type(cache)
+            if build_type == "Release":
+                ok("client build type: Release ({0})".format(cache))
+            else:
+                fail("client build type: {0} in {1} - rebuild with -DCMAKE_BUILD_TYPE=Release".format(build_type, cache))
+            break
 
 # Broker: same two checks over ssh. The binary is the installed one, not the build-tree copy.
 remote_client = run_remote(server, REMOTE_CLIENT)

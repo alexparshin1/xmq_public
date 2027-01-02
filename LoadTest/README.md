@@ -1,6 +1,7 @@
 # XMQ MQTT Load Testing Suite
 
-This directory contains scripts and scenario files for use with xmq_scn MQTT Load Testing utility on Linux.
+This directory contains scripts and scenario files for use with the `xmq_scn` MQTT load-testing
+utility on Linux, FreeBSD and Windows.
 
 The main script is run_load_test.py. If you run it without command line arguments, or with the wrong arguments, it will
 print help explaining its command line options.
@@ -57,6 +58,18 @@ High connection counts need kernel and per-user limits raised beyond their defau
 exact symptom when it is wrong, and a verification checklist — including two traps that
 cost a day of debugging: a `ulimit -n` line in `~/.profile` that silently caps every run,
 and `nf_conntrack` packet drops that look exactly like a broker fault.
+
+### Windows client hosts
+
+The same `xmq_runner`, `xmq_scn` and Python helper scripts run natively on Windows; WSL is not
+required. The helpers use Python 3 and the OpenSSH client (`ssh.exe`) on `PATH`. Source
+addresses are added and removed with `netsh` by `make_ip_addresses.py` and
+`remove_ip_addresses.py`; the Windows client normally uses a dedicated subnet such as `10.2.1`
+on its Ethernet interface. The Windows dynamic TCP port range is checked by `preflight.py` with
+`netsh int ipv4 show dynamicport tcp` (the default range is smaller than the 60000 ports per
+source address the bench assumes, which preflight reports as a NOTE). The server tuning in
+`setup/` remains Linux-specific; Windows client settings are described on the website's Tuning
+page.
 
 Install once per machine (client and server both need this — see `setup/README.md` for the
 full command list):

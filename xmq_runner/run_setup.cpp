@@ -7,14 +7,7 @@
 #include "theme.h"
 #include "tui.h"
 
-#include <arpa/inet.h>
-#include <ifaddrs.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#if defined(__FreeBSD__)
-#include <net/if.h>
-#include <net/if_types.h>
-#endif
+#include "platform.h"
 
 #include <algorithm>
 #include <optional>
@@ -31,188 +24,38 @@ using namespace std;
 
 namespace stand {
 
-namespace {
-
-#if defined(__linux__)
-/// @brief Trimmed contents of a small file, or empty when it cannot be read.
-string readSmallFile(const string& path)
-{
-    ifstream in(path);
-    string   text;
-    if (in.is_open())
-    {
-        getline(in, text);
-    }
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
-    {
-        text.pop_back();
-    }
-    return text;
-}
-
-bool interfaceHasCarrier(const string& nic)
-{
-    return readSmallFile("/sys/class/net/" + nic + "/carrier") == "1";
-}
-#else
-bool interfaceHasCarrier(const string& nic)
-{
-    const auto interfaces = clientInterfaces();
-    return find(interfaces.begin(), interfaces.end(), nic) != interfaces.end();
-}
-#endif
-
-#if defined(__linux__)
-/// @brief Whether the interface is a physical ethernet port, not a bridge, tunnel or wireless one.
-bool isEthernet(const string& nic)
-{
-    if (nic == "lo")
-    {
-        return false;
-    }
-    static const char* const others[] {"docker", "virbr", "veth", "br-", "tun", "tap", "wl", "vir"};
-    for (const auto* prefix: others)
-    {
-        if (nic.starts_with(prefix))
-        {
-            return false;
-        }
-    }
-    return readSmallFile("/sys/class/net/" + nic + "/type") == "1";
-}
-#endif
-
-#if !defined(__linux__)
-/// Names that are bridges, tunnels or wireless devices rather than physical ports.
-bool lookLikeNonEthernet(const string& nic)
-{
-    if (nic == "lo" || nic == "lo0")
-    {
-        return true;
-    }
-    static const char* const others[] {"docker", "virbr", "veth", "br-", "tun", "tap", "wl", "vir", "bridge", "lagg", "pflog", "pfsync", "enc", "gif", "gre", "stf", "wg"};
-    for (const auto* prefix: others)
-    {
-        if (nic.starts_with(prefix))
-        {
-            return true;
-        }
-    }
-    return false;
-}
-#endif
-
-} // namespace
-
 vector<string> clientInterfaces()
 {
-#if defined(__linux__)
-    error_code error;
-    if (!filesystem::is_directory("/sys/class/net", error))
-    {
-        return {};
-    }
-    vector<string> result;
-    for (const auto& entry: filesystem::directory_iterator("/sys/class/net"))
-    {
-        error_code ignored;
-        if (!entry.is_symlink(ignored) && !filesystem::is_directory(entry.path(), ignored))
-        {
-            continue;
-        }
-        const auto name = entry.path().filename().string();
-        // Only ports with a cable: a list of names a person has to know the machine to read is
-        // not a choice, and picking one that is down binds the source addresses to nothing.
-        if (isEthernet(name) && interfaceHasCarrier(name))
-        {
-            result.push_back(name);
-        }
-    }
-    sort(result.begin(), result.end());
-    return result;
-#else
-    // FreeBSD has no /sys: getifaddrs() reports the link layer as AF_LINK, with if_data carrying
-    // the interface type and flags (up, running/carrier).
-    vector<string> result;
-    set<string>    seen;
-    ifaddrs*       list = nullptr;
-    if (getifaddrs(&list) != 0)
-    {
-        return result;
-    }
-    for (auto* item = list; item != nullptr; item = item->ifa_next)
-    {
-        if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_LINK || item->ifa_name == nullptr)
-        {
-            continue;
-        }
-        const auto name = string(item->ifa_name);
-        if (lookLikeNonEthernet(name) || (item->ifa_flags & IFF_UP) == 0 || (item->ifa_flags & IFF_RUNNING) == 0)
-        {
-            continue;
-        }
-        const auto* data = static_cast<const if_data*>(item->ifa_data);
-#if defined(__FreeBSD__)
-        if (data == nullptr || data->ifi_type != IFT_ETHER)
-        {
-            continue;
-        }
-#else
-        (void) data;
-#endif
-        if (seen.insert(name).second)
-        {
-            result.push_back(name);
-        }
-    }
-    freeifaddrs(list);
-    sort(result.begin(), result.end());
-    return result;
-#endif
+    return platform::networkInterfaces();
 }
 
 size_t boundAddressCount(const string& nic, const string& subnet, const int first, const int count)
 {
-    ifaddrs* list = nullptr;
-    if (getifaddrs(&list) != 0)
-    {
-        return 0;
-    }
-    size_t present = 0;
+    size_t     present = 0;
     const auto prefix = subnet + ".";
-    for (auto* item = list; item != nullptr; item = item->ifa_next)
+    for (const auto& address: platform::interfaceIPv4Addresses(nic))
     {
-        if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_INET)
+        if (!address.starts_with(prefix))
         {
             continue;
         }
-        if (nic != item->ifa_name)
-        {
-            continue;
-        }
-        char text[INET_ADDRSTRLEN] {};
-        const auto* address = reinterpret_cast<const sockaddr_in*>(item->ifa_addr);
-        if (inet_ntop(AF_INET, &address->sin_addr, text, sizeof(text)) == nullptr || !string(text).starts_with(prefix))
-        {
-            continue;
-        }
-        const auto last = atoi(text + prefix.size());
+        const auto last = atoi(address.c_str() + prefix.size());
         if (last >= first && last < first + count)
         {
             ++present;
         }
     }
-    freeifaddrs(list);
     return present;
 }
 
 bool sshReachable(const string& server, const string& sshUser)
 {
-    // stdin is redirected as well as the output: the child inherits the terminal otherwise, and
-    // an ssh that reads from it eats the keys the screen is waiting for. That is what made every
-    // press take several tries - the check runs between one key and the next.
-    const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + sshTarget(server, sshUser) + " echo ssh-ok </dev/null >/dev/null 2>&1";
-    return system(command.c_str()) == 0;
+    // stdin is connected to the null device by runProcess as well as the output: the child
+    // inherits the terminal otherwise, and an ssh that reads from it eats the keys the screen is
+    // waiting for.
+    return platform::runProcess({"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                                 sshTarget(server, sshUser), "echo", "ssh-ok"},
+                                {}, true, true) == 0;
 }
 
 namespace {
@@ -225,37 +68,12 @@ vector<string> createdAddresses;
 vector<string> missingAddresses(const string& nic, const string& subnet, const int first, const int count)
 {
     vector<string> missing;
-    const auto     present = boundAddressCount(nic, subnet, first, count);
-    if (present == static_cast<size_t>(count))
-    {
-        return missing;
-    }
-    // Ask the kernel per address: the count alone cannot say which ones are missing.
+    const auto     addresses = platform::interfaceIPv4Addresses(nic);
+    const set<string> present(addresses.begin(), addresses.end());
     for (int last = first; last < first + count; ++last)
     {
         const auto address = subnet + "." + to_string(last);
-        ifaddrs*   list = nullptr;
-        if (getifaddrs(&list) != 0)
-        {
-            return missing;
-        }
-        bool found = false;
-        for (auto* item = list; item != nullptr; item = item->ifa_next)
-        {
-            if (item->ifa_addr == nullptr || item->ifa_addr->sa_family != AF_INET || nic != item->ifa_name)
-            {
-                continue;
-            }
-            char text[INET_ADDRSTRLEN] {};
-            const auto* in = reinterpret_cast<const sockaddr_in*>(item->ifa_addr);
-            if (inet_ntop(AF_INET, &in->sin_addr, text, sizeof(text)) != nullptr && address == text)
-            {
-                found = true;
-                break;
-            }
-        }
-        freeifaddrs(list);
-        if (!found)
+        if (present.count(address) == 0)
         {
             missing.push_back(address);
         }
@@ -276,14 +94,17 @@ void removeCreatedAddresses()
         }
         const auto addressAndPrefix = entry.substr(0, space);
         const auto nic = entry.substr(space + 1);
-#if defined(__FreeBSD__)
         const auto address = addressAndPrefix.substr(0, addressAndPrefix.find('/'));
-        const auto command = "sudo -n /sbin/ifconfig " + nic + " inet " + address + " delete </dev/null >/dev/null 2>&1";
+#if defined(_WIN32)
+        (void)platform::runProcess({"netsh", "interface", "ipv4", "delete", "address", nic, address},
+                                   {}, true, true);
+#elif defined(__FreeBSD__)
+        (void)platform::runProcess({"sudo", "-n", "/sbin/ifconfig", nic, "inet", address, "delete"},
+                                   {}, true, true);
 #else
-        const auto command = "sudo -n ip addr del " + addressAndPrefix + " dev " + nic +
-                             " </dev/null >/dev/null 2>&1";
+        (void)platform::runProcess({"sudo", "-n", "ip", "addr", "del", addressAndPrefix, "dev", nic},
+                                   {}, true, true);
 #endif
-        (void)system(command.c_str());
     }
     createdAddresses.clear();
 }
@@ -369,7 +190,8 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
     {
         const auto nic = spec.nic;
         const auto present = boundAddressCount(nic, spec.subnet, first, count);
-        const auto carrier = interfaceHasCarrier(nic);
+        const auto interfaces = clientInterfaces();
+        const auto carrier = find(interfaces.begin(), interfaces.end(), nic) != interfaces.end();
 
         // Asked once every few seconds, not once per key: an ssh handshake is longer than a
         // person's patience between two presses.
@@ -547,10 +369,9 @@ bool confirmRunSetup(RunSpec& spec, tui::Terminal* shared, tui::Frame* canvas)
             {
                 const auto script = loadTestDirectory() / "make_ip_addresses.py";
                 const auto before = missingAddresses(nic, spec.subnet, first, count);
-                const auto command = script.string() + " -i " + nic + " -s " + spec.subnet + " -f " +
-                                     to_string(first) + " -c " + to_string(count) +
-                                     " </dev/null >/dev/null 2>&1";
-                if (system(command.c_str()) == 0)
+                if (platform::runProcess({platform::pythonExecutable(), script.string(),
+                                          "-i", nic, "-s", spec.subnet, "-f", to_string(first),
+                                          "-c", to_string(count)}, {}, true, true) == 0)
                 {
                     const auto after = missingAddresses(nic, spec.subnet, first, count);
                     for (const auto& address: before)

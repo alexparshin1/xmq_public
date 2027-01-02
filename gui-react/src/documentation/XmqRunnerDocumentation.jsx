@@ -5,9 +5,9 @@ import DocumentationPage from "./DocumentationPage";
 export default function XmqRunnerDocumentation() {
     return <DocumentationPage page="cli_runner">
         <p>
-            <code>xmq_runner</code> is the Linux terminal interface for selecting, running and
-            watching load-test scenario sets. A run executes in-process through the shared
-            <code> xmq_scn_worker</code> engine (the same engine as
+            <code>xmq_runner</code> is the terminal interface for selecting, running and
+            watching load-test scenario sets on Linux, FreeBSD and Windows. A run executes
+            in-process through the shared <code>xmq_scn_worker</code> engine (the same engine as
             <Link to="/xmq_doc_cli_scn"><code> xmq_scn</code></Link>), while the helper scripts
             around it prepare the client host, manage the broker over SSH and file the record.
         </p>
@@ -29,10 +29,11 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
             <p>
                 Scenario .scn files are installed for the runner in its own resource directory:
                 <code> ~/.local/share/xmq/xmq_runner</code> for the default home installation
-                (prefix <code>~/.local</code>), or
-                <code> /usr/local/share/xmq/xmq_runner</code> for a system installation. In a
-                source-tree build, the runner finds the <code>LoadTest</code> directory beside the
-                executable instead.
+                (prefix <code>~/.local</code>), <code> /usr/local/share/xmq/xmq_runner</code> for
+                a system installation on Unix, or
+                <code> C:\Program Files\XMQ\share\xmq\xmq_runner</code> for the default
+                Windows installation. In a source-tree build, the runner finds the
+                <code>LoadTest</code> directory beside the executable instead.
             </p>
             <p>
                 The resource directory holds the copies of <code>LoadTest/*.scn</code> installed
@@ -58,7 +59,9 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
             </p>
             <p>
                 Broker endpoint, credentials, client interface and source-address range live in
-                named profiles in <code>~/.config/xmq/xmq_runner/xmq_scn.settings</code>, edited
+                named profiles in <code>~/.config/xmq/xmq_runner/xmq_scn.settings</code>
+                (<code>%USERPROFILE%\.config\xmq\xmq_runner\xmq_scn.settings</code> on Windows),
+                edited
                 with <code>F6</code> from the main screen. A settings file is a JSON object with a
                 <code>current_profile</code> name and a <code>profiles</code> array of named objects,
                 each carrying its variable values. Run files and <code>stand_run.py</code> accept
@@ -77,11 +80,12 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
             <p>
                 Run files, user scenarios and settings live in
                 <code> ~/.config/xmq/xmq_runner</code> (<code>~/</code> overlay on the package
-                scenarios and scripts). Results live in the results tree
-                <code> ~/xmq_runner/results</code>, with filed results under
-                <code>results/&lt;XMQ_ENV&gt;/</code> and raw per-run logs under
-                <code> results/raw/&lt;XMQ_ENV&gt;/</code>; the account that runs the
-                benchmarks must be able to write there.
+                scenarios and scripts). On Windows that directory is
+                <code>%USERPROFILE%\.config\xmq\xmq_runner</code>. Results live in the results
+                tree <code>~/xmq_runner/results</code> (<code>%USERPROFILE%\xmq_runner\results</code>
+                on Windows), with filed results under <code>results/&lt;XMQ_ENV&gt;/</code> and raw
+                per-run logs under <code>results/raw/&lt;XMQ_ENV&gt;/</code>; the account that
+                runs the benchmarks must be able to write there.
             </p>
             <p>
                 <code>xmq_runner --edit</code> writes a new run file into that user directory by
@@ -101,7 +105,8 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
                 Results are kept separately from run files under
                 <code>~/xmq_runner/results</code>. Each run writes to
                 <code> results/raw/&lt;XMQ_ENV&gt;/&lt;broker&gt;/&lt;version&gt;/&lt;run-file&gt;/&lt;YY-MM-DD-HH:MM&gt;/</code>
-                and filing a record places it under
+                (<code>YY-MM-DD-HH-MM</code> on Windows, where a directory name cannot contain a
+                colon) and filing a record places it under
                 <code> results/&lt;XMQ_ENV&gt;/&lt;broker&gt;/&lt;version&gt;/</code> (for example
                 <code>~/xmq_runner/results/Bench/XMQ/1.2.5/</code>). The Results screen and
                 comparisons read that tree only.
@@ -165,7 +170,8 @@ xmq_runner --compare [ENV:]X/Y ...    compare two filed result sets`}</pre>
         <section>
             <h2>Notes</h2>
             <ul>
-                <li><code>xmq_runner</code> is Linux only: it drives host helpers and SSH broker control. The broker and <code>xmq_scn</code> itself build and run on other platforms.</li>
+                <li><code>xmq_runner</code> runs on Linux, FreeBSD and Windows. On Windows it uses the native console API for the interface, the Windows network stack for client source addresses and host-load figures, and the same SSH broker control as on Unix; its helper scripts run under Python and the OpenSSH client on <code>PATH</code>. WSL is not required, and a native Windows client avoids the virtual adapter and NAT path of WSL2.</li>
+                <li>The broker's CPU and RSS are still sampled from the broker host over SSH: Linux hosts via <code>/proc</code>, FreeBSD hosts via <code>ps</code>. The client's own CPU and RSS are read locally (on Windows with the Windows process APIs).</li>
                 <li>For a cluster test with node failure and recovery, use <Link to="/xmq_doc_cli_scn_cluster"><code>xmq_scn_cluster</code></Link>.</li>
             </ul>
         </section>

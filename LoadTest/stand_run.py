@@ -29,6 +29,7 @@ import re
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 import scenario_settings
@@ -235,7 +236,16 @@ def bash_quote(value):
 def ssh(arguments, remote, capture=False, stdin_text=None):
     command = ["ssh"] + arguments + [ssh_host, remote]
     try:
-        return subprocess.run(command, input=None if stdin_text is None else stdin_text.encode(),
+        if capture and os.name == "nt":
+            # Windows OpenSSH hangs when stdout is an anonymous pipe; capture through a file.
+            with tempfile.TemporaryFile() as output:
+                result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=output,
+                                        stderr=subprocess.DEVNULL)
+                output.seek(0)
+                return subprocess.CompletedProcess(command, result.returncode, output.read(), b"")
+        return subprocess.run(command,
+                              input=None if stdin_text is None else stdin_text.encode(),
+                              stdin=subprocess.DEVNULL if stdin_text is None else None,
                               stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
     except OSError:
@@ -256,6 +266,13 @@ def ssh_ok(arguments, remote):
 
 def xmq_scn_running():
     # pgrep exists on Linux and FreeBSD; /proc is optional on FreeBSD.
+    if os.name == "nt":
+        try:
+            result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq xmq_scn.exe", "/NH"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return False
+        return "xmq_scn.exe" in result.stdout.decode("utf-8", "replace").lower()
     try:
         result = subprocess.run(["pgrep", "-x", "xmq_scn"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -306,7 +323,15 @@ def main():
     # xmq_runner reads run.log line by line to drive its screen, and agent_run redirects it to a
     # file: without this the messages arrive in blocks, later than they were printed.
     try:
-        sys.stdout.reconfigure(line_buffering=True)
+        stream_options = {"line_buffering": True}
+        if os.name == "nt":
+            # Redirected stdout uses the ANSI code page on Windows, which cannot encode the
+            # record's box-drawing separator; write UTF-8 instead.
+            stream_options["encoding"] = "utf-8"
+            stream_options["errors"] = "replace"
+        sys.stdout.reconfigure(**stream_options)
+        if os.name == "nt":
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
 
@@ -449,7 +474,7 @@ def main():
         # Unlike preflight, these refuse the run: an enabled persistence or a Debug client changes the
         # numbers by tens of percent and looks exactly like a broker regression. A persistence
         # scenario is the only one allowed to run with persistence enabled.
-        readiness = [os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", ssh_host]
+        readiness = [sys.executable, os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", ssh_host]
         if any("persist" in name.lower() for name in scenario_names):
             readiness.append("--persistent")
         result = subprocess.call(readiness)
@@ -462,12 +487,12 @@ def main():
         # on the client and cleared NOTRACK rules on the server - print as NOTE, and a NOTE is
         # never a reason to reconfigure a host or to refuse to start.
         print("== preflight ==")
-        output = run_captured([os.path.join(SCRIPT_DIR, "preflight.py")])
+        output = run_captured([sys.executable, os.path.join(SCRIPT_DIR, "preflight.py")])
         for line in output.split("\n"):
             if re.search(r"FAIL|NOTE|warn|===", line):
                 print(line)
         if not existing_broker:
-            output = run_captured([os.path.join(SCRIPT_DIR, "preflight.py"), "-H", ssh_host, "-r", "server"])
+            output = run_captured([sys.executable, os.path.join(SCRIPT_DIR, "preflight.py"), "-H", ssh_host, "-r", "server"])
             for line in output.split("\n"):
                 if re.search(r"FAIL|NOTE|warn|===", line):
                     print(line)
@@ -478,7 +503,7 @@ def main():
         # per run, named by the environment, the broker, the version and the start time.
         out_dir = os.path.join(scenario_settings.raw_dir(environment),
                                re.sub(r"[^A-Za-z0-9.\-]", "-", broker), version, "stand_run",
-                               time.strftime("%y-%m-%d-%H:%M"))
+                               time.strftime("%y-%m-%d-%H-%M" if os.name == "nt" else "%y-%m-%d-%H:%M"))
     try:
         os.makedirs(out_dir, exist_ok=True)
     except OSError:
@@ -534,7 +559,7 @@ def main():
         client_note = "{0}, {1} bound source addresses, xmq_scn {2}".format(
             socket.gethostname().split(".")[0], bound_addresses, client_version)
 
-    cmd = [os.path.join(SCRIPT_DIR, "run_scenario_set.py")]
+    cmd = [sys.executable, os.path.join(SCRIPT_DIR, "run_scenario_set.py")]
     for name in scenario_names:
         cmd += ["--scenario", name]
     cmd += ["--wait-for", "{0}:{1}".format(server, broker_port),
@@ -635,7 +660,7 @@ def main():
     print("  record: {0}".format(record))
 
     if file_results:
-        if subprocess.call([os.path.join(SCRIPT_DIR, "file_results.py"), record]) != 0:
+        if subprocess.call([sys.executable, os.path.join(SCRIPT_DIR, "file_results.py"), record]) != 0:
             die("file_results.py refused the record")
     return 0
 

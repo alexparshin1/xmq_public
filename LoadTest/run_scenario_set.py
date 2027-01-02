@@ -17,8 +17,11 @@
 # Everything after -- is passed to run_load_test.py unchanged, so the server host, credentials
 # and bind addresses are specified there exactly as for a single run.
 
+import base64
 import os
+import platform
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -33,7 +36,7 @@ import scenario_settings
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # --setup-cmd and --restart-cmd are shell command lines, and bash is what they were written for.
 # Its path is not /bin/bash everywhere the package installs: FreeBSD puts it in /usr/local/bin.
-BASH = shutil.which("bash") or "/bin/sh"
+BASH = shutil.which("bash") or (None if os.name == "nt" else "/bin/sh")
 
 scenario_args = []
 restart_cmd = ""
@@ -58,6 +61,9 @@ scenarios = []
 scenario_path = {}
 
 stats_dir = "/tmp/xmq_broker_stats"
+# Local pid file for the ssh tail follower. The samples directory above lives on the broker
+# host (POSIX); this file lives where the client runs, which on Windows is not /tmp.
+stats_follow_pid = os.path.join(tempfile.gettempdir(), "xmq_broker_stats.follow")
 
 summary = []
 blocks = []
@@ -253,6 +259,22 @@ def format_elapsed(seconds):
 # or the client's own losses.
 def nic_counters():
     if not nic:
+        return ''
+    if os.name == "nt":
+        escaped = nic.replace("'", "''")
+        ps = ("Get-NetAdapterStatistics -Name '{0}' -ErrorAction SilentlyContinue | "
+              "Select-Object -First 1 | ForEach-Object {{ "
+              "\"$($_.ReceivedPacketErrors) $($_.OutboundPacketErrors)\" }}").format(escaped)
+        try:
+            result = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return ''
+        if result.returncode == 0:
+            for line in result.stdout.decode('utf-8', 'replace').splitlines():
+                fields = line.split()
+                if len(fields) >= 2:
+                    return fields[0] + ' ' + fields[1]
         return ''
     if os.path.isfile('/proc/net/dev'):
         want = nic + ':'
@@ -661,8 +683,13 @@ READER = """    [ -f "$DIR/pid" ] && kill "$(cat "$DIR/pid")" 2>/dev/null
 def _follow(pid_file, command, live_samples):
     try:
         with open(live_samples, 'ab') as out:
-            proc = subprocess.Popen(command, stdout=out, stderr=subprocess.DEVNULL,
-                                    start_new_session=True)
+            extra = {}
+            if os.name == "nt":
+                extra["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            else:
+                extra["start_new_session"] = True
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.DEVNULL, **extra)
         with open(pid_file, 'w') as f:
             f.write(str(proc.pid) + "\n")
     except OSError:
@@ -673,7 +700,7 @@ def _kill_pid(pid_file, group=False):
     try:
         with open(pid_file) as f:
             pid = int(f.read().strip())
-        if group:
+        if group and hasattr(os, "killpg"):
             os.killpg(pid, signal.SIGTERM)
         else:
             os.kill(pid, signal.SIGTERM)
@@ -685,11 +712,23 @@ def _kill_pid(pid_file, group=False):
         pass
 
 
+def remote_script_command(script, environment):
+    """Command line that runs a shell script on the broker host without feeding ssh stdin.
+
+    Windows OpenSSH does not forward a pipe/file stdin reliably, so the script travels as a
+    base64 argument instead of `sh -s`.
+    """
+    encoded = base64.b64encode(script.encode('utf-8')).decode('ascii')
+    assignments = " ".join("{0}={1}".format(name, shlex.quote(value))
+                           for name, value in environment.items())
+    return "{0} sh -c \"$(printf '%s' '{1}' | base64 -d)\"".format(assignments, encoded)
+
+
 def start_broker_stats(live_samples):
     if stats_host:
-        command = "PROCESS='{0}' DIR='{1}' sh -s".format(stats_process, stats_dir)
+        command = remote_script_command(SAMPLER, {"PROCESS": stats_process, "DIR": stats_dir})
         try:
-            subprocess.run(["ssh", stats_host, command], input=SAMPLER.encode('utf-8'),
+            subprocess.run(["ssh", stats_host, command], stdin=subprocess.DEVNULL,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            check=False)
         except OSError:
@@ -700,7 +739,7 @@ def start_broker_stats(live_samples):
         # set read over ssh, so a dropped follower costs nothing.
         with open(live_samples, 'wb'):
             pass
-        _follow(stats_dir + '.follow',
+        _follow(stats_follow_pid,
                 ["ssh", stats_host, "tail -F '{0}/samples' 2>/dev/null".format(stats_dir)],
                 live_samples)
 
@@ -709,12 +748,12 @@ def start_broker_stats(live_samples):
 # The samples themselves - CPU, RSS in kB, time - are kept in $1 for the memory block.
 def read_broker_stats(samples_file):
     if stats_host:
-        if os.path.isfile(stats_dir + '.follow'):
-            _kill_pid(stats_dir + '.follow')
-        command = "DIR='{0}' sh -s".format(stats_dir)
+        if os.path.isfile(stats_follow_pid):
+            _kill_pid(stats_follow_pid)
+        command = remote_script_command(READER, {"DIR": stats_dir})
         try:
             with open(samples_file, 'wb') as out:
-                subprocess.run(["ssh", stats_host, command], input=READER.encode('utf-8'),
+                subprocess.run(["ssh", stats_host, command], stdin=subprocess.DEVNULL,
                                stdout=out, stderr=subprocess.DEVNULL, check=False)
         except OSError:
             pass
@@ -755,6 +794,14 @@ def print_log_tail(log):
 
 def xmq_scn_running():
     # pgrep exists on Linux and FreeBSD; /proc is optional on FreeBSD.
+    if os.name == "nt":
+        try:
+            result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq xmq_scn.exe", "/NH"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            return []
+        text = result.stdout.decode('utf-8', 'replace').lower()
+        return ["xmq_scn"] if "xmq_scn.exe" in text else []
     try:
         result = subprocess.run(["pgrep", "-x", "xmq_scn"],
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -773,7 +820,15 @@ def main():
     # run.log is a file when the runner or agent_run redirects it: line-buffer, or the set's
     # progress appears in 4 KB bursts instead of as it happens, the way bash's echo did.
     try:
-        sys.stdout.reconfigure(line_buffering=True)
+        stream_options = {"line_buffering": True}
+        if os.name == "nt":
+            # Redirected stdout uses the ANSI code page on Windows, which cannot encode the
+            # record's box-drawing separator; write UTF-8 instead.
+            stream_options["encoding"] = "utf-8"
+            stream_options["errors"] = "replace"
+        sys.stdout.reconfigure(**stream_options)
+        if os.name == "nt":
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
     global set_started_epoch, set_started_at, set_finished, set_finished_epoch
@@ -814,12 +869,13 @@ def main():
     running = xmq_scn_running()
     if running:
         sys.stderr.write("xmq_scn is already running - another load test is in progress. Not starting.\n")
-        try:
-            p = subprocess.run(["ps", "-o", "pid,etime,cmd", "-C", "xmq_scn"],
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            sys.stderr.write(''.join(p.stdout.decode('utf-8', 'replace').splitlines(True)[:3]))
-        except OSError:
-            pass
+        if os.name != "nt":
+            try:
+                p = subprocess.run(["ps", "-o", "pid,etime,cmd", "-C", "xmq_scn"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                sys.stderr.write(''.join(p.stdout.decode('utf-8', 'replace').splitlines(True)[:3]))
+            except OSError:
+                pass
         sys.exit(1)
 
     if not nic:
@@ -858,7 +914,10 @@ def main():
             # The original eval'd this string: it is shell syntax (quotes, redirections), not an
             # argv list, so it has to go through a shell. bash, not /bin/bash: FreeBSD keeps it in
             # /usr/local/bin, and the script used to run under whatever bash its shebang found.
-            rc = subprocess.call(setup_cmd, shell=True, executable=BASH, env=env)
+            if BASH:
+                rc = subprocess.call(setup_cmd, shell=True, executable=BASH, env=env)
+            else:
+                rc = subprocess.call(setup_cmd, shell=True, env=env)
             if rc != 0:
                 sys.stderr.write("    setup failed, skipping {0}\n".format(name))
                 summary.append(name + "|setup failed")
@@ -871,7 +930,10 @@ def main():
             sys.stdout.write("=== {0} {1}: restarting the broker\n".format(time.strftime("%H:%M:%S"), name))
             # Same contract as --setup-cmd: the caller supplies a shell command line, which the
             # original handed to eval.
-            rc = subprocess.call(restart_cmd, shell=True, executable=BASH, env=env)
+            if BASH:
+                rc = subprocess.call(restart_cmd, shell=True, executable=BASH, env=env)
+            else:
+                rc = subprocess.call(restart_cmd, shell=True, env=env)
             if rc != 0:
                 sys.stderr.write("    restart failed, skipping {0}\n".format(name))
                 summary.append(name + "|restart failed")
@@ -916,7 +978,7 @@ def main():
         # On Stage 2, we started porting client scripts to Python for better Windows compatibility.
         # Use run_load_test.py instead of the old shell script.
         with open(log, 'wb') as out:
-            rc = subprocess.call(["python3", os.path.join(SCRIPT_DIR, "run_load_test.py"),
+            rc = subprocess.call([sys.executable, os.path.join(SCRIPT_DIR, "run_load_test.py"),
                                   "--output", output_mode] + passthrough +
                                  [scenario_path[scenario]], stdout=out, stderr=subprocess.STDOUT)
         run_ended_epoch = int(time.time())

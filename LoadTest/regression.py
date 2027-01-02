@@ -14,6 +14,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 import scenario_settings
@@ -35,7 +36,7 @@ def compare(old_version, new_version):
     def read(version):
         out = {}
         for path in sorted((root / version).glob("*.txt")):
-            text = path.read_text(errors="replace")
+            text = path.read_text(encoding="utf-8", errors="replace")
             median = re.search(r"^Median\s+(\d+)us", text, re.M)
             p99 = re.search(r"^p99\s+(\d+)us", text, re.M)
             cpu = re.search(r"server CPU\s+mean (\d+)%", text)
@@ -74,7 +75,15 @@ def compare(old_version, new_version):
 def main():
     # The regression log is a file: line-buffer so the set's progress is readable while it runs.
     try:
-        sys.stdout.reconfigure(line_buffering=True)
+        stream_options = {"line_buffering": True}
+        if os.name == "nt":
+            # Redirected stdout uses the ANSI code page on Windows, which cannot encode the
+            # record's box-drawing separator; write UTF-8 instead.
+            stream_options["encoding"] = "utf-8"
+            stream_options["errors"] = "replace"
+        sys.stdout.reconfigure(**stream_options)
+        if os.name == "nt":
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
     try:
@@ -91,11 +100,22 @@ def main():
             os.path.basename(sys.argv[0]), BASELINE))
         return 0
     global SERVER
+    ssh_target = SERVER
     if not SERVER:
         try:
-            SERVER = scenario_settings.target()["server"]
+            target = scenario_settings.target()
         except ValueError as error:
             die(str(error))
+        SERVER = target["server"]
+        ssh_user = target.get("ssh_user", "").strip()
+        ssh_target = "{0}@{1}".format(ssh_user, SERVER) if ssh_user else SERVER
+    elif "@" not in SERVER:
+        try:
+            ssh_user = scenario_settings.target().get("ssh_user", "").strip()
+        except ValueError:
+            ssh_user = ""
+        if ssh_user:
+            ssh_target = "{0}@{1}".format(ssh_user, SERVER)
     if len(argv) > 1:
         die("at most one argument: XMQ_VERSION")
     version = argv[0] if argv else ""
@@ -103,10 +123,22 @@ def main():
         source_dir = os.environ.get("XMQ_SOURCE_DIR") or os.path.join(
             os.path.expanduser("~"), "workspace", "xmq_public")
         version_file = os.path.join(source_dir, "VERSION.txt")
-        if not os.path.isfile(version_file):
+        if os.path.isfile(version_file):
+            version = open(version_file, encoding="utf-8", errors="replace").readline().strip()
+            print("version from {0}: {1}".format(version_file, version))
+        elif os.name == "nt":
+            # A Windows installation ships no VERSION.txt; ask the client that will run the set.
+            try:
+                result = subprocess.run(["xmq_scn", "--version"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+                version = result.stdout.decode("utf-8", "replace").split("\n")[0].strip()
+            except OSError:
+                version = ""
+            if not version:
+                die("no {0} and xmq_scn --version failed - pass XMQ_VERSION or set XMQ_SOURCE_DIR".format(version_file))
+            print("version from xmq_scn: {0}".format(version))
+        else:
             die("no {0} - pass XMQ_VERSION or set XMQ_SOURCE_DIR".format(version_file))
-        version = open(version_file, encoding="utf-8", errors="replace").readline().strip()
-        print("version from {0}: {1}".format(version_file, version))
     if not re.match(r"^[0-9]+\.[0-9]+\.[0-9]+$", version):
         die("'{0}' is not an X.Y.Z version".format(version))
 
@@ -123,18 +155,25 @@ def main():
         die("client xmq_scn is '{0}', need '{1}'".format(client_version, version))
     server_version = ""
     try:
-        result = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", SERVER,
-             "PATH=$HOME/.local/bin:/usr/local/bin:$PATH xmq_server --version 2>/dev/null | head -1"],
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        server_version = result.stdout.decode("utf-8", "replace").rstrip("\n")
+        arguments = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", ssh_target,
+                     "PATH=$HOME/.local/bin:/usr/local/bin:$PATH xmq_server --version 2>/dev/null | head -1"]
+        if os.name == "nt":
+            with tempfile.TemporaryFile() as output:
+                result = subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=output,
+                                        stderr=subprocess.DEVNULL)
+                output.seek(0)
+                server_version = output.read().decode("utf-8", "replace").rstrip("\n")
+        else:
+            result = subprocess.run(arguments, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            server_version = result.stdout.decode("utf-8", "replace").rstrip("\n")
     except OSError:
         server_version = ""
     if server_version != version:
         die("broker on {0} is '{1}', need '{2}'".format(SERVER, server_version, version))
 
     # Persistence and both build types must be right before forty minutes are spent.
-    if subprocess.call([os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", SERVER]) != 0:
+    if subprocess.call([sys.executable, os.path.join(SCRIPT_DIR, "stand_readiness.py"), "--server", ssh_target]) != 0:
         return 1
 
     stamp = time.strftime("%Y-%m-%d-%H%M")
@@ -149,7 +188,7 @@ def main():
 
     print("== bench set: XMQ {0} on {1} ==".format(version, SERVER))
     # Readiness was checked above; --skip-readiness keeps stand_run.py from repeating it.
-    code = subprocess.call([os.path.join(SCRIPT_DIR, "agent_run.py"), "--wait", "--skip-readiness",
+    code = subprocess.call([sys.executable, os.path.join(SCRIPT_DIR, "agent_run.py"), "--wait", "--skip-readiness",
                             "--log", log, "--version", version, "--file"])
     if code != 0:
         sys.stderr.write("regression: the set failed - last lines of {0}:\n".format(log))

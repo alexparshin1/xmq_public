@@ -608,7 +608,7 @@ private:
             fs::create_directories(m_spec.file.parent_path(), error);
         }
         const auto text = toScript(m_spec);
-        auto* output = fopen(m_spec.file.c_str(), m_createOnly ? "wbx" : "wb");
+        auto* output = fopen(m_spec.file.string().c_str(), m_createOnly ? "wbx" : "wb");
         if (!output)
         {
             m_problems.push_back("cannot write " + m_spec.file.string() + ": " + string(strerror(errno)));
@@ -621,7 +621,9 @@ private:
             m_problems.push_back("cannot finish writing " + m_spec.file.string());
             return;
         }
+#ifndef _WIN32
         chmod(m_spec.file.c_str(), 0755);
+#endif
 
         m_saved = true;
         m_done = true;
@@ -674,9 +676,9 @@ FormAction editRunFile(RunSpec& spec, const bool reportToShell, const bool creat
 
     if (action == FormAction::Saved)
     {
-        printf("saved: %s\n\n", spec.file.c_str());
-        printf("run it:    %s\n", spec.file.c_str());
-        printf("watch it:  xmq_runner --run %s\n", spec.file.c_str());
+        printf("saved: %s\n\n", spec.file.string().c_str());
+        printf("run it:    %s\n", spec.file.string().c_str());
+        printf("watch it:  xmq_runner --run %s\n", spec.file.string().c_str());
     }
     return action;
 }

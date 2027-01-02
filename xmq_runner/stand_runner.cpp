@@ -1,12 +1,13 @@
 /**
  * xmq_runner - runs a load-test campaign on the home stand and shows it while it runs.
  *
- * Linux, by design: the run it starts is a chain of POSIX shell scripts that restart a broker over
- * ssh, and a second implementation of that chain would be a second answer to what a run is.
+ * Linux, FreeBSD and Windows: a run executes in-process through the shared xmq_scn_worker engine
+ * and the helper scripts prepare the host and manage the broker over ssh. The platform layer
+ * supplies local paths, console input, host load and the network/process APIs for each system.
  *
- * Reads only what a run already writes: a scenario's own log (MEASUREMENT-START and the
- * INTERVAL lines xmq_scn emits under --output runner), the presence of its .block, and the
- * client host's /proc. Nothing here polls the broker, and nothing here is on the run's path.
+ * A watched run reads what the run already writes: a scenario's own log (MEASUREMENT-START and
+ * the INTERVAL lines xmq_scn emits under --output runner), the presence of its .block, and the
+ * client host's load. Nothing here polls the broker, and nothing here is on the run's path.
  *
  * Given the run file, it also reads the broker process's own CPU and RSS from /proc on the
  * broker's host over ssh, which is how the broker's figures appear next to the client's. Watching
@@ -41,11 +42,6 @@
 #include <thread>
 #include <vector>
 
-#include <poll.h>
-#include <sys/ioctl.h>
-#include <sys/wait.h>
-#include <termios.h>
-#include <unistd.h>
 
 #include "dialog.h"
 #include "frame.h"
@@ -382,16 +378,6 @@ struct ProcSample
     long rssKb {0};
 };
 
-string shellQuote(const string& text)
-{
-    string quoted = "'";
-    for (const char character: text)
-    {
-        quoted += character == '\'' ? "'\\''" : string(1, character);
-    }
-    return quoted + "'";
-}
-
 /// The broker process under each broker name, matched the same way the managed run's sampler
 /// matches it: EMQX is beam.smp, Mosquitto is mosquitto, FlashMQ is flashmq, HiveMQ is a JVM
 /// started with its hivemq.jar, and anything else keeps the xmq_server default.
@@ -464,14 +450,16 @@ public:
         }
         // ConnectTimeout and stdin from nowhere: the screen calls this synchronously once per tick,
         // and an unreachable broker host must not freeze the keyboard for ssh's default two minutes.
-        const auto command = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(stand::sshTarget(m_server, m_sshUser)) +
-                             " " + shellQuote(stand::platform::remoteBrokerStatsScript(brokerPgrep(m_broker))) +
-                             " </dev/null 2>/dev/null";
+        const vector<string> arguments {
+            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            stand::sshTarget(m_server, m_sshUser),
+            stand::platform::remoteBrokerStatsScript(brokerPgrep(m_broker))
+        };
         int pid = 0;
         long long ticks = 0;
         long rssKb = 0;
         int hz = 0;
-        const auto output = stand::platform::shellOutput(command);
+        const auto output = stand::platform::captureProcess(arguments).output;
         if (istringstream fields(output); fields >> pid >> ticks >> rssKb >> hz && hz > 0)
         {
             const auto now = chrono::steady_clock::now();
@@ -2163,7 +2151,9 @@ int main(int argc, char** argv)
 {
     // In-process TLS scenarios write from worker threads; a peer closing early must be a write
     // error in the engine, not a SIGPIPE that takes the runner down.
+#ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
+#endif
     if (argc == 1)
     {
         // A missing or empty settings file is the runner's first start: seed it with the default
@@ -2418,13 +2408,18 @@ int main(int argc, char** argv)
         try
         {
             stand::applyRunTargetSettings(spec);
+            return stand::runHeadless(spec);
         }
         catch (const sptk::Exception& e)
         {
             fprintf(stderr, "xmq_runner: %s\n", e.message().c_str());
             return 2;
         }
-        return stand::runHeadless(spec);
+        catch (const std::exception& e)
+        {
+            fprintf(stderr, "xmq_runner: %s\n", e.what());
+            return 2;
+        }
     }
 
     if (dir.empty() && runFile.empty())
@@ -2867,7 +2862,7 @@ string modifiedDate(const filesystem::file_time_type modified)
     const auto time = chrono::system_clock::to_time_t(fileTimeToSystem(modified));
     tm local {};
     char date[17] {};
-    if (localtime_r(&time, &local))
+    if (stand::platform::localTime(time, local))
     {
         strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &local);
     }
@@ -4244,13 +4239,18 @@ int browseRuns(const string& initialStatus)
             {
                 message = "Package run files cannot be deleted; edit one to save your own copy.";
             }
-            else if (unlink(selectedPath.c_str()) != 0)
+            else
             {
-                message = "Cannot delete " + selectedPath.filename().string() + ": " + strerror(errno);
-            }
-            else if (entries.size() > 1)
-            {
-                selectedPath = entries[index + 1 < entries.size() ? index + 1 : index - 1].path;
+                error_code removeError;
+                filesystem::remove(selectedPath, removeError);
+                if (removeError)
+                {
+                    message = "Cannot delete " + selectedPath.filename().string() + ": " + removeError.message();
+                }
+                else if (entries.size() > 1)
+                {
+                    selectedPath = entries[index + 1 < entries.size() ? index + 1 : index - 1].path;
+                }
             }
         }
         else if (action == tui::Key::F4)

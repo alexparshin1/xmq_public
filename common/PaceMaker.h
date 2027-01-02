@@ -20,6 +20,13 @@
 
 namespace xmq {
 
+/// @brief Sleep until @p deadline with sub-millisecond accuracy.
+///
+/// Windows' default scheduler timer fires no faster than its 15.6 ms tick, which turns a paced
+/// 500 us slot into one message per ~8 ms. This uses a high-resolution waitable timer for longer
+/// waits and a yielding spin for the last millisecond; POSIX uses sleep_until as before.
+void sleepUntilPrecise(std::chrono::steady_clock::time_point deadline);
+
 /**
  * @brief Rate limiter for load-generating loops.
  *

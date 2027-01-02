@@ -16,9 +16,82 @@
 #include <algorithm>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+#endif
+
 using namespace std;
 using namespace std::chrono;
 using namespace xmq;
+
+#ifdef _WIN32
+namespace {
+struct HighResolutionTimer
+{
+    HANDLE handle {nullptr};
+    HighResolutionTimer()
+        : handle(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS))
+    {
+    }
+    ~HighResolutionTimer()
+    {
+        if (handle != nullptr)
+        {
+            CloseHandle(handle);
+        }
+    }
+    HighResolutionTimer(const HighResolutionTimer&) = delete;
+    HighResolutionTimer& operator=(const HighResolutionTimer&) = delete;
+};
+}
+#endif
+
+void xmq::sleepUntilPrecise(const steady_clock::time_point deadline)
+{
+#ifdef _WIN32
+    if (steady_clock::now() >= deadline)
+    {
+        return;
+    }
+    const auto remaining = deadline - steady_clock::now();
+    if (remaining >= milliseconds(1))
+    {
+        thread_local HighResolutionTimer timer;
+        if (timer.handle != nullptr)
+        {
+            auto dueNs = duration_cast<nanoseconds>(remaining).count() / 100;
+            if (dueNs > 0)
+            {
+                LARGE_INTEGER due {};
+                due.QuadPart = -dueNs;
+                if (SetWaitableTimer(timer.handle, &due, 0, nullptr, nullptr, FALSE))
+                {
+                    WaitForSingleObject(timer.handle, INFINITE);
+                }
+            }
+        }
+        else
+        {
+            this_thread::sleep_until(deadline);
+        }
+    }
+    while (steady_clock::now() < deadline)
+    {
+        SwitchToThread();
+    }
+#else
+    this_thread::sleep_until(deadline);
+#endif
+}
 
 PaceMaker::PaceMaker(const size_t eventRate)
     : m_interval(eventRate > 0 ? nanoseconds(seconds(1)) / static_cast<long>(eventRate) : nanoseconds(0))
@@ -84,7 +157,7 @@ bool PaceMaker::next(std::chrono::microseconds* lateBy)
 
     // Sleep outside the lock so concurrent callers pipeline towards their own slots instead of
     // serialising on the sleep.
-    this_thread::sleep_until(deadline);
+    xmq::sleepUntilPrecise(deadline);
 
     if (lateBy != nullptr)
     {

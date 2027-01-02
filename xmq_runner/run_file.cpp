@@ -67,7 +67,7 @@ string stamp()
     const auto now = chrono::system_clock::now();
     const auto time = chrono::system_clock::to_time_t(now);
     tm         parts {};
-    localtime_r(&time, &parts);
+    platform::localTime(time, parts);
     char buffer[32] {};
     strftime(buffer, sizeof(buffer), "%Y-%m-%d-%H%M", &parts);
     return buffer;
@@ -521,9 +521,14 @@ string runOutputDirectory(const RunSpec& spec)
     const auto now = chrono::system_clock::now();
     const auto time = chrono::system_clock::to_time_t(now);
     tm         parts {};
-    localtime_r(&time, &parts);
+    platform::localTime(time, parts);
     char buffer[32] {};
+#ifdef _WIN32
+    // ':' is not allowed in a Windows directory name.
+    strftime(buffer, sizeof(buffer), "%y-%m-%d-%H-%M", &parts);
+#else
     strftime(buffer, sizeof(buffer), "%y-%m-%d-%H:%M", &parts);
+#endif
 
     return (resultsBaseDirectory() / "raw" / env / broker / version / name / buffer).string();
 }
@@ -583,7 +588,7 @@ string displayPath(const fs::path& path)
         return path.string();
     }
     const auto relative = absolute.lexically_relative(base);
-    if (relative.empty() || relative.native().starts_with(".."))
+    if (relative.empty() || relative.generic_string().starts_with(".."))
     {
         return path.string();
     }
@@ -713,6 +718,7 @@ string toScript(const RunSpec& spec)
          << "# The exit status of this file is the exit status of the run.\n"
          << "import os\n"
          << "import shutil\n"
+         << "import subprocess\n"
          << "import sys\n"
          << "\n"
          << "def stand_run_script():\n"
@@ -747,7 +753,7 @@ string toScript(const RunSpec& spec)
         text << ",\n]\n\n";
     }
     text << "script = stand_run_script()\n"
-         << "os.execv(script, [\n"
+         << "arguments = [\n"
          << "    \"stand_run.py\",\n"
          << "    " << (spec.restartBroker ? "\"--managed-profile\"" : "\"--existing-broker\"") << ",\n";
     if (!spec.profile.empty())
@@ -778,7 +784,13 @@ string toScript(const RunSpec& spec)
     {
         text << "    \"--skip-preflight\",\n";
     }
-    text << "] + sys.argv[1:])\n";
+    text << "] + sys.argv[1:]\n"
+         << "if sys.platform.startswith('win'):\n"
+         << "    # os.execv cannot start a .py file directly on Windows and loses redirected handles there;\n"
+         << "    # run it through this interpreter as a child and propagate its exit status.\n"
+         << "    sys.exit(subprocess.call([sys.executable, script] + arguments[1:]))\n"
+         << "else:\n"
+         << "    os.execv(script, arguments)\n";
     return text.str();
 }
 
@@ -884,11 +896,16 @@ bool fromScript(const fs::path& file, RunSpec& spec)
             }
         }
         // The Python run file spells every element of the exec list as its own double-quoted
-        // literal, in order; the header comments avoid the character so nothing else matches. The
-        // scan starts at `os.execv(` so the scenarios array above is not read as arguments. An
-        // element may be a composition - `"|".join(scenarios)` - which is skipped whole, balanced
-        // parentheses and inner literals included: the array already carries those names.
-        const auto execStart = text.find("os.execv(");
+        // literal, in order; the header comments avoid the character so nothing else matches. New
+        // files keep the list in `arguments = [`; older ones call `os.execv(` directly. The scan
+        // starts there so the scenarios array above is not read as arguments. An element may be a
+        // composition - `"|".join(scenarios)` - which is skipped whole, balanced parentheses and
+        // inner literals included: the array already carries those names.
+        auto execStart = text.find("arguments = [");
+        if (execStart == string::npos)
+        {
+            execStart = text.find("os.execv(");
+        }
         for (size_t at = execStart == string::npos ? 0 : execStart; at < text.size(); ++at)
         {
             if (text[at] != '"')

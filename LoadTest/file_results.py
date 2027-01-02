@@ -121,7 +121,7 @@ def main():
     results_root = args.results_dir if args.results_dir is not None else pathlib.Path(
         scenario_settings.results_dir(environment))
 
-    header, tests = parse(args.record.read_text())
+    header, tests = parse(args.record.read_text(encoding="utf-8", errors="replace"))
     if args.broker:
         header = [f"Server:   {args.broker}" if line.startswith("Server:") else line for line in header]
     broker = field(header, "Server")
@@ -182,7 +182,7 @@ def main():
         # old file or the new one and never half a table - which the release check, asking only
         # that the file is not empty, would take for a result.
         staged = target.with_name(target.name + ".tmp")
-        staged.write_text("\n".join(header) + "\n\n" + "\n".join(table) + "\n")
+        staged.write_text("\n".join(header) + "\n\n" + "\n".join(table) + "\n", encoding="utf-8")
         staged.replace(target)
         print(target.relative_to(results_root.parent))
 

@@ -301,7 +301,15 @@ def main():
     # run.log and the runner's screen are files: without this the lines below sit in a buffer and
     # appear in chunks, where bash wrote each one as it happened.
     try:
-        sys.stdout.reconfigure(line_buffering=True)
+        stream_options = {"line_buffering": True}
+        if os.name == "nt":
+            # Redirected stdout uses the ANSI code page on Windows, which cannot encode the
+            # record's box-drawing separator; write UTF-8 instead.
+            stream_options["encoding"] = "utf-8"
+            stream_options["errors"] = "replace"
+        sys.stdout.reconfigure(**stream_options)
+        if os.name == "nt":
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
 
@@ -435,7 +443,7 @@ def main():
         ip_result = subprocess.run(ip_cmd)
         if ip_result.returncode != 0:
             sys.exit(ip_result.returncode)
-    elif platform.system() in ("Linux", "FreeBSD"):
+    elif platform.system() in ("Linux", "FreeBSD", "Windows"):
         # Skipped, so the addresses had better be there already. Without them
         # xmq_scn binds what is left - one address, about 28,000 ports - and
         # every run past that many connections fails with "Server not available",

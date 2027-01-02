@@ -95,6 +95,10 @@ systemd service on thinker11. Every run gets a directory of its own:
 ~/xmq_runner/results/raw/<XMQ_ENV>/<broker>/<version>/<run file or stand_run>/<YY-MM-DD-HH:MM>/
 ```
 
+On Windows the last component is `<YY-MM-DD-HH-MM>`, because a directory name cannot contain a
+colon, and the paths live under `%USERPROFILE%` (`%USERPROFILE%\.config\xmq\xmq_runner` for
+settings and run files, `%USERPROFILE%\xmq_runner\results` for results).
+
 A run started from `xmq_runner` is named by its run file; one started by hand here answers
 `stand_run`. `record.txt`, `run.log` and the per-scenario logs all sit in that directory, so the
 path on the screen is the path the logs are in. `XMQ_ENV` names the environment directory, because
@@ -160,15 +164,16 @@ record should be read afterwards, not watched.
 
 ## Writing a run, then watching it
 
-`xmq_runner` is Linux, and that is a decision rather than a gap: it drives bash scripts that
-restart a broker over ssh, and a second implementation of "what a run is" would be a second answer
-to the question the record depends on. A Windows port is not part of this version; a Windows
-machine reaches the stand through WSL or ssh.
+`xmq_runner` runs on Linux, FreeBSD and Windows. On every platform it drives the same host
+helpers and broker control over ssh, and executes a run through the shared `xmq_scn_worker`
+engine, so a Windows client produces the same record format and uses the same run files as a Unix
+one. On Windows the TUI uses the native console API, host load and process memory are read with
+the Windows process APIs, source addresses are configured through `netsh`, and the helper scripts
+run under Python with the OpenSSH client on `PATH`. WSL is not required; a native Windows client
+reaches the broker directly rather than through the virtual adapter and NAT of WSL2.
 
-The load client itself is the same `xmq_scn` on every platform. What a WSL2 client cannot give is
-the network: it reaches the broker through a virtual adapter and NAT, so its figures belong to
-that path and not to the broker, and a measurement is taken from a host running Linux rather than
-from a virtual one.
+The load client itself is the same `xmq_scn` engine on every platform. The broker's CPU and RSS
+are always read on the broker host over ssh: `/proc` on Linux, `ps` on FreeBSD.
 
 A bench run needs a broker, its version, a set, a host and a handful of switches. The run file keeps
 what belongs to the measurement - the set, the host, the interface range, the switches - and the

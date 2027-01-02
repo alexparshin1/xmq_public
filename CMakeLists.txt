@@ -140,7 +140,7 @@ IF (WIN32)
     # /MP: the Visual Studio generator runs projects side by side, but compiles the files of one
     # project one at a time unless told otherwise - and xmq_server_core alone is most of the code.
     ADD_COMPILE_OPTIONS(/wd4275 /std:c++20 /W4 /arch:AVX2 /MP)
-    LINK_LIBRARIES(wsock32 ole32 uuid comctl32 ws2_32 winhttp)
+    LINK_LIBRARIES(wsock32 ole32 uuid comctl32 ws2_32 winhttp psapi)
 ELSE ()
     IF (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
         # No -fexperimental-library any more. It was here for std::jthread and <stop_token>, which
@@ -824,7 +824,7 @@ INSTALL(FILES cmake/XmqExtension.cmake DESTINATION share/xmq/cmake)
 ADD_SUBDIRECTORY(Keys)
 
 ADD_SUBDIRECTORY(LoadTest)
-IF (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+IF (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR WIN32)
     ADD_SUBDIRECTORY(xmq_runner)
 ENDIF ()
 

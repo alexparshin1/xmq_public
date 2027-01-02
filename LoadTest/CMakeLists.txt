@@ -1,11 +1,11 @@
 # What the load generator needs beside it, and it is not the same everywhere.
 #
-# The shell scripts drive xmq_scn and tune a host for a load test, and the two Python host checks -
-# preflight.py and stand_readiness.py - do the same work; they are Unix tools, so they go to every
-# Unix and to no Windows. The setup/ tree is Linux and only Linux - sysctl.d, limits.d,
-# modules-load.d, an nftables rule and a systemd unit have no meaning on FreeBSD, which had been
-# carrying all five, and less than none on Windows, whose package shipped them together with seven
-# .sh files.
+# The shell scripts drive xmq_scn and tune a host for a load test; the Python host checks and
+# runner helpers are cross-platform and are installed by xmq_runner/CMakeLists.txt with the
+# runner component (including on Windows). This shared share/xmq copy is Unix-only: it also
+# carries the shell wrappers and setup/ tuning, which are Linux or Unix tools. The setup/ tree is
+# Linux and only Linux - sysctl.d, limits.d, modules-load.d, an nftables rule and a systemd unit
+# have no meaning on FreeBSD or Windows.
 FILE(GLOB XMQ_SCN_FILES *.sh)
 # preflight.sh became preflight.py in 1.2.1; the filter keeps a stale copy in an old
 # checkout from being installed. packages/baseline/expected-removals.txt declares its removal.

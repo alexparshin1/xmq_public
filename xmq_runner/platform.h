@@ -6,8 +6,10 @@
  */
 #pragma once
 
+#include <ctime>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace stand::platform {
 
@@ -35,13 +37,47 @@ HostLoad sampleHostLoad();
 /// frequency of 1000000 so the caller's rate calculation is unchanged.
 std::string remoteBrokerStatsScript(const std::string& pgrepCommand);
 
-/// @brief Run @p command through the shell and return its standard output.
+/// @brief Local time for @p time, filling @p parts; false when it cannot be converted.
 ///
-/// This uses a raw pipe and fork/exec instead of popen/fdopen: on FreeBSD, stdio's fdopen()
-/// refuses a descriptor above 32767 (`EMFILE`), and an xmq_scn process with 50k connected
-/// clients has all its free file descriptors above that. The broker watch and the sampler both
-/// run while those descriptors are open, so popen() silently failed exactly in the middle of a
-/// run and froze their figures.
-std::string shellOutput(const std::string& command);
+/// localtime_r is POSIX; Windows spells the thread-safe call localtime_s.
+bool localTime(std::time_t time, std::tm& parts);
+
+/// @brief Name of the local Python interpreter: $XMQ_PYTHON when set, otherwise
+///        python3 on POSIX and python on Windows.
+std::string pythonExecutable();
+
+/// @brief The command line as it should appear in the run log.
+std::string describeCommand(const std::vector<std::string>& arguments);
+
+struct ProcessResult
+{
+    int         exitCode {-1};
+    std::string output;
+};
+
+/// @brief Run an executable with @p arguments directly, without a local shell, and capture stdout.
+///
+/// stderr and stdin are connected to the null device. On POSIX this is a fork/exec with a raw
+/// pipe rather than popen/fdopen: FreeBSD's stdio FILE._file is a short, so popen() fails once
+/// 50k connected clients hold descriptors above 32767. On Windows it is CreateProcessW with an
+/// explicitly quoted command line.
+ProcessResult captureProcess(const std::vector<std::string>& arguments);
+
+/// @brief Run an executable with @p arguments directly, without a local shell.
+///
+/// stdin is always connected to the null device. stdout and stderr go to @p logFile when it is
+/// non-empty (appended when @p appendToLog, truncated otherwise), to the null device when
+/// @p discardOutput is true, and otherwise are inherited. Returns the process exit code, or -1
+/// when it could not be started.
+int runProcess(const std::vector<std::string>& arguments,
+               const std::string& logFile = {},
+               bool appendToLog = true,
+               bool discardOutput = false);
+
+/// @brief Network interfaces usable as client source-address NICs (carrier up, not loopback).
+std::vector<std::string> networkInterfaces();
+
+/// @brief IPv4 addresses configured on @p interfaceName.
+std::vector<std::string> interfaceIPv4Addresses(const std::string& interfaceName);
 
 } // namespace stand::platform

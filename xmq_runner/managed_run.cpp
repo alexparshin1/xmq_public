@@ -31,12 +31,6 @@
 #include <thread>
 #include <vector>
 
-#include <netdb.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
 namespace stand {
 namespace {
 
@@ -75,14 +69,14 @@ string shellQuote(const string& text)
     return quoted + "'";
 }
 
-int call(const string& command, ostream& out, const string& logFile = {})
+int call(const vector<string>& arguments, ostream& out, const string& logFile = {})
 {
-    out << "  " << command << endl;
+    out << "  " << platform::describeCommand(arguments) << endl;
     // A child inherits this process's stdout, which is the terminal the TUI is drawing on. When a
     // log file is given, send the child's output there too - printing the command to `out` is not
-    // enough to keep Python's preflight and IP setup off the screen.
-    const auto redirected = logFile.empty() ? command : command + " >> " + shellQuote(logFile) + " 2>&1";
-    return system(redirected.c_str());
+    // enough to keep Python's preflight and IP setup off the screen. Arguments are passed directly
+    // rather than through a shell, so the same call works on Windows and POSIX.
+    return platform::runProcess(arguments, logFile, true, false);
 }
 
 string timeText(long seconds)
@@ -111,7 +105,7 @@ string timeStamp(const chrono::system_clock::time_point& at, const char* format)
 {
     const auto time = chrono::system_clock::to_time_t(at);
     tm         parts {};
-    localtime_r(&time, &parts);
+    platform::localTime(time, parts);
     char buffer[64] {};
     strftime(buffer, sizeof(buffer), format, &parts);
     return buffer;
@@ -264,25 +258,22 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
 
     if (!spec.skipPreflight)
     {
-        if (call("python3 " + shellQuote((loadTest / "preflight.py").string()), out, logFile) != 0)
+        if (call({platform::pythonExecutable(), (loadTest / "preflight.py").string()}, out, logFile) != 0)
         {
             out << "xmq_runner: preflight reported a problem" << endl;
         }
         if (spec.restartBroker && !spec.server.empty())
         {
-            const auto serverPreflight = "python3 " + shellQuote((loadTest / "preflight.py").string()) +
-                                         " -H " + shellQuote(sshTarget(spec.server, spec.sshUser)) + " -r server";
-            if (call(serverPreflight, out, logFile) != 0)
+            if (call({platform::pythonExecutable(), (loadTest / "preflight.py").string(),
+                      "-H", sshTarget(spec.server, spec.sshUser), "-r", "server"}, out, logFile) != 0)
             {
                 out << "xmq_runner: server preflight reported a problem" << endl;
             }
         }
     }
-    const auto ipCommand = "python3 " + shellQuote((loadTest / "make_ip_addresses.py").string()) +
-                           " --iface " + shellQuote(spec.nic) + " --subnet " + shellQuote(spec.subnet) +
-                           " --prefix-len 24 --first " + shellQuote(spec.firstOctet) +
-                           " --count " + shellQuote(spec.count);
-    if (call(ipCommand, out, logFile) != 0)
+    if (call({platform::pythonExecutable(), (loadTest / "make_ip_addresses.py").string(),
+              "--iface", spec.nic, "--subnet", spec.subnet, "--prefix-len", "24",
+              "--first", spec.firstOctet, "--count", spec.count}, out, logFile) != 0)
     {
         out << "xmq_runner: source address setup failed" << endl;
         return 1;
@@ -326,8 +317,10 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                        : brokerLower.starts_with("hivemq")  ? string("pgrep -f \"^java .*hivemq.jar\"")
                                                             : string("pgrep -x xmq_server");
     // The remote script handles a Linux broker host through /proc and a FreeBSD one through ps.
-    const auto statsCommand = "ssh -o BatchMode=yes " + shellQuote(sshTarget(spec.server, spec.sshUser)) +
-                              " " + shellQuote(platform::remoteBrokerStatsScript(pgrep));
+    const vector<string> statsArguments {
+        "ssh", "-o", "BatchMode=yes", sshTarget(spec.server, spec.sshUser),
+        platform::remoteBrokerStatsScript(pgrep)
+    };
     thread sampler([&]
     {
         while (sampling)
@@ -337,7 +330,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             // stdout is the sample. A raw fork/exec is used because FreeBSD's stdio fdopen()
             // rejects descriptors above 32767, which are the only free ones while 50k clients are
             // connected; popen() then failed for the rest of the measured window.
-            const auto output = platform::shellOutput(statsCommand + " 2>/dev/null");
+            const auto output = platform::captureProcess(statsArguments).output;
             int       pid = 0;
             int       hz = 0;
             long long ticks = 0;
@@ -386,9 +379,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     // above reports them when it gets nothing back.
     bool sshToBroker = true;
     {
-        const auto probeCommand = "ssh -o BatchMode=yes -o ConnectTimeout=5 " + shellQuote(sshTarget(spec.server, spec.sshUser)) +
-                                  " echo ssh-ok </dev/null";
-        if (call(probeCommand, out, logFile) != 0)
+        if (call({"ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                  sshTarget(spec.server, spec.sshUser), "echo", "ssh-ok"}, out, logFile) != 0)
         {
             sshToBroker = false;
             const auto warning = "no passwordless ssh to " + sshTarget(spec.server, spec.sshUser) +
@@ -408,8 +400,25 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
 
     const auto started = steady_clock::now();
     vector<ScenarioResult> results;
-    for (const auto& name: names)
+    long settleSeconds = 0;
+    if (!spec.settle.empty())
     {
+        try
+        {
+            settleSeconds = stol(spec.settle);
+        }
+        catch (const exception&)
+        {
+            settleSeconds = 0;
+        }
+        if (settleSeconds < 0)
+        {
+            settleSeconds = 0;
+        }
+    }
+    for (size_t scenarioIndex = 0; scenarioIndex < names.size(); ++scenarioIndex)
+    {
+        const auto& name = names[scenarioIndex];
         if (stop)
         {
             break;
@@ -492,8 +501,32 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         // asks for a restart before every scenario. A failed switch aborts the scenario. Without
         // passwordless ssh there is nothing to switch: the run measures the broker as it is
         // configured, and its CPU and RSS stay at 0 (see the probe above).
-        auto persistenceCommand = "python3 " + shellQuote((loadTest / "broker_persistent_mode.py").string()) + " " +
-                                  shellQuote(spec.broker) + " " + persistenceMode;
+        // The broker host runs a POSIX shell and may have the helper installed at a different
+        // prefix than this client (Windows has no POSIX path to hand over at all). Look for the
+        // helper in the client's path when it is POSIX, then in the standard installed locations.
+        vector<string> helperCandidates;
+        const auto     localHelper = (loadTest / "broker_persistent_mode.py").string();
+        if (!localHelper.empty() && localHelper.front() == '/')
+        {
+            helperCandidates.push_back(shellQuote(localHelper));
+        }
+        helperCandidates.push_back("\"$HOME/.local/share/xmq/xmq_runner/broker_persistent_mode.py\"");
+        helperCandidates.push_back("\"$HOME/.local/share/xmq/broker_persistent_mode.py\"");
+        helperCandidates.push_back("\"/usr/local/share/xmq/xmq_runner/broker_persistent_mode.py\"");
+        helperCandidates.push_back("\"/usr/local/share/xmq/broker_persistent_mode.py\"");
+        string helperList;
+        for (size_t index = 0; index < helperCandidates.size(); ++index)
+        {
+            if (index > 0)
+            {
+                helperList += ' ';
+            }
+            helperList += helperCandidates[index];
+        }
+        auto persistenceCommand = "helper=; for candidate in " + helperList +
+                                  "; do [ -f \"$candidate\" ] && { helper=\"$candidate\"; break; }; done; "
+                                  "[ -n \"$helper\" ] || { echo 'broker_persistent_mode.py not found on broker host' >&2; exit 2; }; "
+                                  "python3 \"$helper\" " + shellQuote(spec.broker) + " " + persistenceMode;
         if (!persistenceDatabaseUri.empty())
         {
             persistenceCommand += " --backend-uri " + shellQuote(persistenceDatabaseUri);
@@ -507,8 +540,10 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
         const auto persistenceRemote = "if command -v bash >/dev/null 2>&1; then bash -lc " +
                                        shellQuote(persistenceCommand) + "; else sh -lc " +
                                        shellQuote(persistenceCommand) + "; fi";
-        const auto persistence = "ssh -o BatchMode=yes " + shellQuote(sshTarget(spec.server, spec.sshUser)) + " " + shellQuote(persistenceRemote);
-        const auto persistenceRc = sshToBroker ? call(persistence, out, logFile) : 0;
+        const auto persistenceRc = sshToBroker
+                                       ? call({"ssh", "-o", "BatchMode=yes", sshTarget(spec.server, spec.sshUser), persistenceRemote},
+                                              out, logFile)
+                                       : 0;
         if (persistenceRc != 0)
         {
             // The helper writes the specific refusal (for example an unsupported broker name) to
@@ -544,12 +579,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             {
                 failureOut += ": " + detail;
             }
-            int exitStatus = 0;
-            bool  exited = false;
-#ifdef WIFEXITED
-            exited = WIFEXITED(persistenceRc) && (exitStatus = WEXITSTATUS(persistenceRc), true);
-#endif
-            if (exited && exitStatus == 2)
+            const int exitStatus = persistenceRc;
+            if (exitStatus == 2)
             {
                 // A broker outside the five with automatic persistence/restart control is not a
                 // reason to refuse the run: skip the switch and let the scenario measure the
@@ -560,7 +591,7 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
                     << endl;
                 failureOut.clear();
             }
-            else if (exited && exitStatus == 255)
+            else if (exitStatus == 255)
             {
                 // The probe said the host answers ssh; it stopped answering between the probe and
                 // this scenario (OpenSSH exits 255 on its own connection failures). The run keeps
@@ -727,6 +758,19 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
             // diagnostic is in run.log and file_results.py would refuse a failed XMQ record anyway.
             return 1;
         }
+        if (settleSeconds > 0 && scenarioIndex + 1 < names.size())
+        {
+            out << "xmq_runner: waiting " << settleSeconds << "s after " << name << endl;
+            const auto resumeAt = steady_clock::now() + seconds(settleSeconds);
+            while (!stop && steady_clock::now() < resumeAt)
+            {
+                this_thread::sleep_for(milliseconds(200));
+            }
+            if (stop)
+            {
+                break;
+            }
+        }
     }
 
     const auto elapsed = duration_cast<seconds>(steady_clock::now() - started).count();
@@ -734,9 +778,8 @@ int executeRun(const RunSpec& spec, const string& outOverride, const string& log
     out << "xmq_runner: record " << record << endl;
     if (spec.fileResults)
     {
-        const auto command = "python3 " + shellQuote((loadTest / "file_results.py").string()) + " " +
-                             shellQuote(record.string());
-        if (call(command, out, logFile) != 0)
+        if (call({platform::pythonExecutable(), (loadTest / "file_results.py").string(), record.string()},
+                 out, logFile) != 0)
         {
             out << "xmq_runner: filing the record failed" << endl;
             return 1;
@@ -804,7 +847,13 @@ void ManagedRun::start(const RunSpec& spec, const std::string& outDir, const std
         string   failure;
         if (!logFile.empty())
         {
-            log.open(logFile, ios::trunc);
+            // Truncate first, then keep the stream in append mode: helper processes write to the
+            // same file through runProcess() while this thread logs to it, and with a saved file
+            // position the parent's next line would overwrite their output.
+            {
+                ofstream truncate(logFile, ios::trunc);
+            }
+            log.open(logFile, ios::out | ios::app);
         }
         const auto testPhase = [this](const TestPhase phase)
         {

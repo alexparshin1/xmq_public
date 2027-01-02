@@ -36,6 +36,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <sys/resource.h>
 #endif
@@ -122,7 +123,14 @@ int64_t processCpuMicros()
 /// This process's resident set size in KiB, or 0 where the platform cannot say.
 size_t processResidentKb()
 {
-#ifdef __linux__
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX counters {};
+    counters.cb = sizeof(counters);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters)))
+    {
+        return static_cast<size_t>(counters.WorkingSetSize / 1024U);
+    }
+#elif defined(__linux__)
     ifstream status("/proc/self/status");
     for (string line; getline(status, line);)
     {
@@ -1206,7 +1214,7 @@ void ScenarioEngine::subscribeClients(size_t subscriberCount, const size_t total
         Destination destination(topic, SubscriptionOptions(Qos::Qos1));
         if (m_subscriptionRate > 0)
         {
-            this_thread::sleep_until(nextSubscription);
+            sleepUntilPrecise(nextSubscription);
             nextSubscription += microseconds(1000000 / m_subscriptionRate);
         }
         subscriber->subscribe(destination);

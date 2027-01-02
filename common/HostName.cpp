@@ -32,6 +32,16 @@ String thisHostName()
 
     if (gethostname(hostName.data(), static_cast<int>(hostName.size() - 1)) != 0 || hostName[0] == '\0')
     {
+#ifdef _WIN32
+        // A process that has not created a socket yet has not called WSAStartup either; gethostname
+        // then fails with WSANOTINITIALISED and the namespace would be "localhost:<uuid>".
+        WSADATA wsaData {};
+        if (WSAStartup(MAKEWORD(2, 2), &wsaData) == 0 &&
+            gethostname(hostName.data(), static_cast<int>(hostName.size() - 1)) == 0 && hostName[0] != '\0')
+        {
+            return {hostName.data()};
+        }
+#endif
         return "localhost";
     }
     return {hostName.data()};

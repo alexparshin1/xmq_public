@@ -20,6 +20,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 
 _SC_RE = re.compile(r'^[0-9]+$')
 
@@ -71,8 +72,16 @@ SHELL = shutil.which("bash") or "/bin/sh"
 
 def run(cmd):
     if remote:
-        r = subprocess.run(["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
-                            remote, cmd],
+        arguments = ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes",
+                     remote, cmd]
+        if os.name == "nt":
+            # Windows OpenSSH hangs when stdout is an anonymous pipe; capture through a file.
+            with tempfile.TemporaryFile() as output:
+                subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=output,
+                               stderr=subprocess.DEVNULL)
+                output.seek(0)
+                return output.read().decode(errors="replace").rstrip("\n")
+        r = subprocess.run(arguments, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     else:
         r = subprocess.run([SHELL, "-c", cmd],
@@ -142,6 +151,81 @@ def freebsd_checks(target_role, target_port):
     info("cores", run("/sbin/sysctl -n hw.ncpu"))
 
 
+def windows_total_memory_gb():
+    try:
+        import ctypes
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return round(status.ullTotalPhys / (1024.0 ** 3), 1)
+    except Exception:
+        pass
+    return 0
+
+
+def windows_run_program(arguments):
+    try:
+        result = subprocess.run(arguments, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        return result.returncode, result.stdout.decode(errors="replace")
+    except OSError:
+        return 127, ""
+
+
+def windows_checks(target_role, target_port):
+    """Windows client checks: addresses, dynamic port range, memory and cores."""
+    rc, out = windows_run_program([
+        "powershell", "-NoProfile", "-Command",
+        "(Get-NetIPAddress -AddressFamily IPv4 | "
+        "Where-Object { $_.IPAddress -notlike '127.*' }).Count"])
+    local_addresses = "?"
+    if rc == 0 and out.strip().isdigit():
+        local_addresses = out.strip()
+        info("local IPv4 addresses", local_addresses +
+             " (need >1 for >64K connections to one broker)")
+    else:
+        info("local IPv4 addresses", "?")
+
+    rc, out = windows_run_program(["netsh", "int", "ipv4", "show", "dynamicport", "tcp"])
+    start = re.search(r"Start Port\s*:\s*([0-9]+)", out, re.IGNORECASE)
+    count = re.search(r"Number of Ports\s*:\s*([0-9]+)", out, re.IGNORECASE)
+    ports = int(count.group(1)) if count else 0
+    if start and count:
+        info("dynamic TCP port range", "{0} +{1}".format(start.group(1), count.group(1)))
+    else:
+        info("dynamic TCP port range", "<empty>")
+    check("ports per source address", str(ports), "60000", "min-note")
+    if ports > 0 and local_addresses.isdigit() and int(local_addresses) > 0:
+        info("max connections to one broker", str(ports * int(local_addresses)))
+
+    if target_role == "server" and target_port:
+        try:
+            probe = socket.create_connection(("127.0.0.1", int(target_port)), timeout=2)
+            probe.close()
+            info("listen port on :" + target_port, "listening")
+        except (OSError, ValueError):
+            sys.stdout.write("  FAIL  %-34s %s\n" % (
+                "broker listening on :" + target_port, "no"))
+            fails += 1
+
+    mem = windows_total_memory_gb()
+    if mem:
+        info("MemTotal", "{0} GB".format(mem))
+    info("cores", os.cpu_count() or "?")
+
+
 SC = "/usr/sbin/sysctl"
 fails = 0
 warns = 0
@@ -194,6 +278,12 @@ def note(desc, got):
 
 if target_system == "FreeBSD":
     freebsd_checks(role, port)
+    sys.stdout.write("--- {0}: {1} failed, {2} warnings, {3} notes ---\n".format(
+        label, fails, warns, notes))
+    sys.exit(1 if fails > 0 else 0)
+
+if target_system == "Windows":
+    windows_checks(role, port)
     sys.stdout.write("--- {0}: {1} failed, {2} warnings, {3} notes ---\n".format(
         label, fails, warns, notes))
     sys.exit(1 if fails > 0 else 0)

@@ -14,6 +14,7 @@
 # The exit status of this file is the exit status of the run.
 import os
 import shutil
+import subprocess
 import sys
 
 # Scenarios to run, in order: the names stand_run.py resolves in the user directory and then next
@@ -48,8 +49,14 @@ def stand_run_script():
     return os.path.join(here, 'stand_run.py')
 
 script = stand_run_script()
-os.execv(script, [
+arguments = [
     "stand_run.py",
     "--existing-broker",
     "--set", "|".join(scenarios),
-] + sys.argv[1:])
+] + sys.argv[1:]
+if sys.platform.startswith('win'):
+    # os.execv cannot start a .py file directly on Windows and loses redirected handles there;
+    # run it through this interpreter as a child and propagate its exit status.
+    sys.exit(subprocess.call([sys.executable, script] + arguments[1:]))
+else:
+    os.execv(script, arguments)

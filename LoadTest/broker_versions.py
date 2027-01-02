@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 
 class _Parser(argparse.ArgumentParser):
@@ -58,9 +59,16 @@ def run(cmd_list, remote, merge_stderr=False):
             # the remote shell would expand ${Version} (dpkg-query's field syntax);
             # escape it so dpkg-query receives the literal specifier
             cmd_str = cmd_str.replace("$", "\\$")
-            r = subprocess.run(
-                ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", remote, cmd_str],
-                capture_output=True, text=True, encoding="utf-8")
+            arguments = ["ssh", "-o", "ConnectTimeout=10", "-o", "BatchMode=yes", remote, cmd_str]
+            if os.name == "nt":
+                # Windows OpenSSH hangs when stdout is an anonymous pipe; capture through a file.
+                with tempfile.TemporaryFile() as output:
+                    subprocess.run(arguments, stdin=subprocess.DEVNULL, stdout=output,
+                                   stderr=subprocess.STDOUT if merge_stderr else subprocess.DEVNULL)
+                    output.seek(0)
+                    return output.read().decode("utf-8", "replace")
+            r = subprocess.run(arguments, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding="utf-8")
             return r.stdout
         else:
             r = subprocess.run(cmd_list, capture_output=True, text=True, encoding="utf-8")

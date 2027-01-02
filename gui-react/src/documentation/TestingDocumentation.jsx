@@ -23,18 +23,22 @@ export default function TestingDocumentation() {
 
             <pre className="userManualCode">{`xmq_scn --list-scenarios`}</pre>
             <p>
-                On Linux, <Link to="/xmq_doc_cli_runner"><code>xmq_runner</code></Link> provides a
-                terminal interface for running and watching scenario sets. A default home
-                installation puts the executable in <code> ~/.local/bin</code> and its scenario
-                sets, .scn scenario files and helper scripts in
-                <code> ~/.local/share/xmq/xmq_runner</code>; the runner page lists the exact
-                locations of scenario files and run files.
+                On Linux, FreeBSD and Windows,
+                <Link to="/xmq_doc_cli_runner"><code>xmq_runner</code></Link> provides a terminal
+                interface for running and watching scenario sets. A default Unix home installation
+                puts the executable in <code> ~/.local/bin</code> and its scenario sets, .scn
+                scenario files and helper scripts in
+                <code> ~/.local/share/xmq/xmq_runner</code>; the Windows installer places the
+                executable in <code> C:\Program Files\XMQ\bin</code> and its resources in
+                <code> C:\Program Files\XMQ\share\xmq\xmq_runner</code>. The runner page lists
+                the exact locations of scenario files and run files.
             </p>
             <p>
-                Run files and the <code>results/</code> directory live under
-                <code> ~/.local/var/lib/xmq/xmq_runner/</code> for the default home install, or under
-                <code> /var/lib/xmq/xmq_runner/</code> for a system install. The benchmark account
-                needs write access to that state directory, not to the configuration directory.
+                Run files and personal scenarios live under
+                <code> ~/.config/xmq/xmq_runner/</code> (<code>%USERPROFILE%\.config\xmq\xmq_runner</code>
+                on Windows), and the <code>results/</code> tree lives under
+                <code> ~/xmq_runner/results/</code> (<code>%USERPROFILE%\xmq_runner\results</code>
+                on Windows). The benchmark account needs write access to both directories.
             </p>
             <p>
                 Every run writes into a directory of its own, named by the environment, the broker,
@@ -78,12 +82,17 @@ export default function TestingDocumentation() {
             </p>
 
             <p>
-                The runner drives host helpers and broker control over ssh, so it is built for
-                Linux only. The broker itself builds on Windows; <code>xmq_runner</code> does not.
-                The load client is the same <code>xmq_scn</code> everywhere, but a client inside
-                WSL2 reaches the broker through a virtual adapter and NAT, and that path is what
-                makes its figures incomparable with those of a native Linux client: measurements
-                are taken from a host running Linux, not from a virtual one.
+                The runner drives host helpers and broker control over SSH on Linux, FreeBSD and
+                Windows. On Windows, <code>xmq_runner</code> uses the native console API, the
+                Windows network stack (dynamic port range and secondary source addresses configured
+                through <code>netsh</code>) and the Windows process APIs for the client's CPU and
+                memory figures. The helper scripts run under Python and the OpenSSH client on
+                <code>PATH</code>; the broker host is still controlled over SSH and its CPU and
+                RSS are sampled from <code>/proc</code> on Linux or <code>ps</code> on FreeBSD.
+                The load client is the same <code>xmq_scn</code> engine everywhere. A native
+                Windows client is measured directly; a client inside WSL2 reaches the broker
+                through a virtual adapter and NAT, so its figures are not comparable with those of
+                a native client.
             </p>
 
             <p>
