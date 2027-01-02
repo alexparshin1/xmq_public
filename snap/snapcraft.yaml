@@ -3,8 +3,11 @@ title: XMQ MQTT broker
 summary: MQTT 5.0, 3.1.1 and 3.1 message broker with a web interface
 description: |
   XMQ is an MQTT message broker with a web configuration interface, optional
-  Redis-backed session persistence, bridging and clustering. This snap carries
-  the broker, its command-line server tool and the prebuilt web interface.
+  Redis-backed session persistence, bridging, clustering and an extension ABI
+  for authentication, authorization and message transforms. This snap carries
+  the broker, its command-line tools (including the scenario and load-test
+  runners) and the prebuilt web interface. The project's public test suite
+  covers the protocol, clients, server, extensions and cluster operations.
   Configuration, certificates, accounts and logs live under
   /var/snap/xmq-broker/common.
 adopt-info: xmq
