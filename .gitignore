@@ -68,6 +68,7 @@ install_manifest*.txt
 /test/xmq_unit_tests
 /test/extensions/
 xmq-service-sources.stamp
+/xmq-broker_*.snap
 
 # Test harnesses built in-source beside an extension's sources, like xmq_jwt_tests.
 extension/*/xmq_*_tests

@@ -21,7 +21,15 @@ volume keeps it.
 
 Or install the package for your distribution from the
 [downloads page](https://xmq.sptk.net/downloads) — `.deb` and `.rpm` are built for
-Debian, Ubuntu, Fedora and Oracle Linux 10.
+Debian, Ubuntu, Fedora and Oracle Linux 10. On Linux systems with snapd, install the
+snap instead:
+
+```bash
+sudo snap install xmq-broker
+```
+
+The snap keeps its configuration, certificates, accounts and logs under
+`/var/snap/xmq-broker/common`; see [snap/README.md](snap/README.md).
 
 ## Build from source
 

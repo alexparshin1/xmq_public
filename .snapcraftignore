@@ -1,0 +1,23 @@
+# Build artifacts and local state that are not part of the source tree.
+/.xmq-build
+/.sptk-build
+/.sptk-stage
+/build
+/CMakeCache.txt
+/CMakeFiles
+/cmake_install.cmake
+/Makefile
+/*.o
+/*.a
+/*.so
+/*.so.*
+/*.log
+/*.log.*
+/*.pid
+/logs
+/xmq_server
+/xmq_runner
+/debian/xmq-server
+/debian/.debhelper
+/debian/files
+/debian/tmp

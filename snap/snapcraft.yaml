@@ -1,0 +1,117 @@
+name: xmq-broker
+title: XMQ MQTT broker
+summary: MQTT 5.0, 3.1.1 and 3.1 message broker with a web interface
+description: |
+  XMQ is an MQTT message broker with a web configuration interface, optional
+  Redis-backed session persistence, bridging and clustering. This snap carries
+  the broker, its command-line server tool and the prebuilt web interface.
+  Configuration, certificates, accounts and logs live under
+  /var/snap/xmq-broker/common.
+adopt-info: xmq
+base: core24
+grade: stable
+confinement: strict
+license: MPL-2.0
+website: https://xmq.sptk.net
+contact: alexeyp@gmail.com
+source-code: https://github.com/alexparshin1/xmq_public
+
+apps:
+  xmq:
+    command: bin/xmq-launch
+    daemon: simple
+    restart-condition: always
+    plugs:
+      - network
+      - network-bind
+  xmq-server:
+    command: bin/xmq-launch
+    plugs:
+      - network
+      - network-bind
+
+parts:
+  xmq:
+    plugin: nil
+    source: .
+    build-packages:
+      - cmake
+      - ninja-build
+      - pkg-config
+      - g++
+      - make
+      - libssl-dev
+      - libpcre2-dev
+      - zlib1g-dev
+      - libbrotli-dev
+      - libsqlite3-dev
+      - libpq-dev
+      - libmariadb-dev
+      - libgtest-dev
+      - libldap2-dev
+    stage-packages:
+      - libssl3t64
+      - libpcre2-8-0
+      - zlib1g
+      - libbrotli1
+      - libsqlite3-0
+      - libpq5
+      - libmariadb3
+      - libldap2
+    override-build: |
+      set -eu
+
+      craftctl set version="$(cat "$CRAFT_PART_SRC/VERSION.txt")"
+
+      # SPTK is vendored in vendor/sptk/ (see debian/vendor-sync.sh). Build it
+      # first into a staging prefix, then build XMQ against it, exactly as
+      # debian/rules does.
+      SPTK_STAGE="$CRAFT_PART_BUILD/sptk-stage"
+      SPTK_BUILD="$CRAFT_PART_BUILD/sptk-build"
+      XMQ_BUILD="$CRAFT_PART_BUILD/xmq-build"
+
+      if [ ! -d "$CRAFT_PART_SRC/vendor/sptk" ]; then
+          echo "vendor/sptk is missing; run debian/vendor-sync.sh first" >&2
+          exit 1
+      fi
+
+      cmake -S "$CRAFT_PART_SRC/vendor/sptk" -B "$SPTK_BUILD" -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX="$SPTK_STAGE" \
+          -DUSE_FLTK=OFF -DUSE_MYSQL=ON -DUSE_ODBC=OFF -DUSE_ORACLE=OFF \
+          -DUSE_POSTGRESQL=ON -DUSE_GTEST=OFF -DUSE_SQLITE3=ON \
+          -DBUILD_EXAMPLES=OFF -DBUILD_PACKAGE=OFF -DBUILD_INSTALLER=OFF
+      cmake --build "$SPTK_BUILD" --parallel "$(nproc)"
+      cmake --install "$SPTK_BUILD"
+
+      # Build the web interface from the prebuilt bundle: buildds and launchpad
+      # have no network, and the snap build should not depend on npm either.
+      mkdir -p "$XMQ_BUILD/gui-react/build" "$XMQ_BUILD/gui-react/node_modules"
+      cp -a "$CRAFT_PART_SRC/debian/prebuilt/react/." "$XMQ_BUILD/gui-react/build/"
+      touch "$XMQ_BUILD/gui-react/build/index.html" \
+          "$XMQ_BUILD/gui-react/node_modules/.package-lock.json"
+
+      # Unix Makefiles, not Ninja: the planted GUI stamps have no .ninja_log
+      # entry and Ninja would rebuild them, trying to run npm ci offline.
+      export PATH="$SPTK_STAGE/bin:$PATH"
+      cmake -S "$CRAFT_PART_SRC" -B "$XMQ_BUILD" -G "Unix Makefiles" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DCMAKE_INSTALL_PREFIX=/snap/xmq-broker/current \
+          -DCMAKE_PREFIX_PATH="$SPTK_STAGE" \
+          -DBUILD_PACKAGE=OFF
+      cmake --build "$XMQ_BUILD" --parallel "$(nproc)"
+      DESTDIR="$CRAFT_PART_INSTALL" cmake --install "$XMQ_BUILD"
+
+      # CMake installed into $CRAFT_PART_INSTALL/snap/xmq-broker/current
+      # because the compiled-in web interface directory is
+      # /snap/xmq-broker/current/lib/xmq. Move that prefix to the root of the
+      # snap so $SNAP/lib/xmq is where the broker expects it. The configuration
+      # templates from /etc/xmq stay at $CRAFT_PART_INSTALL/etc/xmq, which
+      # becomes $SNAP/etc/xmq read-only.
+      if [ -d "$CRAFT_PART_INSTALL/snap/xmq-broker/current" ]; then
+          mv "$CRAFT_PART_INSTALL/snap/xmq-broker/current/"* "$CRAFT_PART_INSTALL/"
+          rm -rf "$CRAFT_PART_INSTALL/snap"
+      fi
+
+      install -Dm755 "$CRAFT_PART_SRC/snap/local/xmq-launch" \
+          "$CRAFT_PART_INSTALL/bin/xmq-launch"

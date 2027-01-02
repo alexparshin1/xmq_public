@@ -1,0 +1,49 @@
+#!/bin/sh
+# XMQ snap launcher.
+#
+# The broker's compiled-in locations (/etc/xmq, /var/log/xmq, /var/lib/xmq)
+# are not writable under strict confinement. `-c` moves the configuration
+# directory (and with it certificates and the accounts database) to
+# $SNAP_COMMON, and the starting configuration is rewritten so the log and
+# audit files live there too. Nothing here changes the broker's behaviour; it
+# only places its state where snapd allows it.
+set -eu
+
+SNAP="${SNAP:?SNAP is not set}"
+SNAP_COMMON="${SNAP_COMMON:?SNAP_COMMON is not set}"
+STATE="$SNAP_COMMON"
+CONF="$STATE/xmq_server.conf"
+TEMPLATE="$STATE/xmq_server.conf.template"
+SHIPPED_TEMPLATE="$SNAP/etc/xmq/xmq_server.conf.template"
+LOGS="$STATE/logs"
+
+# Commands that must not create state just to print a version or help.
+case "${1:-}" in
+    -v|--version|-h|--help|--configuration-root)
+        exec "$SNAP/bin/xmq_server" "$@"
+        ;;
+esac
+
+mkdir -p "$STATE" "$STATE/certs" "$LOGS"
+
+# Keep a writable copy of the template: the server looks for
+# xmq_server.conf.template beside the selected configuration (for
+# --reset-configuration). Its log and audit paths are made absolute because a
+# bare name is resolved against the compiled-in /var/log/xmq.
+if [ ! -f "$TEMPLATE" ] && [ -f "$SHIPPED_TEMPLATE" ]; then
+    sed \
+        -e "s|\${ProgramCerts}|$STATE/certs|g" \
+        -e "s|\"log_to\": \"xmq_server.log\"|\"log_to\": \"$LOGS/xmq_server.log\"|" \
+        -e "s|\"path\": \"audit.log\"|\"path\": \"$LOGS/audit.log\"|" \
+        "$SHIPPED_TEMPLATE" > "$TEMPLATE.tmp"
+    mv "$TEMPLATE.tmp" "$TEMPLATE"
+    chmod 600 "$TEMPLATE"
+fi
+
+if [ ! -f "$CONF" ] && [ -f "$TEMPLATE" ]; then
+    cp "$TEMPLATE" "$CONF"
+    chmod 600 "$CONF"
+    echo "xmq: wrote initial configuration to $CONF" >&2
+fi
+
+exec "$SNAP/bin/xmq_server" -c "$CONF" "$@"
