@@ -120,11 +120,16 @@ bool isValidCrlSource(const std::string& text)
     return text.find_first_of(" \t\r\n\\") == std::string::npos;
 }
 
-/// The refresh interval as seconds, or -1 when it is not a non-negative integer.
+/// The refresh interval as seconds, or -1 when it is not a non-negative integer. An empty value
+/// is the absent field: 0, the library's default interval.
 int ocspRefreshSecondsOf(const std::string& value)
 {
     const auto text = String(value).trim();
-    auto       isNumber = !text.empty();
+    if (text.empty())
+    {
+        return 0;
+    }
+    auto       isNumber = true;
     for (const auto character: text)
     {
         isNumber = isNumber && character >= '0' && character <= '9';
@@ -136,34 +141,37 @@ int ocspRefreshSecondsOf(const std::string& value)
     return static_cast<int>(text.toInt());
 }
 
+} // namespace
+
 void validateOcspUrlValue(const std::string& value, const std::string& key)
 {
-    if (!isValidHttpUrl(value))
+    if (value.empty() || isValidHttpUrl(value))
     {
-        throw std::invalid_argument("The configuration key '" + key +
-                                    "' should be an http:// or https:// URL.");
+        return;
     }
+    throw std::invalid_argument("The configuration key '" + key +
+                                "' should be an http:// or https:// URL.");
 }
 
 void validateCrlUrlValue(const std::string& value, const std::string& key)
 {
-    if (!isValidCrlSource(value))
+    if (isValidCrlSource(value))
     {
-        throw std::invalid_argument("The configuration key '" + key +
-                                    "' should be an http:// or https:// URL or a file path.");
+        return;
     }
+    throw std::invalid_argument("The configuration key '" + key +
+                                "' should be an http:// or https:// URL or a file path.");
 }
 
 void validateOcspRefreshSecondsValue(const std::string& value, const std::string& key)
 {
-    if (ocspRefreshSecondsOf(value) == -1)
+    if (ocspRefreshSecondsOf(value) != -1)
     {
-        throw std::invalid_argument("The configuration key '" + key +
-                                    "' should be a non-negative integer number of seconds.");
+        return;
     }
+    throw std::invalid_argument("The configuration key '" + key +
+                                "' should be a non-negative integer number of seconds.");
 }
-
-} // namespace
 
 void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix)
 {

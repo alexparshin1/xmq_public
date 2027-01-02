@@ -1197,6 +1197,10 @@ public:
     /// Cancel the revocation refresh timer. Called at stop, before the listeners close.
     void cancelRevocationRefresh();
 
+    /// Read the refresh interval from the settings: absent or 0 means 3600. Called at start and
+    /// before every refresh pass, so a settings page save is honoured without a restart.
+    void updateRevocationInterval();
+
     /**
      * @brief Set SSL keys for SSL connections, updating the cached listener certificate policies.
      */

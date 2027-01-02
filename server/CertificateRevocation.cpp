@@ -103,12 +103,18 @@ bool loadCaStore(const std::string& caFile, X509_STORE** storeOut)
 /// operator put there is reachable through it; the CA chain is walked certificate by certificate.
 /// Returns the certificate with its reference count incremented (X509_free by the caller), or
 /// null when neither holds such a subject.
-X509* findIssuerInStore(X509_STORE* store, const STACK_OF(X509)* chain, const X509_NAME* name)
+X509* findIssuerInStore(X509_STORE* store, const STACK_OF(X509)* chain, const X509* leaf)
 {
     for (int index = 0; chain && index < sk_X509_num(chain); ++index)
     {
         const auto candidate = sk_X509_value(chain, index);
-        if (X509_NAME_cmp(X509_get_subject_name(candidate), name) == 0)
+        // The leaf itself is the first entry of the chain: it is never its own issuer, and a
+        // name match alone would return it - an issuer whose name equals the leaf's subject
+        // would make the certificate id the responder answers for a different certificate.
+        // X509_check_issued returns X509_V_OK (0) when the candidate is the leaf's issuer; it
+        // compares subject/issuer names, the AKID/SKID pair and the signature algorithms.
+        if (X509_cmp(candidate, leaf) != 0 &&
+            X509_check_issued(const_cast<X509*>(candidate), const_cast<X509*>(leaf)) == X509_V_OK)
         {
             return X509_dup(candidate);
         }
@@ -126,7 +132,8 @@ X509* findIssuerInStore(X509_STORE* store, const STACK_OF(X509)* chain, const X5
             continue;
         }
         const auto certificate = X509_OBJECT_get0_X509(object);
-        if (certificate && X509_NAME_cmp(X509_get_subject_name(certificate), name) == 0)
+        if (certificate && X509_cmp(certificate, leaf) != 0 &&
+            X509_check_issued(certificate, const_cast<X509*>(leaf)) == X509_V_OK)
         {
             return X509_dup(certificate);
         }
@@ -182,7 +189,12 @@ bool buildOcspRequestDer(const X509* leaf, const STACK_OF(X509)* chain, X509_STO
     for (int index = 0; index < sk_X509_num(chain); ++index)
     {
         auto* candidate = sk_X509_value(chain, index);
-        if (candidate != leaf && X509_check_issued(candidate, const_cast<X509*>(leaf)) == 1)
+        // The chain's first entry is the leaf itself (parseChainPem stores one pointer both as
+        // the leaf and as chain[0]), so the leaf is excluded by certificate comparison, not by
+        // pointer comparison, and the issuer must actually be the leaf's issuer.
+        // X509_check_issued returns X509_V_OK (0) when the candidate is the leaf's issuer.
+        if (X509_cmp(candidate, leaf) != 0 &&
+            X509_check_issued(candidate, const_cast<X509*>(leaf)) == X509_V_OK)
         {
             issuer = candidate;
             break;
@@ -192,7 +204,7 @@ bool buildOcspRequestDer(const X509* leaf, const STACK_OF(X509)* chain, X509_STO
     std::unique_ptr<X509, decltype(freeIssuer)> issuerOwner(nullptr, freeIssuer);
     if (!issuer)
     {
-        issuer = findIssuerInStore(issuerStore, chain, X509_get_subject_name(leaf));
+        issuer = findIssuerInStore(issuerStore, chain, leaf);
         if (issuer)
         {
             issuerOwner.reset(issuer);
@@ -239,6 +251,9 @@ bool buildOcspRequestDer(const X509* leaf, const STACK_OF(X509)* chain, X509_STO
 int validateOcspResponse(const std::string& derBytes, const OCSP_CERTID* certificateId,
                          X509* issuer, X509_STORE* caStore)
 {
+    // The fetch layer leaves its own OpenSSL errors on the queue; a stale one would be appended
+    // to a failure message below and name a problem that is not this response's.
+    ERR_clear_error();
     auto bio = BIO_new_mem_buf(derBytes.data(), static_cast<int>(derBytes.size()));
     if (!bio)
     {
@@ -398,7 +413,11 @@ std::string fetchOcspResponseDer(const std::string& responderUrl, const std::str
     for (int index = 0; index < sk_X509_num(chain.get()); ++index)
     {
         auto* candidate = sk_X509_value(chain.get(), index);
-        if (candidate != leaf && X509_check_issued(candidate, const_cast<X509*>(leaf)) == 1)
+        // The chain's first entry is the leaf itself (parseChainPem stores one pointer both as
+        // the leaf and as chain[0]), so the leaf is excluded by certificate comparison, not by
+        // pointer comparison, and the issuer must actually be the leaf's issuer.
+        if (X509_cmp(candidate, leaf) != 0 &&
+            X509_check_issued(candidate, const_cast<X509*>(leaf)) == X509_V_OK)
         {
             issuer = candidate;
             break;
@@ -408,7 +427,7 @@ std::string fetchOcspResponseDer(const std::string& responderUrl, const std::str
     std::unique_ptr<X509, decltype(freeIssuer)> issuerOwner(nullptr, freeIssuer);
     if (!issuer)
     {
-        issuer = findIssuerInStore(caStore, chain.get(), X509_get_subject_name(leaf));
+        issuer = findIssuerInStore(caStore, chain.get(), leaf);
         if (issuer)
         {
             issuerOwner.reset(issuer);
@@ -617,7 +636,12 @@ void checkCertificateOcsp(const std::string& responderUrl, const std::string& ch
     for (int index = 0; index < sk_X509_num(chain.get()); ++index)
     {
         auto* candidate = sk_X509_value(chain.get(), index);
-        if (candidate != leaf && X509_check_issued(candidate, const_cast<X509*>(leaf)) == 1)
+        // The chain's first entry is the leaf itself (parseChainPem stores one pointer both as
+        // the leaf and as chain[0]), so the leaf is excluded by certificate comparison, not by
+        // pointer comparison, and the issuer must actually be the leaf's issuer.
+        // X509_check_issued returns X509_V_OK (0) when the candidate is the leaf's issuer.
+        if (X509_cmp(candidate, leaf) != 0 &&
+            X509_check_issued(candidate, const_cast<X509*>(leaf)) == X509_V_OK)
         {
             issuer = candidate;
             break;
@@ -627,7 +651,7 @@ void checkCertificateOcsp(const std::string& responderUrl, const std::string& ch
     std::unique_ptr<X509, decltype(freeIssuer)> issuerOwner(nullptr, freeIssuer);
     if (!issuer)
     {
-        issuer = findIssuerInStore(caStore, chain.get(), X509_get_subject_name(leaf));
+        issuer = findIssuerInStore(caStore, chain.get(), leaf);
         if (issuer)
         {
             issuerOwner.reset(issuer);

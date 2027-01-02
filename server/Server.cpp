@@ -857,6 +857,12 @@ Server::Server(const std::shared_ptr<Settings>& settings, const shared_ptr<LogEn
     // links leave sessions running against a Server whose constructor has thrown.
     createMqttListeners(settings, sslKeysLoaded, startupMessagesLogPriority);
 
+    // The revocation refresh cycle arms itself here: the first pass fetches the staples and CRLs
+    // the configuration names, so a handshake that arrives seconds after start is not left
+    // unstapled while the operator waits for the interval.
+    updateRevocationInterval();
+    scheduleRevocationRefresh(std::chrono::seconds(0));
+
     FastTCPServer::start();
 
     // After the listeners, not before: the other members link back to this node as it rejoins.
@@ -2175,6 +2181,20 @@ void Server::cancelRevocationRefresh()
     }
 }
 
+/// Read the refresh interval from the settings: absent or 0 means 3600. Called at start and before
+/// every refresh pass, so a settings page save is honoured without a restart.
+void Server::updateRevocationInterval()
+{
+    const auto settings = getSettings();
+    if (!settings)
+    {
+        m_revocationInterval.store(std::chrono::seconds(3600), std::memory_order_release);
+        return;
+    }
+    const auto seconds = settings->m_connections.m_ssl_keys.m_ocsp_refresh_seconds.asInteger();
+    m_revocationInterval.store(std::chrono::seconds(seconds > 0 ? seconds : 3600), std::memory_order_release);
+}
+
 /// The interval the refresh cycle runs at, from the configured ssl_keys.ocsp_refresh_seconds.
 /// Absent or 0 means 3600: the same default the staple cache TTL reads.
 std::chrono::seconds Server::m_ocspCacheValidFor() const
@@ -2220,6 +2240,9 @@ void Server::refreshRevocationState()
     {
         return;
     }
+    // The interval may have changed since the last pass - a settings page save - so it is read
+    // again here, before the plan is built and before the rescheduling below reads it.
+    updateRevocationInterval();
 
     // The plan: every (certificate file, responder URL) pair the configuration asks to staple,
     // plus every CRL source to fetch. The global ssl_keys and each listener's overrides are the
@@ -3354,9 +3377,25 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
             {
                 const auto tls = dynamic_pointer_cast<SSLSocket>(socket);
                 const auto chainPem = tls ? std::string(tls->peerCertificateChainPem()) : std::string{};
-                // The fetched CRL is read once per CONNECT: it is an addition to the trust store
-                // the configured crlfile feeds, never a replacement for it.
-                const auto fetchedCrlPem = keys->crlUrl.empty() ? std::string{} : fetchCrlPem(keys->crlUrl);
+                // The fetched CRL comes from the refresh cycle's cache when the cycle has already
+                // fetched this source; a source the cycle has not seen yet is fetched here, once,
+                // on this worker. Either way it is an addition to the trust store the configured
+                // crlfile feeds, never a replacement for it.
+                std::string fetchedCrlPem;
+                if (!keys->crlUrl.empty())
+                {
+                    {
+                        const std::scoped_lock lock(m_ocspCrlMutex);
+                        if (const auto entry = m_ocspCrls.find(keys->crlUrl); entry != m_ocspCrls.end())
+                        {
+                            fetchedCrlPem = entry->second;
+                        }
+                    }
+                    if (fetchedCrlPem.empty())
+                    {
+                        fetchedCrlPem = fetchCrlPem(keys->crlUrl);
+                    }
+                }
                 verifyCertificateIdentity(chainPem, keys->keys.m_cafile.asString(), keys->crlFile,
                                           keys->identityField, connectMessage->getUsername(),
                                           keys->keys.m_verify_depth.asInteger(), fetchedCrlPem);
