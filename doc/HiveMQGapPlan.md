@@ -67,7 +67,7 @@ These are present on both sides, with the XMQ caveat named. Do not re-list them 
 | Bridge | MQTT bridge to XMQ and other brokers; per-topic QoS; `restart_timeout`; address list failover; protocol version 3/4/5; keepalive; packet-size cap; TLS options; `bridge_require_ocsp` | No topic rewrite and no transit through a second bridge (documented limitation). |
 | Persistence | Redis (persistent/durable modes), SQLite, PostgreSQL, MySQL (1.2.4); `ack_after_store`; `clean_start`; `persistence.uri` | Off by default; SQL backends are single-node (`capabilities.cluster = false`). |
 | Cluster | Up to 50 nodes; coordinator election/leases in shared Redis; TLS-only internode links; session migration on reconnect; shared subscriptions across nodes per MQTT rules; retained replication with revisions; cluster-offline state on storage loss; L4 load balancer without session affinity | Requires shared Redis and shared PostgreSQL/MySQL accounts DB; a node cannot fall back to its own Redis; mixed-version links only within the compatibility window (same major version, at most one minor apart), incompatible peers refused. |
-| Authentication | SQL user database; LDAP/Active Directory; JWT/OIDC token validation (`jwks_url`); HTTP auth service; mTLS with `identity_field`; TLS-PSK; CRL file; MQTT 5 enhanced auth (`AUTH` packet, challenge/response, re-authentication); `jwt` token recheck, deny-list and RFC 7662 introspection | No OCSP (item 13). |
+| Authentication | SQL user database; LDAP/Active Directory; JWT/OIDC token validation (`jwks_url`); HTTP auth service; mTLS with `identity_field`; TLS-PSK; CRL file; MQTT 5 enhanced auth (`AUTH` packet, challenge/response, re-authentication); `jwt` token recheck, deny-list and RFC 7662 introspection; OCSP stapling on listeners, per-connection client OCSP check and automatic CRL fetch (item 13) |  |
 | Authorisation | Groups + ordered allow/deny topic rules per subject (user, group, anonymous), wildcard filters, template filters; Mosquitto ACL import | No per-listener ACL rules (documented limitation). |
 | Management UI | React web interface on 18883: dashboard with a single metric-history chart selectable by clicking the live metric and active alerts, alerts rule editor, sessions with actions, listeners, TLS keys, persistence, limits, logging, users/groups, topic permissions, cluster configuration, extensions, data integrations, Prometheus, OpenTelemetry, audit log settings, import from Mosquitto; JSON control API with bearer token | No audit viewer, cluster-wide history, trace, backup or granular admin roles. |
 | Observability | Prometheus `/metrics`, `/healthz`, `/readyz`, `$SYS` topics, `GetStatistics`, `CountState` queries, JSON logs, log subjects/levels, JSON log shipping/stack in `docker/observability`; OpenTelemetry metrics/logs export, per-node metric history in the configuration database (`xmq_metric_history`, Dashboard chart), node-local alert rules (`xmq_node.alerts_json`, Dashboard Active alerts, `xmq_alert_*` gauges) | History and alerts are node-local; no cluster-wide aggregation, no cluster-wide history replication, no tracing. |
@@ -922,6 +922,38 @@ cache/failure semantics; per-listener configuration).
 response; a revoked client certificate is refused at CONNECT; a CRL fetched from the
 configured distribution point replaces the old one without restart and a newly revoked
 certificate is refused; an unreachable responder follows the documented failure policy.
+
+**Delivered (2027-01-02, on the 1.2.5 tree), item 13 (certificate revocation automation):** three
+mechanisms under `connections.ssl_keys`, all off by default so an existing configuration behaves
+as before, and all failing closed. `server/CertificateRevocation.{h,cpp}` builds and validates the
+OCSP requests and responses and fetches CRLs; `server/Server.cpp` drives them. **Listener TLS
+stapling:** `ssl_keys.ocsp_responder_url` names the responder the broker fetches the status of its
+own certificate from; a per-listener staple cache keyed by certificate file path is fed by a
+self-rescheduling `sptk::Timer` (success → full interval, failure → `min(interval, 60s)`, immediate
+refresh from `setSSLKeys()`) and applied through the SPTK `configureServerTlsHandshake` hook, so
+`openssl s_client -status` shows a response. A staple that cannot be fetched, parsed, signature-
+checked or validity-checked degrades to stapling nothing, never to refusing connections - stapling
+is an optimisation. **Per-connection client OCSP check:** `ssl_keys.ocsp_url` is the responder a
+connecting client's certificate is asked of at MQTT CONNECT, on the `verifyCertificateIdentity`
+completion path, when the certificate names no distribution point of its own; only GOOD and REVOKED
+statuses are cached and an UNKNOWN status is never cached as a pass. A revoked, unknown or
+undeterminable status refuses the CONNECT with `AuthenticationFailed` (MQTT 5) / error 3 (3.1.1)
+via `m_extensions.publishError(LogSubject::Connect, "certificate_refused", ...)`, and so does an
+unreachable or invalid responder - there is no fail-open mode. **Automatic CRL fetch:**
+`ssl_keys.crl_url` (a URL or file path) is fetched on the same timer and passed into
+`verifyCertificateIdentity` as an additional in-memory PEM source beside the configured `crlfile`;
+a missing or expired fetched list refuses the CONNECT. `ssl_keys.ocsp_refresh_seconds` (default
+3600) sets the refresh interval. Each mechanism can be overridden on one encrypted listener with the
+per-listener `ocsp_responder_url`, `ocsp_url` and `crl_url` fields on `Listener`
+(`server/Settings/ListenerManager.cpp` validates them; an empty or absent value falls back to the
+global `ssl_keys` value), and `Settings --check-config` validates the set-path values. The SSL Keys
+screen (`gui-react/src/screen/SSLKeysScreen.jsx`), the Listeners manual page and
+`doc/CertificateIdentity.md` describe the fields. Coverage: `test/ServerTests/CertificateRevocationTests.cpp`
+generates an isolated CA, certificates and an in-process OCSP responder and CRL server, and covers
+stapling on a configured listener, a revoked client certificate refused at CONNECT, a CRL fetched
+from its distribution point replacing the old list without a restart, and an unreachable responder
+refusing the connection. The stapling hook is the minimal SPTK change on `task/ocsp-stapling`
+(SPTK 5.6.27).
 
 ---
 

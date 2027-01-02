@@ -245,6 +245,28 @@ export default function ListenersDocumentation() {
                         protocols only.</td>
                     <td>Inherits the global <code>ssl_keys</code> verify depth.</td>
                 </tr>
+                <tr>
+                    <td><code>ocsp_responder_url</code></td>
+                    <td>The responder URL this listener staples its own certificate status from,
+                        for OCSP stapling. Applies to the encrypted protocols only.</td>
+                    <td>Inherits the global <code>ssl_keys.ocsp_responder_url</code>; empty staples
+                        nothing.</td>
+                </tr>
+                <tr>
+                    <td><code>ocsp_url</code></td>
+                    <td>The responder URL this listener asks about a client certificate at CONNECT.
+                        A revoked or undeterminable status refuses the connection. Applies to the
+                        encrypted protocols only.</td>
+                    <td>Inherits the global <code>ssl_keys.ocsp_url</code>; empty skips the
+                        per-connection check.</td>
+                </tr>
+                <tr>
+                    <td><code>crl_url</code></td>
+                    <td>Where this listener fetches a certificate revocation list from - a URL or a
+                        file path - checked on a timer rather than uploaded by hand. Applies to the
+                        encrypted protocols only.</td>
+                    <td>Inherits the global <code>ssl_keys.crl_url</code>; empty fetches nothing.</td>
+                </tr>
                 </tbody>
             </table>
 

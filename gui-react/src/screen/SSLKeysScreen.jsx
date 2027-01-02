@@ -38,6 +38,13 @@ export default class SSLKeysScreen extends React.Component {
         // Lowest TLS version the broker's TLS listeners accept. Empty is the library's default,
         // which is what a configuration written before this setting existed has.
         tls_version: "",
+        // Automatic certificate revocation checking (HiveMQ gap plan item 13). All empty by
+        // default, which is what a configuration written before they existed has: no stapling, no
+        // per-connection OCSP check, no automatic CRL fetch.
+        ocsp_responder_url: "",
+        ocsp_url: "",
+        crl_url: "",
+        ocsp_refresh_seconds: "",
         // Where the pre-shared keys come from, and the devices the shared table admits. The keys
         // themselves are never reported back: the list is names only.
         psk_source: "file",
@@ -107,6 +114,10 @@ export default class SSLKeysScreen extends React.Component {
                 verify_depth: keys.verify_depth ? keys.verify_depth : 0,
                 identity_field: keys.identity_field || "off",
                 tls_version: keys.tls_version || "",
+                ocsp_responder_url: keys.ocsp_responder_url || "",
+                ocsp_url: keys.ocsp_url || "",
+                crl_url: keys.crl_url || "",
+                ocsp_refresh_seconds: keys.ocsp_refresh_seconds || "",
                 psk_source: keys.psk_source || "file"
             });
         }
@@ -195,6 +206,10 @@ export default class SSLKeysScreen extends React.Component {
                 identity_field: this.state.identity_field,
                 tls_version: this.state.tls_version,
                 crlfile: uploaded.crlfile || "",
+                ocsp_responder_url: this.state.ocsp_responder_url,
+                ocsp_url: this.state.ocsp_url,
+                crl_url: this.state.crl_url,
+                ocsp_refresh_seconds: this.state.ocsp_refresh_seconds,
                 psk_file: uploaded.psk_file || "",
                 psk_source: this.state.psk_source
             }
@@ -482,6 +497,42 @@ export default class SSLKeysScreen extends React.Component {
                     <option value="1.3">TLS 1.3</option>
                 </select>
                 <HelpButton helpKey="ssl_keys.tls_version"/>
+            </div>
+
+            <div className="inputScreenRow">
+                <label htmlFor="ocsp_responder_url" className="inputScreenLabel">OCSP stapling responder:</label>
+                <input name="ocsp_responder_url" type="text" style={{width: '320px'}}
+                       placeholder="http://ocsp.example.com"
+                       value={this.state.ocsp_responder_url}
+                       onChange={e => this.setState({ocsp_responder_url: e.target.value})}/>
+                <HelpButton helpKey="ssl_keys.ocsp_responder_url"/>
+            </div>
+
+            <div className="inputScreenRow">
+                <label htmlFor="ocsp_url" className="inputScreenLabel">Client certificate OCSP check:</label>
+                <input name="ocsp_url" type="text" style={{width: '320px'}}
+                       placeholder="http://ocsp.example.com"
+                       value={this.state.ocsp_url}
+                       onChange={e => this.setState({ocsp_url: e.target.value})}/>
+                <HelpButton helpKey="ssl_keys.ocsp_url"/>
+            </div>
+
+            <div className="inputScreenRow">
+                <label htmlFor="crl_url" className="inputScreenLabel">Automatic CRL fetch:</label>
+                <input name="crl_url" type="text" style={{width: '320px'}}
+                       placeholder="http://crl.example.com/ca.crl or /path/to/ca.crl"
+                       value={this.state.crl_url}
+                       onChange={e => this.setState({crl_url: e.target.value})}/>
+                <HelpButton helpKey="ssl_keys.crl_url"/>
+            </div>
+
+            <div className="inputScreenRow">
+                <label htmlFor="ocsp_refresh_seconds" className="inputScreenLabel">Refresh interval (seconds):</label>
+                <input name="ocsp_refresh_seconds" type="number" style={{width: '90px'}}
+                       min={0}
+                       value={this.state.ocsp_refresh_seconds}
+                       onChange={e => this.setState({ocsp_refresh_seconds: e.target.value})}/>
+                <HelpButton helpKey="ssl_keys.ocsp_refresh_seconds"/>
             </div>
 
             <div className="inputScreenRow">

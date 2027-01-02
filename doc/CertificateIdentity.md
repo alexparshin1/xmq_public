@@ -1,6 +1,8 @@
 # Certificate-bound MQTT identity and revocation
 
-Experimental in XMQ 1.1.2; requires the paired SPTK 5.6.21.
+Experimental in XMQ 1.1.2; requires the paired SPTK 5.6.21. The automatic revocation checking
+described below (HiveMQ gap plan item 13) requires SPTK 5.6.27, whose `configureServerTlsHandshake`
+hook carries an OCSP staple into a listener's TLS handshake.
 
 TLS encryption alone does not bind MQTT's username to the client certificate. These optional
 policies bind that username to a verified certificate and check certificate revocation. They
@@ -93,13 +95,55 @@ At each CONNECT the broker rereads the CA and CRL files and verifies the chain o
 worker, not a receive worker. There is no cached ALLOW that could conceal a CRL update. Distribute
 the bundle to **every node**, replacing files atomically before `nextUpdate`; a missing or expired
 bundle can prevent every client and cluster peer from reconnecting. Monitor this separately.
-The broker neither downloads CRL distribution points nor contacts an OCSP responder.
+
+An uploaded bundle is one way to feed the check. The broker can also fetch a list itself from a
+distribution point - see [Automatic revocation checking](#automatic-revocation-checking) below -
+and can ask an OCSP responder about a connecting client's certificate. With none of those set and
+no `crlfile`, there is no revocation check at all; setting any of them fails closed.
 
 Revocation is checked at CONNECT, not continuously. **Existing connections are not terminated
 when a certificate is revoked or expires.** Disconnect affected clients operationally when
 immediate revocation is needed. The same check runs on MQTT reconnect even when TLS resumes.
 This is not a complete certificate lifecycle service: issuance, renewal, distribution and
 immediate eviction remain operator responsibilities.
+
+## Automatic revocation checking
+
+HiveMQ gap plan item 13. Four settings under `connections.ssl_keys` let the broker check
+revocation on its own, without an uploaded bundle. All are off by default, so a configuration
+written before they existed behaves exactly as before, and every one of them fails closed: a
+check that cannot be satisfied refuses the connection rather than letting it through.
+
+```json
+{
+  "cafile": "/etc/xmq/certs/client-ca.pem",
+  "keyfile": "/etc/xmq/certs/server.key",
+  "certfile": "/etc/xmq/certs/server.crt",
+  "verify_depth": "3",
+  "identity_field": "cn",
+  "ocsp_responder_url": "http://ocsp.example.com",
+  "ocsp_url": "http://ocsp.example.com",
+  "crl_url": "http://crl.example.com/ca.crl",
+  "ocsp_refresh_seconds": "3600"
+}
+```
+
+| Setting | Effect |
+|---|---|
+| `ocsp_responder_url` | The broker fetches the status of **its own** certificate and staples the responder's answer into every TLS handshake, so `openssl s_client -status` shows a response. The answer is validated before it is stapled - one the broker cannot vouch for is not stapled, and the handshake continues without it rather than failing. Stapling is an optimisation; it never admits or refuses a client on its own. |
+| `ocsp_url` | The URL the status of a connecting **client's** certificate is asked of at MQTT CONNECT, when the certificate names no distribution point of its own. A revoked certificate refuses the CONNECT; so does a status that cannot be determined, and so does a responder that cannot be reached. There is no fail-open mode. |
+| `crl_url` | Where a CRL is fetched from - a URL or a file path. The list is fetched on a timer and checked at each CONNECT, replacing the need to upload a bundle by hand. A fetched list that is missing or expired refuses the CONNECT rather than skipping the check. When a client certificate carries its own distribution point and this is set, the fetched list is added to the check rather than replacing it. |
+| `ocsp_refresh_seconds` | How often the staple and the fetched CRLs are refreshed, in seconds. Absent or `0` means the default, `3600`. A failed refresh retries within a minute, so a responder that comes back is noticed without waiting a full interval. |
+
+`ocsp_url` and `crl_url` decide whether a **client** is admitted; `ocsp_responder_url` only reports
+the **server's** status to clients that support stapling. The stapling state is refreshed on its own
+timer and applied through the SPTK `configureServerTlsHandshake` hook; a staple that cannot be
+fetched or validated degrades to stapling nothing, never to refusing connections.
+
+Each of these can be overridden on a single encrypted listener with the per-listener fields
+`ocsp_responder_url`, `ocsp_url` and `crl_url` on `Listener`; an empty or absent value falls back to
+the global `ssl_keys` value. The revocation state is refreshed without a restart, and a CRL fetched
+from its distribution point replaces the previous list on the next refresh cycle.
 
 ## Verification
 
@@ -113,4 +157,11 @@ Run:
 
 ```sh
 ./test/xmq_unit_tests --gtest_filter='CertificateIdentityTests.*'
+./test/xmq_unit_tests --gtest_filter='CertificateRevocationTests.*'
 ```
+
+`test/ServerTests/CertificateRevocationTests.cpp` covers the item 13 automation: OCSP stapling on
+a configured listener, a revoked client certificate refused at CONNECT, a CRL fetched from its
+distribution point replacing the old list without a restart, and an unreachable responder refusing
+the connection. It generates its own CA, certificates and an in-process OCSP responder and CRL
+server at runtime.

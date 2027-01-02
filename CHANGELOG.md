@@ -75,6 +75,27 @@ Requires SPTK 5.6.27.
   The broker now forwards CONNECT `AuthenticationData` to the enhanced authenticator as step one's
   method data, so a client-first SCRAM message can travel in CONNECT.
 
+- **Automatic certificate revocation checking (HiveMQ gap plan item 13).** Three mechanisms under
+  `connections.ssl_keys`, all off by default so an existing configuration behaves as before, and
+  all failing closed - a revocation check that cannot be satisfied refuses the connection rather
+  than letting it through:
+  - **OCSP stapling:** `ocsp_responder_url` names the responder the broker fetches the status of
+    its own certificate from; the validated response is stapled into every TLS handshake through
+    the SPTK `configureServerTlsHandshake` hook, so `openssl s_client -status` shows a response.
+    A staple that cannot be fetched or validated degrades to stapling nothing, never to refusing
+    connections.
+  - **Per-connection client OCSP check:** `ocsp_url` is the responder a connecting client's
+    certificate is asked of at MQTT CONNECT when it names no distribution point of its own. A
+    revoked, unknown or undeterminable status refuses the CONNECT with `AuthenticationFailed`
+    (MQTT 5) / error 3 (3.1.1), and so does an unreachable responder - there is no fail-open mode.
+  - **Automatic CRL fetch:** `crl_url` (a URL or file path) is fetched on a timer and checked at
+    each CONNECT, replacing the need to upload a bundle by hand; a missing or expired fetched list
+    refuses the CONNECT. `ocsp_refresh_seconds` (default 3600) sets the refresh interval; a failed
+    refresh retries within a minute.
+  Each can be overridden on one encrypted listener with the per-listener `ocsp_responder_url`,
+  `ocsp_url` and `crl_url` fields on `Listener`; an empty or absent value falls back to the global
+  `ssl_keys` value. The SSL Keys screen and the Listeners manual page describe the fields.
+
 ### Changed
 
 - Baseline package set refreshed for 1.2.5 (`packages/baseline/*.json` and `expected-dependencies.txt`).
