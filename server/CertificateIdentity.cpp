@@ -86,7 +86,8 @@ std::string identity(X509* certificate, const std::string& field)
 
 void verifyCertificateIdentity(const std::string& chainPem, const std::string& caFile,
                                const std::string& crlFile, const std::string& identityField,
-                               const std::string& username, const int verifyDepth)
+                               const std::string& username, const int verifyDepth,
+                               const std::string& fetchedCrlPem)
 {
     // PEM parsing reports EOF through OpenSSL's thread-local error queue. Do not leave it
     // behind for a TLS operation that next uses this completion worker.
@@ -169,6 +170,51 @@ void verifyCertificateIdentity(const std::string& chainPem, const std::string& c
         {
             throw std::runtime_error(std::string("CRL file ") + crlFile +
                                      ": cannot enable certificate revocation list checking");
+        }
+    }
+    if (!fetchedCrlPem.empty())
+    {
+        // The automatically fetched list is a replacement source, never a second opinion: it is
+        // checked with the same dates and added to the same trust store as the configured file.
+        std::unique_ptr<BIO, decltype(&BIO_free)> mem(
+            BIO_new_mem_buf(fetchedCrlPem.data(), static_cast<int>(fetchedCrlPem.size())), BIO_free);
+        if (!mem)
+        {
+            throw std::runtime_error("fetched CRL: cannot read the response");
+        }
+        size_t count = 0;
+        while (auto raw = PEM_read_bio_X509_CRL(mem.get(), nullptr, nullptr, nullptr))
+        {
+            std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> crl(raw, X509_CRL_free);
+            const auto lastUpdate = X509_CRL_get0_lastUpdate(crl.get());
+            const auto nextUpdate = X509_CRL_get0_nextUpdate(crl.get());
+            if (!lastUpdate || !nextUpdate)
+            {
+                throw std::runtime_error("fetched CRL: certificate revocation list update time missing");
+            }
+            if (compareTimeToNow(lastUpdate) > 0)
+            {
+                throw std::runtime_error("fetched CRL: certificate revocation list not current yet; " +
+                                         timeDetail(lastUpdate, "last update"));
+            }
+            if (compareTimeToNow(nextUpdate) <= 0)
+            {
+                throw std::runtime_error("fetched CRL: certificate revocation list expired; " +
+                                         timeDetail(nextUpdate, "next update"));
+            }
+            if (X509_STORE_add_crl(store.get(), crl.get()) != 1)
+            {
+                throw std::runtime_error("fetched CRL: cannot add certificate revocation list to the trust store");
+            }
+            ++count;
+        }
+        if (count == 0)
+        {
+            throw std::runtime_error("fetched CRL: no PEM certificate revocation list in the response");
+        }
+        if (X509_STORE_set_flags(store.get(), X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL) != 1)
+        {
+            throw std::runtime_error("fetched CRL: cannot enable certificate revocation list checking");
         }
     }
     if (X509_STORE_CTX_init(context.get(), store.get(), leaf.get(), chain.get()) != 1 ||

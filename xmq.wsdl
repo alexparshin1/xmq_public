@@ -834,6 +834,22 @@
                     </xsd:element>
                     <xsd:element name="verify_depth" type="xsd:string" maxOccurs="1" minOccurs="0">
                     </xsd:element>
+                    <!-- Per-listener override of the global certificate revocation automation
+                         (HiveMQ gap plan item 13), for encrypted listeners only. Absent, the
+                         listener uses the global ssl_keys value; a value given here replaces it
+                         on this port alone. -->
+                    <!-- The responder URL this listener staples its own certificate status from;
+                         empty or absent falls back to the global ssl_keys.ocsp_responder_url. -->
+                    <xsd:element name="ocsp_responder_url" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- The responder URL this listener asks about client certificates at CONNECT;
+                         empty or absent falls back to the global ssl_keys.ocsp_url. -->
+                    <xsd:element name="ocsp_url" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
+                    <!-- Where this listener fetches a CRL from; empty or absent falls back to the
+                         global ssl_keys.crl_url. -->
+                    <xsd:element name="crl_url" type="xsd:string" maxOccurs="1" minOccurs="0">
+                    </xsd:element>
                     <!-- A topic prefix that isolates a group of clients on this listener, the way
                          Mosquitto's per_listener mount_point does: the prefix is attached to every
                          topic a client on this listener uses before the ACL check, and stripped
@@ -919,6 +935,36 @@
                          The floor is a property of the broker's certificate, not of one port:
                          every MQTT+SSL and MQTT+WSS listener shares the keys above. -->
                     <xsd:element name="tls_version" type="xsd:string" minOccurs="0"/>
+                    <!-- Automatic certificate revocation checking, HiveMQ gap plan item 13.
+                         All three are off by default; a configuration written before they
+                         existed behaves exactly as it did. Every one of them fails closed: a
+                         revocation check that cannot be satisfied refuses the connection rather
+                         than letting it through. -->
+                    <!-- OCSP stapling on the broker's own certificate: the responder URL the
+                         broker fetches the status of its certificate from. When set, the broker
+                         fetches and caches the responder's response and staples it into every
+                         TLS handshake, so an `openssl s_client -status` shows a response. The
+                         response is validated before it is stapled: a response the broker cannot
+                         vouch for is not stapled, and the handshake continues without it rather
+                         than failing - stapling is an optimisation, and the revocation checks
+                         below are what decide whether a client is admitted. -->
+                    <xsd:element name="ocsp_responder_url" type="xsd:string" minOccurs="0"/>
+                    <!-- How often the OCSP staple and the fetched CRLs are refreshed, in
+                         seconds. Absent or 0 means the default, 3600. -->
+                    <xsd:element name="ocsp_refresh_seconds" type="xsd:string" minOccurs="0"/>
+                    <!-- Per-connection OCSP checking of client certificates: the responder URL
+                         the status of a client certificate is asked of at CONNECT. When set and
+                         a client certificate names no distribution point of its own, the broker
+                         asks this responder; a revoked or unknown status refuses the CONNECT,
+                         and so does a responder that cannot be reached - there is no fail-open
+                         mode. -->
+                    <xsd:element name="ocsp_url" type="xsd:string" minOccurs="0"/>
+                    <!-- Where a CRL is fetched from: a URL, or a file path. A listener or the
+                         global set may name one; when a client certificate carries its own CRL
+                         distribution point and this is set, the fetched list replaces nothing -
+                         it is added to the check, and a missing or expired fetched list refuses
+                         the CONNECT rather than skipping the check. -->
+                    <xsd:element name="crl_url" type="xsd:string" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>
 

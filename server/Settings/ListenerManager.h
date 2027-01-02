@@ -51,6 +51,46 @@ XMQ_EXPORT void validateListenerSecurityFields(const CListener& listener, const 
 XMQ_EXPORT void validateListenerTlsFields(const CListener& listener, const std::string& keyPrefix);
 
 /**
+ * @brief Refuse a revocation-automation URL the fetch path will not accept.
+ *
+ * Empty or absent is allowed and means "use the global ssl_keys value". Anything else must be an
+ * http:// or https:// URL carrying a host: the responder URLs and the CRL URL are fetched at run
+ * time, and a scheme or value the fetcher refuses is refused here, before the value is stored.
+ *
+ * @param value             The configured string to check.
+ * @param key               What the message names the field by, e.g. "connections.ssl_keys.ocsp_url".
+ * @throws std::invalid_argument naming the key and the value that was refused.
+ */
+XMQ_EXPORT void validateOcspUrlValue(const std::string& value, const std::string& key);
+
+/**
+ * @brief Refuse a crl_url the fetch path will not accept.
+ *
+ * The CRL source is a URL or a file path: http:// and https:// are URLs checked like any other,
+ * anything else is a path (empty is allowed and means "no fetched CRL"). A path naming nothing
+ * fails at the fetch with the refresh cycle's one-line log; a scheme that is not http(s) is
+ * refused here.
+ *
+ * @param value             The configured string to check.
+ * @param key               What the message names the field by, e.g. "connections.ssl_keys.crl_url".
+ * @throws std::invalid_argument naming the key and the value that was refused.
+ */
+XMQ_EXPORT void validateCrlUrlValue(const std::string& value, const std::string& key);
+
+/**
+ * @brief Refuse a refresh interval that is not a non-negative integer.
+ *
+ * The value is read as seconds: absent or 0 means the default, 3600. Anything that is not a
+ * non-negative integer - including a negative one - would be read as an interval and never fire.
+ *
+ * @param value             The configured string to check.
+ * @param key               What the message names the field by, e.g.
+ *                          "connections.ssl_keys.ocsp_refresh_seconds".
+ * @throws std::invalid_argument naming the key and the value that was refused.
+ */
+XMQ_EXPORT void validateOcspRefreshSecondsValue(const std::string& value, const std::string& key);
+
+/**
  * @brief Refuse a listener address the broker cannot bind.
  *
  * A listener is either a TCP port or a Unix-domain socket path, never both and never neither.

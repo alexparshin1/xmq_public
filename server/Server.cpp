@@ -34,6 +34,7 @@
 #include <sptk5/net/CachedSSLContext.h>
 #include <sptk5/net/SSLSocket.h>
 #include "CertificateIdentity.h"
+#include "CertificateRevocation.h"
 #include "TlsMaterial.h"
 
 #include "Bridge/Bridge.h"
@@ -2059,6 +2060,8 @@ void Server::rebuildListenerCertificatePolicies() const
         auto policy = std::make_shared<ListenerCertificatePolicy>();
         policy->identityField = keys.m_identity_field.asString();
         policy->crlFile = keys.m_crlfile.asString();
+        policy->ocspUrl = keys.m_ocsp_url.asString();
+        policy->crlUrl = keys.m_crl_url.asString();
         policy->keys = std::move(keys);
         return policy;
     };
@@ -2076,7 +2079,8 @@ void Server::rebuildListenerCertificatePolicies() const
             const auto certfile = listener.m_certfile.asString();
             const auto keyfile = listener.m_keyfile.asString();
             const auto hasPolicy = !listener.m_cafile.isNull() || !listener.m_crlfile.isNull() ||
-                                   !listener.m_verify_depth.isNull();
+                                   !listener.m_verify_depth.isNull() || !listener.m_ocsp_url.isNull() ||
+                                   !listener.m_crl_url.isNull();
             if ((!certfile.empty() && !keyfile.empty()) || hasPolicy)
             {
                 // The identity_field is always the global one - listeners do not have their own.
@@ -2085,6 +2089,8 @@ void Server::rebuildListenerCertificatePolicies() const
                 keys.m_crlfile = listener.m_crlfile.isNull() ? globalKeys.m_crlfile : listener.m_crlfile;
                 keys.m_identity_field = globalKeys.m_identity_field;
                 keys.m_verify_depth = listener.m_verify_depth.isNull() ? globalKeys.m_verify_depth : listener.m_verify_depth;
+                keys.m_ocsp_url = listener.m_ocsp_url.isNull() ? globalKeys.m_ocsp_url : listener.m_ocsp_url;
+                keys.m_crl_url = listener.m_crl_url.isNull() ? globalKeys.m_crl_url : listener.m_crl_url;
                 rebuilt.emplace(tcpListenerKey(static_cast<std::uint16_t>(listener.m_port.asInteger())),
                                 makePolicy(std::move(keys)));
             }
@@ -2133,6 +2139,220 @@ void Server::setSSLKeys(std::shared_ptr<sptk::SSLKeys> sslKeys)
 {
     FastTCPServer::setSSLKeys(std::move(sslKeys));
     rebuildListenerCertificatePolicies();
+    // The key set changed: the staple cache may name a certificate that is no longer configured,
+    // and the fetch plan may have gained or lost a responder. Refresh now rather than at the next
+    // tick, and re-arm only while automation is configured.
+    if (m_revocationActive.load(std::memory_order_acquire))
+    {
+        scheduleRevocationRefresh(std::chrono::seconds(0));
+    }
+}
+
+void Server::scheduleRevocationRefresh(const std::chrono::seconds delay)
+{
+    if (m_isStopped.get())
+    {
+        return;
+    }
+    if (m_revocationEvent)
+    {
+        m_revocationTimer.cancel(m_revocationEvent);
+        m_revocationEvent.reset();
+    }
+    const auto when = sptk::DateTime::Now().timePoint() + delay;
+    m_revocationEvent = m_revocationTimer.fireAt(when, [this]
+    {
+        refreshRevocationState();
+    });
+}
+
+void Server::cancelRevocationRefresh()
+{
+    if (m_revocationEvent)
+    {
+        m_revocationTimer.cancel(m_revocationEvent);
+        m_revocationEvent.reset();
+    }
+}
+
+/// The interval the refresh cycle runs at, from the configured ssl_keys.ocsp_refresh_seconds.
+/// Absent or 0 means 3600: the same default the staple cache TTL reads.
+std::chrono::seconds Server::m_ocspCacheValidFor() const
+{
+    const auto settings = getSettings();
+    if (!settings)
+    {
+        return std::chrono::seconds(3600);
+    }
+    const auto seconds = settings->m_connections.m_ssl_keys.m_ocsp_refresh_seconds.asInteger();
+    return std::chrono::seconds(seconds > 0 ? seconds : 3600);
+}
+
+void Server::configureServerTlsHandshake(const shared_ptr<SSLKeys>& keys, SSLSocket& socket,
+                                         const Host& listenerHost, const std::string& listenerPath) const
+{
+    (void) listenerHost;
+    (void) listenerPath;
+    // The staple is keyed by the certificate file path: a listener that answers with the global
+    // certificate and one that answers with its own both find the response their certificate was
+    // fetched for, and a listener that names no responder at all finds nothing here.
+    if (keys && !keys->certificateFileName().empty())
+    {
+        const auto certfile = keys->certificateFileName().string();
+        const std::scoped_lock lock(m_ocspStapleMutex);
+        if (const auto entry = m_ocspStaples.find(certfile); entry != m_ocspStaples.end())
+        {
+            socket.provideOCSPStatus(entry->second);
+        }
+    }
+    // A staple forces a private SSL context, which the shared-context floor stamping does not
+    // reach: apply the configured floor here too, so a stapled listener speaks no version below it.
+    if (const auto version = m_tlsMinVersion.load(std::memory_order_acquire); version != 0)
+    {
+        socket.setTlsMinVersion(version);
+    }
+}
+
+void Server::refreshRevocationState()
+{
+    const auto settings = getSettings();
+    if (!settings || m_isStopped.get())
+    {
+        return;
+    }
+
+    // The plan: every (certificate file, responder URL) pair the configuration asks to staple,
+    // plus every CRL source to fetch. The global ssl_keys and each listener's overrides are the
+    // two sources; a listener that sets no override uses the global value.
+    const auto& globalKeys = settings->m_connections.m_ssl_keys;
+    const auto  globalResponder = globalKeys.m_ocsp_responder_url.asString();
+    const auto  globalCrlUrl = globalKeys.m_crl_url.asString();
+
+    // The certificate whose staple is fetched: the global one, or a listener's own.
+    struct StaplePlan
+    {
+        std::string certificatePem;   ///< The certificate's PEM, read once per cycle.
+        std::string certificateFile;  ///< Its path: the staple cache key.
+        std::string responderUrl;     ///< The responder URL for it.
+    };
+    vector<StaplePlan> staples;
+    const auto readCertificatePem = [](const std::string& certificateFile) -> std::string
+    {
+        ifstream file(certificateFile, std::ios::binary);
+        if (!file)
+        {
+            throw std::runtime_error(certificateFile + ": file not found");
+        }
+        return std::string(istreambuf_iterator<char>(file), istreambuf_iterator<char>());
+    };
+
+    const auto globalCertfile = globalKeys.m_certfile.asString();
+    if (!globalResponder.empty() && !globalCertfile.empty())
+    {
+        staples.push_back({readCertificatePem(globalCertfile), globalCertfile, globalResponder});
+    }
+    for (const auto& listener: settings->m_connections.m_listener)
+    {
+        if (!listener.m_path.asString().empty() || listener.m_port.asInteger() <= 0)
+        {
+            continue;
+        }
+        const auto responder = listener.m_ocsp_responder_url.isNull() ? globalResponder
+                                                                      : listener.m_ocsp_responder_url.asString();
+        if (responder.empty())
+        {
+            continue;
+        }
+        const auto certfile = listener.m_certfile.asString();
+        const auto effective = certfile.empty() ? globalCertfile : certfile;
+        if (effective.empty())
+        {
+            continue;
+        }
+        // The same (certfile, url) pair is only fetched once: a listener that names the global
+        // certificate and the same responder as the global configuration is the same fetch.
+        const auto found = std::find_if(staples.begin(), staples.end(),
+                                        [&](const StaplePlan& plan)
+                                        {
+                                            return plan.certificateFile == effective && plan.responderUrl == responder;
+                                        });
+        if (found == staples.end())
+        {
+            staples.push_back({readCertificatePem(effective), effective, responder});
+        }
+    }
+
+    // The CRL sources: the global one plus each listener's override, deduplicated by URL.
+    vector<std::string> crlUrls;
+    if (!globalCrlUrl.empty())
+    {
+        crlUrls.push_back(globalCrlUrl);
+    }
+    for (const auto& listener: settings->m_connections.m_listener)
+    {
+        const auto crlUrl = listener.m_crl_url.isNull() ? globalCrlUrl : listener.m_crl_url.asString();
+        if (crlUrl.empty())
+        {
+            continue;
+        }
+        if (std::find(crlUrls.begin(), crlUrls.end(), crlUrl) == crlUrls.end())
+        {
+            crlUrls.push_back(crlUrl);
+        }
+    }
+
+    m_revocationActive.store(!staples.empty() || !crlUrls.empty(), std::memory_order_release);
+    if (staples.empty() && crlUrls.empty())
+    {
+        // Nothing to refresh any more: the caches are dropped with the plan.
+        {
+            const std::scoped_lock lock(m_ocspStapleMutex);
+            m_ocspStaples.clear();
+        }
+        {
+            const std::scoped_lock lock(m_ocspCrlMutex);
+            m_ocspCrls.clear();
+        }
+        return;
+    }
+
+    // Fetch everything the plan names. One failure is logged and the cycle continues: a responder
+    // that is down does not stop the CRL from being refreshed, and the next attempt is scheduled
+    // early so the failure is retried before the whole interval passes.
+    bool failed = false;
+    for (const auto& plan: staples)
+    {
+        try
+        {
+            const auto der = fetchOcspResponseDer(plan.responderUrl, plan.certificatePem, {}, {});
+            const std::scoped_lock lock(m_ocspStapleMutex);
+            m_ocspStaples[plan.certificateFile] = der;
+        }
+        catch (const std::exception& error)
+        {
+            failed = true;
+            logMessage(LogSubject::ServerEvents, LogPriority::Warning,
+                       std::string("OCSP staple fetch failed for ") + plan.certificateFile + ": " + error.what());
+        }
+    }
+    for (const auto& crlUrl: crlUrls)
+    {
+        try
+        {
+            const auto pem = fetchCrlPem(crlUrl);
+            const std::scoped_lock lock(m_ocspCrlMutex);
+            m_ocspCrls[crlUrl] = pem;
+        }
+        catch (const std::exception& error)
+        {
+            failed = true;
+            logMessage(LogSubject::ServerEvents, LogPriority::Warning,
+                       std::string("CRL fetch failed for ") + crlUrl + ": " + error.what());
+        }
+    }
+
+    const auto interval = m_revocationInterval.load(std::memory_order_acquire);
+    scheduleRevocationRefresh(failed ? std::min(interval, std::chrono::seconds(60)) : interval);
 }
 
 void Server::registerListenerConnection(const std::string& listenerKey, const int delta)
@@ -2424,6 +2644,10 @@ void Server::stopServer()
         m_messageDeliveryThreads.terminateThreads();
 
         m_clientSessionThreads.stop();
+
+        // The revocation refresh timer is one-shot and self-rescheduling: stop it before the
+        // listeners close, so no fetch fires into a server that is going away.
+        cancelRevocationRefresh();
 
         stopIpv6Listeners();
         FastTCPServer::stop();
@@ -3122,15 +3346,27 @@ ReasonCode Server::handleConnectMessage(const SClientSession& newClientSession, 
     if (reasonCode == ReasonCode::Success && keys && keys->requiresIdentityVerification())
     {
         newClientSession->setAuthenticationPending(true);
-        // Reading trust files and verifying signatures must not stall a receive worker.
+        // Reading trust files, talking to a responder and verifying signatures must not stall a
+        // receive worker, so the whole check runs on the completion worker.
         runConnectCompletion([this, newClientSession, connectMessage, socket, keys, listenerKey]
         {
             try
             {
                 const auto tls = dynamic_pointer_cast<SSLSocket>(socket);
-                verifyCertificateIdentity(tls ? std::string(tls->peerCertificateChainPem()) : std::string{},
-                                          keys->keys.m_cafile.asString(), keys->crlFile, keys->identityField,
-                                          connectMessage->getUsername(), keys->keys.m_verify_depth.asInteger());
+                const auto chainPem = tls ? std::string(tls->peerCertificateChainPem()) : std::string{};
+                // The fetched CRL is read once per CONNECT: it is an addition to the trust store
+                // the configured crlfile feeds, never a replacement for it.
+                const auto fetchedCrlPem = keys->crlUrl.empty() ? std::string{} : fetchCrlPem(keys->crlUrl);
+                verifyCertificateIdentity(chainPem, keys->keys.m_cafile.asString(), keys->crlFile,
+                                          keys->identityField, connectMessage->getUsername(),
+                                          keys->keys.m_verify_depth.asInteger(), fetchedCrlPem);
+                // The per-connection OCSP check decides on the certificate itself: the responder
+                // must answer, and anything but a GOOD answer is a refusal.
+                if (!keys->ocspUrl.empty())
+                {
+                    checkCertificateOcsp(keys->ocspUrl, chainPem, keys->keys.m_cafile.asString(),
+                                         m_ocspCacheValidFor());
+                }
             }
             catch (const std::exception& error)
             {

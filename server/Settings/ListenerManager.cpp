@@ -73,6 +73,96 @@ bool isValidIpv6(const std::string& text)
     return inet_pton(AF_INET6, text.c_str(), &address) == 1;
 }
 
+/// Whether a configured URL names a supported scheme and carries a host. The check is the same
+/// one CertificateRevocation.cpp applies at fetch time - http:// or https://, nothing else - so a
+/// value that the loader accepts is a value the fetcher will attempt.
+bool isValidHttpUrl(const std::string& text)
+{
+    const auto lowered = text.length() >= 8
+                             ? String(text.substr(0, 8)).toLowerCase()
+                             : String();
+    if (lowered != "http://" && lowered != "https://")
+    {
+        return false;
+    }
+
+    const auto hostEnd = text.find_first_of("/?#", 8);
+    const auto host = hostEnd == std::string::npos ? text.substr(8) : text.substr(8, hostEnd - 8);
+    if (host.empty())
+    {
+        return false;
+    }
+    // An IPv6 literal is allowed: [::1]:8883. The bracket check is textual - the fetch path
+    // splits it the same way.
+    if (host.starts_with('['))
+    {
+        return host.find(']') != std::string::npos;
+    }
+    return host.find_first_of(" \t\r\n/?#\\") == std::string::npos;
+}
+
+/// A CRL source is a URL or a file path, exactly as the fetch path reads it: the two schemes are
+/// URLs, anything else is a path. A path that names nothing is left to fail at the fetch, which
+/// is the same one line the refresh cycle logs; a scheme that is not http(s) is refused here.
+bool isValidCrlSource(const std::string& text)
+{
+    if (text.empty())
+    {
+        return true;
+    }
+    const auto lowered = text.length() >= 8
+                             ? String(text.substr(0, 8)).toLowerCase()
+                             : String();
+    if (lowered == "http://" || lowered == "https://")
+    {
+        return isValidHttpUrl(text);
+    }
+    return text.find_first_of(" \t\r\n\\") == std::string::npos;
+}
+
+/// The refresh interval as seconds, or -1 when it is not a non-negative integer.
+int ocspRefreshSecondsOf(const std::string& value)
+{
+    const auto text = String(value).trim();
+    auto       isNumber = !text.empty();
+    for (const auto character: text)
+    {
+        isNumber = isNumber && character >= '0' && character <= '9';
+    }
+    if (!isNumber)
+    {
+        return -1;
+    }
+    return static_cast<int>(text.toInt());
+}
+
+void validateOcspUrlValue(const std::string& value, const std::string& key)
+{
+    if (!isValidHttpUrl(value))
+    {
+        throw std::invalid_argument("The configuration key '" + key +
+                                    "' should be an http:// or https:// URL.");
+    }
+}
+
+void validateCrlUrlValue(const std::string& value, const std::string& key)
+{
+    if (!isValidCrlSource(value))
+    {
+        throw std::invalid_argument("The configuration key '" + key +
+                                    "' should be an http:// or https:// URL or a file path.");
+    }
+}
+
+void validateOcspRefreshSecondsValue(const std::string& value, const std::string& key)
+{
+    if (ocspRefreshSecondsOf(value) == -1)
+    {
+        throw std::invalid_argument("The configuration key '" + key +
+                                    "' should be a non-negative integer number of seconds.");
+    }
+}
+
 } // namespace
 
 void validateListenerSecurityFields(const CListener& listener, const std::string& keyPrefix)
@@ -282,6 +372,48 @@ void validateListenerTlsFields(const CListener& listener, const std::string& key
         {
             throw invalid_argument("The configuration key '" + keyPrefix +
                                    ".verify_depth' should be a non-negative integer.");
+        }
+    }
+
+    // The revocation automation overrides. Empty or absent means "use the global ssl_keys
+    // value"; anything else must be a value the fetch path will actually attempt - an http(s)
+    // URL for the responder fields, a URL or a file path for crl_url.
+    if (!listener.m_ocsp_responder_url.isNull() &&
+        !isValidHttpUrl(listener.m_ocsp_responder_url.asString()))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".ocsp_responder_url' should be an http:// or https:// URL.");
+    }
+    if (!listener.m_ocsp_url.isNull() && !isValidHttpUrl(listener.m_ocsp_url.asString()))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".ocsp_url' should be an http:// or https:// URL.");
+    }
+    if (!listener.m_crl_url.isNull() && !isValidCrlSource(listener.m_crl_url.asString()))
+    {
+        throw invalid_argument("The configuration key '" + keyPrefix +
+                               ".crl_url' should be an http:// or https:// URL or a file path.");
+    }
+
+    // The revocation automation overrides only apply where TLS material applies: a plain listener
+    // never offers TLS, so a responder URL or a CRL source there is ignored at run time and
+    // nothing would tell the operator. Checked with the same words the per-listener TLS check
+    // uses, so the mistake names the same field list whichever key carries it.
+    const auto revocationProtocol = listener.m_protocol.asString().toUpperCase();
+    if (revocationProtocol != "MQTT+SSL" && revocationProtocol != "MQTT+WSS")
+    {
+        const auto hasRevocationField = !listener.m_ocsp_responder_url.isNull() || !listener.m_ocsp_url.isNull() ||
+                                        !listener.m_crl_url.isNull();
+        if (hasRevocationField)
+        {
+            const auto article = !revocationProtocol.empty() &&
+                                     std::string("AEIOU").find(revocationProtocol[0]) != std::string::npos
+                                     ? "an "
+                                     : "a ";
+            throw invalid_argument("The configuration key '" + keyPrefix +
+                                   "' sets revocation automation (ocsp_responder_url, ocsp_url or "
+                                   "crl_url) on " + article + revocationProtocol +
+                                   " listener. They apply to MQTT+SSL and MQTT+WSS only.");
         }
     }
 }

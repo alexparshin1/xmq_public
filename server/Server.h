@@ -17,6 +17,7 @@
 #include "BehaviourPolicies.h"
 #include "PublishTransformations.h"
 #include "SparkplugAware.h"
+#include "CertificateRevocation.h"
 #include <atomic>
 #include <bitset>
 #include <functional>
@@ -116,10 +117,12 @@ struct ListenerCertificatePolicy
     CSSLKeys    keys;
     std::string identityField;
     std::string crlFile;
+    std::string ocspUrl;          ///< Per-connection OCSP responder for client certificates; empty disables the check.
+    std::string crlUrl;           ///< Fetched CRL source (URL or file path); empty disables the fetch.
 
     [[nodiscard]] bool requiresIdentityVerification() const
     {
-        return (!identityField.empty() && identityField != "off") || !crlFile.empty();
+        return (!identityField.empty() && identityField != "off") || !crlFile.empty() || !ocspUrl.empty();
     }
 };
 
@@ -863,6 +866,26 @@ private:
     /// page and set from the configuration at start.
     std::atomic_bool                  m_setTcpNoDelay {true};
 
+    /// The OCSP staple to hand a server handshake, keyed by the certificate file path it was
+    /// fetched for: a listener's own certificate or the global one. Empty DER is not stored - a
+    /// fetch that failed leaves the previous staple in place until it is replaced or the cycle
+    /// decides the listener has no responder.
+    mutable std::mutex                                 m_ocspStapleMutex;
+    std::unordered_map<std::string, std::string>       m_ocspStaples;
+    /// The last fetched CRL per source, keyed by the configured crl_url (URL or path). The CONNECT
+    /// check reads it per connection: the refresh cycle replaces it atomically under this mutex.
+    mutable std::mutex                                 m_ocspCrlMutex;
+    std::unordered_map<std::string, std::string>       m_ocspCrls;
+    /// Whether the refresh cycle is armed: true once any listener or the global ssl_keys configures
+    /// an OCSP responder or a CRL source. Read without the lock on the accept path.
+    std::atomic_bool                                  m_revocationActive {false};
+    /// The one-shot refresh timer. Self-rescheduling: after a pass it re-arms at the full
+    /// interval, after a failure at min(interval, 60 s). Cancelled at stop before the listeners
+    /// close.
+    sptk::Timer                                        m_revocationTimer;
+    sptk::STimerEvent                                  m_revocationEvent;
+    std::atomic<std::chrono::seconds>                  m_revocationInterval {std::chrono::seconds(3600)};
+
     /// A listener's IP allow list, keyed by its listener key ("tcp:1883" or "unix:<path>"). Read in
     /// the accept path, replaced on change.
     mutable std::shared_mutex                         m_listenerWhitelistsMutex;
@@ -1140,6 +1163,39 @@ public:
      * resolved policy by reference instead of copying CSSLKeys for every connection.
      */
     void rebuildListenerCertificatePolicies() const;
+
+    /// The OCSP cache validity window in seconds: ssl_keys.ocsp_refresh_seconds, absent or 0 meaning
+    /// 3600. Read by the per-connection check so a CONNECT and the refresh cycle agree on the TTL.
+    [[nodiscard]] std::chrono::seconds m_ocspCacheValidFor() const;
+
+    /**
+     * @brief Answer a TLS handshake with the listener's cached OCSP staple, if one exists.
+     *
+     * Called by SPTK for every server handshake, right after the keys are loaded and before the
+     * socket is attached: the cached DER response for this listener's certificate (keyed by the
+     * certificate file path) is handed to the socket, and the configured TLS floor is applied to
+     * the private context the staple forces. No staple means no override - the socket keeps
+     * using the shared context - and a listener without an OCSP responder is not stapled.
+     */
+    void configureServerTlsHandshake(const std::shared_ptr<sptk::SSLKeys>& keys, sptk::SSLSocket& socket,
+                                     const sptk::Host& listenerHost, const std::string& listenerPath) const override;
+
+    /**
+     * @brief The revocation refresh cycle: fetch OCSP staples and CRLs, replace the caches.
+     *
+     * A one-shot timer that reschedules itself: after a successful pass the next attempt comes at
+     * the full interval, after a failed one at min(interval, 60 s) so a responder that is down is
+     * retried without waiting the whole interval. Never throws - a failure is logged and the next
+     * attempt is scheduled. Active only while some listener or the global ssl_keys configures an
+     * OCSP responder or a CRL source.
+     */
+    void refreshRevocationState();
+
+    /// Arm the one-shot revocation refresh timer for the delay given; cancels any pending one.
+    void scheduleRevocationRefresh(std::chrono::seconds delay);
+
+    /// Cancel the revocation refresh timer. Called at stop, before the listeners close.
+    void cancelRevocationRefresh();
 
     /**
      * @brief Set SSL keys for SSL connections, updating the cached listener certificate policies.
