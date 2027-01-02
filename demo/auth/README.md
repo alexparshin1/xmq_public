@@ -26,15 +26,21 @@ The extension lands in `lib/libxmq_demo_auth.so`, the client at `demo/auth/xmq_d
 
 ## Configure the broker
 
-Create `xmq_extensions.conf` or a fragment under `xmq_extensions.d/` beside `xmq_server.conf`:
+Copy the ready-made fragment [`70-demo-auth.conf`](70-demo-auth.conf) into
+`xmq_extensions.d/` beside `xmq_server.conf` (or merge it into `xmq_extensions.conf`), then set
+`library` to the prefix the extension was installed into — for example
+`/usr/local/lib/xmq-extensions/libxmq_demo_auth.so` or
+`~/.local/lib/xmq-extensions/libxmq_demo_auth.so`. The fragment contains:
 
 ```json
 {
   "extensions": [
     {
       "name": "demo-auth",
-      "library": "/path/to/libxmq_demo_auth.so",
+      "group": "Authentication",
+      "library": "/usr/local/lib/xmq-extensions/libxmq_demo_auth.so",
       "enabled": true,
+      "required": false,
       "settings": {
         "users": "alice:secret\nbob:another-secret",
         "iterations": "4096"
@@ -112,8 +118,10 @@ Exit code `0` on success, `1` on connection or authentication failure, `2` on us
    needs it, `AuthenticationData` (SCRAM's client-first message). The secret itself is never in the
    CONNECT packet.
 2. The broker hands the method and CONNECT's `AuthenticationData` to the extension. Every
-   `Continue` decision becomes `AUTH 0x18` carrying the extension's challenge payload as
-   `AuthenticationData`; the client answers with `AUTH 0x18` and its own `AuthenticationData`.
+   `Continue` decision becomes `AUTH 0x18` carrying the extension's challenge bytes in the
+   `AuthenticationData` property; the client answers with `AUTH 0x18` and its own
+   `AuthenticationData`. The AUTH packet has no payload (MQTT 5 section 3.15.3): all exchange
+   data travels in the `AuthenticationData` property.
 3. `Allow` completes CONNECT with `CONNACK Success`. `Deny` gets `CONNACK Bad user name or password`
    (`0x86`).
 4. To re-authenticate, the client sends `AUTH 0x19` on the live connection; the same exchange
@@ -122,7 +130,7 @@ Exit code `0` on success, `1` on connection or authentication failure, `2` on us
 
 ### SCRAM-SHA-256
 
-Standard SCRAM messages are carried as opaque AUTH payloads:
+Standard SCRAM messages are carried in the `AuthenticationData` property of the AUTH packets:
 
 1. Client (in CONNECT `AuthenticationData`): `n,,n=<user>,r=<client nonce>`.
 2. Server (`AUTH 0x18`): `r=<client nonce><server nonce>,s=<base64 salt>,i=<iterations>`.

@@ -37,6 +37,7 @@ namespace {
 class DemoAuthCommandLine final : public CommandLine
 {
 public:
+    /// Registers the client's options and parameters on the SPTK command line.
     DemoAuthCommandLine()
         : CommandLine("xmq_demo_auth " + String(XMQ_VERSION_NUMBER),
                       "MQTT 5 enhanced authentication demo client (SCRAM-SHA-256, HMAC-SHA256)",
@@ -63,18 +64,21 @@ public:
     }
 };
 
+/// Appends a big-endian 16-bit integer to @p out.
 void appendU16(std::string& out, const uint16_t value)
 {
     out.push_back(static_cast<char>((value >> 8) & 0xFF));
     out.push_back(static_cast<char>(value & 0xFF));
 }
 
+/// Appends an MQTT UTF-8/binary string (16-bit length prefix + bytes) to @p out.
 void appendString(std::string& out, const std::string_view text)
 {
     appendU16(out, static_cast<uint16_t>(text.size()));
     out.append(text);
 }
 
+/// Appends an MQTT variable byte integer to @p out.
 void appendVarint(std::string& out, size_t value)
 {
     do
@@ -89,6 +93,8 @@ void appendVarint(std::string& out, size_t value)
     } while (value > 0);
 }
 
+/// Reads an MQTT variable byte integer from @p data at @p offset into @p value. Returns false on
+/// truncation or an over-long encoding.
 bool readVarint(const std::string_view data, size_t& offset, size_t& value)
 {
     value = 0;
@@ -106,6 +112,7 @@ bool readVarint(const std::string_view data, size_t& offset, size_t& value)
     return false;
 }
 
+/// Encodes one MQTT 5 string/binary property (property id + 16-bit length + value).
 std::string authProperty(const uint8_t id, const std::string_view value)
 {
     std::string out;
@@ -115,6 +122,7 @@ std::string authProperty(const uint8_t id, const std::string_view value)
     return out;
 }
 
+/// Wraps @p body in an MQTT fixed header with the variable-length remaining size.
 std::string frame(const uint8_t header, const std::string& body)
 {
     std::string out;
@@ -124,6 +132,8 @@ std::string frame(const uint8_t header, const std::string& body)
     return out;
 }
 
+/// Builds an MQTT 5 CONNECT with username and AuthenticationMethod/AuthenticationData properties;
+/// the password is deliberately never included in the packet.
 std::string connectPacket(const std::string& clientId, const std::string& username,
                           const std::string& method, const std::string& authData)
 {
@@ -144,6 +154,8 @@ std::string connectPacket(const std::string& clientId, const std::string& userna
     return frame(0x10, body);
 }
 
+/// Builds an MQTT 5 AUTH packet with its reason code, AuthenticationMethod and optional
+/// AuthenticationData.
 std::string authPacket(const uint8_t reason, const std::string& method, const std::string& data)
 {
     std::string properties = authProperty(0x15, method);
@@ -167,6 +179,8 @@ struct ServerPacket
     bool        parseOk {false};
 };
 
+/// Parses one frame received from the broker (CONNACK, AUTH or DISCONNECT) into @p out; returns
+/// false when the frame is truncated or has an unreadable property block.
 bool parseServerPacket(const std::string& packet, ServerPacket& out)
 {
     if (packet.empty())
@@ -248,6 +262,7 @@ bool parseServerPacket(const std::string& packet, ServerPacket& out)
 class WireClient
 {
 public:
+    /// Opens the TCP connection to @p host:@p port, with a five-second timeout.
     bool connect(const std::string& host, const uint16_t port)
     {
         try
@@ -262,6 +277,7 @@ public:
         }
     }
 
+    /// Writes one framed MQTT packet to the socket.
     bool send(const std::string& packet)
     {
         try
@@ -278,6 +294,7 @@ public:
         }
     }
 
+    /// Waits for and parses the next MQTT frame from the broker within @p timeout.
     bool read(ServerPacket& out, const chrono::milliseconds timeout = 5000ms)
     {
         const auto deadline = chrono::steady_clock::now() + timeout;
@@ -308,6 +325,7 @@ public:
         return false;
     }
 
+    /// Closes the socket, ignoring errors while shutting down.
     void close()
     {
         try
@@ -320,6 +338,7 @@ public:
     }
 
 private:
+    /// Removes one complete MQTT frame from the buffered stream into @p packet.
     bool extractPacket(std::string& packet)
     {
         if (m_pending.size() < 2)
@@ -348,12 +367,15 @@ private:
 class DemoRunner
 {
 public:
+    /// Stores the connection identity, secret, chosen method and output verbosity.
     DemoRunner(const std::string& clientId, const std::string& username, const std::string& secret,
                const std::string& method, const bool quiet)
         : m_clientId(clientId), m_username(username), m_secret(secret), m_method(method), m_quiet(quiet)
     {
     }
 
+    /// Connects to the broker, runs the selected method's exchange and optionally re-authenticates;
+    /// returns 0 on success and 1 on connection or authentication failure.
     int run(const std::string& host, const uint16_t port, const bool reauth)
     {
         if (!m_wire.connect(host, port))
@@ -382,6 +404,7 @@ public:
     }
 
 private:
+    /// Prints one progress line unless --quiet was given.
     void say(const std::string& message) const
     {
         if (!m_quiet)
@@ -390,6 +413,7 @@ private:
         }
     }
 
+    /// Human-readable name of an MQTT reason code for output and diagnostics.
     std::string reasonName(const uint8_t reason) const
     {
         switch (reason)
@@ -404,6 +428,7 @@ private:
         }
     }
 
+    /// Reports an unexpected or refusing packet for @p stage and returns the failure exit code.
     int failPacket(const ServerPacket& packet, const std::string& stage) const
     {
         if (packet.type == 0xE0)
@@ -421,6 +446,8 @@ private:
         return 1;
     }
 
+    /// Runs one SCRAM-SHA-256 exchange, either starting with CONNECT or with AUTH 0x19
+    /// re-authentication; parses server-first, sends client-final and verifies server-final.
     int performScramExchange(const bool reauthPhase)
     {
         const auto clientNonce = hexEncode(randomBytes(18));
@@ -566,6 +593,7 @@ private:
         }
     }
 
+    /// Runs the SCRAM connect exchange and, when @p reauth is set, a re-authentication after it.
     int runScram(const bool reauth)
     {
         if (performScramExchange(false) != 0)
@@ -579,6 +607,8 @@ private:
         return performScramExchange(true);
     }
 
+    /// Runs one HMAC-SHA256 exchange, either starting with CONNECT or with AUTH 0x19
+    /// re-authentication; answers the broker's nonce challenge with the keyed HMAC.
     int performHmacExchange(const bool reauthPhase)
     {
         if (reauthPhase)
@@ -625,6 +655,7 @@ private:
         return failPacket(packet, "CONNECT");
     }
 
+    /// Runs the HMAC connect exchange and, when @p reauth is set, a re-authentication after it.
     int runHmac(const bool reauth)
     {
         if (performHmacExchange(false) != 0)
@@ -648,6 +679,7 @@ private:
 
 } // namespace
 
+/// Entry point: parses options, validates required arguments and runs the demo client.
 int main(const int argc, const char* argv[])
 {
     DemoAuthCommandLine commandLine;

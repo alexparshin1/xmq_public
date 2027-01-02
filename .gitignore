@@ -72,6 +72,9 @@ xmq-service-sources.stamp
 # Test harnesses built in-source beside an extension's sources, like xmq_jwt_tests.
 extension/*/xmq_*_tests
 
+# Demo utilities build in-source under demo/, beside their sources.
+/demo/*/xmq_*
+
 # Editors and the load tests' own scratch output.
 .idea/
 .externalToolBuilders/

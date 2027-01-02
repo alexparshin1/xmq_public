@@ -5,14 +5,15 @@
  */
 
 /**
- * @file DemoAuth.cpp
+ * @file DemoAuthExtension.cpp
  * @brief A demonstration enhanced authenticator: SCRAM-SHA-256 and HMAC-SHA256 over MQTT 5 AUTH.
  *
  * Both schemes never put the user's secret into the CONNECT packet. SCRAM-SHA-256 is a
  * client-first/server-first/client-final/server-final exchange (RFC 5802 / RFC 7677, without
  * channel binding); HMAC-SHA256 is a single nonce challenge answered with an HMAC. The MQTT 5
- * AUTH packets carry the exchange payloads as AuthenticationData, and the broker's CONNECT-time
- * exchange starts with the client's first payload in the CONNECT's AuthenticationData.
+ * AUTH packets carry the exchange messages in the AuthenticationData property (an AUTH packet
+ * has no payload), and the broker's CONNECT-time exchange starts with the client's first message
+ * in the CONNECT's AuthenticationData.
  *
  * This is a demo, not a production authenticator: the secrets live in the extension settings.
  */
@@ -38,6 +39,7 @@ using namespace std::chrono_literals;
 constexpr std::string_view scramMethod = "SCRAM-SHA-256";
 constexpr std::string_view hmacMethod = "HMAC-SHA256";
 
+/// Removes leading and trailing spaces, tabs and line endings from @p text.
 std::string trim(const std::string& text)
 {
     const auto first = text.find_first_not_of(" \t\r\n");
@@ -49,6 +51,8 @@ std::string trim(const std::string& text)
     return text.substr(first, last - first + 1);
 }
 
+/// Splits a comma-separated list of SCRAM `key=value` attributes into @p attributes.
+/// Returns false on a malformed token or a repeated attribute key.
 bool parseAttributes(const std::string_view text, std::map<char, std::string>& attributes)
 {
     attributes.clear();
@@ -76,6 +80,8 @@ bool parseAttributes(const std::string_view text, std::map<char, std::string>& a
     return !attributes.empty();
 }
 
+/// Decodes the SCRAM username escapes `=2C` (comma) and `=3D` (equals); returns empty on a bad
+/// escape.
 std::string unescapeScramName(const std::string_view text)
 {
     std::string out;
@@ -103,6 +109,7 @@ std::string unescapeScramName(const std::string_view text)
     return out;
 }
 
+/// True when a SCRAM nonce is non-empty, printable, at most 256 bytes and contains no comma.
 bool validNonce(const std::string_view nonce)
 {
     if (nonce.empty() || nonce.size() > 256)
@@ -120,12 +127,14 @@ bool validNonce(const std::string_view nonce)
     return true;
 }
 
+/// The extension settings snapshot read by reload() and shared by all authentication threads.
 struct Config
 {
     std::map<std::string, std::string> users; ///< SCRAM/HMAC login -> shared secret.
     int                                iterations {4096};
 };
 
+/// One AUTH exchange's private state, keyed by client id and kept only between its steps.
 struct Exchange
 {
     std::string method;
@@ -148,16 +157,27 @@ struct Exchange
     std::chrono::steady_clock::time_point touched {std::chrono::steady_clock::now()};
 };
 
-class DemoAuth final : public xmq::XmqExtensionBase
+/**
+ * @brief Demonstration MQTT 5 enhanced authenticator for SCRAM-SHA-256 and HMAC-SHA256.
+ *
+ * The extension keeps one set of configured demo users and a table of in-flight exchanges keyed
+ * by client id. Each authenticateStep() call advances the exchange for that client: SCRAM runs
+ * client-first -> server-first -> client-final -> server-final -> acknowledgement, while HMAC
+ * answers a fresh nonce challenge with one keyed hash. Exchanges are dropped once they complete
+ * or are abandoned for ten minutes; the settings are reloaded as one immutable snapshot.
+ */
+class DemoAuthExtension final : public xmq::XmqExtensionBase
 {
 public:
     using XmqExtensionBase::XmqExtensionBase;
 
+    /// Starts the extension: reads the settings by delegating to reload().
     bool start() override
     {
         return reload();
     }
 
+    /// Stops the extension and drops any exchanges still in flight.
     bool stop() override
     {
         {
@@ -167,6 +187,9 @@ public:
         return true;
     }
 
+    /// Parses the `users` and `iterations` settings into an immutable snapshot. If anything is
+    /// malformed (missing user, bad `user:secret` line, out-of-range iterations) the old snapshot
+    /// is kept and the extension reports a failure.
     bool reload() override
     {
         auto config = std::make_shared<Config>();
@@ -217,6 +240,8 @@ public:
         return true;
     }
 
+    /// Answers ordinary CONNECT credentials by abstaining, so another authenticator or the
+    /// broker's accounts decide those connections; this extension is for MQTT 5 AUTH only.
     xmq_auth_decision authenticate(const xmq_auth_request& /*request*/) override
     {
         // The regular CONNECT path is not what this extension is for: an enhanced authenticator
@@ -225,6 +250,9 @@ public:
         return XMQ_AUTH_NOT_HANDLED;
     }
 
+    /// Called by the broker for every step of an MQTT 5 AUTH exchange. Returns NOT_HANDLED for a
+    /// method other than SCRAM-SHA-256/HMAC-SHA256, otherwise dispatches to the method's state
+    /// machine and translates an exception into SUBSYSTEM_ERROR.
     xmq_enhanced_decision authenticateStep(const xmq_enhanced_request& request,
                                            char* challenge, const size_t challengeSize,
                                            size_t* challengeLength) override
@@ -274,6 +302,9 @@ public:
     }
 
 private:
+    /// Runs one SCRAM-SHA-256 step: parses client-first (with an optional empty prompt step),
+    /// verifies client-final and returns the server-final signature, then admits the client after
+    /// the final acknowledgement.
     xmq_enhanced_decision scramStep(const std::string& clientId, const std::string& username,
                                     const std::string& data, const Config& config,
                                     char* challenge, const size_t challengeSize,
@@ -448,6 +479,8 @@ private:
         return setChallenge(serverFirst, challenge, challengeSize, challengeLength);
     }
 
+    /// Runs one HMAC-SHA256 step: sends a fresh nonce when there is no challenge in flight, or
+    /// checks a constant-time response against `hex(HMAC(secret, nonce:client_id))`.
     xmq_enhanced_decision hmacStep(const std::string& clientId, const std::string& username,
                                    const std::string& data, const Config& config,
                                    char* challenge, const size_t challengeSize,
@@ -508,12 +541,14 @@ private:
         return setChallenge(nonce, challenge, challengeSize, challengeLength);
     }
 
+    /// Removes the exchange state of @p clientId, ending the exchange.
     void eraseExchange(const std::string& clientId)
     {
         const std::scoped_lock lock(m_exchangesMutex);
         m_exchanges.erase(clientId);
     }
 
+    /// Drops exchanges abandoned for more than ten minutes; caller holds m_exchangesMutex.
     void pruneLocked()
     {
         const auto now = std::chrono::steady_clock::now();
@@ -530,6 +565,8 @@ private:
         }
     }
 
+    /// Copies @p text into the broker's challenge buffer and returns CONTINUE, or
+    /// SUBSYSTEM_ERROR when the buffer is too small.
     static xmq_enhanced_decision setChallenge(const std::string& text, char* challenge,
                                               const size_t challengeSize, size_t& challengeLength)
     {
@@ -559,7 +596,7 @@ const xmq_setting demoAuthSettings[]{
     {.name = "iterations", .label = "SCRAM iterations", .description = "PBKDF2-HMAC-SHA256 iteration count in the SCRAM-SHA-256 exchange (1..1000000)", .type = XMQ_SETTING_INTEGER, .default_value = "4096", .choices = nullptr, .required = 0}
 };
 
-XMQ_DEFINE_EXTENSION_DESCRIBED(DemoAuth, "demo-auth", "1.0",
+XMQ_DEFINE_EXTENSION_DESCRIBED(DemoAuthExtension, "demo-auth", "1.0",
                                XMQ_CAP_AUTHENTICATOR | XMQ_CAP_ENHANCED_AUTHENTICATOR,
                                "Demonstration enhanced authenticator: SCRAM-SHA-256 and HMAC-SHA256 over MQTT 5 AUTH",
                                demoAuthSettings, "authentication")

@@ -4,7 +4,7 @@
 
 FIND_PACKAGE(OpenSSL 3.0 QUIET)
 IF (OPENSSL_FOUND)
-    XMQ_ADD_EXTENSION(xmq_demo_auth SOURCES ${CMAKE_CURRENT_LIST_DIR}/DemoAuth.cpp OPENSSL)
+    XMQ_ADD_EXTENSION(xmq_demo_auth SOURCES ${CMAKE_CURRENT_LIST_DIR}/DemoAuthExtension.cpp OPENSSL)
     INSTALL(TARGETS xmq_demo_auth
             LIBRARY DESTINATION lib/xmq-extensions
             RUNTIME DESTINATION lib/xmq-extensions)
