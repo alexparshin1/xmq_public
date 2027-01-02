@@ -85,13 +85,14 @@ Requires SPTK 5.6.27.
     A staple that cannot be fetched or validated degrades to stapling nothing, never to refusing
     connections.
   - **Per-connection client OCSP check:** `ocsp_url` is the responder a connecting client's
-    certificate is asked of at MQTT CONNECT when it names no distribution point of its own. A
-    revoked, unknown or undeterminable status refuses the CONNECT with `AuthenticationFailed`
-    (MQTT 5) / error 3 (3.1.1), and so does an unreachable responder - there is no fail-open mode.
-  - **Automatic CRL fetch:** `crl_url` (a URL or file path) is fetched on a timer and checked at
-    each CONNECT, replacing the need to upload a bundle by hand; a missing or expired fetched list
-    refuses the CONNECT. `ocsp_refresh_seconds` (default 3600) sets the refresh interval; a failed
-    refresh retries within a minute.
+    certificate is asked of at MQTT CONNECT (the configured responder is always the one asked;
+    distribution points embedded in certificates are not read). A revoked, unknown or
+    undeterminable status refuses the CONNECT with `AuthenticationFailed` (MQTT 5) / error 3
+    (3.1.1), and so does an unreachable responder - there is no fail-open mode.
+  - **Automatic CRL fetch:** `crl_url` (a URL or file path, PEM or DER) is fetched on a timer and
+    checked at each CONNECT, replacing the need to upload a bundle by hand; a missing or expired
+    fetched list refuses the CONNECT. `ocsp_refresh_seconds` (default 3600) sets the refresh
+    interval; a failed refresh retries within a minute.
   Each can be overridden on one encrypted listener with the per-listener `ocsp_responder_url`,
   `ocsp_url` and `crl_url` fields on `Listener`; an empty or absent value falls back to the global
   `ssl_keys` value. The SSL Keys screen and the Listeners manual page describe the fields.

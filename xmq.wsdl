@@ -953,17 +953,19 @@
                          seconds. Absent or 0 means the default, 3600. -->
                     <xsd:element name="ocsp_refresh_seconds" type="xsd:string" minOccurs="0"/>
                     <!-- Per-connection OCSP checking of client certificates: the responder URL
-                         the status of a client certificate is asked of at CONNECT. When set and
-                         a client certificate names no distribution point of its own, the broker
-                         asks this responder; a revoked or unknown status refuses the CONNECT,
-                         and so does a responder that cannot be reached - there is no fail-open
-                         mode. -->
+                         the status of a client certificate is asked of at CONNECT. The broker
+                         asks this configured responder; a distribution point or AIA pointer
+                         embedded in the client certificate is not consulted. A revoked or
+                         unknown status refuses the CONNECT, and so does a responder that cannot
+                         be reached - there is no fail-open mode. Requires a client CA and a
+                         positive verify depth, like the identity and CRL policies. -->
                     <xsd:element name="ocsp_url" type="xsd:string" minOccurs="0"/>
                     <!-- Where a CRL is fetched from: a URL, or a file path. A listener or the
-                         global set may name one; when a client certificate carries its own CRL
-                         distribution point and this is set, the fetched list replaces nothing -
-                         it is added to the check, and a missing or expired fetched list refuses
-                         the CONNECT rather than skipping the check. -->
+                         global set may name one; the fetched list is added to the check beside
+                         the configured crlfile, and a missing or expired fetched list refuses
+                         the CONNECT rather than skipping the check. The broker does not read
+                         CRL distribution points embedded in certificates. Requires a client CA
+                         and a positive verify depth. -->
                     <xsd:element name="crl_url" type="xsd:string" minOccurs="0"/>
                 </xsd:sequence>
             </xsd:complexType>

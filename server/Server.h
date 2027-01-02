@@ -122,7 +122,8 @@ struct ListenerCertificatePolicy
 
     [[nodiscard]] bool requiresIdentityVerification() const
     {
-        return (!identityField.empty() && identityField != "off") || !crlFile.empty() || !ocspUrl.empty();
+        return (!identityField.empty() && identityField != "off") || !crlFile.empty() || !ocspUrl.empty() ||
+               !crlUrl.empty();
     }
 };
 
@@ -867,24 +868,26 @@ private:
     std::atomic_bool                  m_setTcpNoDelay {true};
 
     /// The OCSP staple to hand a server handshake, keyed by the certificate file path it was
-    /// fetched for: a listener's own certificate or the global one. Empty DER is not stored - a
-    /// fetch that failed leaves the previous staple in place until it is replaced or the cycle
-    /// decides the listener has no responder.
+    /// fetched for: a listener's own certificate or the global one. Each refresh pass rebuilds it
+    /// from what answered that pass, so a fetch that failed leaves nothing to staple rather than
+    /// a stale answer.
     mutable std::mutex                                 m_ocspStapleMutex;
     std::unordered_map<std::string, std::string>       m_ocspStaples;
     /// The last fetched CRL per source, keyed by the configured crl_url (URL or path). The CONNECT
     /// check reads it per connection: the refresh cycle replaces it atomically under this mutex.
     mutable std::mutex                                 m_ocspCrlMutex;
     std::unordered_map<std::string, std::string>       m_ocspCrls;
-    /// Whether the refresh cycle is armed: true once any listener or the global ssl_keys configures
-    /// an OCSP responder or a CRL source. Read without the lock on the accept path.
-    std::atomic_bool                                  m_revocationActive {false};
     /// The one-shot refresh timer. Self-rescheduling: after a pass it re-arms at the full
     /// interval, after a failure at min(interval, 60 s). Cancelled at stop before the listeners
-    /// close.
+    /// close. Guarded by m_revocationTimerMutex: the timer callback reschedules itself on the
+    /// timer thread while setSSLKeys() and stopServer() touch the same handle from other threads.
     sptk::Timer                                        m_revocationTimer;
+    mutable std::mutex                                 m_revocationTimerMutex;
     sptk::STimerEvent                                  m_revocationEvent;
     std::atomic<std::chrono::seconds>                  m_revocationInterval {std::chrono::seconds(3600)};
+    /// True once the constructor has finished creating listeners: setSSLKeys() runs during that
+    /// construction and must not arm a fetch before the server object is complete.
+    std::atomic_bool                                   m_revocationReady {false};
 
     /// A listener's IP allow list, keyed by its listener key ("tcp:1883" or "unix:<path>"). Read in
     /// the accept path, replaced on change.

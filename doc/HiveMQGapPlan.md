@@ -935,8 +935,9 @@ refresh from `setSSLKeys()`) and applied through the SPTK `configureServerTlsHan
 checked or validity-checked degrades to stapling nothing, never to refusing connections - stapling
 is an optimisation. **Per-connection client OCSP check:** `ssl_keys.ocsp_url` is the responder a
 connecting client's certificate is asked of at MQTT CONNECT, on the `verifyCertificateIdentity`
-completion path, when the certificate names no distribution point of its own; only GOOD and REVOKED
-statuses are cached and an UNKNOWN status is never cached as a pass. A revoked, unknown or
+completion path; the configured responder is always the one asked (the broker does not read AIA or
+CRL distribution points embedded in certificates); only GOOD and REVOKED statuses are cached (keyed
+by certificate and responder URL) and an UNKNOWN status is never cached as a pass. A revoked, unknown or
 undeterminable status refuses the CONNECT with `AuthenticationFailed` (MQTT 5) / error 3 (3.1.1)
 via `m_extensions.publishError(LogSubject::Connect, "certificate_refused", ...)`, and so does an
 unreachable or invalid responder - there is no fail-open mode. **Automatic CRL fetch:**

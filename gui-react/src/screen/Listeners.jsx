@@ -193,6 +193,21 @@ export default class ListenersScreen extends React.Component {
                 context: {inputType: 'integer', required: false, helpKey: "listener.verify_depth"}
             },
             {
+                headerName: "OCSP stapling responder", field: "ocsp_responder_url", width: 220,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', required: false, helpKey: "listener.ocsp_responder_url"}
+            },
+            {
+                headerName: "OCSP check URL", field: "ocsp_url", width: 220,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', required: false, helpKey: "listener.ocsp_url"}
+            },
+            {
+                headerName: "CRL fetch URL", field: "crl_url", width: 220,
+                cellClass: "ViewCellLeftAligned",
+                context: {inputType: 'text', required: false, helpKey: "listener.crl_url"}
+            },
+            {
                 headerName: "Threads", field: "threads", type: 'numericColumn', width: 120,
                 context: {inputType: 'integer', required: false, helpKey: "listener.threads"}
             },

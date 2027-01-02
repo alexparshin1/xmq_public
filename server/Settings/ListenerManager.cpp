@@ -17,6 +17,8 @@
 #include "common/IpWhitelist.h"
 #include "common/ListenerPort.h"
 
+#include <sptk5/net/URL.h>
+
 #include <filesystem>
 
 #ifndef _WIN32
@@ -73,47 +75,34 @@ bool isValidIpv6(const std::string& text)
     return inet_pton(AF_INET6, text.c_str(), &address) == 1;
 }
 
-/// Whether a configured URL names a supported scheme and carries a host. The check is the same
-/// one CertificateRevocation.cpp applies at fetch time - http:// or https://, nothing else - so a
-/// value that the loader accepts is a value the fetcher will attempt.
+/// Whether a configured URL is an http:// or https:// URL that sptk::URL accepts: the parser
+/// rejects a bad scheme, a missing host, a bad port and whitespace or control characters, where
+/// the fetch path would fail on the same value. Returns false on anything the parser throws on.
 bool isValidHttpUrl(const std::string& text)
 {
-    const auto lowered = text.length() >= 8
-                             ? String(text.substr(0, 8)).toLowerCase()
-                             : String();
-    if (lowered != "http://" && lowered != "https://")
+    try
+    {
+        const sptk::URL url(text);
+        const auto protocol = String(url.protocol()).toLowerCase();
+        return protocol == "http" || protocol == "https";
+    }
+    catch (const std::exception&)
     {
         return false;
     }
-
-    const auto hostEnd = text.find_first_of("/?#", 8);
-    const auto host = hostEnd == std::string::npos ? text.substr(8) : text.substr(8, hostEnd - 8);
-    if (host.empty())
-    {
-        return false;
-    }
-    // An IPv6 literal is allowed: [::1]:8883. The bracket check is textual - the fetch path
-    // splits it the same way.
-    if (host.starts_with('['))
-    {
-        return host.find(']') != std::string::npos;
-    }
-    return host.find_first_of(" \t\r\n/?#\\") == std::string::npos;
 }
 
-/// A CRL source is a URL or a file path, exactly as the fetch path reads it: the two schemes are
-/// URLs, anything else is a path. A path that names nothing is left to fail at the fetch, which
-/// is the same one line the refresh cycle logs; a scheme that is not http(s) is refused here.
+/// A CRL source is a URL or a file path, exactly as the fetch path reads it. Anything carrying a
+/// scheme is a URL and must be http(s); a string with no scheme is a path. A path that names
+/// nothing is left to fail at the fetch, which is the same one line the refresh cycle logs; a
+/// value with whitespace or a backslash is not a path on any platform this runs on.
 bool isValidCrlSource(const std::string& text)
 {
     if (text.empty())
     {
         return true;
     }
-    const auto lowered = text.length() >= 8
-                             ? String(text.substr(0, 8)).toLowerCase()
-                             : String();
-    if (lowered == "http://" || lowered == "https://")
+    if (text.find("://") != std::string::npos)
     {
         return isValidHttpUrl(text);
     }
@@ -386,18 +375,20 @@ void validateListenerTlsFields(const CListener& listener, const std::string& key
     // The revocation automation overrides. Empty or absent means "use the global ssl_keys
     // value"; anything else must be a value the fetch path will actually attempt - an http(s)
     // URL for the responder fields, a URL or a file path for crl_url.
-    if (!listener.m_ocsp_responder_url.isNull() &&
-        !isValidHttpUrl(listener.m_ocsp_responder_url.asString()))
+    const auto responderUrl = listener.m_ocsp_responder_url.asString();
+    if (!responderUrl.empty() && !isValidHttpUrl(responderUrl))
     {
         throw invalid_argument("The configuration key '" + keyPrefix +
                                ".ocsp_responder_url' should be an http:// or https:// URL.");
     }
-    if (!listener.m_ocsp_url.isNull() && !isValidHttpUrl(listener.m_ocsp_url.asString()))
+    const auto ocspUrl = listener.m_ocsp_url.asString();
+    if (!ocspUrl.empty() && !isValidHttpUrl(ocspUrl))
     {
         throw invalid_argument("The configuration key '" + keyPrefix +
                                ".ocsp_url' should be an http:// or https:// URL.");
     }
-    if (!listener.m_crl_url.isNull() && !isValidCrlSource(listener.m_crl_url.asString()))
+    const auto crlUrl = listener.m_crl_url.asString();
+    if (!crlUrl.empty() && !isValidCrlSource(crlUrl))
     {
         throw invalid_argument("The configuration key '" + keyPrefix +
                                ".crl_url' should be an http:// or https:// URL or a file path.");
@@ -406,16 +397,15 @@ void validateListenerTlsFields(const CListener& listener, const std::string& key
     // The revocation automation overrides only apply where TLS material applies: a plain listener
     // never offers TLS, so a responder URL or a CRL source there is ignored at run time and
     // nothing would tell the operator. Checked with the same words the per-listener TLS check
-    // uses, so the mistake names the same field list whichever key carries it.
+    // uses, so the mistake names the same field list whichever key carries it. An empty value is
+    // the unset field, not a configured one.
     const auto revocationProtocol = listener.m_protocol.asString().toUpperCase();
     if (revocationProtocol != "MQTT+SSL" && revocationProtocol != "MQTT+WSS")
     {
-        const auto hasRevocationField = !listener.m_ocsp_responder_url.isNull() || !listener.m_ocsp_url.isNull() ||
-                                        !listener.m_crl_url.isNull();
-        if (hasRevocationField)
+        const auto hasRevocationField = !responderUrl.empty() || !ocspUrl.empty() || !crlUrl.empty();
+        if (hasRevocationField && !revocationProtocol.empty())
         {
-            const auto article = !revocationProtocol.empty() &&
-                                     std::string("AEIOU").find(revocationProtocol[0]) != std::string::npos
+            const auto article = std::string("AEIOU").find(revocationProtocol[0]) != std::string::npos
                                      ? "an "
                                      : "a ";
             throw invalid_argument("The configuration key '" + keyPrefix +

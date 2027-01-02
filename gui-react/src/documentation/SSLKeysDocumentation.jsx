@@ -88,16 +88,20 @@ export default function SSLKeysDocumentation() {
                 <li>
                     <b>Client certificate OCSP check</b>
                     (<code>ocsp_url</code>): the URL the status of a connecting client&apos;s
-                    certificate is asked of at MQTT CONNECT, when the certificate names no
-                    distribution point of its own. A revoked certificate refuses the CONNECT; so
-                    does a status that cannot be determined, and so does a responder that cannot be
-                    reached. There is no fail-open mode.
+                    certificate is asked of at MQTT CONNECT. The broker asks this configured
+                    responder; a distribution point embedded in the client certificate is not
+                    consulted. A revoked certificate refuses the CONNECT; so does a status that
+                    cannot be determined, and so does a responder that cannot be reached. There is
+                    no fail-open mode. Needs a client CA certificate and a positive verify depth.
                 </li>
                 <li>
                     <b>Automatic CRL fetch</b> (<code>crl_url</code>): where a certificate revocation
-                    list is fetched from - a URL or a file path. The list is fetched on a timer and
-                    checked at each CONNECT, replacing the need to upload a bundle by hand. A fetched
+                    list is fetched from - a URL or a file path; the bytes may be PEM or DER. The
+                    list is fetched on a timer and checked at each CONNECT, replacing the need to
+                    upload a bundle by hand. A fetched
                     list that is missing or expired refuses the CONNECT rather than skipping the check.
+                    The fetched list is added beside the configured CRL bundle; distribution points
+                    embedded in certificates are not read. Needs a client CA and positive verify depth.
                 </li>
                 <li>
                     <b>Refresh interval</b> (<code>ocsp_refresh_seconds</code>): how often the staple

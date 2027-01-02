@@ -41,9 +41,10 @@ XMQ_EXPORT std::string fetchCrlPem(const std::string& crlUrl);
 /// chainPem is the peer certificate followed by the chain it supplied, caFile the configured CA
 /// file (may be empty). The responder must answer: an unreachable responder, a response that does
 /// not cover the certificate, an expired response or a signature the issuer does not make are all
-/// refusals - the check never fails open. A GOOD answer is cached for cacheValidFor keyed by the
-/// certificate's fingerprint, so a client that reconnects within the window is not asked twice.
-/// Throws std::runtime_error on any refusal condition.
+/// refusals - the check never fails open. A GOOD or REVOKED answer is cached for cacheValidFor
+/// keyed by the certificate's fingerprint and the responder URL, so a client that reconnects
+/// within the window is not asked twice and a different responder gets its own check. UNKNOWN is
+/// not cached and is asked again. Throws std::runtime_error on any refusal condition.
 XMQ_EXPORT void checkCertificateOcsp(const std::string& responderUrl, const std::string& chainPem,
                                      const std::string& caFile, std::chrono::seconds cacheValidFor);
 

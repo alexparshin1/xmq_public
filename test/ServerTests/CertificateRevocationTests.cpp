@@ -14,6 +14,7 @@
 #include "client/MqttClient.h"
 #include "common/DirectoryNames.h"
 #include "server/CertificateRevocation.h"
+#include "server/Settings/ListenerManager.h"
 
 #include <sptk5/net/Host.h>
 #include <sptk5/net/HttpConnect.h>
@@ -25,11 +26,13 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <thread>
@@ -653,6 +656,70 @@ private:
     thread           m_thread;
 };
 
+/// Run the same checks the configuration loader runs on the revocation fields. Tests write the
+/// Settings members directly (there is no file to load); calling the public validators after the
+/// write is what makes the direct write go through the same door a saved configuration does.
+void validateRevocationSettings(const Settings& settings)
+{
+    const auto& keys = settings.m_connections.m_ssl_keys;
+    validateOcspUrlValue(keys.m_ocsp_responder_url.asString(), "connections.ssl_keys.ocsp_responder_url");
+    validateOcspUrlValue(keys.m_ocsp_url.asString(), "connections.ssl_keys.ocsp_url");
+    validateCrlUrlValue(keys.m_crl_url.asString(), "connections.ssl_keys.crl_url");
+    validateOcspRefreshSecondsValue(keys.m_ocsp_refresh_seconds.asString(),
+                                    "connections.ssl_keys.ocsp_refresh_seconds");
+    for (const auto& listener: settings.m_connections.m_listener)
+    {
+        validateListenerTlsFields(listener, "listener");
+    }
+}
+
+/// A raw TLS handshake to the broker's TLS port with the OCSP status extension requested; returns
+/// the stapled OCSP response bytes, or empty when the server stapled nothing. This is what
+/// `openssl s_client -status` reads off the wire, without the CLI.
+vector<unsigned char> fetchStapledOcsp(const uint16_t port)
+{
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        throw runtime_error("Cannot create TLS client socket");
+    }
+    sockaddr_in address {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    if (::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0)
+    {
+        ::close(fd);
+        throw runtime_error("Cannot connect TLS client socket");
+    }
+    SSL_CTX* context = SSL_CTX_new(TLS_client_method());
+    SSL*     ssl = context ? SSL_new(context) : nullptr;
+    if (!context || !ssl)
+    {
+        if (ssl) SSL_free(ssl);
+        if (context) SSL_CTX_free(context);
+        ::close(fd);
+        throw runtime_error("Cannot create TLS client context");
+    }
+    SSL_set_tlsext_status_type(ssl, TLSEXT_STATUSTYPE_ocsp);
+    SSL_set_fd(ssl, fd);
+    vector<unsigned char> response;
+    if (SSL_connect(ssl) == 1)
+    {
+        const unsigned char* bytes = nullptr;
+        const long length = SSL_get_tlsext_status_ocsp_resp(ssl, &bytes);
+        if (length > 0 && bytes)
+        {
+            response.assign(bytes, bytes + length);
+        }
+    }
+    SSL_shutdown(ssl);
+    SSL_free(ssl);
+    SSL_CTX_free(context);
+    ::close(fd);
+    return response;
+}
+
 } // namespace
 
 /**
@@ -735,6 +802,9 @@ protected:
                                 settings.m_connections.m_listener[1].m_port = TlsPort;
                                 settings.m_connections.m_listener[1].m_enable = true;
                                 configure(settings);
+                                // The direct writes above bypass the configuration loader; run its
+                                // validation on the result the way a loaded file would.
+                                validateRevocationSettings(settings);
                             });
     }
 
@@ -896,6 +966,9 @@ TEST_F(CertificateRevocationTests, FetchedCrlReplacesOldListWithoutRestart)
 
     const SServer server = startBroker([](Settings& settings)
                                        {
+                                           // Only the fetched CRL is configured: no identity binding and
+                                           // no uploaded bundle - the fetched list alone enforces the check.
+                                           settings.m_connections.m_ssl_keys.m_identity_field = "off";
                                            settings.m_connections.m_ssl_keys.m_crl_url =
                                                "http://localhost:" + to_string(CrlPort);
                                            // A one-second interval so the refresh cycle re-fetches the
@@ -926,6 +999,7 @@ TEST_F(CertificateRevocationTests, MissingCrlSourceRefusesConnect)
 {
     const SServer server = startBroker([](Settings& settings)
                                        {
+                                           settings.m_connections.m_ssl_keys.m_identity_field = "off";
                                            settings.m_connections.m_ssl_keys.m_crl_url =
                                                "/nonexistent/revocation-test.crl";
                                        });
@@ -987,6 +1061,245 @@ TEST_F(CertificateRevocationTests, FetchHelpersValidateWhatTheyReturn)
     writeCrl(m_directory / "fetch-crl.pem", m_caKey.get(), ca.get(), 20);
     const auto second = fetchCrlPem((m_directory / "fetch-crl.pem").string());
     EXPECT_NE(second, first);
+
+    // A distribution point serving DER rather than PEM is parsed the same way.
+    {
+        unique_ptr<BIO, decltype(&BIO_free)> input(
+            BIO_new_file((m_directory / "fetch-crl.pem").string().c_str(), "r"), BIO_free);
+        ASSERT_NE(nullptr, input);
+        unique_ptr<X509_CRL, decltype(&X509_CRL_free)> list(
+            PEM_read_bio_X509_CRL(input.get(), nullptr, nullptr, nullptr), X509_CRL_free);
+        ASSERT_NE(nullptr, list);
+        unsigned char* der = nullptr;
+        const auto length = i2d_X509_CRL(list.get(), &der);
+        ASSERT_GT(length, 0);
+        {
+            ofstream derFile(m_directory / "fetch-crl.der", ios::binary);
+            derFile.write(reinterpret_cast<const char*>(der), length);
+            ASSERT_TRUE(derFile.good());
+        }
+        OPENSSL_free(der);
+        const auto fromDer = fetchCrlPem((m_directory / "fetch-crl.der").string());
+        EXPECT_NE(string::npos, fromDer.find("BEGIN X509 CRL"));
+    }
+}
+
+/// The configuration validation accepts http:// as well as https:// URLs, treats an empty listener
+/// override as the unset field, and refuses a scheme, a missing host or a plain-listener override
+/// with a message naming the key.
+TEST_F(CertificateRevocationTests, ValidationAcceptsHttpAndHttpsValues)
+{
+    EXPECT_NO_THROW(validateOcspUrlValue("http://localhost:8893/ocsp", "ssl_keys.ocsp_url"));
+    EXPECT_NO_THROW(validateOcspUrlValue("https://ocsp.example.com", "ssl_keys.ocsp_url"));
+    EXPECT_NO_THROW(validateOcspUrlValue("HTTP://localhost:8893/ocsp", "ssl_keys.ocsp_url"));
+    EXPECT_NO_THROW(validateOcspUrlValue("", "ssl_keys.ocsp_url"));
+    EXPECT_THROW(validateOcspUrlValue("ftp://example.com", "ssl_keys.ocsp_url"), invalid_argument);
+    EXPECT_THROW(validateOcspUrlValue("http://", "ssl_keys.ocsp_url"), invalid_argument);
+    EXPECT_THROW(validateOcspUrlValue("http://localhost:99999/ocsp", "ssl_keys.ocsp_url"), invalid_argument);
+    EXPECT_THROW(validateOcspUrlValue("not a url", "ssl_keys.ocsp_url"), invalid_argument);
+
+    EXPECT_NO_THROW(validateCrlUrlValue("http://localhost:8894/ca.crl", "ssl_keys.crl_url"));
+    EXPECT_NO_THROW(validateCrlUrlValue("https://crl.example.com/ca.crl", "ssl_keys.crl_url"));
+    EXPECT_NO_THROW(validateCrlUrlValue("/tmp/ca.crl", "ssl_keys.crl_url"));
+    EXPECT_NO_THROW(validateCrlUrlValue("", "ssl_keys.crl_url"));
+    EXPECT_THROW(validateCrlUrlValue("ftp://example.com/ca.crl", "ssl_keys.crl_url"), invalid_argument);
+
+    EXPECT_NO_THROW(validateOcspRefreshSecondsValue("", "ssl_keys.ocsp_refresh_seconds"));
+    EXPECT_NO_THROW(validateOcspRefreshSecondsValue("60", "ssl_keys.ocsp_refresh_seconds"));
+    EXPECT_THROW(validateOcspRefreshSecondsValue("-1", "ssl_keys.ocsp_refresh_seconds"), invalid_argument);
+    EXPECT_THROW(validateOcspRefreshSecondsValue("hour", "ssl_keys.ocsp_refresh_seconds"), invalid_argument);
+
+    CListener listener;
+    listener.m_protocol = "MQTT+SSL";
+    listener.m_port = 8883;
+    listener.m_ocsp_url = "http://localhost:8893/ocsp";
+    EXPECT_NO_THROW(validateListenerTlsFields(listener, "listener"));
+    // An explicit empty value is the unset field and inherits the global value.
+    listener.m_ocsp_url = "";
+    EXPECT_NO_THROW(validateListenerTlsFields(listener, "listener"));
+    listener.m_ocsp_url = "ftp://localhost/ocsp";
+    EXPECT_THROW(validateListenerTlsFields(listener, "listener"), invalid_argument);
+    listener.m_ocsp_url.setNull();
+    listener.m_ocsp_responder_url = "http://localhost:8893";
+    EXPECT_NO_THROW(validateListenerTlsFields(listener, "listener"));
+    listener.m_ocsp_responder_url.setNull();
+    listener.m_crl_url = "/tmp/ca.crl";
+    EXPECT_NO_THROW(validateListenerTlsFields(listener, "listener"));
+    listener.m_crl_url.setNull();
+
+    // A revocation field on a plain listener is refused, except an empty one which is unset.
+    listener.m_protocol = "MQTT";
+    listener.m_ocsp_url = "http://localhost:8893";
+    EXPECT_THROW(validateListenerTlsFields(listener, "listener"), invalid_argument);
+    listener.m_ocsp_url = "";
+    EXPECT_NO_THROW(validateListenerTlsFields(listener, "listener"));
+}
+
+/// An UNKNOWN status refuses the CONNECT and is not cached: the responder is asked again on the
+/// next connection, never trusted as a pass.
+TEST_F(CertificateRevocationTests, UnknownOcspAnswerRefusesAndIsAskedAgain)
+{
+    const auto response = createTestOcspResponse(m_directory / "ca.pem", m_directory / "ca.key",
+                                                 m_directory / "client-good.crt",
+                                                 V_OCSP_CERTSTATUS_UNKNOWN);
+    OcspResponder responder(OcspPort, response);
+    responder.start();
+
+    const SServer server = startBroker([](Settings& settings)
+                                       {
+                                           settings.m_connections.m_ssl_keys.m_ocsp_url =
+                                               "http://localhost:" + to_string(OcspPort);
+                                       });
+    ASSERT_NE(nullptr, server);
+
+    EXPECT_TRUE(isRefused(connectClient("revocation-unknown-1", "client-good.crt")));
+    EXPECT_TRUE(isRefused(connectClient("revocation-unknown-2", "client-good.crt")));
+    EXPECT_GE(responder.requestCount(), 2);
+}
+
+/// A listener's own ocsp_url overrides the global one, and the cached GOOD answer belongs to the
+/// responder that gave it: pointing the listener at an unreachable responder afterwards refuses
+/// the same certificate rather than reusing the earlier answer.
+TEST_F(CertificateRevocationTests, PerListenerResponderOverridesGlobalAndCachesByResponder)
+{
+    const auto response = createTestOcspResponse(m_directory / "ca.pem", m_directory / "ca.key",
+                                                 m_directory / "client-good.crt",
+                                                 V_OCSP_CERTSTATUS_GOOD);
+    OcspResponder responder(OcspPort, response);
+    responder.start();
+
+    // Configured with the global responder unreachable and the listener's own responder good.
+    const SServer configured = startBroker([&](Settings& settings)
+                                           {
+                                               settings.m_connections.m_ssl_keys.m_ocsp_url =
+                                                   "http://localhost:" + to_string(ClosedPort);
+                                               for (auto& listener: settings.m_connections.m_listener)
+                                               {
+                                                   if (listener.m_port.asInteger() == TlsPort)
+                                                   {
+                                                       listener.m_ocsp_url =
+                                                           "http://localhost:" + to_string(OcspPort);
+                                                   }
+                                               }
+                                           });
+    ASSERT_NE(nullptr, configured);
+    EXPECT_EQ(ReasonCode::Success, connectClient("revocation-listener-1", "client-good.crt"));
+    EXPECT_GE(responder.requestCount(), 1);
+
+    // Point the listener at the unreachable responder and save the settings the way a control-API
+    // call does (which bumps the policy revision).
+    const auto settings = configured->getSettings();
+    ASSERT_NE(nullptr, settings);
+    for (auto& listener: settings->m_connections.m_listener)
+    {
+        if (listener.m_port.asInteger() == TlsPort)
+        {
+            listener.m_ocsp_url = "http://localhost:" + to_string(ClosedPort);
+        }
+    }
+    validateRevocationSettings(*settings);
+    // Rebuild the listener policies from the changed settings, as a key save does.
+    configured->setSSLKeys(configured->getSSLKeys());
+    EXPECT_TRUE(isRefused(connectClient("revocation-listener-2", "client-good.crt")));
+}
+
+/// A configured ocsp_responder_url puts the responder's validated answer into the TLS handshake:
+/// a raw handshake requesting the OCSP status extension receives the response the test signed.
+TEST_F(CertificateRevocationTests, StapledOcspAnswerShowsOnConfiguredListener)
+{
+    const auto response = createTestOcspResponse(m_directory / "ca.pem", m_directory / "ca.key",
+                                                 m_directory / "node.crt", V_OCSP_CERTSTATUS_GOOD);
+    OcspResponder responder(OcspPort, response);
+    responder.start();
+
+    const SServer server = startBroker([](Settings& settings)
+                                       {
+                                           settings.m_connections.m_ssl_keys.m_ocsp_responder_url =
+                                               "http://localhost:" + to_string(OcspPort);
+                                       });
+    ASSERT_NE(nullptr, server);
+
+    vector<unsigned char> staple;
+    ASSERT_TRUE(waitFor([&]
+                        {
+                            staple = fetchStapledOcsp(TlsPort);
+                            return !staple.empty();
+                        },
+                        10s));
+    const auto* cursor = reinterpret_cast<const unsigned char*>(staple.data());
+    unique_ptr<OCSP_RESPONSE, decltype(&OCSP_RESPONSE_free)> parsed(
+        d2i_OCSP_RESPONSE(nullptr, &cursor, static_cast<long>(staple.size())), OCSP_RESPONSE_free);
+    ASSERT_NE(nullptr, parsed);
+    EXPECT_EQ(OCSP_RESPONSE_STATUS_SUCCESSFUL, OCSP_response_status(parsed.get()));
+    EXPECT_GE(responder.requestCount(), 1);
+}
+
+/// Automation configured after the broker started through the SSL Keys page path (settings saved
+/// and setSSLKeys called) arms the refresh cycle: the staple appears without a restart.
+TEST_F(CertificateRevocationTests, RuntimeEnabledStaplingStartsWithoutRestart)
+{
+    const auto response = createTestOcspResponse(m_directory / "ca.pem", m_directory / "ca.key",
+                                                 m_directory / "node.crt", V_OCSP_CERTSTATUS_GOOD);
+    OcspResponder responder(OcspPort, response);
+    responder.start();
+
+    const SServer server = startBroker([](Settings&) {});
+    ASSERT_NE(nullptr, server);
+    EXPECT_TRUE(fetchStapledOcsp(TlsPort).empty());
+
+    const auto settings = server->getSettings();
+    ASSERT_NE(nullptr, settings);
+    settings->m_connections.m_ssl_keys.m_ocsp_responder_url = "http://localhost:" + to_string(OcspPort);
+    validateRevocationSettings(*settings);
+
+    // The step SSLKeysControl("set") takes after saving the keys: hand the server the built key
+    // set, which re-arms the revocation cycle with the newly configured responder.
+    const auto keys = settings->sslKeysControl("get", CSSLKeys {});
+    const auto verifyDepth = keys.m_verify_depth.asInteger();
+    const auto verifyMode = verifyDepth ? SSL_VERIFY_PEER | SSL_VERIFY_CLIENT_ONCE : SSL_VERIFY_NONE;
+    auto sslKeys = make_shared<SSLKeys>(keys.m_keyfile.asString().c_str(), keys.m_certfile.asString().c_str(),
+                                        "", keys.m_cafile.asString().c_str(), verifyMode, verifyDepth,
+                                        keys.m_psk_file.asString().c_str());
+    server->setSSLKeys(sslKeys);
+
+    vector<unsigned char> staple;
+    ASSERT_TRUE(waitFor([&]
+                        {
+                            staple = fetchStapledOcsp(TlsPort);
+                            return !staple.empty();
+                        },
+                        10s));
+    EXPECT_GE(responder.requestCount(), 1);
+}
+
+/// A staple whose refresh fails is dropped rather than served stale: the next handshake after the
+/// responder goes away carries no OCSP status, never the previous answer.
+TEST_F(CertificateRevocationTests, FailedStapleRefreshLeavesNothingToStaple)
+{
+    const auto response = createTestOcspResponse(m_directory / "ca.pem", m_directory / "ca.key",
+                                                 m_directory / "node.crt", V_OCSP_CERTSTATUS_GOOD);
+    OcspResponder responder(OcspPort, response);
+    responder.start();
+
+    const SServer server = startBroker([](Settings& settings)
+                                       {
+                                           settings.m_connections.m_ssl_keys.m_ocsp_responder_url =
+                                               "http://localhost:" + to_string(OcspPort);
+                                           settings.m_connections.m_ssl_keys.m_ocsp_refresh_seconds = 1;
+                                       });
+    ASSERT_NE(nullptr, server);
+
+    ASSERT_TRUE(waitFor([&]
+                        {
+                            return !fetchStapledOcsp(TlsPort).empty();
+                        },
+                        10s));
+    responder.stop();
+    ASSERT_TRUE(waitFor([&]
+                        {
+                            return fetchStapledOcsp(TlsPort).empty();
+                        },
+                        10s));
 }
 
 } // namespace xmq

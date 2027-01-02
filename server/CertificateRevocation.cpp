@@ -51,6 +51,13 @@ void appendOpensslError(std::string& message)
     }
 }
 
+/// The URL scheme in lower case: sptk::URL preserves the case the input had, while the scheme is
+/// case-insensitive and the loader accepts any case.
+std::string urlProtocol(const sptk::URL& url)
+{
+    return sptk::String(url.protocol().c_str()).toLowerCase().c_str();
+}
+
 /// Read every PEM certificate in the buffer into a stack. The leaf is read first and returned.
 std::unique_ptr<STACK_OF(X509), void (*)(STACK_OF(X509)*)> parseChainPem(const std::string& pem,
                                                                             X509** leafOut)
@@ -74,6 +81,8 @@ std::unique_ptr<STACK_OF(X509), void (*)(STACK_OF(X509)*)> parseChainPem(const s
     }
     if (sk_X509_push(chain.get(), *leafOut) == 0)
     {
+        X509_free(*leafOut);
+        *leafOut = nullptr;
         throw std::runtime_error("certificate chain: cannot store the leaf certificate");
     }
     while (auto certificate = PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr))
@@ -95,7 +104,13 @@ bool loadCaStore(const std::string& caFile, X509_STORE** storeOut)
     {
         throw std::runtime_error("CA store: cannot allocate the store");
     }
-    return X509_STORE_load_locations(*storeOut, caFile.c_str(), nullptr) == 1;
+    if (X509_STORE_load_locations(*storeOut, caFile.c_str(), nullptr) != 1)
+    {
+        X509_STORE_free(*storeOut);
+        *storeOut = nullptr;
+        return false;
+    }
+    return true;
 }
 
 /// Find the certificate whose subject is the leaf's issuer, among the certificates of the CA
@@ -146,34 +161,41 @@ X509* findIssuerInStore(X509_STORE* store, const STACK_OF(X509)* chain, const X5
 std::string fetchOcspResponseHttp(const sptk::URL& url, const std::string& requestDer)
 {
     const auto [host, port] = url.hostAndPort();
-    std::shared_ptr<sptk::TCPSocket> socket;
-    if (url.protocol() == "https")
-    {
-        auto tls = std::make_shared<sptk::SSLSocket>();
-        // The responder's certificate is verified against the system trust: an OCSP answer is
-        // only as good as the channel that carried it, and skipping verification would let a
-        // network position forge one.
-        tls->configureClientVerification(sptk::String(host.c_str()), sptk::String());
-        socket = tls;
-    }
-    else
-    {
-        socket = std::make_shared<sptk::TCPSocket>();
-    }
-    socket->open(sptk::Host(sptk::String(host.c_str()), port), sptk::Socket::OpenMode::CONNECT, true,
-                 fetchTimeout);
-
-    sptk::HttpConnect http(socket);
-    http.setResponseLimits(0, maxResponseBytes);
-    http.requestHeaders()["Content-Type"] = "application/ocsp-request";
-    http.requestHeaders()["Accept"] = "application/ocsp-response";
-
     sptk::Buffer response;
-    const auto status = http.cmd_post(sptk::String(url.path().c_str()), sptk::HttpParams(),
-                                      sptk::Buffer(requestDer), response, {}, nullptr, fetchTimeout);
+    long         status = 0;
+    try
+    {
+        std::shared_ptr<sptk::TCPSocket> socket;
+        if (urlProtocol(url) == "https")
+        {
+            auto tls = std::make_shared<sptk::SSLSocket>();
+            // The responder's certificate is verified against the system trust: an OCSP answer is
+            // only as good as the channel that carried it, and skipping verification would let a
+            // network position forge one.
+            tls->configureClientVerification(sptk::String(host.c_str()), sptk::String());
+            socket = tls;
+        }
+        else
+        {
+            socket = std::make_shared<sptk::TCPSocket>();
+        }
+        socket->open(sptk::Host(sptk::String(host.c_str()), port), sptk::Socket::OpenMode::CONNECT, true,
+                     fetchTimeout);
+
+        sptk::HttpConnect http(socket);
+        http.setResponseLimits(0, maxResponseBytes);
+        http.requestHeaders()["Content-Type"] = "application/ocsp-request";
+        http.requestHeaders()["Accept"] = "application/ocsp-response";
+        status = http.cmd_post(sptk::String(url.path().c_str()), sptk::HttpParams(),
+                               sptk::Buffer(requestDer), response, {}, nullptr, fetchTimeout);
+    }
+    catch (const std::exception& error)
+    {
+        throw std::runtime_error(url.toString() + ": OCSP responder request failed: " + error.what());
+    }
     if (status < 200 || status >= 300)
     {
-        throw std::runtime_error("responder answered HTTP " + std::to_string(status));
+        throw std::runtime_error(url.toString() + ": OCSP responder answered HTTP " + std::to_string(status));
     }
     return {response.c_str(), response.bytes()};
 }
@@ -323,8 +345,9 @@ int validateOcspResponse(const std::string& derBytes, const OCSP_CERTID* certifi
     return status;
 }
 
-/// The GOOD-answer cache. A client that reconnects within the window is not asked the responder
-/// twice. The key is the SHA-256 of the leaf DER, so the cache survives a renewed certificate.
+/// The OCSP decision cache. A client that reconnects within the window is not asked the responder
+/// twice. The key is the SHA-256 of the leaf DER plus the responder URL, so a listener with its
+/// own responder never reuses another responder's answer for the same certificate.
 struct OcspCache
 {
     struct Entry
@@ -342,8 +365,9 @@ OcspCache& ocspCache()
     return cache;
 }
 
-/// The SHA-256 hex of a certificate's DER encoding, used as the cache key.
-std::string cacheKeyOf(const X509* leaf)
+/// The SHA-256 hex of a certificate's DER encoding followed by the responder URL, used as the
+/// cache key: the answer is about this certificate as given by this responder.
+std::string cacheKeyOf(const X509* leaf, const std::string& responderUrl)
 {
     unsigned char* der = nullptr;
     const auto length = i2d_X509(leaf, &der);
@@ -361,6 +385,8 @@ std::string cacheKeyOf(const X509* leaf)
         key[index * 2] = hex[digest[index] >> 4];
         key[index * 2 + 1] = hex[digest[index] & 0x0f];
     }
+    key += '|';
+    key += responderUrl;
     return key;
 }
 
@@ -375,7 +401,7 @@ std::string fetchOcspResponseDer(const std::string& responderUrl, const std::str
         throw std::runtime_error("OCSP responder URL is not configured");
     }
     const sptk::URL url(responderUrl);
-    if (url.protocol() != "http" && url.protocol() != "https")
+    if (urlProtocol(url) != "http" && urlProtocol(url) != "https")
     {
         throw std::runtime_error(responderUrl + ": OCSP responder must be an http:// or https:// URL");
     }
@@ -386,8 +412,8 @@ std::string fetchOcspResponseDer(const std::string& responderUrl, const std::str
     {
         throw std::runtime_error("OCSP responder: no PEM certificate in the chain");
     }
-    const auto freeLeaf = [](X509* certificate) { X509_free(certificate); };
-    const std::unique_ptr<X509, decltype(freeLeaf)> leafOwner(leaf, freeLeaf);
+    // leaf is chain[0]: the stack owns it and frees it; it must not be freed again by a second
+    // owner at the end of this function.
 
     X509_STORE* caStore = nullptr;
     if (!caFile.empty() && !loadCaStore(caFile, &caStore))
@@ -457,28 +483,38 @@ std::string fetchCrlPem(const std::string& crlUrl)
         throw std::runtime_error("CRL distribution point is not configured");
     }
     std::string bytes;
-    if (const sptk::URL url(crlUrl); url.protocol() == "http" || url.protocol() == "https")
+    const sptk::URL url(crlUrl);
+    const auto protocol = urlProtocol(url);
+    if (protocol == "http" || protocol == "https")
     {
         const auto [host, port] = url.hostAndPort();
-        std::shared_ptr<sptk::TCPSocket> socket;
-        if (url.protocol() == "https")
-        {
-            auto tls = std::make_shared<sptk::SSLSocket>();
-            tls->configureClientVerification(sptk::String(host.c_str()), sptk::String());
-            socket = tls;
-        }
-        else
-        {
-            socket = std::make_shared<sptk::TCPSocket>();
-        }
-        socket->open(sptk::Host(sptk::String(host.c_str()), port), sptk::Socket::OpenMode::CONNECT,
-                     true, fetchTimeout);
-        sptk::HttpConnect http(socket);
-        http.setResponseLimits(0, maxResponseBytes);
-        http.requestHeaders()["Accept"] = "application/pkix-crl";
         sptk::Buffer response;
-        const auto status = http.cmd_get(sptk::String(url.path().c_str()), sptk::HttpParams(), response,
-                                         nullptr, fetchTimeout);
+        long         status = 0;
+        try
+        {
+            std::shared_ptr<sptk::TCPSocket> socket;
+            if (protocol == "https")
+            {
+                auto tls = std::make_shared<sptk::SSLSocket>();
+                tls->configureClientVerification(sptk::String(host.c_str()), sptk::String());
+                socket = tls;
+            }
+            else
+            {
+                socket = std::make_shared<sptk::TCPSocket>();
+            }
+            socket->open(sptk::Host(sptk::String(host.c_str()), port), sptk::Socket::OpenMode::CONNECT,
+                         true, fetchTimeout);
+            sptk::HttpConnect http(socket);
+            http.setResponseLimits(0, maxResponseBytes);
+            http.requestHeaders()["Accept"] = "application/pkix-crl";
+            status = http.cmd_get(sptk::String(url.path().c_str()), sptk::HttpParams(), response,
+                                  nullptr, fetchTimeout);
+        }
+        catch (const std::exception& error)
+        {
+            throw std::runtime_error(crlUrl + ": CRL distribution point request failed: " + error.what());
+        }
         if (status < 200 || status >= 300)
         {
             throw std::runtime_error(crlUrl + ": responder answered HTTP " + std::to_string(status));
@@ -526,7 +562,7 @@ std::string fetchCrlPem(const std::string& crlUrl)
     const std::unique_ptr<BIO, decltype(&BIO_free)> outOwner(out, BIO_free);
 
     size_t count = 0;
-    while (auto crl = PEM_read_bio_X509_CRL(bioOwner.get(), nullptr, nullptr, nullptr))
+    const auto addCrl = [&](X509_CRL* crl)
     {
         const std::unique_ptr<X509_CRL, decltype(&X509_CRL_free)> crlOwner(crl, X509_CRL_free);
         const auto lastUpdate = X509_CRL_get0_lastUpdate(crlOwner.get());
@@ -548,10 +584,32 @@ std::string fetchCrlPem(const std::string& crlUrl)
             throw std::runtime_error(crlUrl + ": cannot re-encode the list as PEM");
         }
         ++count;
+    };
+    while (auto crl = PEM_read_bio_X509_CRL(bioOwner.get(), nullptr, nullptr, nullptr))
+    {
+        addCrl(crl);
     }
     if (count == 0)
     {
-        throw std::runtime_error(crlUrl + ": no PEM certificate revocation list in the response");
+        // Distribution points usually serve the list as DER rather than PEM. Parse the bytes the
+        // same way the PEM path does - one or more consecutive DER values - and validate each.
+        ERR_clear_error();
+        const auto* cursor = reinterpret_cast<const unsigned char*>(bytes.data());
+        const auto* end = cursor + bytes.size();
+        while (cursor < end)
+        {
+            auto crl = d2i_X509_CRL(nullptr, &cursor, static_cast<long>(end - cursor));
+            if (!crl)
+            {
+                break;
+            }
+            addCrl(crl);
+        }
+        ERR_clear_error();
+    }
+    if (count == 0)
+    {
+        throw std::runtime_error(crlUrl + ": no PEM or DER certificate revocation list in the response");
     }
     char* pemData = nullptr;
     const auto pemLength = BIO_get_mem_data(outOwner.get(), &pemData);
@@ -575,7 +633,7 @@ void checkCertificateOcsp(const std::string& responderUrl, const std::string& ch
         throw std::runtime_error("OCSP check: peer certificate is missing or too large");
     }
     const sptk::URL url(responderUrl);
-    if (url.protocol() != "http" && url.protocol() != "https")
+    if (urlProtocol(url) != "http" && urlProtocol(url) != "https")
     {
         throw std::runtime_error(responderUrl + ": OCSP responder must be an http:// or https:// URL");
     }
@@ -586,12 +644,12 @@ void checkCertificateOcsp(const std::string& responderUrl, const std::string& ch
     {
         throw std::runtime_error("OCSP check: no PEM certificate in the chain");
     }
-    const auto freeLeaf = [](X509* certificate) { X509_free(certificate); };
-    const std::unique_ptr<X509, decltype(freeLeaf)> leafOwner(leaf, freeLeaf);
+    // leaf is chain[0]: the stack owns it and frees it; it must not be freed again by a second
+    // owner at the end of this function.
 
-    // A cached GOOD answer is honoured; anything else - REVOKED, UNKNOWN, an error - is asked
-    // again, so a revoked certificate is never cached as a pass.
-    const auto key = cacheKeyOf(leaf);
+    // A cached GOOD answer is honoured and a cached REVOKED answer refuses; UNKNOWN is never
+    // cached, so a certificate the responder did not know is asked about again.
+    const auto key = cacheKeyOf(leaf, responderUrl);
     {
         auto& cache = ocspCache();
         const std::scoped_lock lock(cache.mutex);
@@ -679,6 +737,7 @@ void checkCertificateOcsp(const std::string& responderUrl, const std::string& ch
 
     // Cache the decision. Only GOOD and REVOKED are cached: UNKNOWN means the responder does
     // not know this certificate and is asked again, never trusted as a pass.
+    if (status == V_OCSP_CERTSTATUS_GOOD || status == V_OCSP_CERTSTATUS_REVOKED)
     {
         auto& cache = ocspCache();
         const std::scoped_lock lock(cache.mutex);

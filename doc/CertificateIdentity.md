@@ -84,12 +84,13 @@ then on, without a restart.
 
 ## CRL operation
 
-An omitted or empty `crlfile` means **no revocation check**, not an OCSP fallback. A configured
-PEM file must contain current, correctly signed CRLs for every issuer of the verified client
-chain (including intermediate issuers). Full-chain CRL verification is enabled. A revoked
-certificate, absent list, wrong issuer, invalid signature, expired list or unreadable file
-refuses MQTT CONNECT. Each list must specify both `lastUpdate` and `nextUpdate` and be current.
-There is no fail-open mode.
+An omitted or empty `crlfile` disables that uploaded list, not revocation checking as a whole:
+the automatic sources below still apply when configured. A configured PEM file must contain
+current, correctly signed CRLs for every issuer of the verified client chain (including
+intermediate issuers). Full-chain CRL verification is enabled. A revoked certificate, absent
+list, wrong issuer, invalid signature, expired list or unreadable file refuses MQTT CONNECT.
+Each list must specify both `lastUpdate` and `nextUpdate` and be current. There is no fail-open
+mode.
 
 At each CONNECT the broker rereads the CA and CRL files and verifies the chain on a completion
 worker, not a receive worker. There is no cached ALLOW that could conceal a CRL update. Distribute
@@ -131,9 +132,14 @@ check that cannot be satisfied refuses the connection rather than letting it thr
 | Setting | Effect |
 |---|---|
 | `ocsp_responder_url` | The broker fetches the status of **its own** certificate and staples the responder's answer into every TLS handshake, so `openssl s_client -status` shows a response. The answer is validated before it is stapled - one the broker cannot vouch for is not stapled, and the handshake continues without it rather than failing. Stapling is an optimisation; it never admits or refuses a client on its own. |
-| `ocsp_url` | The URL the status of a connecting **client's** certificate is asked of at MQTT CONNECT, when the certificate names no distribution point of its own. A revoked certificate refuses the CONNECT; so does a status that cannot be determined, and so does a responder that cannot be reached. There is no fail-open mode. |
-| `crl_url` | Where a CRL is fetched from - a URL or a file path. The list is fetched on a timer and checked at each CONNECT, replacing the need to upload a bundle by hand. A fetched list that is missing or expired refuses the CONNECT rather than skipping the check. When a client certificate carries its own distribution point and this is set, the fetched list is added to the check rather than replacing it. |
+| `ocsp_url` | The URL the status of a connecting **client's** certificate is asked of at MQTT CONNECT. The broker asks the configured responder; a distribution point or AIA pointer embedded in the client certificate is not consulted. A revoked certificate refuses the CONNECT; so does a status that cannot be determined, and so does a responder that cannot be reached. There is no fail-open mode. Requires a client CA and a positive verify depth, like the identity and CRL policies. |
+| `crl_url` | Where a CRL is fetched from - a URL or a file path; the bytes may be PEM or DER. The list is fetched on a timer and checked at each CONNECT, replacing the need to upload a bundle by hand. A fetched list that is missing or expired refuses the CONNECT rather than skipping the check. The fetched list is added to the check beside the configured `crlfile`; the broker does not read CRL distribution points embedded in certificates. Requires a client CA and a positive verify depth. |
 | `ocsp_refresh_seconds` | How often the staple and the fetched CRLs are refreshed, in seconds. Absent or `0` means the default, `3600`. A failed refresh retries within a minute, so a responder that comes back is noticed without waiting a full interval. |
+
+The certificate file the broker presents must carry its issuer chain, or the issuer must be in the
+configured `cafile`, so the OCSP request for the broker's own certificate can be built. The
+broker asks the responder configured here and does not read AIA or CRL distribution points
+embedded in certificates.
 
 `ocsp_url` and `crl_url` decide whether a **client** is admitted; `ocsp_responder_url` only reports
 the **server's** status to clients that support stapling. The stapling state is refreshed on its own
@@ -161,7 +167,11 @@ Run:
 ```
 
 `test/ServerTests/CertificateRevocationTests.cpp` covers the item 13 automation: OCSP stapling on
-a configured listener, a revoked client certificate refused at CONNECT, a CRL fetched from its
-distribution point replacing the old list without a restart, and an unreachable responder refusing
-the connection. It generates its own CA, certificates and an in-process OCSP responder and CRL
-server at runtime.
+a configured listener (read off the wire with a raw TLS handshake requesting the status extension,
+what `openssl s_client -status` shows), a revoked or unknown client certificate refused at
+CONNECT, a GOOD/REVOKED answer cached and an UNKNOWN one asked again, a CRL fetched from its
+distribution point replacing the old list without a restart (PEM or DER), a per-listener responder
+override, enabling stapling after start without a restart, a CRL-only policy, validation of
+http/https/empty/plain-listener values, and an unreachable responder refusing the connection. The
+staple is dropped rather than served stale when its refresh fails. The test generates its own CA,
+certificates and an in-process OCSP responder and CRL server at runtime.
